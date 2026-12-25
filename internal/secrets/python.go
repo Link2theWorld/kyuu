@@ -85,11 +85,14 @@ func isPythonNameLiteral(before, after string) bool {
 // holdsCredential reports whether an assignment contains a literal that can be the credential.
 // Unquoted text in Python code is a name, an attribute, or a call.
 func (l pythonLine) holdsCredential(key, val string) bool {
-	if l.inString || pythonNumberPattern.MatchString(val) {
+	if pythonNumberPattern.MatchString(val) {
 		return true
 	}
+	if l.inString {
+		return !isText(key, val)
+	}
 	for _, lit := range l.literals {
-		if isPlaceholderOrReference(lit) {
+		if isPlaceholderOrReference(lit) || isText(key, lit) {
 			continue
 		}
 		if _, ok := classifySensitiveKeyName(key, lit); ok {

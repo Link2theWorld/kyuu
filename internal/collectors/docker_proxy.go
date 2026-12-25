@@ -161,6 +161,7 @@ type dockerContainerDoc struct {
 		NetworkMode string   `json:"NetworkMode"`
 		CapAdd      []string `json:"CapAdd"`
 		Binds       []string `json:"Binds"`
+		AutoRemove  bool     `json:"AutoRemove"`
 	} `json:"HostConfig"`
 	Mounts []struct {
 		Type        string `json:"Type"`
@@ -323,6 +324,7 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		AIConfig:            aiConfig,
 		AIEnvComplete:       aiConfig != nil,
 		OwnConfig:           ownConfig,
+		AutoRemove:          d.HostConfig != nil && d.HostConfig.AutoRemove,
 	}
 }
 

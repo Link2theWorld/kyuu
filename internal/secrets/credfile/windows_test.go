@@ -98,6 +98,12 @@ func TestWindowsAnalyzerTablesMatchCollector(t *testing.T) {
 		"SlackRe":       slackPrefixRe,
 		"AwsKeyIdRe":    awsKeyIDRe,
 		"BlockScalarRe": blockScalarRe,
+		"AddressRe":     addressRe,
+		"LongWordRe":    longWordRe,
+		"MixedWordRe":   mixedWordRe,
+		"LastNameRe":    lastNameRe,
+		"SetsNameRe":    setsNameRe,
+		"SchemeRe":      schemeRe,
 		"PemBeginRe":    pemBeginRe,
 		"GatewayRe":     gatewayRe,
 	} {

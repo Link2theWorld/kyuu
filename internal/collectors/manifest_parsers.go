@@ -288,12 +288,15 @@ type ContainerRuntimeEntry struct {
 	// AIEnvComplete is true when AIConfig was read from the full container environment, false when part of it
 	// may come from files KYUU did not read (compose env_file).
 	AIEnvComplete bool
+	// AutoRemove is set for "docker run --rm": the container is gone once it stops, and its data with it.
+	AutoRemove bool
 
 	ID             string
 	Engine         string // docker or podman
 	ComposeProject string
 	ComposeService string
 	ComposeDir     string
+	ComposeEnvFile string // named with --env-file
 	ComposeFiles   []string
 	// ComposeLines are the port mappings, privileged switches and docker.sock mounts of the service in
 	// its Compose files.
@@ -303,7 +306,16 @@ type ContainerRuntimeEntry struct {
 	Flags        []string // option names of the command line, without values
 	UIDKnown     bool     // RunningAsRoot is the user the main process runs as now
 	OwnConfig    bool     // a file or directory of settings is mounted
+	// Programs are the processes in the container that do not run as root.
+	Programs []Program
+	// Mounts are the files and directories of the host the container has.
+	Mounts []ContainerMount
+	// KnownValues names the variables that hold a password that images, guides and sample files use.
+	KnownValues []string
 }
+
+// ContainerMount is a file or directory of the host inside a container.
+type ContainerMount struct{ Source, Destination string }
 
 // YAMLBool preserves the source line of a boolean value for CI annotations.
 // Decode into a bool so YAML's existing type checks still apply.

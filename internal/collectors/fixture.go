@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 type externalViewCtxKey struct{}
@@ -551,10 +552,29 @@ func (c *FixtureCollector) collectFromSnapshot(
 	files.markUnread(facts)
 
 	// Static secret metadata (SHA-256 digests only — never plaintext values).
+	apps := map[string]*credfile.FileRecord{}
+	var appOrder []string
 	for _, sm := range snap.StaticSecretMetadata {
-		facts = append(facts, buildSecretMetadataFact(
-			c.ID(), targetID, sm.Location, sm.Line, sm.KeyName, sm.SecretKind, sm.Scope, sm.ValueSHA256, sm.EstimatedAgeDays, collectedAt,
-		))
+		class := credfile.AppFileClass(sm.Location)
+		if class == "" {
+			facts = append(facts, buildSecretMetadataFact(
+				c.ID(), targetID, sm.Location, sm.Line, sm.KeyName, sm.SecretKind, sm.Scope, sm.ValueSHA256, sm.EstimatedAgeDays, collectedAt,
+			))
+			continue
+		}
+		f := apps[sm.Location]
+		if f == nil {
+			f = &credfile.FileRecord{
+				Path: sm.Location, Class: class, Mode: "0644",
+				MTimeUnix: collectedAt.AddDate(0, 0, -sm.EstimatedAgeDays).Unix(),
+			}
+			apps[sm.Location] = f
+			appOrder = append(appOrder, sm.Location)
+		}
+		f.Entries = append(f.Entries, credfile.Entry{KeyName: sm.KeyName, Line: sm.Line, Status: credfile.StatusInline, ValueKind: credfile.ValueKindOf(sm.SecretKind)})
+	}
+	for _, location := range appOrder {
+		facts = append(facts, core.NewFact(c.ID(), targetID, credfile.FactKindAppFile, location, credfile.AppFileData(*apps[location], collectedAt)))
 	}
 
 	for _, f := range snap.Facts {

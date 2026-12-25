@@ -16,6 +16,8 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/hostfw"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
+	"github.com/Link2theWorld/kyuu/internal/website"
 )
 
 // liveSections is the running system as the collector script prints it: sockets, services, firewall,
@@ -33,15 +35,20 @@ type liveSections struct {
 	Swarm          []SwarmService
 	Accounts       map[string]AccountState
 	// SudoersDir is true when a file in /etc/sudoers.d can overrule every other rule of sudo.
-	SudoersDir bool
-	Tunnels    []TunnelEntry
+	SudoersDir   bool
+	Tunnels      []TunnelEntry
+	AppFiles     []credfile.FileRecord
+	Programs     []Program
+	ProgramsRead bool
+	WebServers   []*website.Server
 	// Unread lists what the collector could not read, with the reason.
 	Unread []UnreadItem
 }
 
 // UnreadItem is something the collector tried to read and could not.
 type UnreadItem struct {
-	Section string // firewall, sshd, containers, container ports, accounts, sudoers, packages, proxy, dependencies
+	// firewall, sshd, containers, container ports, accounts, sudoers, packages, proxy, dependencies, passwords and keys in files
+	Section string
 	What    string
 	Reason  string
 }
@@ -72,18 +79,23 @@ func summarizeUnread(items []UnreadItem) []string {
 	return out
 }
 
-// oldCollector is the unread part of a host whose installed script predates the services, network, sshd
-// and containers sections.
-const oldCollector = "services, containers and sshd settings: the collector installed on the host is older, run kyuu-target-init.sh again"
+// oldCollector ends the unread part of a host whose installed script does not print a section yet.
+const oldCollector = ": the collector installed on the host is older, run kyuu-target-init.sh again"
 
-// noteOldCollector adds oldCollector to host.meta when the output of an SSH login has no version.
+// noteOldCollector adds what the script installed on a host does not read to host.meta.
 func noteOldCollector(facts []core.Fact, raw string) {
-	if strings.Contains(raw, "\ncollector=") || strings.Contains(raw, "===KYUU_SECTION:services===") || isWindowsCollectorOutput(raw) {
+	if strings.Contains(raw, "===KYUU_SECTION:app_files===") || isWindowsCollectorOutput(raw) {
 		return
+	}
+	missing := []string{core.AppFilesPart + oldCollector}
+	if !strings.Contains(raw, "\ncollector=") && !strings.Contains(raw, "===KYUU_SECTION:services===") {
+		missing = append(missing, "services, containers and sshd settings"+oldCollector)
 	}
 	for i, f := range facts {
 		if f.Kind == FactHostMeta {
-			f.Data[core.HostMetaUnread] = []string{oldCollector}
+			had, _ := f.Data[core.HostMetaUnread].([]string)
+			f.Data[core.HostMetaUnread] = append(slices.Clone(had), missing...)
+			f.Data[core.HostMetaFilesUncollected] = true
 			facts[i].ContentHash = core.ComputeContentHash(f.Kind, f.Key, f.Data)
 		}
 	}
@@ -377,11 +389,13 @@ func (l *liveSections) parseAccounts(content string, today int) {
 // environment names, labels, flags and the relevant lines of its Compose files.
 func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool) {
 	type record struct {
-		doc    dockerContainerDoc
-		engine string
-		env    []string
-		flags  []string
-		uid    int
+		doc      dockerContainerDoc
+		engine   string
+		env      []string
+		flags    []string
+		known    []string
+		programs []Program
+		uid      int
 	}
 	byID := map[string]*record{}
 	var order []string
@@ -424,6 +438,14 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 				if n, err := strconv.Atoi(val); err == nil {
 					rec.uid = n
 				}
+			case "user":
+				uid, more, _ := strings.Cut(val, " ")
+				gids, name, _ := strings.Cut(more, " ")
+				if n, err := strconv.Atoi(uid); err == nil {
+					rec.programs = append(rec.programs, Program{Name: name, UID: n, GIDs: parseGIDs(gids)})
+				}
+			case "known":
+				rec.known = appendUniqueString(rec.known, val)
 			case "env":
 				rec.env = append(rec.env, val)
 			case "arg":
@@ -454,10 +476,17 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		c.ComposeService = labels[id]["com.docker.compose.service"]
 		c.ComposeProject = labels[id]["com.docker.compose.project"]
 		c.ComposeDir = labels[id]["com.docker.compose.project.working_dir"]
+		c.ComposeEnvFile = labels[id]["com.docker.compose.project.environment_file"]
 		c.ComposeFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.config_files"], func(r rune) bool { return r == ',' })
 		if rec.uid >= 0 {
 			c.RunningAsRoot = rec.uid == 0
 			c.UIDKnown = true
+		}
+		c.Programs, c.KnownValues = rec.programs, rec.known
+		for _, m := range rec.doc.Mounts {
+			if m.Type == "bind" {
+				c.Mounts = append(c.Mounts, ContainerMount{m.Source, m.Destination})
+			}
 		}
 		for _, e := range rec.env {
 			name, _, _ := strings.Cut(e, "=")
@@ -709,9 +738,14 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 	live.Swarm = parseSwarm(sections["containers"])
 	live.Sockets, live.SocketsRead = parseListeningSockets(sections["listening_sockets"])
 	live.Firewall.SetInterfaces(live.Network.Interfaces, live.Network.Uplinks)
+	live.AppFiles, _ = credfile.ParseRecords(sections[credfile.AppSectionName])
+	programs, seen := sections["programs"]
+	live.Programs, live.ProgramsRead = parsePrograms(programs), seen && len(parseUnread("programs", programs)) == 0
+	live.WebServers = website.Parse(sections["websites"])
 	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts"} {
 		live.Unread = append(live.Unread, parseUnread(name, sections[name])...)
 	}
+	live.Unread = append(live.Unread, live.unreadAppFiles(sections)...)
 	return live
 }
 

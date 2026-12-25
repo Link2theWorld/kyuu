@@ -327,7 +327,7 @@ Module 4 tracks six concrete Zero Trust laws (`ZT-01` through `ZT-06`). Each law
 
 | Law ID | Law name | Fact sources | Assessment version |
 |---|---|---|---|
-| `ZT-01` | Static passwords and long-lived keys | `secret.metadata`; `cloud.iam_access_key` (age over 90 days), `cloud.iam_federation` (STS / OIDC) | v0.1 (partial) -> v0.3 (full) |
+| `ZT-01` | Static passwords and long-lived keys | `secret.app_file`, `secret.credential_file`, `secret.metadata`; `cloud.iam_access_key` (age over 90 days), `cloud.iam_federation` (STS / OIDC) | v0.1 (partial) -> v0.3 (full) |
 | `ZT-02` | Public management plane exposure | `host.socket`, `host.tunnel`, `host.proxy_route`; `cloudflare.dns_record`; `cloud.firewall_rule`; `k8s.service` | v0.1 (full), extended in v0.2 and v0.3 |
 | `ZT-03` | Privileged account MFA coverage | `org.member` admin 2FA (v0.2); `cloud.iam_user`, `idp.user` privileged MFA (v0.3) | v0.2 (partial) -> v0.3 (full) |
 | `ZT-04` | East-west default trust | `zt04.eastwest_probe` from the opt-in TCP-handshake collector | v0.2 |
@@ -352,7 +352,7 @@ Summary = "<Score>/100 · <AssessedCount>/6"   (or "N/A · 0/6" when AssessedCou
 
 Across the 3-host golden set (`host-01`, `host-02`, `host-03`):
 
-- **`ZT-01` (`partial`, `65/100`):** Starts at `100`; deducts `20` for `HIGH` plaintext PostgreSQL password in `compose.yml` and `15` for `MEDIUM` long-lived static tokens in `.env` (`100 - 20 - 15 = 65`).
+- **`ZT-01` (`partial`, `65/100`):** Starts at `100`; deducts `20` for the `HIGH` `compose.yml` and `15` for the `MEDIUM` `.env` with secrets that every account can read (`100 - 20 - 15 = 65`).
 - **`ZT-02` (`partial`, `25/100`):** Starts at `100`; deducts `35` for `CRITICAL` public unauthenticated Redis (`0.0.0.0:6379` on `host-02`), `25` for `HIGH` public Jenkins (`0.0.0.0:8080` on `host-02`) and `15` for `MEDIUM` public SSH (`0.0.0.0:22` on `host-01`), while Tailscale-bound Grafana (`100.64.0.2:3000`) and Cloudflare-tunneled Coolify (`127.0.0.1:8000`) are isolated (`100 - 35 - 25 - 15 = 25`).
 - **`ZT-03`, `ZT-04`, `ZT-05` (`not_assessed`):** Excluded from the denominator; summary set to `Not assessed`.
 - **`ZT-06` (`partial`, `50/100`):** 2 of 4 inspected containers on `host-03` meet the least-privilege baseline while `acme-worker` and `acme-ops-agent` violate `privileged: true` / `docker.sock` (`round(2 / 4 * 100) = 50`).

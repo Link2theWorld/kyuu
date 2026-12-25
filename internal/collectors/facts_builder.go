@@ -2,6 +2,7 @@ package collectors
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -271,6 +272,9 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	if c.NetworkMode != "" {
 		data["network_mode"] = c.NetworkMode
 	}
+	if c.AutoRemove {
+		data["auto_remove"] = true
+	}
 	if c.AIConfig != nil {
 		cfg := make(map[string]any, len(c.AIConfig))
 		for k, v := range c.AIConfig {
@@ -281,6 +285,7 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	}
 	for k, v := range map[string]string{
 		"engine": c.Engine, "container_id": c.ID, "compose_project": c.ComposeProject, "compose_service": c.ComposeService, "compose_dir": c.ComposeDir,
+		"compose_env_file_path": c.ComposeEnvFile,
 	} {
 		if v != "" {
 			data[k] = v
@@ -288,6 +293,9 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	}
 	if len(c.ComposeFiles) > 0 {
 		data["compose_files"] = c.ComposeFiles
+	}
+	if len(c.KnownValues) > 0 {
+		data["known_value_names"] = c.KnownValues
 	}
 	if len(c.ComposeLines) > 0 {
 		lines := make([]string, 0, len(c.ComposeLines))
@@ -387,6 +395,9 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 		if len(live.Services.Tools) > 0 {
 			data["tools"] = live.Services.Tools
 		}
+		if live.ProgramsRead {
+			data["programs_read"] = true
+		}
 		if live.SudoersDir {
 			data["sudoers_dir"] = true
 		}
@@ -394,6 +405,9 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 	}
 	if len(live.Unread) > 0 {
 		meta.Data[core.HostMetaUnread] = summarizeUnread(live.Unread)
+		if slices.ContainsFunc(live.Unread, func(u UnreadItem) bool { return u.What == allAppFiles }) {
+			meta.Data[core.HostMetaFilesUncollected] = true
+		}
 	}
 	meta.ContentHash = core.ComputeContentHash(meta.Kind, meta.Key, meta.Data)
 	return out

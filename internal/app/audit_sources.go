@@ -93,6 +93,7 @@ type auditRound struct {
 	noSockets   map[string]bool // hosts collected without their listening sockets
 	stale       map[string]bool // hosts with stored facts that this round did not renew
 	gaps        map[string][]store.Gap
+	facts       []core.Fact
 }
 
 func newAuditRound() *auditRound {
@@ -183,6 +184,7 @@ func (r *auditRound) compare(ctx context.Context, st *store.Store, facts []core.
 		return err
 	}
 	read := r.read(facts)
+	r.facts = facts
 	r.stale = make(map[string]bool)
 	for _, id := range stored {
 		r.stale[id] = !slices.Contains(read, id)
@@ -259,5 +261,5 @@ func (r *auditRound) keepUnseen(f core.Finding, seen time.Time) bool {
 	if len(r.failed) > 0 && !r.collected[host] || r.noSockets[host] && strings.HasPrefix(f.RuleID, "zt02.") {
 		return true
 	}
-	return r.stale[host] || missedSince(r.gaps[host], f, seen)
+	return r.stale[host] || missedSince(r.gaps[host], f, seen) || unknownFile(r.facts, f)
 }

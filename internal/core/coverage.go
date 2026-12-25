@@ -20,9 +20,24 @@ const VantageExternal = "external"
 // but its listening sockets could not be read. It is absent otherwise.
 const HostMetaSocketsUncollected = "listening_sockets_uncollected"
 
+// HostMetaFilesUncollected is set to true in the Data of a host.meta fact when the search for the .env and Compose files
+// of the host did not run or did not finish.
+const HostMetaFilesUncollected = "app_files_uncollected"
+
 // HostMetaUnread lists in the Data of a host.meta fact the parts of the host that the collector had no
 // access to, with the reason: "firewall: needs root (nft list ruleset)".
 const HostMetaUnread = "unread"
+
+// FactKindUnread lists under HostMetaUnread, as a host.meta fact does, what a collector other than that of the host was
+// not allowed to read.
+const FactKindUnread = "collector.unread"
+
+// AppFilesPart begins the unread parts about the .env and Compose files of a host, and AppFilesClosed is the reason for
+// those that were not opened because other accounts cannot read them either.
+const (
+	AppFilesPart   = "passwords and keys in files"
+	AppFilesClosed = "closed to other accounts"
+)
 
 // UnreadPart is a part of a collected host that was not read.
 type UnreadPart struct {
@@ -30,7 +45,12 @@ type UnreadPart struct {
 	Part     string `json:"part" yaml:"part"`
 }
 
-// UnreadParts returns the parts that the host.meta facts list as not read.
+// Private reports whether p lists files that are as private as they should be. Nothing has to be done to read them.
+func (p UnreadPart) Private() bool {
+	return strings.HasPrefix(p.Part, AppFilesPart+": "+AppFilesClosed)
+}
+
+// UnreadParts returns the parts that the facts list as not read.
 func UnreadParts(facts []Fact) []UnreadPart {
 	var out []UnreadPart
 	add := func(f Fact, part string) {
@@ -39,7 +59,7 @@ func UnreadParts(facts []Fact) []UnreadPart {
 		}
 	}
 	for _, f := range facts {
-		if f.Kind != "host.meta" {
+		if f.Kind != "host.meta" && f.Kind != FactKindUnread {
 			continue
 		}
 		switch v := f.Data[HostMetaUnread].(type) {
@@ -178,6 +198,12 @@ func SocketsUncollected(f Fact) bool {
 	return missing && f.Kind == "host.meta"
 }
 
+// FilesUncollected reports whether f is a host.meta fact with HostMetaFilesUncollected set.
+func FilesUncollected(f Fact) bool {
+	missing, _ := f.Data[HostMetaFilesUncollected].(bool)
+	return missing && f.Kind == "host.meta"
+}
+
 // IsExternalVantage reports whether a fact was observed from outside the target (L0 recon, external probes),
 // so it cannot prove anything about host internals such as files, accounts, or containers.
 func IsExternalVantage(f Fact) bool {
@@ -224,6 +250,7 @@ var HostInspectionFactKinds = []string{
 	"container.runtime",
 	FactKindContainerInventory,
 	"secret.metadata",
+	"secret.app_file",
 	"repo.dependency",
 }
 

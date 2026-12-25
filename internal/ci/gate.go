@@ -379,23 +379,20 @@ func evaluateFileSecrets(relPath string, raw []byte, now time.Time) []core.Findi
 			},
 			Reachability: core.Reachability{Level: core.ReachUnknown},
 			Explanation:  fmt.Sprintf("Plaintext %s detected in %s line %d", strings.ReplaceAll(h.SecretKind, "_", " "), relPath, h.Line),
-			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT01EnvTokenRotate,
-				Commands: []string{
-					fmt.Sprintf("Remove plaintext %s from %s and rotate the exposed credential", h.KeyName, relPath),
-				},
-			},
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
+			Status:       core.StatusNew,
+			FirstSeenAt:  now,
+			LastSeenAt:   now,
 		}
 		f.SetEvidence(map[string]any{
+			"path":            relPath,
 			"file":            relPath,
 			"line":            h.Line,
 			"secret_kind":     h.SecretKind,
+			"key_name":        h.KeyName,
 			"secret_key_name": h.KeyName,
 			"secret_sha256":   h.ValueSHA256,
 		})
+		f.Remediation = remediation.Plan(nil, f)
 		f.EnsureFingerprint(fmt.Sprintf("%s:%d:%s:%s", relPath, h.Line, h.KeyName, h.ValueSHA256))
 		out = append(out, f)
 	}
@@ -433,7 +430,7 @@ func isFalsePositiveCISecretHit(relPath string, lines []string, h secrets.Secret
 		return true
 	}
 	for _, pfx := range []string{"kind", "rule", "template", "fact", "err", "mutation", "action"} {
-		if strings.HasPrefix(rawKey, strings.ToUpper(pfx[:1])+pfx[1:]) || strings.HasPrefix(lowerKey, pfx+"_") {
+		if rest, ok := strings.CutPrefix(lowerKey, pfx); ok && rest != "" && (rest[0] == '_' || rawKey[len(pfx)] != rest[0]) {
 			return true
 		}
 	}

@@ -89,11 +89,11 @@ func TestWindowsPartialHostsNotedNextToInspectedHost(t *testing.T) {
 	eval := core.NewEvalContext(facts, nil, coverageNow)
 	want := map[string]map[core.ZeroTrustLawID]string{
 		"v0.1": {
-			core.LawZT01: "No static credentials detected on hosts or repositories · 2 hosts partially collected",
+			core.LawZT01: "No exposed passwords or keys found on hosts or in repositories · 2 hosts partially collected",
 			core.LawZT02: "All management plane endpoints isolated · 2 hosts partially collected",
 		},
 		"v2": {
-			core.LawZT01: "No static credentials detected on hosts or repositories (partial scope) · 2 hosts partially collected",
+			core.LawZT01: "No exposed passwords or keys found on hosts or in repositories (partial scope) · 2 hosts partially collected",
 			core.LawZT02: "All management plane endpoints isolated · 2 hosts partially collected",
 		},
 	}
@@ -114,8 +114,30 @@ func TestWindowsPartialHostsNotedNextToInspectedHost(t *testing.T) {
 	}
 
 	one := zerotrust.EvaluateZeroTrust(core.NewEvalContext(append(append([]core.Fact(nil), linux...), win02...), nil, coverageNow), nil)
-	if l := lawByID(t, one, core.LawZT01); l.Summary != "No static credentials detected on hosts or repositories · 1 host partially collected" {
+	if l := lawByID(t, one, core.LawZT01); l.Summary != "No exposed passwords or keys found on hosts or in repositories · 1 host partially collected" {
 		t.Errorf("ZT-01 with one partial host = %q", l.Summary)
+	}
+}
+
+// A host that was not searched for .env and Compose files is not said to have no exposed passwords.
+func TestHostNotSearchedForFiles(t *testing.T) {
+	host := func(id string, meta map[string]any) core.Fact {
+		meta["os_id"] = "debian"
+		return core.NewFact("ssh", id, "host.meta", id, meta)
+	}
+	unsearched := host("web-1", map[string]any{core.HostMetaFilesUncollected: true})
+	for name, c := range map[string]struct {
+		facts []core.Fact
+		want  string
+	}{
+		"alone":                     {[]core.Fact{unsearched}, zerotrust.NotAssessedLabel},
+		"next to one with a search": {[]core.Fact{unsearched, host("web-2", map[string]any{})}, " · 1 host partially collected"},
+	} {
+		for engine, zt := range zeroTrustBoth(core.NewEvalContext(c.facts, nil, coverageNow), nil) {
+			if l := lawByID(t, zt, core.LawZT01); !strings.HasSuffix(l.Summary, c.want) {
+				t.Errorf("%s, %s: %q, want %q", engine, name, l.Summary, c.want)
+			}
+		}
 	}
 }
 

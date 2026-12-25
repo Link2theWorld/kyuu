@@ -13,6 +13,7 @@ RUN mkdir /opt/repo && . /etc/os-release \
     else dnf -y -q install --setopt=install_weak_deps=False podman; fi
 RUN dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo \
  && dnf -y -q install --setopt=install_weak_deps=False docker-ce docker-ce-cli containerd.io docker-compose-plugin
+RUN dnf -y -q install --setopt=install_weak_deps=False git httpd php-fpm
 # Red Hat 10 ships Valkey in place of Redis.
 RUN (dnf -y -q install --setopt=install_weak_deps=False redis || dnf -y -q install --setopt=install_weak_deps=False valkey) \
  && dnf -y -q install --setopt=install_weak_deps=False memcached postgresql-server mariadb-server nginx
