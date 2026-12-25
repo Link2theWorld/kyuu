@@ -22,12 +22,12 @@ On GitHub, the workflow `Fix lab` runs for pull requests that change the lab or 
 
 ## What a run checks
 
-1. `kyuu audit` reports the problem, over SSH as `kyuu-ro`. It runs on the server itself for the packages that programs bring along.
+1. `kyuu audit` reports the problem, over SSH as `kyuu-ro`. It runs on the server itself for the packages that programs bring along, the settings of a web server and the list of connections. For signs of a break-in, `kyuu forensics capture` takes its place, over SSH as root.
 2. The administrator does what the plan asks for first, then types the commands into a login shell. Each ends with status 0, and a new login works after each.
 3. A stranger can no longer do what the problem allowed. The service still works for those who are meant to use it, and every other port answers as before.
 4. The next `kyuu audit` reports neither this problem nor a new one.
 5. All of this still holds after a restart of the server, and after the same commands a second time.
-6. The undo brings back the files, users, services, ports and firewall rules of the start.
+6. The undo brings back the files, users, services, ports and firewall rules of the start. A plan that pauses a program is undone first. The run then pauses the program again and ends it.
 7. A change that can cut off the administrator undoes itself when nobody confirms it: after 10 minutes, and when the server restarts before.
 
 A plan without commands has to give the reason that the setup expects. Once a person did what its notes say, the problem is gone, or the next plan holds commands. Where that ends the problem, the run also checks points 3 to 5.

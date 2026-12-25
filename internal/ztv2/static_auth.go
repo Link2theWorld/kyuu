@@ -870,7 +870,7 @@ func ParseStaticAuthPolicies(configPath, content string) []StaticAuthPolicy {
 					AcceptsExpired:   disabled,
 					ExpiryEnabled:    !disabled,
 					RateLimitEnabled: true,
-					Reason:           "JWT expiration verification flag",
+					Reason:           "Logins count after their expiration",
 				})
 			case upperKey == "VERIFY_EXP":
 				verified := val != "false" && val != "0" && val != "no"
@@ -883,7 +883,7 @@ func ParseStaticAuthPolicies(configPath, content string) []StaticAuthPolicy {
 					AcceptsExpired:   !verified,
 					ExpiryEnabled:    verified,
 					RateLimitEnabled: true,
-					Reason:           "JWT verify_exp configuration",
+					Reason:           "Logins count after their expiration",
 				})
 			case isAPIKeyExpiryKey(upperKey):
 				validTTL := isBoundedPositiveTTL(val)
@@ -1011,7 +1011,7 @@ func inspectGoAuthSource(configPath string, lines []string, full string) []Stati
 				SubjectName:      "go_jwt_claims",
 				ExpiryEnabled:    hasExp,
 				RateLimitEnabled: true,
-				Reason:           "Go jwt.NewWithClaims exp/ExpiresAt claim check",
+				Reason:           "jwt.NewWithClaims without exp or ExpiresAt",
 			})
 		}
 		if strings.Contains(line, "jwt.WithoutClaimsValidation()") {
@@ -1066,7 +1066,7 @@ func inspectJSAuthSource(configPath string, lines []string, full string) []Stati
 				SubjectName:      "js_jwt_sign",
 				ExpiryEnabled:    hasExp,
 				RateLimitEnabled: true,
-				Reason:           "JS/TS jwt.sign expiresIn/exp check",
+				Reason:           "jwt.sign without expiresIn or exp",
 			})
 		}
 		if strings.Contains(line, "ignoreExpiration") && strings.Contains(line, "true") {
@@ -1115,7 +1115,7 @@ func inspectPythonAuthSource(configPath string, lines []string, full string) []S
 				SubjectName:      "python_jwt_encode",
 				ExpiryEnabled:    hasExp,
 				RateLimitEnabled: true,
-				Reason:           "Python jwt.encode exp claim check",
+				Reason:           "jwt.encode without exp",
 			})
 		}
 		if strings.Contains(line, `"verify_exp"`) && strings.Contains(line, "False") {
@@ -1382,6 +1382,11 @@ func evaluateZT05MissingRateLimits(eval core.EvalContext) ([]core.Finding, error
 		}
 		seen[dedup] = true
 
+		setting := strVal(f.Data, "setting_name")
+		why := fmt.Sprintf("%s answers API or login requests without a limit (%s).", cfgPath, subject)
+		if setting != "" {
+			why = fmt.Sprintf("%s:%d turns the limit on requests off (%s).", cfgPath, line, setting)
+		}
 		finding := core.Finding{
 			RuleID:   RuleZT05MissingRateLimit,
 			Module:   ModuleID,
@@ -1401,7 +1406,7 @@ func evaluateZT05MissingRateLimits(eval core.EvalContext) ([]core.Finding, error
 				Sources: []string{"static_code_config"},
 			},
 			Remediation: core.RemediationPlan{TemplateID: remediation.TemplateRequestLimit},
-			Explanation: fmt.Sprintf("%s answers API or login requests without a limit (%s).", cfgPath, subject),
+			Explanation: why,
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
 			LastSeenAt:  now,
@@ -1412,7 +1417,7 @@ func evaluateZT05MissingRateLimits(eval core.EvalContext) ([]core.Finding, error
 			"line":               line,
 			"policy_kind":        "endpoint_rate_limit",
 			"subject_name":       subject,
-			"setting_name":       strVal(f.Data, "setting_name"),
+			"setting_name":       setting,
 			"rate_limit_enabled": false,
 		})
 		finding.EnsureFingerprint(dedup)
