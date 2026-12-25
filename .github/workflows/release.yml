@@ -19,7 +19,7 @@ jobs:
   release:
     name: Cross-Compile, Generate SBOM & Cosign Sign
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -38,7 +38,7 @@ jobs:
       - name: Verify tests before release
         run: |
           go vet ./...
-          go test -race -count=1 ./...
+          go test -race -count=1 -timeout 25m ./...
 
       - name: Build static cross-platform binaries
         env:

@@ -37,11 +37,20 @@ var fakeTools = map[string]func(fw *fakeFirewall, args []string) error{
 	"flock": fakeFlock, "ipset": fakeIPSet, "sha256sum": fakeSum,
 }
 
+// fakeProgram returns the program that is linked under the names in fakeTools, and forgetProgram removes it when it was
+// built for the tests.
+var (
+	fakeProgram   = os.Executable
+	forgetProgram = func() {}
+)
+
 func TestMain(m *testing.M) {
 	name := filepath.Base(os.Args[0])
 	tool, ok := fakeTools[name]
 	if !ok {
-		os.Exit(m.Run())
+		code := m.Run()
+		forgetProgram()
+		os.Exit(code)
 	}
 	path := filepath.Join(os.Getenv("FAKE_DIR"), "firewall.json")
 	fw := &fakeFirewall{tool: strings.TrimSuffix(name, "-restore")}
@@ -583,7 +592,7 @@ func iptablesText(argv []string) string {
 func newFakeServer(t *testing.T, shell string, docker bool, tools ...string) *fakeServer {
 	t.Helper()
 	s := &fakeServer{dir: t.TempDir(), shell: shell}
-	self, err := os.Executable()
+	self, err := fakeProgram()
 	if err != nil {
 		t.Fatal(err)
 	}
