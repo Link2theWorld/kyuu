@@ -297,6 +297,9 @@ func TestNetworkDrives(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "timeout"), []byte(timeout), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := exec.Command(filepath.Join(bin, "timeout"), "3", "true").Run(); err != nil { // macOS checks a new program first, for seconds
+		t.Fatal(err)
+	}
 	lines := appFiles(t, root, "", bin)
 	for _, line := range strings.Split(kinds(lines, "file"), "\n") {
 		files = append(files, strings.Split(line, "|")[1])
