@@ -1047,7 +1047,6 @@ func (c *GCPCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 				ageDays := computeAgeDays(k.ValidAfterTime, now)
 				maskedID := MaskAccessKeyID(k.Name)
 				fp := KeyIDFingerprint(k.Name)
-				priv := looksPrivilegedIAMName(email)
 				factKey := fmt.Sprintf("gcp:%s:%s:%s", project, email, fp[:16])
 
 				facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudIAMAccessKey, factKey, map[string]any{
@@ -1062,8 +1061,6 @@ func (c *GCPCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 					"created_at":       strings.TrimSpace(k.ValidAfterTime),
 					"age_days":         ageDays,
 					"last_used_days":   -1,
-					"mfa_enabled":      false,
-					"privileged":       priv,
 					"sts_oidc_enabled": stsOIDCEnabled,
 				}))
 			}

@@ -162,7 +162,7 @@ var notes = map[string]string{
 	// Fixes that do not run on a host: cloud accounts, organizations, clusters, domains.
 	"tried_stand_in":       "Tried on a copy of {system}, not on a real account",
 	"cloud_shell":          "Open {shell} in the browser and run the command there. It is signed in already.",
-	"signed_in_program":    "The command needs {program}, signed in to this account. The page {page} of the console makes the same change.",
+	"signed_in_program":    "The command needs {program}, signed in to this account. The same can be changed on the website: {page}",
 	"cloud_rule_wide":      "The rule for the ports {ports} stays, as visitors may need some of them. In the console, on the page {page}, add a rule for each port they need, then delete this one.",
 	"cloud_answering":      "Programs answer the internet on these ports now: {ports}",
 	"cloud_login_stays":    "Port {port} stays open, as it is for logging in over {service}. Connect the server to Tailscale or WireGuard, log in over it, then run kyuu audit again. Or let only your own address in, on the page {page} of the console.",
@@ -241,6 +241,28 @@ var notes = map[string]string{
 	"win_move_program":     "{name} runs {file} as {account}, and an ordinary account can change that file. Install the program again for all users, so that it lies under Program Files.",
 	"win_quote_path":       "Open Task Scheduler on the server and find {name}. Under Actions, choose Edit and put the path of the program into double quotes.",
 	"win_folder_writers":   "{accounts} can no longer change files in {folder}. Programs that they start and that keep their files there stop working.",
+
+	// Signing in with a password alone, keys of repositories and what the sign-in logs show
+	"mfa_set_up":            "Let {name} turn on a second step at sign-in: {page}. Keep the recovery codes or add a second device, for the day the phone is lost.",
+	"mfa_require":           "Then require it of everybody: {page}",
+	"mfa_old_programs":      "Old mail programs that only send a password can no longer sign in then.",
+	"mfa_shuts_out":         "These no longer get in then without a second step. Let them turn it on first: {names}",
+	"mfa_days_left":         "After their next sign-in, these have {hours} hours to turn it on: {names}",
+	"mfa_takes_out":         "GitHub takes outside collaborators who do not have it out of the organization, accounts of programs included: {names}",
+	"org_take_out":          "If {name} no longer works with you, take the account out: {page}. It then loses all repositories of the organization.",
+	"deploy_key_used":       "The key was last used on {date}.",
+	"deploy_key_pushes":     "Whatever changes the repository with the key {name} can no longer do so. Reading goes on.",
+	"spray_require":         "Require a second step at sign-in of everybody: {page}. A guessed password is then not enough to get in.",
+	"spray_block":           "Block {source}: {page}",
+	"account_new_password":  "Set a new password for {name} and sign the account out everywhere. On the page {page}, choose {reset}, then {out}.",
+	"account_changed_since": "Then look at what was changed with the account since {time}: second steps, apps that got access, rules that forward mail. Remove what is not from its owner.",
+	"app_own_change":        "If one of you replaced an expired key of the program shortly before {time}, there is nothing to do.",
+	"app_same_server":       "If {source} is a server of yours that runs all these programs, there is nothing to do.",
+	"app_new_key":           "Otherwise make a new key for {names} and put it into the program. Then delete the old one. All of this is on the page {page}.",
+	"app_ask":               "Ask {actor} about it. If it was a planned change, there is nothing to do.",
+	"app_delete_key":        "Otherwise delete the key on the page {page}. This cannot be undone.",
+	"app_key_ids":           "These were added: {ids}",
+	"app_delete_command":    "Otherwise open Azure Cloud Shell in the browser and delete the key there. This cannot be undone: {command}",
 }
 
 // Notes returns the sentences that plans use, by code.

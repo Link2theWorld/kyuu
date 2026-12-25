@@ -92,11 +92,16 @@ const RULES = {
   'identity.stale_account': [['账号 {u} 很久没人用了', 'Nobody has used {u} for a long time', '계정 {u}이(가) 오랫동안 쓰이지 않았습니다', 'アカウント {u} は長く使われていません'], 'off'],
   'identity.offboarded_user_active_credential': [['已离职的 {u} 还能登录', '{u} has left but can still sign in', '퇴사한 {u}이(가) 아직 로그인할 수 있습니다', '退職した {u} がまだログインできます'], 'off'],
   'idp.privileged_mfa_disabled': [['管理员 {u} 没开两步验证', 'Admin {u} has no two-step sign-in', '관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', '管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
+  'idp.password_spray': [['有人在挨个账号试密码', 'Somebody is trying passwords on one account after another', '누군가 계정마다 비밀번호를 시도하고 있습니다', '誰かがアカウントごとにパスワードを試しています'], 'mfa'],
+  'idp.sign_in_after_spray': [['有人试了很多次，{u} 的密码对上了', 'After many guesses, the password of {u} was accepted', '여러 번 시도한 끝에 {u}의 비밀번호가 맞았습니다', '何度も試された後、{u} のパスワードが通りました'], 'pass'],
+  'idp.service_principal_sign_in_after_failures': [['程序账号 {u} 失败几次后登录成功', 'The program account {u} signed in after failures', '프로그램 계정 {u}이(가) 몇 번 실패한 뒤 로그인했습니다', 'プログラムのアカウント {u} が何度か失敗した後にログインしました'], 'who'],
+  'idp.service_principals_one_source': [['好几个程序账号从同一个地方登录', 'Several program accounts sign in from one place', '여러 프로그램 계정이 한 곳에서 로그인합니다', '複数のプログラム用アカウントが同じ場所からログインしています'], 'who'],
+  'idp.app_credential_added': [['应用 {u} 多了一把密钥', 'The app {u} has a new key', '앱 {u}에 새 키가 추가되었습니다', 'アプリ {u} に新しいキーが追加されました'], 'who'],
   'org.admin_2fa_disabled': [['代码仓库管理员 {u} 没开两步验证', 'Code admin {u} has no two-step sign-in', '코드 저장소 관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', 'コード管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
   'org.member_2fa_disabled': [['代码仓库成员 {u} 没开两步验证', 'Code member {u} has no two-step sign-in', '코드 저장소 멤버 {u}이(가) 2단계 인증을 쓰지 않습니다', 'コードのメンバー {u} が 2 段階認証を使っていません'], 'mfa'],
-  'org.outside_collaborator_access': [['外部人员 {u} 能进代码仓库', 'Outsider {u} can open your code', '외부인 {u}이(가) 코드 저장소에 들어올 수 있습니다', '外部の {u} がコードに入れます'], 'review'],
+  'org.outside_collaborator_access': [['外部人员 {u} 没开两步验证', 'Outsider {u} has no two-step sign-in', '외부인 {u}이(가) 2단계 인증을 쓰지 않습니다', '外部の {u} が 2 段階認証を使っていません'], 'mfa'],
   'org.deploy_key_read_write': [['有把部署钥匙能改代码', 'A deploy key can change your code', '배포 키로 코드를 바꿀 수 있습니다', 'デプロイ用の鍵でコードを変更できます'], 'drop'],
-  'cloud.iam_privileged_missing_mfa': [['云管理员 {u} 没开两步验证', 'Cloud admin {u} has no two-step sign-in', '클라우드 관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', 'クラウド管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
+  'cloud.iam_privileged_missing_mfa': [['云账号 {u} 没开两步验证', 'Cloud account {u} has no two-step sign-in', '클라우드 계정 {u}이(가) 2단계 인증을 쓰지 않습니다', 'クラウドのアカウント {u} が 2 段階認証を使っていません'], 'mfa'],
   'cloud.iam_stale_access_key': [['云账号的旧密钥还能用', 'An old cloud key still works', '오래된 클라우드 키가 아직 살아 있습니다', '古いクラウドのキーがまだ使えます'], 'secret'],
 
   // Passwords and secrets

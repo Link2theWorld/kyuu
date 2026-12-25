@@ -50,18 +50,16 @@ var firewallAnswers = map[string]map[string]string{
 func readCloud(t *testing.T, provider string, answers map[string]string, pairs ...string) []core.Fact {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := cmp.Or(answers[r.URL.Query().Get("Action")], answers[r.URL.Path])
+		q := r.URL.Query()
+		body := cmp.Or(answers[q.Get("Action")], answers[r.URL.Path+"?"+q.Get("role")+q.Get("filter")], answers[r.URL.Path])
 		if body == "" {
-			body = cmp.Or(map[string]string{"aws": "<x/>"}[provider], "{}")
-			if r.URL.Query().Get("Action") == "DescribeAddresses" {
-				body = "<DescribeAddressesResponse/>"
-			}
-			if r.URL.Query().Get("Action") == "ListUsers" {
-				body = "<ListUsersResponse/>"
+			body = "{}"
+			if action := q.Get("Action"); action != "" {
+				body = "<" + action + "Response/>"
 			}
 		}
-		if body == "404" {
-			w.WriteHeader(http.StatusNotFound)
+		if status := map[string]int{"403": http.StatusForbidden, "404": http.StatusNotFound}[body]; status != 0 {
+			w.WriteHeader(status)
 			return
 		}
 		_, _ = w.Write([]byte(strings.NewReplacer(pairs...).Replace(body)))
@@ -82,6 +80,16 @@ func readCloud(t *testing.T, provider string, answers map[string]string, pairs .
 		col = cloud.NewVultrCollector(cloud.VultrCollectorConfig{AccountID: "shop", BaseURL: srv.URL, Vault: vault, TokenVaultRef: "t", HTTPClient: srv.Client()})
 	case "gcp":
 		col = cloud.NewGCPCollector(cloud.GCPCollectorConfig{ProjectID: "shop", ComputeBaseURL: srv.URL, IAMBaseURL: srv.URL, Vault: vault, TokenVaultRef: "t", HTTPClient: srv.Client(), Now: now})
+	case "github":
+		col = cloud.NewGitHubOrgCollector(cloud.GitHubOrgCollectorConfig{Org: "shop", APIBaseURL: srv.URL, Vault: vault, TokenVaultRef: "t", HTTPClient: srv.Client()})
+	case "gitlab":
+		col = cloud.NewGitLabGroupCollector(cloud.GitLabGroupCollectorConfig{Group: "shop/web", APIBaseURL: srv.URL, Vault: vault, TokenVaultRef: "t", HTTPClient: srv.Client()})
+	case "google_workspace":
+		col = cloud.NewGoogleWorkspaceCollector(cloud.GoogleWorkspaceCollectorConfig{Domain: "example.com", BaseURL: srv.URL, Vault: vault, TokenVaultRef: "t", HTTPClient: srv.Client()})
+	case "entra_id":
+		col = cloud.NewEntraIDCollector(cloud.EntraIDCollectorConfig{BaseURL: srv.URL, Vault: vault, TokenVaultRef: "t", HTTPClient: srv.Client()})
+	case "okta":
+		col = cloud.NewOktaCollector(cloud.OktaCollectorConfig{BaseURL: srv.URL, Vault: vault, TokenVaultRef: "t", HTTPClient: srv.Client()})
 	}
 	facts, err := col.Collect(context.Background(), core.TargetConfig{})
 	if err != nil {

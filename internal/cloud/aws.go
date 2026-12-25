@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"sort"
@@ -685,8 +686,6 @@ type awsIAMJSONEnvelope struct {
 		CreateDate       string `json:"CreateDate,omitempty"`
 		PasswordLastUsed string `json:"PasswordLastUsed,omitempty"`
 		ConsoleAccess    *bool  `json:"ConsoleAccess,omitempty"`
-		MFAEnabled       *bool  `json:"MFAEnabled,omitempty"`
-		Privileged       *bool  `json:"Privileged,omitempty"`
 	} `json:"Users"`
 	AccessKeyMetadata []struct {
 		UserName     string `json:"UserName"`
@@ -760,8 +759,23 @@ type awsIAMUserMeta struct {
 	username      string
 	email         string
 	consoleAccess bool
-	mfaEnabled    bool
-	privileged    bool
+}
+
+// hasSecondFactor reports whether a user signs in to the console with a second factor. known is false when AWS does not
+// say.
+func (c *AWSCollector) hasSecondFactor(ctx context.Context, creds awsResolvedCreds, user string) (has, known bool) {
+	raw, err := c.doReadOnlyQuery(ctx, creds, c.cfg.IAMBaseURL, "iam", url.Values{"Action": {"ListMFADevices"}, "UserName": {user}, "Version": {"2010-05-08"}})
+	if err != nil {
+		return false, false
+	}
+	if strings.HasPrefix(strings.TrimSpace(string(raw)), "<") {
+		var parsed awsListMFADevicesXML
+		err = xml.Unmarshal(raw, &parsed)
+		return len(parsed.Devices) > 0, err == nil
+	}
+	var parsed awsIAMJSONEnvelope
+	err = json.Unmarshal(raw, &parsed)
+	return len(parsed.MFADevices) > 0, err == nil
 }
 
 // hasPassword reports whether a user can sign in to the console. The day of the last sign-in stays when the password is
@@ -875,7 +889,6 @@ func (c *AWSCollector) collectIAMMetadata(
 			users = append(users, awsIAMUserMeta{
 				username:      strings.TrimSpace(u.UserName),
 				consoleAccess: strings.TrimSpace(u.PasswordLastUsed) != "",
-				privileged:    looksPrivilegedIAMName(u.UserName),
 			})
 		}
 	} else {
@@ -891,16 +904,9 @@ func (c *AWSCollector) collectIAMMetadata(
 				username:      strings.TrimSpace(u.UserName),
 				email:         strings.TrimSpace(u.Email),
 				consoleAccess: strings.TrimSpace(u.PasswordLastUsed) != "",
-				privileged:    looksPrivilegedIAMName(u.UserName),
 			}
 			if u.ConsoleAccess != nil {
 				meta.consoleAccess = *u.ConsoleAccess
-			}
-			if u.MFAEnabled != nil {
-				meta.mfaEnabled = *u.MFAEnabled
-			}
-			if u.Privileged != nil {
-				meta.privileged = *u.Privileged
 			}
 			users = append(users, meta)
 		}
@@ -910,36 +916,28 @@ func (c *AWSCollector) collectIAMMetadata(
 	activeLongLivedKeys := 0
 
 	// 3. Per-user MFA devices & AccessKeyMetadata (ONLY key ID, status, age; NEVER secret key).
+	admins, adminsKnown := c.administrators(ctx, creds)
 	for i := range users {
 		u := &users[i]
 
-		qMFA := url.Values{"Action": {"ListMFADevices"}, "UserName": {u.username}, "Version": {"2010-05-08"}}
-		if rawMFA, err := c.doReadOnlyQuery(ctx, creds, c.cfg.IAMBaseURL, "iam", qMFA); err == nil {
-			if strings.HasPrefix(strings.TrimSpace(string(rawMFA)), "<") {
-				var parsed awsListMFADevicesXML
-				if xml.Unmarshal(rawMFA, &parsed) == nil && len(parsed.Devices) > 0 {
-					u.mfaEnabled = true
-				}
-			} else {
-				var parsed awsIAMJSONEnvelope
-				if json.Unmarshal(rawMFA, &parsed) == nil && len(parsed.MFADevices) > 0 {
-					u.mfaEnabled = true
-				}
-			}
+		// What AWS does not say stays out, so that no rule takes it for a no.
+		rights := map[string]any{}
+		if adminsKnown {
+			rights["privileged"] = admins[u.username]
 		}
-
-		u.consoleAccess = c.hasPassword(ctx, creds, *u)
-
-		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudIAMUser, fmt.Sprintf("aws:%s:%s", accountID, u.username), map[string]any{
+		data := map[string]any{
 			"provider":       "aws",
 			"account_id":     accountID,
 			"username":       u.username,
 			"email":          u.email,
 			"active":         true,
-			"console_access": u.consoleAccess,
-			"privileged":     u.privileged,
-			"mfa_enabled":    u.mfaEnabled,
-		}))
+			"console_access": c.hasPassword(ctx, creds, *u),
+		}
+		maps.Copy(data, rights)
+		if has, known := c.hasSecondFactor(ctx, creds, u.username); known {
+			data["mfa_enabled"] = has
+		}
+		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudIAMUser, fmt.Sprintf("aws:%s:%s", accountID, u.username), data))
 
 		qKeys := url.Values{"Action": {"ListAccessKeys"}, "UserName": {u.username}, "Version": {"2010-05-08"}}
 		rawKeys, err := c.doReadOnlyQuery(ctx, creds, c.cfg.IAMBaseURL, "iam", qKeys)
@@ -1016,10 +1014,9 @@ func (c *AWSCollector) collectIAMMetadata(
 				"created_at":       strings.TrimSpace(km.createDate),
 				"age_days":         ageDays,
 				"last_used_days":   lastUsedDays,
-				"mfa_enabled":      u.mfaEnabled,
-				"privileged":       u.privileged,
 				"sts_oidc_enabled": stsOIDCEnabled,
 			}
+			maps.Copy(data, rights)
 			if active {
 				c.keyUse(ctx, creds, km.keyID, now, data)
 			}
@@ -1040,16 +1037,6 @@ func (c *AWSCollector) collectIAMMetadata(
 	}))
 
 	return facts, nil
-}
-
-func looksPrivilegedIAMName(username string) bool {
-	lower := strings.ToLower(strings.TrimSpace(username))
-	for _, kw := range []string{"admin", "root", "owner", "ops", "infra", "secops", "platform", "deploy"} {
-		if strings.Contains(lower, kw) {
-			return true
-		}
-	}
-	return false
 }
 
 func computeAgeDays(ts string, now time.Time) int {

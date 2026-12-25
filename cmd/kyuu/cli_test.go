@@ -315,7 +315,7 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 	}
 	assertCleanCopy(t, "binary demo --team", teamOut)
 	for _, want := range []string{
-		"Zero trust 76/100 · 6/6",
+		"Zero trust 77/100 · 6/6",
 		"Unrotated AWS IAM key (214 d)",
 		"Offboarded user SSH key active · dave@acme-saas.example",
 		"Privileged pod · prod/metrics-collector",

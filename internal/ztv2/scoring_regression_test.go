@@ -231,15 +231,35 @@ func TestZT03ZT04ZT06RoundingSuppressionDedupAndFilterParity(t *testing.T) {
 		t.Fatalf("partially suppressed dual-violation pod ZT-06 = (%s, %d), want (fail, 0)", l.Status, l.ResolvedScore())
 	}
 
-	// 4. Unknown MFA on org.member is NOT assumed enabled.
+	// 4. When a service does not say whether an administrator has a second factor, it counts neither as on nor as off.
 	unknownMFAFacts := []core.Fact{
 		core.NewFact("cloud.github_org", "gh:acme", cloud.FactKindOrgMember, "gh:unknown", map[string]any{
 			"provider": "github", "org": "acme", "username": "mystery", "role": "admin", "privileged": true, "active": true,
 		}),
+		core.NewFact("idp.okta", "okta", cloud.FactKindIdPUser, "okta:unknown", map[string]any{
+			"provider": "okta", "email": "mystery@acme.example", "privileged": true,
+		}),
+		core.NewFact("cloud.aws", "aws:1", cloud.FactKindCloudIAMUser, "aws:unknown", map[string]any{
+			"provider": "aws", "account_id": "1", "username": "mystery", "active": true, "privileged": true, "console_access": true,
+		}),
 	}
 	unknownZT := ztv2.EvaluateAllLaws(context.Background(), core.NewEvalContext(unknownMFAFacts, nil, now), nil)
 	if l := ztLaw(t, unknownZT, core.LawZT03); l.Status != core.ZTNotAssessed {
-		t.Fatalf("org.member with unknown MFA state must be Not assessed, got %+v", l)
+		t.Fatalf("administrators with unknown MFA state must be Not assessed, got %+v", l)
+	}
+
+	// Somebody who is no administrator of a cloud account does not count for the law about administrators.
+	ordinaryUser := []core.Fact{
+		core.NewFact("cloud.aws", "aws:1", cloud.FactKindCloudIAMUser, "aws:admin", map[string]any{
+			"provider": "aws", "account_id": "1", "username": "ann", "active": true, "privileged": true, "console_access": true, "mfa_enabled": true,
+		}),
+		core.NewFact("cloud.aws", "aws:1", cloud.FactKindCloudIAMUser, "aws:reader", map[string]any{
+			"provider": "aws", "account_id": "1", "username": "bo", "active": true, "privileged": false, "console_access": true, "mfa_enabled": false,
+		}),
+	}
+	ordinaryZT := ztv2.EvaluateAllLaws(context.Background(), core.NewEvalContext(ordinaryUser, nil, now), nil)
+	if l := ztLaw(t, ordinaryZT, core.LawZT03); l.Status != core.ZTPass || l.Summary != "1 of 1 privileged accounts enforce MFA" {
+		t.Fatalf("an account that is no administrator changed the score: %+v", l)
 	}
 
 	// 5. Duplicate facts in ZT-03 and ZT-04 do not distort denominators.

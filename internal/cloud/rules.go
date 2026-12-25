@@ -47,7 +47,7 @@ func CloudRules() []core.Rule {
 			RuleID:     RuleCloudIAMPrivilegedMissingMFA,
 			ModuleName: ModuleCloudIdentity,
 			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
-				return evaluateCloudPrivilegedMissingMFA(eval)
+				return evaluateCloudUsers(eval)
 			},
 		},
 		core.RuleFunc{
@@ -80,13 +80,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 	tpls := []core.RemediationTemplate{
 		remediation.Elsewhere{Name: TemplateCloudRotateIAMKey, On: providerName, Write: writeRetireKey},
 		remediation.Elsewhere{Name: TemplateCloudRestrictSGIngress, On: providerName, Write: writeCloseCloudPort},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateCloudEnforceConsoleMFA,
-			CommandPatterns: []string{
-				"aws iam list-mfa-devices --user-name {{username}}",
-			},
-			NotesPattern: "Require hardware or TOTP MFA enrollment for privileged {{provider}} console principal {{username}} in account {{account_id}}.",
-		},
+		remediation.Elsewhere{Name: TemplateCloudEnforceConsoleMFA, On: providerName, Write: writeSecondFactor},
 	}
 	tpls = append(tpls, crossAuditTemplates()...)
 	tpls = append(tpls, signInTemplates()...)
@@ -113,91 +107,6 @@ func RegisterAll(reg *core.Registry) error {
 		}
 	}
 	return nil
-}
-
-func evaluateCloudPrivilegedMissingMFA(eval core.EvalContext) ([]core.Finding, error) {
-	now := evalNow(eval)
-	var findings []core.Finding
-	seen := make(map[string]bool)
-
-	for _, f := range eval.FactsOfKind(FactKindCloudIAMUser) {
-		active, hasActive := boolVal(f.Data, "active")
-		if hasActive && !active {
-			continue
-		}
-		priv, _ := boolVal(f.Data, "privileged")
-		console, _ := boolVal(f.Data, "console_access")
-		mfa, _ := boolVal(f.Data, "mfa_enabled")
-		if !priv || !console || mfa {
-			continue
-		}
-
-		provider := strings.ToLower(strings.TrimSpace(strVal(f.Data, "provider")))
-		accountID := strings.TrimSpace(strVal(f.Data, "account_id"))
-		username := strings.TrimSpace(strVal(f.Data, "username"))
-		if provider == "" || username == "" {
-			continue
-		}
-		dedup := provider + "|" + accountID + "|" + username
-		if seen[dedup] {
-			continue
-		}
-		seen[dedup] = true
-
-		plan := core.RemediationPlan{
-			TemplateID: TemplateCloudEnforceConsoleMFA,
-			Params: map[string]string{
-				"provider":   provider,
-				"account_id": accountID,
-				"username":   username,
-			},
-			Commands: []string{
-				fmt.Sprintf("aws iam list-mfa-devices --user-name %s", username),
-			},
-			Notes: fmt.Sprintf("Enroll hardware or TOTP MFA on privileged %s console user %s in account %s.", strings.ToUpper(provider), username, accountID),
-		}
-
-		assetID := fmt.Sprintf("%s:%s:iam_user:%s", provider, accountID, username)
-		finding := core.Finding{
-			RuleID:   RuleCloudIAMPrivilegedMissingMFA,
-			Module:   ModuleCloudIdentity,
-			Title:    fmt.Sprintf("Privileged %s console user missing MFA · %s", strings.ToUpper(provider), username),
-			Severity: core.RiskHigh,
-			Impact:   core.ImpactRootOrEscape,
-			Asset: core.Asset{
-				Type:     "cloud_iam_user",
-				ID:       assetID,
-				Name:     username,
-				Host:     f.TargetID,
-				Location: fmt.Sprintf("%s/%s/%s", provider, accountID, username),
-				Scope:    core.AssetScopeHost,
-			},
-			Reachability: core.Reachability{
-				Level:   core.ReachPublicInferred,
-				Sources: []string{"cloud_iam"},
-			},
-			Remediation: plan,
-			Explanation: fmt.Sprintf("Privileged %s console user %s in account %s does not have MFA enabled. %s",
-				strings.ToUpper(provider), username, accountID, plan.Notes),
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
-		}
-		finding.SetEvidence(map[string]any{
-			"zt_law":         string(core.LawZT03),
-			"provider":       provider,
-			"account_id":     accountID,
-			"username":       username,
-			"privileged":     true,
-			"console_access": true,
-			"mfa_enabled":    false,
-		})
-		finding.EnsureFingerprint(dedup)
-		findings = append(findings, finding)
-	}
-
-	sortFindingsDeterministically(findings)
-	return findings, nil
 }
 
 func sortFindingsDeterministically(findings []core.Finding) {

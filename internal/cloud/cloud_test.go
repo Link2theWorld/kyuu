@@ -106,9 +106,12 @@ func TestAWSCollectorSigV4ZeroSecretAndStaleIAMRules(t *testing.T) {
 			_, _ = w.Write([]byte(`{"Roles":[{"RoleName":"ec2-role","AssumeRolePolicyDocument":"{\"Statement\":[{\"Action\":\"sts:AssumeRole\"}]}"}]}`))
 		case "ListUsers":
 			_, _ = w.Write([]byte(`{"Users":[
-				{"UserName":"ops-admin","Email":"ops-admin@acme.example","ConsoleAccess":true,"Privileged":true},
-				{"UserName":"ci-bot","Email":"ci-bot@acme.example","ConsoleAccess":false,"Privileged":false}
+				{"UserName":"ops-admin","Email":"ops-admin@acme.example","ConsoleAccess":true},
+				{"UserName":"ci-bot","Email":"ci-bot@acme.example","ConsoleAccess":false}
 			]}`))
+		case "GetAccountAuthorizationDetails":
+			_, _ = w.Write([]byte(`<GetAccountAuthorizationDetailsResponse><GetAccountAuthorizationDetailsResult><UserDetailList><member><UserName>ops-admin</UserName><AttachedManagedPolicies><member>
+				<PolicyArn>arn:aws:iam::aws:policy/AdministratorAccess</PolicyArn></member></AttachedManagedPolicies></member></UserDetailList></GetAccountAuthorizationDetailsResult></GetAccountAuthorizationDetailsResponse>`))
 		case "GetLoginProfile":
 			if r.URL.Query().Get("UserName") != "ops-admin" {
 				w.WriteHeader(http.StatusNotFound)

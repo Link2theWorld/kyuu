@@ -321,8 +321,7 @@ func classifyFindingLaw(f core.Finding) core.ZeroTrustLawID {
 		f.RuleID == zerotrust.RuleProxyMissingSSLRejectHandshake ||
 		f.RuleID == zerotrust.RuleNetworkNonstandardOriginAPIExposed:
 		return core.LawZT02
-	case strings.HasPrefix(f.RuleID, "zt03.") || f.RuleID == cloud.RuleOrgAdmin2FADisabled ||
-		f.RuleID == cloud.RuleCloudIAMPrivilegedMissingMFA || f.RuleID == cloud.RuleIdPPrivilegedMFADisabled:
+	case strings.HasPrefix(f.RuleID, "zt03.") || f.RuleID == cloud.RuleOrgAdmin2FADisabled || f.RuleID == cloud.RuleIdPPrivilegedMFADisabled:
 		return core.LawZT03
 	case strings.HasPrefix(f.RuleID, "zt04."):
 		return core.LawZT04
@@ -673,7 +672,7 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 	}
 
 	acctCovered := make(map[string]bool)
-	unknownOrgMFA := 0
+	unknownMFA := 0
 
 	for idx, f := range orgFacts {
 		active, hasActive := boolVal(f.Data, "active")
@@ -689,7 +688,7 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 		twoFADisabled, has2FA := boolVal(f.Data, "two_factor_disabled")
 		mfa, hasMFA := boolVal(f.Data, "mfa_enabled")
 		if !has2FA && !hasMFA {
-			unknownOrgMFA++
+			unknownMFA++
 			continue
 		}
 
@@ -730,6 +729,11 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 		if !priv || !console {
 			continue
 		}
+		covered, known := boolVal(f.Data, "mfa_enabled")
+		if !known {
+			unknownMFA++
+			continue
+		}
 		provider := strings.ToLower(strings.TrimSpace(strVal(f.Data, "provider")))
 		accountID := strings.TrimSpace(strVal(f.Data, "account_id"))
 		username := strings.TrimSpace(strVal(f.Data, "username"))
@@ -740,7 +744,6 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 			dedupKey = "cloud:key:" + strings.ToLower(k)
 		}
 
-		covered, _ := boolVal(f.Data, "mfa_enabled")
 		if !covered {
 			assetID := strings.ToLower(fmt.Sprintf("%s:%s:iam_user:%s", provider, accountID, username))
 			evKey := strings.ToLower(provider + "|" + accountID + "|" + username)
@@ -764,6 +767,11 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 		if priv, _ := boolVal(f.Data, "privileged"); !priv {
 			continue
 		}
+		covered, known := boolVal(f.Data, "mfa_enabled")
+		if !known {
+			unknownMFA++
+			continue
+		}
 		provider := strings.ToLower(strings.TrimSpace(strVal(f.Data, "provider")))
 		email := strings.TrimSpace(strVal(f.Data, "email"))
 		username := strings.TrimSpace(strVal(f.Data, "username"))
@@ -778,7 +786,6 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 			dedupKey = "idp:key:" + strings.ToLower(k)
 		}
 
-		covered, _ := boolVal(f.Data, "mfa_enabled")
 		if !covered {
 			assetID := strings.ToLower(fmt.Sprintf("%s:user:%s", provider, principal))
 			evKey := strings.ToLower(provider + "|" + principal)
@@ -803,7 +810,7 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 		}
 	}
 
-	if totalPriv == 0 && unknownOrgMFA > 0 && len(cloudUserFacts) == 0 && len(idpFacts) == 0 && len(zt03Findings) == 0 {
+	if totalPriv == 0 && unknownMFA > 0 && len(zt03Findings) == 0 {
 		return unassessedLaw(core.LawZT03, name)
 	}
 

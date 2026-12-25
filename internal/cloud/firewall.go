@@ -479,7 +479,7 @@ func formatPortListSummary(ports []int, allPorts bool) string {
 	return "TCP " + strings.Join(strs, ",")
 }
 
-// cloudProvider is how people change something at a provider: with its program, or on a page of its console.
+// cloudProvider is how people change something at a provider: with its program, or on a page of its website.
 type cloudProvider struct {
 	name    string
 	program string // the program of the provider
@@ -495,16 +495,23 @@ var cloudProviders = map[string]cloudProvider{
 	"hetzner":      {"Hetzner Cloud", "hcloud", "", "Firewalls", revokeHetzner},
 	"digitalocean": {"DigitalOcean", "doctl", "", "Networking → Firewalls", revokeDigitalOcean},
 	"vultr":        {"Vultr", "vultr-cli", "", "Network → Firewall Groups", revokeVultr},
+
+	"github":           {name: "GitHub", program: "gh"},
+	"gitlab":           {name: "GitLab", program: "glab"},
+	"google_workspace": {name: "Google Workspace"},
+	"entra_id":         {name: "Microsoft Entra ID"},
+	"okta":             {name: "Okta"},
 }
 
-// providerOf returns the provider of a finding.
-func providerOf(f core.Finding) cloudProvider {
-	name := strVal(f.Evidence, "provider")
+func providerNamed(name string) cloudProvider {
 	if p, ok := cloudProviders[name]; ok {
 		return p
 	}
 	return cloudProvider{name: name}
 }
+
+// providerOf returns the provider of a finding.
+func providerOf(f core.Finding) cloudProvider { return providerNamed(strVal(f.Evidence, "provider")) }
 
 func providerName(f core.Finding) string { return providerOf(f).name }
 
