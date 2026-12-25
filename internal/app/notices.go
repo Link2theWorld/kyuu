@@ -62,7 +62,7 @@ func noticeAbout(n anomaly.Notice) string {
 	switch n.Rule {
 	case core.RuleLiveSecretServed:
 		return strings.ToLower(fmt.Sprint(n.Evidence["file"]))
-	case core.RuleLiveSignUps, core.RuleLiveGatewayChange:
+	case core.RuleLiveSignUps, core.RuleLiveRefused, core.RuleLiveGatewayChange:
 	default:
 		return ""
 	}
@@ -137,6 +137,8 @@ func (p *liveProblem) title() string {
 			return who + " registered account after account"
 		}
 		return fmt.Sprintf("%s registered %v accounts within two hours", who, ev["count"])
+	case core.RuleLiveRefused:
+		return fmt.Sprintf("%s had its password or key turned down %v times: %v", who, ev["count"], ev["request"])
 	case core.RuleLiveCrowdClaims:
 		return fmt.Sprintf("%v clients came once each: %v", ev["clients"], ev["request"])
 	case core.RuleLiveCrowdSignIns:
