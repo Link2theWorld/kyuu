@@ -47,7 +47,13 @@ func Open(dbPath string) (*Store, error) {
 		}
 	}
 
-	db, err := sql.Open("sqlite", trimmed)
+	// A transaction that reads first and asks for the right to write later fails at once when another process has written
+	// meanwhile. With immediate it asks at its start, and busy_timeout holds.
+	options := "?"
+	if strings.Contains(trimmed, "?") {
+		options = "&"
+	}
+	db, err := sql.Open("sqlite", trimmed+options+"_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("store: open sqlite: %w", err)
 	}

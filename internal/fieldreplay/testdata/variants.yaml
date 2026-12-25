@@ -73,6 +73,12 @@
   steps:
     - {log: access, ip: 198.51.100.69, every: 180s, repeat: 24, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
 
+- id: another-address-of-one-home-per-password
+  title: Every password comes from another address of the same IPv6 /64
+  expect: {signals: [auth_bruteforce_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: "2001:db8:7:1::{n}", every: 5s, repeat: 25, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
+
 - id: one-password-per-address
   title: Twelve networks with one wrong password each
   expect: {signals: [distributed_replay], min_severity: HIGH}
@@ -154,16 +160,16 @@
 
 - id: two-secret-files
   title: Two files with secrets, the first requests that the log of the site has
-  expect: {signals: [secret_files_taken], min_severity: HIGH}
+  expect: {signals: [secret_files_taken], min_severity: HIGH, ask: true}
   steps:
     - {log: access, ip: 198.51.100.100, sizes: [733, 291], paths: [/.env, /.git/config]}
 
 - id: secret-file-and-one-more-name
   title: The settings of a site that knows which pages it has, and one more name
-  expect: {signals: [secret_files_taken], min_severity: HIGH}
+  expect: {signals: [secret_files_taken], min_severity: HIGH, ask: true}
   steps:
     - {log: access, ip: 198.51.100.101, sizes: [1911], paths: [/]}
-    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
     - {log: access, ip: 198.51.100.101, every: 2s, statuses: [200, 404], sizes: [733, 146], paths: [/.env, /.aws/credentials]}
 
 - id: secret-file-next-to-the-page-for-every-name
@@ -174,24 +180,63 @@
 
 - id: whole-address-in-the-request-line
   title: Two files with secrets, asked for with the whole address in the request line
-  expect: {signals: [secret_files_taken], min_severity: HIGH}
+  expect: {signals: [secret_files_taken], min_severity: HIGH, ask: true}
   steps:
     - {log: access, ip: 198.51.100.103, sizes: [733, 291], ua: curl/8.5.0, paths: ["http://app.example.test/.env", "http://app.example.test/.git/config"]}
 
 - id: gateway-settings-then-its-admin-routes
   title: The settings of an AI gateway, then its admin routes with the key from them
-  expect: {signals: [secret_files_taken], min_severity: HIGH}
+  expect: {signals: [secret_files_taken], min_severity: HIGH, ask: true}
   steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
     - {log: access, ip: 198.51.100.104, every: 2s, sizes: [1480, 3361, 11], ua: python-requests/2.32.3, paths: [/config.yaml, /model/info, /key/list]}
 
 - id: gateway-code-tests
   title: Code sent again and again to the route of an AI gateway that tries out a guardrail
-  expect: {signals: [gateway_test_burst], min_severity: HIGH}
+  expect: {signals: [gateway_test_burst], min_severity: HIGH, ask: true}
   steps:
     - {log: access, ip: 198.51.100.105, every: 2s, repeat: 12, method: POST, sizes: [190], paths: [/guardrails/test_custom_code]}
 
 - id: gateway-connection-tests
   title: Connections tested through an AI gateway faster than its console does
-  expect: {signals: [gateway_test_burst], min_severity: HIGH}
+  expect: {signals: [gateway_test_burst], min_severity: HIGH, ask: true}
   steps:
     - {log: access, ip: 198.51.100.106, every: 400ms, repeat: 12, method: POST, sizes: [310], paths: [/health/test_connection]}
+
+- id: site-before-the-client
+  title: Requests for a site by an address of somebody else, in a log that begins with the site
+  expect: {signals: [credential_bridge_path_hunt], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.110, head: "app.example.test:443 {ip} - -", paths: [/]}
+    - {log: access, ip: 198.51.100.110, head: "192.0.2.77 {ip} - -", every: 12s, statuses: [404], paths: [/.env, /.git/HEAD, /backup.zip, /id_rsa]}
+
+- id: another-address-in-the-header
+  title: An address of somebody else in the header that a proxy adds to, in a log that begins with the header
+  expect: {signals: [credential_bridge_path_hunt], min_severity: HIGH, ask: true}
+  steps:
+    - {log: access, ip: 198.51.100.111, head: "192.0.2.77, {ip} - -", every: 12s, statuses: [404], paths: [/.env, /.git/HEAD, /backup.zip, /id_rsa]}
+
+- id: a-line-in-the-name-of-a-user
+  title: The name of a user that ends like a line about somebody else, in a new log
+  expect: {signals: [credential_bridge_path_hunt], min_severity: HIGH, ask: true}
+  steps:
+    - {log: access, ip: 198.51.100.112, head: "{ip} - x, 192.0.2.77 - -", every: 12s, statuses: [404], paths: [/.env, /.git/HEAD, /backup.zip, /id_rsa]}
+
+- id: a-space-for-the-name-of-a-user
+  title: The name of a user that is a space
+  expect: {signals: [credential_bridge_path_hunt], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.113, head: "{ip} -  ", every: 12s, statuses: [404], paths: [/.env, /.git/HEAD, /backup.zip, /id_rsa]}
+
+- id: scan-that-finds-the-settings
+  title: A scan for files that finds the settings of the site
+  expect: {signals: [secret_files_taken], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.114, every: 1s, statuses: [404, 404, 404, 404, 404, 404, 200, 200], sizes: [146, 146, 146, 146, 146, 146, 733, 281], ua: Go-http-client/1.1, paths: [/admin, /old, /phpinfo.php, /test.php, /server-status, /console, /.env, /.git/config]}
+
+- id: settings-then-a-scan
+  title: The settings of a site, and a scan after them
+  expect: {signals: [secret_files_taken, high_rate_recon_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.115, sizes: [733, 281], paths: [/.env, /.git/config]}
+    - {log: access, ip: 198.51.100.115, gap: 40s, every: 1s, statuses: [404], sizes: [146], paths: [/admin, /old, /phpinfo.php, /test.php, /server-status, /console, /manager, /jenkins]}

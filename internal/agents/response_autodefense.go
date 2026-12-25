@@ -132,7 +132,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 			// A network has other people in it, so a rule about one is for a person to decide, as in the firewall.
 			network := slices.ContainsFunc(spec.Predicate.SourceCIDRs, func(source string) bool {
 				p, err := core.ParseAddrOrPrefix(source)
-				return err != nil || !oneClient(p)
+				return err != nil || !core.OneClient(p)
 			})
 			if (mode == core.AutoDefenseModeApproveOnly || network || askFirst(bb)) && !spec.DryRun {
 				spec.ApproveOnly = true
@@ -405,12 +405,7 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 // askFirst reports a mission about nothing that KYUU may act on without a person.
 func askFirst(bb *Blackboard) bool {
 	anomalies := bb.Anomalies()
-	return len(anomalies) > 0 && !slices.ContainsFunc(anomalies, func(a AnomalySummary) bool { return !a.AskFirst })
-}
-
-// oneClient reports a source no larger than what one customer of a provider gets.
-func oneClient(source netip.Prefix) bool {
-	return source.Bits() >= core.ClientNetwork(source.Addr()).Bits()
+	return len(anomalies) > 0 && !slices.ContainsFunc(anomalies, func(a AnomalySummary) bool { return a.AskFirst == "" })
 }
 
 // cameOnce reports an anomaly about many clients that sent a request or two each. Its summary says what they did.
@@ -438,6 +433,9 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		addCIDR(c)
 	}
 	for _, ip := range a.SourceIPs {
+		if addr, err := netip.ParseAddr(ip); err == nil {
+			ip = core.ClientNetwork(addr).String() // the rule leaves out the addresses that are never blocked
+		}
 		addCIDR(ip)
 	}
 
@@ -845,7 +843,7 @@ func deriveFirewallEvidenceAttributes(anomalies []AnomalySummary, kind, source s
 			if a.Severity.Weight() > matchedSev.Weight() {
 				matchedSev = a.Severity
 			}
-			if a.SourceVerified && (a.Category != "distributed_replay" || !oneClient(reqPfx)) {
+			if a.SourceVerified && (a.Category != "distributed_replay" || !core.OneClient(reqPfx)) {
 				matchedConfirmed = true
 			}
 		}

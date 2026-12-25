@@ -121,7 +121,7 @@ func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*App
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.Cloudflare.WAF.Enabled {
+	if !cfg.Cloudflare.WAF.Enabled && opts.Rollback == "" {
 		return nil, fmt.Errorf("%w (set cloudflare.waf.enabled, zone_id, waf_token_vault_ref, and allowed_approvers in kyuu.yaml)", cloudflare.ErrWAFActionDisabled)
 	}
 	vault, err := OpenVaultIfNeeded(g, cfg, false)
@@ -310,9 +310,6 @@ func removeWAFRuleRecords(cfg *core.Config, ruleIDs ...string) error {
 // revokeExpiredWAFRules makes the gate track the recorded rules, revokes the expired ones and drops their records. A
 // record or a rule that fails does not hold up the others.
 func revokeExpiredWAFRules(ctx context.Context, cfg *core.Config, gate *cloudflare.WAFApprovalGate, now time.Time) ([]string, error) {
-	if gate == nil || !gate.Enabled() {
-		return nil, nil
-	}
 	persisted, persistedErr := loadWAFRuleRecords(cfg)
 	if errors.Is(persistedErr, errWAFRecordsDamaged) {
 		persistedErr = errors.Join(persistedErr, changeWAFRuleRecords(cfg, func(kept []cloudflare.WAFAppliedRule) []cloudflare.WAFAppliedRule { return kept }))

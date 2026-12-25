@@ -15,9 +15,11 @@ func ForNotice(rule string, evidence map[string]any) core.RemediationPlan {
 	var steps []core.PlanNote
 	switch rule {
 	case core.RuleLiveSecretServed:
-		steps = append(steps,
-			note("live_look_at_file", "file", fmt.Sprint(evidence["site"], evidence["file"])),
-			note("live_hide_file"), note("live_replace_all"))
+		steps = append(steps, note("live_look_at_file", "file", fmt.Sprint(evidence["site"], evidence["file"])))
+		if named, _ := evidence["with_name"].(bool); named {
+			steps = append(steps, note("live_named_client"))
+		}
+		steps = append(steps, note("live_hide_file"), note("live_replace_all"))
 	case core.RuleLiveGatewayChange:
 		if client != "" {
 			steps = append(steps, note("live_own_change", "client", client))
@@ -27,6 +29,8 @@ func ForNotice(rule string, evidence map[string]any) core.RemediationPlan {
 		steps = append(steps, note("live_undo_change"))
 	case core.RuleLiveSignUps:
 		steps = append(steps, note("live_shared_address"), note("live_stop_sign_ups"))
+	case core.RuleLiveRefused:
+		steps = append(steps, note("live_own_program"), note("live_guessing"))
 	case core.RuleLiveCrowdClaims:
 		steps = append(steps, note("live_new_accounts"), note("live_stop_claims"))
 	case core.RuleLiveCrowdSignIns:

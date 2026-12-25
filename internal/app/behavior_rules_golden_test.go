@@ -35,7 +35,9 @@ type fakeCloudflare struct {
 	nextID int
 	rules  map[string][]map[string]any // by ruleset ID, which is the phase
 	writes []string
-	reject int // HTTP status returned to writes when non-zero
+	reject int              // HTTP status returned to writes when non-zero
+	level  string           // the security level of the zone
+	listed []map[string]any // the entries of the IP List
 
 	// before runs without the lock for each request. lose, when set, decides what happens to a write whose
 	// connection is then dropped: "before" discards it, "after" applies it.
@@ -96,6 +98,15 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 	ruleID = strings.TrimPrefix(ruleID, "/")
 	at := slices.IndexFunc(f.rules[set], func(rule map[string]any) bool { return rule["id"] == ruleID })
 	switch {
+	case strings.HasSuffix(r.URL.Path, "/settings/security_level"):
+		if r.Method == http.MethodPatch {
+			f.level = fmt.Sprint(body["value"])
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"value": f.level}})
+		return
+	case strings.HasPrefix(r.URL.Path, "/accounts/acct/rules/lists/"):
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": f.list(r, raw)})
+		return
 	case !inZone:
 		http.NotFound(w, r)
 		return
@@ -121,6 +132,22 @@ func (f *fakeCloudflare) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": set, "rules": f.rules[set]}})
+}
+
+// list answers for an IP List. Its entries change at once.
+func (f *fakeCloudflare) list(r *http.Request, raw []byte) any {
+	switch {
+	case !strings.HasSuffix(r.URL.Path, "/items"):
+		return map[string]any{"name": "kyuu_blocked", "kind": "ip", "status": "completed"}
+	case r.Method == http.MethodPost:
+		_ = json.Unmarshal(raw, &f.listed)
+		f.listed[0]["id"] = "item"
+	case r.Method == http.MethodDelete:
+		f.listed = nil
+	default:
+		return append([]map[string]any{}, f.listed...)
+	}
+	return map[string]any{"operation_id": "op"}
 }
 
 func (f *fakeCloudflare) snapshot() (rules []map[string]any, writes []string) {

@@ -48,6 +48,7 @@ func ReadAccessLogTail(path string, maxBytes int64, fallbackNow time.Time, visit
 		}
 		raw = raw[i+1:]
 	}
+	var format logFormat
 	for len(raw) > 0 {
 		line := raw
 		if i := bytes.IndexByte(raw, '\n'); i >= 0 {
@@ -58,7 +59,7 @@ func ReadAccessLogTail(path string, maxBytes int64, fallbackNow time.Time, visit
 		if len(line) == 0 || len(line) > maxLogLineBytes {
 			continue
 		}
-		if e, ok := parseAccessLogLine(string(line), fallbackNow); ok && e.SourceIP != "" {
+		if e, ok := format.parse(string(line), fallbackNow); ok && e.SourceIP != "" {
 			visit(AccessLogSample{Timestamp: e.Timestamp, SourceIP: e.SourceIP, Host: e.Host, Path: e.Path, UserAgent: e.UserAgent})
 		}
 	}

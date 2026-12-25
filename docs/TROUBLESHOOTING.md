@@ -6,7 +6,7 @@ Quick diagnostic solutions for common onboarding, audit, enforcement, MCP, and t
 
 ## 1. Emergency Rollback or Disabling Direct Blocking (`kyuu-enforce`)
 
-Every host block applied by `kyuu-enforce` has an expiring TTL (default 24h) and an Audit Ledger entry. To undo blocks immediately:
+Every host block applied by `kyuu-enforce` ends by itself (default 24h) and has an Audit Ledger entry. To undo blocks immediately:
 
 ```sh
 # Inspect active or pending enforcement actions
@@ -14,14 +14,22 @@ Every host block applied by `kyuu-enforce` has an expiring TTL (default 24h) and
 ./kyuu enforce list --active
 ./kyuu enforce list --pending
 
-# Roll back one specific action
+# Roll back one specific action. --mistake notes that it was wrong
 ./kyuu enforce rollback <action-id>
 
-# Global kill-switch: switch to observe mode, roll back every action, and remove KYUU-IN/OUT/FWD chains
+# Stop everything: switch to observe mode, roll back every action, and remove the rules of KYUU from every server
 ./kyuu enforce off
 ```
 
-Note on Linux firewall backend: `kyuu-enforce` requires the `iptables` command (legacy or `iptables-nft` backend) with `string`, `time`, and `conntrack` matches. Hosts that have pure `nftables` with no `iptables` binary are not supported for host-level direct blocking (KYUU will generate `contain.sh` / `rollback.sh` drafts instead).
+`kyuu enforce off` exits with 1 and names each server that it did not reach. `kyuu serve` goes on with those every minute. To end the rules on such a server by hand, log in there and run as root:
+
+```sh
+printf 'KYUU-ENFORCE/1\nop=off\nend\n' | /usr/local/sbin/kyuu-enforce
+```
+
+- **`unknown_key` or `invalid_op`, and new actions are refused:** the server has the script of v0.7.1 or earlier. Run `kyuu-target-init.sh --enforce` there again.
+- **Blocks that `--auto-contain auto` of v0.7.1 or earlier left behind** (`iptables -S | grep kyuu-contain`) have no end. `kyuu enforce off` removes them, and so does a restart of the server.
+- **Firewall:** `kyuu-enforce` uses `nftables`, or `iptables` where there is no `nft`. `block_oob_egress` needs `iptables` with the `string` match.
 
 ---
 

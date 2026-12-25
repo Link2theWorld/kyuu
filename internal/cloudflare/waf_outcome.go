@@ -46,7 +46,7 @@ func (g *WAFApprovalGate) ZoneID() string {
 // FindRule returns the first rule of one phase that match accepts. It is a read-only call with the WAF token, the
 // same token that wrote the rule.
 func (g *WAFApprovalGate) FindRule(ctx context.Context, zoneID, phase string, match func(WAFLiveRule) bool) (WAFLiveRule, bool, error) {
-	if err := g.validateEnabledInvariants(); err != nil {
+	if err := g.validateAccess(); err != nil {
 		return WAFLiveRule{}, false, err
 	}
 	zid := firstCFString(strings.TrimSpace(zoneID), g.ZoneID())

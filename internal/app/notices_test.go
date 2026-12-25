@@ -332,7 +332,7 @@ func TestLiveFindingsLeaveTheOwnerOut(t *testing.T) {
 // People decide what happens next, not KYUU.
 func TestLiveFindingsCauseNoAction(t *testing.T) {
 	var all []core.Finding
-	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge, core.RuleLiveSecretServed} {
+	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge, core.RuleLiveSecretServed, core.RuleLiveRefused} {
 		p := liveProblem{liveKey: liveKey{rule, "web-01", ""}}
 		p.add(anomaly.Notice{Rule: rule, At: boardStart, Client: "203.0.113.7", Hostname: "app.example.test", Evidence: map[string]any{"client_percent": 90}}, 1)
 		f := p.finding()
@@ -351,7 +351,7 @@ func TestLiveFindingsCauseNoAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outcome, err := engine.RespondToCriticalFindings(context.Background(), "web-01", all)
+	outcome, err := engine.RespondToCriticalFindings(context.Background(), containment.Target{ID: "web-01", Here: true}, all)
 	if err != nil || len(outcome.Actions) > 0 {
 		t.Errorf("actions %+v, %v", outcome, err)
 	}
@@ -467,6 +467,7 @@ func TestServeTellsWhatTheLogsShow(t *testing.T) {
 		time.Sleep(6 * time.Second)
 		write(line("203.0.113.7", "POST /key/generate", 200), line("203.0.113.8", "POST /key/generate", 401))
 		time.Sleep(10 * time.Second)
+		synctest.Wait()
 		if len(told) != 1 || told[0].Title != "203.0.113.7 changed the AI gateway: POST /key/generate" || told[0].Asset.Host != "web-01" {
 			t.Errorf("told %+v", told)
 		}
@@ -495,7 +496,10 @@ func TestWakeLeavesOwnDecoysOut(t *testing.T) {
 	cfgPath, cfg := twoServers(t)
 	access := filepath.Join(t.TempDir(), "access.log")
 	const lines = `203.0.113.9 - - [20/Apr/2026:15:01:00 +0000] "GET /old-page HTTP/1.1" 404 146 "-" "Mozilla/5.0" host=www.example.test
-203.0.113.9 - - [20/Apr/2026:15:02:00 +0000] "GET /jobs HTTP/1.1" 404 146 "-" "Mozilla/5.0" host=www.example.test
+203.0.113.9 - - [20/Apr/2026:15:01:10 +0000] "GET /jobs HTTP/1.1" 404 146 "-" "Mozilla/5.0" host=www.example.test
+203.0.113.9 - - [20/Apr/2026:15:01:20 +0000] "GET /team HTTP/1.1" 404 146 "-" "Mozilla/5.0" host=www.example.test
+203.0.113.9 - - [20/Apr/2026:15:01:30 +0000] "GET /press HTTP/1.1" 404 146 "-" "Mozilla/5.0" host=www.example.test
+203.0.113.9 - - [20/Apr/2026:15:01:40 +0000] "GET /imprint HTTP/1.1" 404 146 "-" "Mozilla/5.0" host=www.example.test
 198.51.100.7 - - [20/Apr/2026:15:03:00 +0000] "GET /.env HTTP/1.1" 200 733 "-" "Mozilla/5.0" host=www.example.test
 `
 	if err := os.WriteFile(access, []byte(lines), 0o600); err != nil {

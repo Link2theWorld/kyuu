@@ -847,7 +847,7 @@ func (m *Model) renderEnforcementView(width, height int) []linePair {
 				s = m.Theme.StyleSelectedRow(p)
 			case rec.Status == core.EnforcementActive:
 				s = m.Theme.StyleSuccess(p, false)
-			case rec.Status == core.EnforcementPending:
+			case rec.Status == core.EnforcementPending, rec.Status == core.EnforcementApplying:
 				s = m.Theme.StyleWarning(p, false)
 			default:
 				s = m.Theme.StyleMuted(p)

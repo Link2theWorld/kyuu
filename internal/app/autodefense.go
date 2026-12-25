@@ -655,6 +655,8 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
 				_ = svc.SubmitAnomaly(wCtx, ev)
 			},
+			OnKeyLogin: svc.noteKeyLogin,
+			OnVisitors: svc.noteVisitors,
 			OnNotice:   onNotice,
 			DecoyPaths: decoys,
 			OnUnread:   func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
@@ -797,12 +799,16 @@ func (s *AutoDefenseService) SubmitFacts(ctx context.Context, facts []core.Fact)
 	}
 }
 
-// ExpireDue sweeps expired WAF and firewall rules via HotDeployController.
-func (s *AutoDefenseService) ExpireDue(ctx context.Context) (containment.ExpiryReport, error) {
+// ExpireWAF ends the WAF rules that are over. The rules on the servers belong to the enforcement runtime of kyuu serve:
+// two parts of KYUU with different modes must not both decide about them.
+func (s *AutoDefenseService) ExpireWAF(ctx context.Context) error {
 	if s.hotDeployCtrl == nil {
-		return containment.ExpiryReport{}, nil
+		return nil
 	}
-	return s.hotDeployCtrl.ExpireDue(ctx, s.g.nowUTC())
+	if rep := s.hotDeployCtrl.ExpireWAF(ctx, s.g.nowUTC()); len(rep.Errors) > 0 {
+		return errors.New(strings.Join(rep.Errors, "; "))
+	}
+	return nil
 }
 
 // Stats returns a thread-safe snapshot of WakeController telemetry.
@@ -1259,10 +1265,12 @@ const maxWakeTarpitRows = 256
 
 // wakeInput is what a wake read from its anomaly sources.
 type wakeInput struct {
-	events  []anomaly.AnomalyEvent
-	notices []anomaly.Notice
-	failed  []core.SourceFailure
-	unread  []core.UnreadPart
+	events    []anomaly.AnomalyEvent
+	keyLogins map[string]anomaly.KeyLogin // the last one from each address
+	visitors  map[string]anomaly.Visitors // the same
+	notices   []anomaly.Notice
+	failed    []core.SourceFailure
+	unread    []core.UnreadPart
 }
 
 // RunWake evaluates incoming anomalies from a tarpit SQLite snapshot, JSON payload, or CLI flags,
@@ -1449,6 +1457,12 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		return nil, err
 	}
 	defer func() { _ = svc.Stop(context.Background()) }()
+	for _, l := range in.keyLogins {
+		svc.noteKeyLogin(ctx, l)
+	}
+	for _, v := range in.visitors {
+		svc.noteVisitors(ctx, v)
+	}
 
 	own, err := ownAddressesOf(effCfg, policy)
 	if err != nil {
@@ -1526,7 +1540,7 @@ func readTarpitSnapshot(ctx context.Context, path string, limit int) ([]tarpit.T
 
 func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions, decoys []string) (wakeInput, error) {
 	now := g.nowUTC()
-	var in wakeInput
+	in := wakeInput{keyLogins: make(map[string]anomaly.KeyLogin), visitors: make(map[string]anomaly.Visitors)}
 
 	if dbPath := strings.TrimSpace(opts.FromTarpitDB); dbPath != "" {
 		recs, unread, err := readTarpitSnapshot(ctx, dbPath, maxWakeTarpitRows)
@@ -1563,6 +1577,8 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions, deco
 				}
 				in.events = append(in.events, ev)
 			},
+			OnKeyLogin: func(_ context.Context, l anomaly.KeyLogin) { in.keyLogins[l.IP] = l },
+			OnVisitors: func(_ context.Context, v anomaly.Visitors) { in.visitors[v.IP] = v },
 			OnNotice:   func(_ context.Context, n anomaly.Notice) { in.notices = append(in.notices, n) },
 			DecoyPaths: func(context.Context) ([]string, error) { return decoys, nil },
 		})
@@ -1709,6 +1725,9 @@ func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) 
 		fmt.Fprintf(&b, "   Sources       %s\n", strings.Join(rec.Bundle.SourceIPs, ", "))
 	} else if len(rec.Bundle.SourceCIDRs) > 0 {
 		fmt.Fprintf(&b, "   Source CIDRs  %s\n", strings.Join(rec.Bundle.SourceCIDRs, ", "))
+	}
+	if ask := rec.Bundle.AskFirst; ask != "" {
+		fmt.Fprintf(&b, "   Asks first    %s\n", ask)
 	}
 	if len(rec.Bundle.Signals) > 0 {
 		fmt.Fprintf(&b, "   Signals       %s\n", strings.Join(rec.Bundle.Signals, ", "))

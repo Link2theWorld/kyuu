@@ -74,6 +74,37 @@ func TestHomeSummarisesTheStore(t *testing.T) {
 	}
 }
 
+// The last level ends with a problem that an audit found and a later one did not. What the logs show and a change
+// that nobody confirmed also go away without a fix.
+func TestHomeCountsWhatWasFixed(t *testing.T) {
+	st, crit, orphan := seedTestStore(t)
+	ctx := context.Background()
+	gone := []string{crit.ID}
+	others := []core.Finding{}
+	for _, rule := range []string{zerotrust.RuleUnconfirmedChange, core.RuleLiveSecretServed} {
+		f := orphan
+		f.RuleID = rule
+		f.ID = core.ComputeFingerprint(rule, f.Asset.ID, "")
+		f.Fingerprint = f.ID
+		others = append(others, f)
+		gone = append(gone, f.ID)
+	}
+	if _, err := st.UpsertRunFindings(ctx, others, store.Run{Kind: store.RunMission, Time: fixedNow}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range gone {
+		if err := st.TransitionFindingStatus(ctx, id, core.StatusFixed, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.AcceptFinding(ctx, orphan.ID, fixedNow.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }}); home.Fixed != 1 {
+		t.Errorf("fixed = %d, want 1", home.Fixed)
+	}
+}
+
 // Empty lists must be [] rather than null: the page reads them without checks.
 func TestHomeOfAnEmptyStoreHasNoNulls(t *testing.T) {
 	st := openEmptyStore(t)
@@ -183,7 +214,8 @@ func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
 
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
-	js := dashboard.EmbeddedScripts()["i18n.js"] + dashboard.EmbeddedScripts()["notes.js"]
+	scripts := dashboard.EmbeddedScripts()
+	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"]
 	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
 	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
 	variable := regexp.MustCompile(`\{\w+\}`)
@@ -258,6 +290,7 @@ func logFindings(t *testing.T, st *store.Store) {
 		live(core.RuleLiveCrowdClaims, core.RiskMedium, map[string]any{"clients": 60, "accepted": 58, "request": "POST /api/claim"}),
 		live(core.RuleLiveCrowdSignIns, core.RiskMedium, map[string]any{"clients": 80, "request": "POST /login"}),
 		live(core.RuleLiveTrafficSurge, core.RiskMedium, map[string]any{"requests_per_minute": 9000, "usual_per_minute": 120, "clients": 40, "missing_percent": 3}),
+		live(core.RuleLiveRefused, core.RiskMedium, map[string]any{"client": "203.0.113.8", "request": "POST /api/token", "count": 120}),
 	}, store.Run{Kind: store.RunWatch, Time: fixedNow}); err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +301,7 @@ func TestHomeShowsWhatTheLogsShow(t *testing.T) {
 	st := openEmptyStore(t)
 	logFindings(t, st)
 	home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }, Audits: &stubAudits{state: dashboard.AuditState{First: true}}})
-	if home.Audit != dashboard.AuditRunning || len(home.Alerts) != 5 || home.Alerts[0].Rule != core.RuleLiveGatewayChange || home.Alerts[0].Urgency != "soon" {
+	if home.Audit != dashboard.AuditRunning || len(home.Alerts) != 6 || home.Alerts[0].Rule != core.RuleLiveGatewayChange || home.Alerts[0].Urgency != "soon" {
 		t.Fatalf("audit %q, alerts %+v", home.Audit, home.Alerts)
 	}
 	got := map[string]string{}
@@ -280,6 +313,7 @@ func TestHomeShowsWhatTheLogsShow(t *testing.T) {
 	}
 	if want := map[string]string{
 		core.RuleLiveGatewayChange: "203.0.113.7|", core.RuleLiveSignUps: "|9", core.RuleLiveCrowdClaims: "|60", core.RuleLiveCrowdSignIns: "|80", core.RuleLiveTrafficSurge: "|9000",
+		core.RuleLiveRefused: "203.0.113.8|120",
 	}; !maps.Equal(got, want) {
 		t.Errorf("address and number: %v, want %v", got, want)
 	}
@@ -327,7 +361,7 @@ func TestAlertCopyIsCompleteInFourLanguages(t *testing.T) {
 	if want := strings.Count(rules, ": [["); len(entries) != want {
 		t.Errorf("read %d of %d problems", len(entries), want)
 	}
-	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge} {
+	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge, core.RuleLiveRefused} {
 		if !entries[rule] {
 			t.Errorf("%s has no copy", rule)
 		}

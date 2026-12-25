@@ -708,3 +708,39 @@ func TestCorrelator_LongHistoryKeepsOwnSignals(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestSSH_KeyLoginsAreHandedOn(t *testing.T) {
+	var l sshLog
+	for i := range 6 {
+		l.failPassword(time.Duration(i)*time.Second, "203.0.113.7", "deploy")
+	}
+	l.accept(10*time.Second, "203.0.113.7", "deploy", "publickey")
+	l.accept(11*time.Second, "203.0.113.8", "root", "password")
+	l.accept(12*time.Second, "203.0.113.9", "root", "keyboard-interactive/pam")
+	l.offerKeys(13*time.Second, "203.0.113.10", "root", 3)
+	path := filepath.Join(t.TempDir(), "auth.log")
+	if err := os.WriteFile(path, []byte(strings.Join(l.lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := sshTestBase.Add(8 * time.Hour)
+	for live, at := range map[bool]time.Time{false: sshTestBase.Add(10 * time.Second), true: read} {
+		var got []string
+		w, err := NewLogTailWatcher(LogTailWatcherConfig{
+			SSHLogPaths: []string{path}, StartAtEnd: live, Clock: func() time.Time { return read },
+			OnAnomaly: func(_ context.Context, ev AnomalyEvent) { got = append(got, "anomaly "+ev.SourceIP) },
+			OnKeyLogin: func(_ context.Context, k KeyLogin) {
+				got = append(got, fmt.Sprintf("%s %s %s %t", k.IP, k.Account, k.Host, k.At.Equal(at)))
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.files[0].initialized = true // as if the lines had been written since
+		if _, err := w.Drain(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) < 2 || got[0] != "203.0.113.7 deploy edge-01 true" || strings.Contains(strings.Join(got[1:], ","), "edge-01") {
+			t.Errorf("live %t: %q", live, got)
+		}
+	}
+}

@@ -308,7 +308,7 @@ function level4(me, win) {
   let left = 3;
   let busy = true;
   frame(l, html`<div class="big-house">${roof(16)}<div class="walls"><div class="rooms" id="rooms">${ROOMS.map((r) => html`<button class="place" data-room="${r.id}" aria-pressed="false">
-    <span class="prints" aria-hidden="true"></span>${icon(r.icon, 24)}<b>${tx(r.name)}</b><small class="mono">${r.path}</small><span class="bait">${icon('file', 18, 2)}${tx(TEXT.bait)}</span></button>`)}</div></div></div>`);
+    <span class="prints"></span>${icon(r.icon, 24)}<b>${tx(r.name)}</b><small class="mono">${r.path}</small><span class="bait">${icon('file', 18, 2)}${tx(TEXT.bait)}</span></button>`)}</div></div></div>`);
   const room = (id) => $(`[data-room="${id}"]`);
 
   // Walks someone through rooms. seen runs at each stop.
@@ -324,11 +324,11 @@ function level4(me, win) {
     for (const id of ids) {
       const r = room(id);
       const to = `translate(${r.offsetLeft + r.offsetWidth - 42}px, ${r.offsetTop + 8}px)`;
-      await el.animate([{ transform: from }, { transform: to }], { duration: still.matches ? 1 : 260, easing: 'ease-in-out', fill: 'forwards' }).finished;
+      await el.animate([{ transform: from }, { transform: to }], { duration: still.matches ? 1 : 240, easing: 'ease-in-out', fill: 'forwards' }).finished;
       if (me !== run) return;
       seen(id);
       from = to;
-      await wait(150);
+      await wait(110);
     }
     el.classList.add('gone');
     setTimeout(() => el.remove(), 300);
@@ -336,7 +336,7 @@ function level4(me, win) {
   const walked = {};
   const track = (id) => {
     walked[id] = (walked[id] || 0) + 1;
-    put($('.prints', room(id)), Array.from({ length: walked[id] }, () => icon('prints', 18)));
+    put($('.prints', room(id)), html`<span role="img" aria-label="${tx(TEXT.steps, { n: walked[id] })}">${Array.from({ length: walked[id] }, () => icon('prints', 18))}</span>`);
   };
   const ring = (id) => { if (placed.has(id)) room(id).classList.add('ring'); };
 
@@ -350,8 +350,8 @@ function level4(me, win) {
 
   say(html`<h2>${tx(TEXT.watch)}</h2>`);
   (async () => {
-    await wait(250);
-    await Promise.all([visit('staff', ['alice'], 0, track), visit('good', ['site'], 120, track), visit('staff', ['alice'], 380, track), visit('good', ['site'], 300, track), visit('good', ['site'], 480, track)]);
+    await wait(150);
+    await Promise.all([visit('staff', ['alice'], 0, track), visit('good', ['site'], 100, track), visit('staff', ['alice'], 300, track), visit('good', ['site'], 220, track), visit('good', ['site'], 380, track)]);
     if (me !== run) return;
     busy = false;
     ask();
@@ -374,13 +374,13 @@ function level4(me, win) {
       busy = true;
       say(html`<h2>${tx(TEXT.searching)}</h2>`);
       sky(true);
-      await visit('bad', lures, 200, ring);
+      await visit('bad', lures, 120, ring);
       if (me !== run) return;
       sky(false);
       await Promise.all([visit('staff', ['alice'], 0, ring), visit('good', ['site'], 80, ring)]);
       if (me !== run) return;
       const wrong = [...placed].filter((id) => !lures.includes(id));
-      await wait(250);
+      await wait(150);
       if (me !== run) return;
       if (!wrong.length) return win(l, left);
       left = Math.max(1, left - 1);

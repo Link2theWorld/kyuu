@@ -20,6 +20,8 @@ type EnforceOptions struct {
 	Pending bool
 	Active  bool
 	Limit   int
+	// Mistake marks the action that is rolled back as one that was wrong.
+	Mistake bool
 	// Actor is recorded in the audit ledger; it defaults to cli:<login user>.
 	Actor string
 	// Host overrides the kyuu-enforce SSH channel (tests).
@@ -98,7 +100,7 @@ func RunEnforceList(ctx context.Context, g GlobalOptions, opts EnforceOptions) (
 		f.Statuses = append(f.Statuses, core.EnforcementPending)
 	}
 	if opts.Active {
-		f.Statuses = append(f.Statuses, core.EnforcementActive)
+		f.Statuses = append(f.Statuses, core.EnforcementActive, core.EnforcementApplying)
 	}
 	f.Limit = opts.Limit
 	recs, err := rt.enforcer.List(ctx, f)
@@ -111,7 +113,7 @@ func RunEnforceList(ctx context.Context, g GlobalOptions, opts EnforceOptions) (
 	if opts.JSON {
 		return recs, writeIndentedJSON(g.stdout(), recs)
 	}
-	_, err = fmt.Fprint(g.stdout(), renderEnforceList(recs)+renderQueuedWAFRules(recs))
+	_, err = fmt.Fprint(g.stdout(), renderEnforceList(recs)+renderQueuedWAFRules(recs)+renderAgainstOwner(recs))
 	return recs, err
 }
 
@@ -131,8 +133,12 @@ func RunEnforceDeny(ctx context.Context, g GlobalOptions, id string, opts Enforc
 
 // RunEnforceRollback reverts an active action.
 func RunEnforceRollback(ctx context.Context, g GlobalOptions, id string, opts EnforceOptions) (*core.EnforcementRecord, error) {
+	reason := ""
+	if opts.Mistake {
+		reason = core.EndedMistake
+	}
 	return runEnforceRecordOp(ctx, g, opts, "Rolled back", func(rt *enforcementRuntime) (core.EnforcementRecord, error) {
-		return rt.enforcer.Rollback(ctx, id, opts.actor())
+		return rt.enforcer.Rollback(ctx, id, opts.actor(), reason)
 	})
 }
 
@@ -156,6 +162,88 @@ func runEnforceRecordOp(ctx context.Context, g GlobalOptions, opts EnforceOption
 	return &rec, opErr
 }
 
+// RunEnforceOwners lists the addresses that KYUU does not block without a person, those that a person removed marked.
+func RunEnforceOwners(ctx context.Context, g GlobalOptions, opts EnforceOptions) ([]core.Owner, error) {
+	rt, err := openEnforcement(g, opts, false)
+	if err != nil {
+		return nil, err
+	}
+	defer rt.Close()
+	owners, err := rt.enforcer.Owners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if opts.JSON {
+		return owners, writeIndentedJSON(g.stdout(), append([]core.Owner{}, owners...))
+	}
+	checks, err := rt.enforcer.Checks(ctx)
+	if err != nil {
+		return owners, err
+	}
+	_, err = fmt.Fprint(g.stdout(), renderEnforceOwners(owners, checks))
+	return owners, err
+}
+
+// RunEnforceOwnerChange adds an address of the owner, or removes one that is not theirs. No server is asked, so neither
+// needs the vault.
+func RunEnforceOwnerChange(ctx context.Context, g GlobalOptions, address string, add bool, opts EnforceOptions) (*core.Owner, error) {
+	rt, err := openEnforcement(g, opts, false)
+	if err != nil {
+		return nil, err
+	}
+	defer rt.Close()
+	change, verb := rt.enforcer.RemoveOwner, "Removed"
+	if add {
+		change, verb = rt.enforcer.AddOwner, "Added"
+	}
+	o, err := change(ctx, address, opts.actor())
+	if err != nil {
+		return nil, err
+	}
+	if opts.JSON {
+		return &o, writeIndentedJSON(g.stdout(), o)
+	}
+	_, err = fmt.Fprintf(g.stdout(), " %s %s\n", verb, o.Address)
+	return &o, err
+}
+
+func renderEnforceOwners(owners []core.Owner, checks []core.ServerCheck) string {
+	var b strings.Builder
+	var removed []string
+	for _, o := range owners {
+		if o.Removed {
+			removed = append(removed, o.Address)
+			continue
+		}
+		fmt.Fprintf(&b, " %s · %s\n", o.Address, core.SanitizeUntrustedText(o.Sign(), 160))
+	}
+	if b.Len() == 0 {
+		b.WriteString(" KYUU knows no address of the owner or of visitors\n")
+	}
+	if len(removed) > 0 {
+		fmt.Fprintf(&b, " Removed · %s\n", strings.Join(removed, ", "))
+	}
+	for _, c := range checks {
+		if why := loginsUnread(c); why != "" {
+			fmt.Fprintf(&b, " Logins not read · %s · %s\n", c.Server, why)
+		}
+	}
+	return b.String()
+}
+
+// loginsUnread says why it is not known who logged in to a server.
+func loginsUnread(c core.ServerCheck) string {
+	why := c.LoginsError
+	switch {
+	case why != "":
+	case c.Error != "":
+		why = c.Error
+	case c.LoginsAt.IsZero():
+		why = "not read yet"
+	}
+	return core.SanitizeUntrustedText(why, 160)
+}
+
 // RunEnforceOff is the emergency stop: observe mode, every active action rolled back, pending approvals
 // cancelled, and the KYUU chains removed from every target with the write channel.
 func RunEnforceOff(ctx context.Context, g GlobalOptions, opts EnforceOptions) (*EnforceOffReport, error) {
@@ -165,23 +253,28 @@ func RunEnforceOff(ctx context.Context, g GlobalOptions, opts EnforceOptions) (*
 	}
 	defer rt.Close()
 	rep, err := rt.enforcer.Off(ctx, opts.actor())
-	if err != nil {
-		return &rep, err
-	}
 	if opts.JSON {
-		return &rep, writeIndentedJSON(g.stdout(), rep)
+		return &rep, errors.Join(err, writeIndentedJSON(g.stdout(), rep))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, " Enforcement off · mode observe · %d rolled back · %d cancelled · %d target(s) cleared\n",
-		len(rep.RolledBack), len(rep.Cancelled), len(rep.Cleared))
+	state := "off · mode observe"
+	if err != nil {
+		state = "not off"
+	}
+	fmt.Fprintf(&b, " Enforcement %s · %d rolled back · %d cancelled · %d target(s) cleared\n",
+		state, len(rep.RolledBack), len(rep.Cancelled), len(rep.Cleared))
 	for _, e := range rep.Errors {
 		fmt.Fprintf(&b, " Not completed · %s\n", core.SanitizeUntrustedText(e, 240))
 	}
-	if len(rep.Errors) == 0 {
+	switch {
+	case err != nil:
+	case len(rep.Errors) == 0:
 		b.WriteString(" Resume with kyuu enforce on\n")
+	default:
+		b.WriteString(" kyuu serve goes on with it every minute\n")
 	}
-	_, err = fmt.Fprint(g.stdout(), b.String())
-	return &rep, err
+	_, werr := fmt.Fprint(g.stdout(), b.String())
+	return &rep, errors.Join(err, werr)
 }
 
 // RunEnforceOn clears the stop set by `kyuu enforce off`.
@@ -208,6 +301,22 @@ func RunEnforceOn(ctx context.Context, g GlobalOptions, opts EnforceOptions) (*E
 	return res, err
 }
 
+// enforceModeLine says at the start of kyuu serve who decides about a block.
+func enforceModeLine(ctx context.Context, cfg *core.Config, rt *enforcementRuntime) string {
+	mode, err := rt.enforcer.EffectiveMode(ctx)
+	if err != nil {
+		return " KYUU enforce · error · " + core.SanitizeUntrustedText(err.Error(), 240)
+	}
+	line := " KYUU enforce · mode " + string(mode)
+	if strings.TrimSpace(cfg.Enforcement.Mode) == "" {
+		line += ", enforcement.mode is not set"
+	}
+	if mode == containment.ModeApproveOnly {
+		line += " · every block waits for approval"
+	}
+	return line
+}
+
 func renderEnforceStatus(s *EnforceStatus) string {
 	var b strings.Builder
 	if s.Stopped {
@@ -215,18 +324,44 @@ func renderEnforceStatus(s *EnforceStatus) string {
 	} else {
 		fmt.Fprintf(&b, " KYUU enforce · mode %s\n", s.EffectiveMode)
 	}
-	fmt.Fprintf(&b, " Pending %d · Active %d\n", s.Pending, s.Active)
+	fmt.Fprintf(&b, " Pending %d · Active %d", s.Pending, s.Active)
+	if s.Unconfirmed > 0 {
+		fmt.Fprintf(&b, " · Unconfirmed %d", s.Unconfirmed)
+	}
+	b.WriteByte('\n')
+	if s.Auto > 0 {
+		fmt.Fprintf(&b, " Without a person, last 30 days · %d, wrong %d\n", s.Auto, s.AutoWrong)
+	}
 	channel := "none"
 	if len(s.ChannelTargets) > 0 {
 		channel = strings.Join(s.ChannelTargets, ", ")
 	}
 	fmt.Fprintf(&b, " Write channel · %s\n", channel)
+	for _, c := range s.Checks {
+		fmt.Fprintf(&b, " Check · %s · %s\n", c.Server, renderServerCheck(c))
+	}
 	fmt.Fprintf(&b, " Cloudflare edge · %s\n", onOff(s.Edge))
 	fmt.Fprintf(&b, " AI apps · %s\n", onOff(s.AIApps))
 	if n := len(s.Rules.Allow) + len(s.Rules.Ask) + len(s.Rules.Deny); n > 0 {
 		fmt.Fprintf(&b, " Rules · allow %d · ask %d · deny %d\n", len(s.Rules.Allow), len(s.Rules.Ask), len(s.Rules.Deny))
 	}
 	return b.String()
+}
+
+// renderServerCheck says what the last comparison of the records with a server found. Numbers that were not read are not
+// shown as equal.
+func renderServerCheck(c core.ServerCheck) string {
+	s := "not read yet"
+	if !c.At.IsZero() {
+		s = fmt.Sprintf("records %d · rules %d · differ %d · %s", c.Ledger, c.Rules, c.Differ, formatEnforceTime(&c.At))
+	}
+	switch {
+	case c.Error != "":
+		s = fmt.Sprintf("unknown since %s · %s", formatEnforceTime(&c.Tried), core.SanitizeUntrustedText(c.Error, 160))
+	case c.LoginsError != "":
+		s += " · logins not read: " + core.SanitizeUntrustedText(c.LoginsError, 160)
+	}
+	return s
 }
 
 func onOff(v bool) string {
@@ -244,16 +379,31 @@ func renderEnforceList(recs []core.EnforcementRecord) string {
 	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, " ID\tSTATUS\tKIND\tTARGET\tSUBJECT\tREASON\tEXPIRES")
 	for _, r := range recs {
-		_, _ = fmt.Fprintf(tw, " %s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, r.Status, r.Kind, firstNonEmpty(r.TargetID, "edge"),
+		status := string(r.Status)
+		if r.OnTrial() {
+			status += " (trial)"
+		}
+		_, _ = fmt.Fprintf(tw, " %s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, status, r.Kind, firstNonEmpty(r.TargetID, "edge"),
 			core.SanitizeUntrustedText(r.Subject, 48), r.Reason, formatEnforceTime(r.ExpiresAt))
 	}
 	_ = tw.Flush()
 	return b.String()
 }
 
+// renderAgainstOwner says whom a pending action would hit, for the person who decides on it.
+func renderAgainstOwner(recs []core.EnforcementRecord) string {
+	var b strings.Builder
+	for _, r := range recs {
+		if r.Owner != nil && r.Status == core.EnforcementPending {
+			fmt.Fprintf(&b, " %s · %s · %s\n", r.ID, r.Owner.Address, core.SanitizeUntrustedText(r.Owner.Whose(), 160))
+		}
+	}
+	return b.String()
+}
+
 func renderEnforceState(r core.EnforcementRecord) string {
 	s := string(r.Status)
-	if r.ExpiresAt != nil && (r.Status == core.EnforcementActive || r.Status == core.EnforcementPending) {
+	if r.ExpiresAt != nil && (r.Open() || r.Status == core.EnforcementPending) {
 		s += " · expires " + formatEnforceTime(r.ExpiresAt)
 	}
 	if r.Error != "" {

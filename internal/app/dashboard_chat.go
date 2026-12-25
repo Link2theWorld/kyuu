@@ -342,10 +342,7 @@ func (c *dashboardChat) SetBlockingMode(ctx context.Context, mode, actor string)
 	enforcer := c.cfg.EnforceRT.enforcer
 	switch m := containment.Mode(mode); m {
 	case containment.ModeObserve:
-		rep, err := enforcer.Off(ctx, actor)
-		if err == nil && len(rep.Errors) > 0 {
-			err = errors.New(strings.Join(rep.Errors, "; "))
-		}
+		_, err := enforcer.Off(ctx, actor) // the page shows what is left somewhere
 		return err
 	case containment.ModeApproveOnly, containment.ModeAuto:
 		return enforcer.SetMode(ctx, m, actor)

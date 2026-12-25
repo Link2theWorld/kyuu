@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -527,6 +528,43 @@ func TestAuthMiddlewareLoopbackVaultBearerAndSessionCookie(t *testing.T) {
 		tokenSrv.ServeHTTP(rec, writeReq)
 		if rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("%s /api/v1/findings expected 405, got %d", method, rec.Code)
+		}
+	}
+}
+
+// The address of whoever is signed in counts as the owner's. One that a header names does not.
+func TestConsoleTellsWhereItIsUsed(t *testing.T) {
+	st, _, _ := seedTestStore(t)
+	const token = "kyuu-dash-token-9f8e7d6c5b4a"
+	var used []string
+	srv, err := dashboard.NewServer(dashboard.Config{
+		Store: st, AuthToken: token, Now: func() time.Time { return fixedNow }, OnUse: func(a netip.Addr) { used = append(used, a.String()) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ from, token, header, want string }{
+		{"203.0.113.55:44123", token, "", "203.0.113.55"},
+		{"[::ffff:203.0.113.56]:44123", token, "", "203.0.113.56"},
+		{"[2001:db8:1:2::7]:44123", token, "", "2001:db8:1:2::7"},
+		{"127.0.0.1:44123", token, "", "127.0.0.1"},
+		{"203.0.113.55:44123", "", "", ""},
+		{"203.0.113.55:44123", "wrong", "", ""},
+		{"127.0.0.1:44123", token, "X-Forwarded-For", ""},
+		{"203.0.113.55:44123", token, "CF-Connecting-IP", ""},
+	} {
+		used = nil
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/overview", nil)
+		req.RemoteAddr = tc.from
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		if tc.header != "" {
+			req.Header.Set(tc.header, "203.0.113.99")
+		}
+		srv.ServeHTTP(httptest.NewRecorder(), req)
+		if got := strings.Join(used, ","); got != tc.want {
+			t.Errorf("%+v: %q", tc, got)
 		}
 	}
 }

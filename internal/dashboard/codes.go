@@ -21,6 +21,8 @@ const (
 	CodeRefused       = "refused"     // a deny rule or a guard
 	CodeRuleChanged   = "changed"     // another rule now waits for approval
 	CodeUnconfirmed   = "unconfirmed" // the outcome of a write is not known yet
+	CodeOldScript     = "old_script"  // the server has the kyuu-enforce.sh of an earlier KYUU
+	CodeNotAddress    = "address"     // what was entered is no address
 	CodeBusy          = "busy"        // the chat is still running
 	CodeSignIn        = "sign_in"
 )
