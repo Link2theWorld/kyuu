@@ -322,7 +322,7 @@ func TestNamesMakeNoLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFixtureFile(t, root, "network/ss_tupna.txt", "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\n"+
-		"tcp ESTAB 0 0 192.0.2.1:5000 198.51.100.7:4444 users:((\"\n[neighbors]\n\",pid=60,fd=7))\n"+
+		"tcp ESTAB 0 0 192.0.2.1:5000 198.51.100.7:4444 users:((\"\n[neighbors]\ntcp\",pid=60,fd=7))\n"+
 		"tcp ESTAB 0 0 192.0.2.1:5001 198.51.100.7:4445 users:((\"x\",pid=61,fd=7))\n", 0o644)
 	snap, _, err := CollectFromFixture(context.Background(), "web01", root)
 	if err != nil {

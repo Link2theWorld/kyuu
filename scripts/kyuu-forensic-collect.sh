@@ -513,8 +513,9 @@ elif command -v ss >/dev/null 2>&1; then
 elif command -v netstat >/dev/null 2>&1; then
     netstat -tupna 2>/dev/null || netstat -an 2>/dev/null || true
 fi | awk '
-    # The rest of a line that the name of a program broke belongs to the line before.
-    /^(tcp|udp)/ && NR > 1 { print line; line = $0; next }
+    # A line that is no connection belongs to the one before, whose program has a line break in its name. The 15
+    # characters of a name are too few for the numbers and the two addresses.
+    /^(tcp|udp)6? +([A-Z0-9-]+ +)?[0-9]+ +[0-9]+ +[^ "]+:[^ "]+ +[^ "]+:[^ "]+/ && NR > 1 { print line; line = $0; next }
     { line = line (NR > 1 ? " ?" : "") $0 }
     END { print line }'
 
