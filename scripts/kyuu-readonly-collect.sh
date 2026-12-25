@@ -654,10 +654,27 @@ emit_credential_files() {
 # >>> application files, programs and websites
 NL='
 '
+TAB=$(printf '\t')
+
+# The accounts of a host decide how many files, links and settings there are to look at.
+lt_end=""
+time_for() {
+    # $1 seconds that a section has from now on.
+    lt_for="$1"; lt_end=""
+    if read -r lt_now _ </proc/uptime; then lt_end=$((${lt_now%%.*} + lt_for)); fi
+} 2>/dev/null
+
+late() {
+    # $1 what is not read once the time is up.
+    if [ -z "$lt_end" ] || ! read -r lt_now _ </proc/uptime || [ "${lt_now%%.*}" -lt "$lt_end" ]; then return 1; fi
+    echo "unread|$1|reading stopped after $lt_for seconds"
+}
+
 real_path() {
     # $1 root directory of a program, $2 path as the program sees it: puts the path without links into rp_path, and
     # the directories on the way and the file into rp_via, a line for each.
     rp_path=""; rp_via=""; rp_rest="$2"; rp_links=0
+    if [ "${#2}" -gt 4096 ]; then return 1; fi
     while [ -n "$rp_rest" ]; do
         rp_part="${rp_rest%%/*}"
         case "$rp_rest" in */*) rp_rest="${rp_rest#*/}" ;; *) rp_rest="" ;; esac
@@ -778,7 +795,7 @@ emit_app_files() {
     fi
     if [ "$#" -eq 0 ]; then return 0; fi
     _ap_run=""
-    if command -v timeout >/dev/null 2>&1; then _ap_run="timeout 20"; fi
+    if timeout 5 true >/dev/null 2>&1; then _ap_run="timeout 20"; fi
     CRED_NF=0
     CRED_ROOT_REAL=""
     if [ -n "$_ap_r" ]; then CRED_ROOT_REAL=$(CDPATH= cd -P "$_ap_r" 2>/dev/null && pwd -P) || return 0; fi
@@ -1099,41 +1116,69 @@ END {
 }
 '
 
+disk_file() {
+    # $1 root directory of a program, $2 path as the program sees it: a file to read, and not one of the kernel, which
+    # can be without an end.
+    if ! real_path "$1" "$2" || [ ! -f "$1$rp_path" ] || [ ! -r "$1$rp_path" ]; then return 1; fi
+    case "$rp_path" in /dev/*|/proc/*|/sys/*) return 1 ;; esac
+}
+
+ws_name=""; ws_run=""
+web_read() {
+    # $1 file, $2 awk program. The time that awk takes grows with the square of the length of a line.
+    # shellcheck disable=SC2086
+    $ws_run head -c "$CRED_MAX" "$1" 2>/dev/null |
+        awk -v SQ="'" 'length($0) > 20000 { long = 1; $0 = "" } END { if (long) exit 4 }'"$2" 2>/dev/null
+}
+
 web_files() {
     # $1 awk program, $2 root directory of the web server, $3 main file, $4 directory of relative includes, which is
     # that of the file itself without one: the main file and every file it includes.
-    if ! real_path "$2" "$3" || [ ! -f "$2$rp_path" ]; then echo "unread|the settings of $ws_name in $3|no such file"; return 0; fi
+    wf_what="the settings of $ws_name in $3"
+    if ! disk_file "$2" "$3"; then echo "unread|$wf_what|no such file"; return 0; fi
     wf_todo="$3"; wf_seen="|"; wf_n=0
-    while [ -n "$wf_todo" ] && [ "$wf_n" -lt 300 ]; do
+    # Lines are taken apart without expanding the patterns in them, which are about the files of the web server.
+    wf_ifs="$IFS"; IFS="$NL"; set -f
+    while [ -n "$wf_todo" ]; do
         wf_next=""
-        wf_ifs="$IFS"; IFS='
-'
         for wf_f in $wf_todo; do
             case "$wf_seen" in *"|$wf_f|"*) continue ;; esac
-            if ! real_path "$2" "$wf_f" || [ ! -f "$2$rp_path" ] || [ ! -r "$2$rp_path" ]; then continue; fi
+            if ! disk_file "$2" "$wf_f"; then continue; fi
+            if late "$wf_what"; then break 2; fi
+            if [ "$wf_n" -eq 300 ]; then echo "unread|$wf_what|more than 300 files"; break 2; fi
             wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1))
-            wf_out=$(head -c "$CRED_MAX" "$2$rp_path" 2>/dev/null | awk -v SQ="'" "$1" 2>/dev/null) ||
-                echo "unread|the settings of $ws_name in $wf_f|its blocks do not match"
-            wf_dir="${4:-${wf_f%/*}}"
+            wf_out=$(web_read "$2$rp_path" "$1") || case "$?" in
+                4) echo "unread|the settings of $ws_name in $wf_f|a line is too long" ;;
+                *) echo "unread|the settings of $ws_name in $wf_f|its blocks do not match" ;;
+            esac
             only_root || :
             printf 'conf|%s|%s|%s|%s\n%s\n' "$wf_f" "$rp_path" "$rp_uid" "$rp_by" "$wf_out"
-            for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 ~ /^(root|alias|documentroot)$/ { print $NF }'); do
-                if real_path "$2" "$wf_i" && [ "$rp_path" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$rp_path"; fi
-            done
-            for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 == "include" || $2 == "includeoptional" || $2 == "import" { print $3 }'); do
-                case "$wf_i" in /*) ;; *) wf_i="$wf_dir/$wf_i" ;; esac
-                # The pattern is expanded here. Its directory can be a link.
+            for wf_i in $wf_out; do
+                wf_i="${wf_i#*"$TAB"}"
+                case "$wf_i" in
+                    include"$TAB"*|includeoptional"$TAB"*|import"$TAB"*) wf_i="${wf_i#*"$TAB"}"; wf_i="${wf_i%%"$TAB"*}" ;;
+                    alias"$TAB"*|documentroot"$TAB"*|root"$TAB"*)
+                        if late "$wf_what"; then break 3; fi
+                        while :; do case "$wf_i" in *"$TAB"*) wf_i="${wf_i#*"$TAB"}" ;; *) break ;; esac; done
+                        if real_path "$2" "$wf_i" && [ "$rp_path" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$rp_path"; fi
+                        continue ;;
+                    *) continue ;;
+                esac
+                if late "$wf_what"; then break 3; fi
+                case "$wf_i" in /*) ;; *) wf_i="${4:-${wf_f%/*}}/$wf_i" ;; esac
+                # The directory of the files can be a link.
                 wf_from="$2"; wf_to=""; wf_g="$2$wf_i"
                 if real_path "$2" "${wf_i%/*}"; then wf_from="$2$rp_path"; wf_to="${wf_i%/*}"; wf_g="$wf_from/${wf_i##*/}"; fi
-                for wf_g in $wf_g; do
-                    wf_next="$wf_next
-$wf_to${wf_g#"$wf_from"}"
-                done
+                case "$wf_g" in
+                    # shellcheck disable=SC2016,SC2086
+                    *[*?[]*) wf_g=$({ $ws_run sh -c 'IFS=; for f in $1; do printf "%s\n" "$f"; done' sh "$wf_g" | head -n 301; } 2>/dev/null) ;;
+                esac
+                for wf_g in $wf_g; do wf_next="$wf_next$NL$wf_to${wf_g#"$wf_from"}"; done
             done
         done
-        IFS="$wf_ifs"
         wf_todo="$wf_next"
     done
+    IFS="$wf_ifs"; set +f
 }
 
 # emit_websites APP_FILES: the configuration of the running web servers, and the .htaccess files that apply to the
@@ -1148,8 +1193,12 @@ emit_websites() {
     fi
     ws_ns=$(readlink /proc/1/ns/pid 2>/dev/null) || return 0
     ws_apache=""
+    # The words are apart also where only the end of a line ends one.
+    if timeout 5 true >/dev/null 2>&1; then ws_run="timeout${NL}5"; fi
+    time_for 15
     for ws_name in nginx apache2 httpd caddy; do
         for ws_pid in $(pgrep -x "$ws_name" 2>/dev/null || true); do
+            if late "the settings of $ws_name"; then break; fi
             # The workers are children of the process that read the configuration.
             ws_who=$(awk '$1 == "PPid:" { up = $2 } $1 == "Uid:" { uid = $2 + $3 } END { print up "|" uid }' "/proc/$ws_pid/status" 2>/dev/null) || continue
             if [ "$(cat "/proc/${ws_who%|*}/comm" 2>/dev/null)" = "$ws_name" ]; then continue; fi
@@ -1188,7 +1237,10 @@ emit_websites() {
                         if [ -f "$ws_pre/etc/apache2/apache2.conf" ]; then ws_conf=/etc/apache2/apache2.conf; fi
                         if [ -f "$ws_pre/usr/local/apache2/conf/httpd.conf" ]; then ws_conf=/usr/local/apache2/conf/httpd.conf; fi
                     fi
-                    ws_dir=$(awk 'tolower($1) == "serverroot" { gsub(/"/, "", $2); print $2; exit }' "$ws_pre$ws_conf" 2>/dev/null) || ws_dir=""
+                    ws_dir=""
+                    if disk_file "$ws_pre" "$ws_conf"; then
+                        ws_dir=$(web_read "$ws_pre$rp_path" 'tolower($1) == "serverroot" { gsub(/"/, "", $2); print $2; exit }') || ws_dir=""
+                    fi
                     if [ -z "$ws_dir" ]; then ws_dir="${ws_conf%/*}"; fi ;;
             esac
             # The arguments and the directories are what the account of the process made them.
@@ -1206,9 +1258,10 @@ emit_websites() {
         printf '%s\n' "$1" | awk -F'|' '$1 == "file" || $1 == "link" { sub(/\/[^\/]*$/, "", $2); print $2 }' | while IFS= read -r ws_d; do
             while [ -n "$ws_d" ]; do printf '%s\n' "$ws_d/.htaccess"; ws_d="${ws_d%/*}"; done
         done | sort -u | while IFS= read -r ws_f; do
-            if [ -f "$ws_f" ] && [ -r "$ws_f" ]; then
+            if disk_file "" "$ws_f"; then
+                if late "the .htaccess files"; then break; fi
                 printf 'conf|%s\n' "$ws_f"
-                head -c "$CRED_MAX" "$ws_f" 2>/dev/null | awk "$WEB_AWK_APACHE" 2>/dev/null || true
+                web_read "$rp_path" "$WEB_AWK_APACHE" || true
             fi
         done
     fi

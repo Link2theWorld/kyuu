@@ -3,12 +3,16 @@
 package secrets_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -25,6 +29,7 @@ type webHost struct {
 	group                string // of processes, "" for one of the host itself
 	files, links         map[string]string
 	theirs               map[string]string // "mode|account" of what root does not have for itself
+	before               string            // commands that run before the section
 }
 
 // section returns what the collector says about the web server.
@@ -37,7 +42,7 @@ func (h webHost) section(t *testing.T) string {
 	fill := strings.NewReplacer("ROOT", root).Replace
 	inside := h.group != ""
 	files := map[string]string{
-		"/proc/1/comm": "init\n", "/proc/500/comm": h.name + "\n", "/proc/500/cmdline": h.name + "\x00" + strings.ReplaceAll(fill(h.args), " ", "\x00") + "\x00",
+		"/proc/uptime": "50.12 80.20\n", "/proc/1/comm": "init\n", "/proc/500/comm": h.name + "\n", "/proc/500/cmdline": h.name + "\x00" + strings.ReplaceAll(fill(h.args), " ", "\x00") + "\x00",
 		"/proc/500/status": fmt.Sprintf("Name:\t%s\nPPid:\t1\nUid:\t%[2]s\t%[2]s\t%[2]s\t%[2]s\n", h.name, h.uid), "/proc/500/cgroup": "0::" + h.group + "\n",
 	}
 	links := map[string]string{"/proc/1/ns/pid": "pid:[1]", "/proc/500/ns/pid": "pid:[1]", "/proc/500/exe": h.exe}
@@ -78,8 +83,13 @@ func (h webHost) section(t *testing.T) string {
 		pgrep() { if [ "$2" = ` + h.name + ` ]; then echo 500; fi; }
 		cred_stat() { case "$1" in
 			` + owners + `*) echo '755|0|0|0|0' ;; esac; }
+		` + fill(h.before) + `
 		emit_websites 'file|/srv/shop/.env|dotenv'`
-	cmd := exec.Command("/bin/sh", "-c", script)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", script)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "ROOT=" + root}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -186,6 +196,69 @@ func TestWhoseWebServerRootRuns(t *testing.T) {
 	}
 }
 
+// Every account can run a web server with settings that it wrote to hold up the audit. What was not read is said.
+func TestSettingsWithoutLimit(t *testing.T) {
+	const main = "http {\n  include ROOT/etc/nginx/sites/*;\n}\n"
+	nginx := webHost{name: "nginx", uid: "0", exe: "ROOT/usr/sbin/nginx", args: "-c ROOT/etc/nginx/nginx.conf"}
+	apache := webHost{name: "httpd", uid: "0", exe: "ROOT/usr/sbin/httpd", args: "-f ROOT/etc/httpd.conf"}
+	many := map[string]string{"/etc/nginx/nginx.conf": main}
+	for i := range 320 {
+		many[fmt.Sprintf("/etc/nginx/sites/%03d", i)] = "server {\n}\n"
+	}
+	for name, c := range map[string]struct {
+		host   webHost
+		files  map[string]string
+		links  map[string]string
+		before string
+		want   string // what was not read
+		conf   int    // files that were
+	}{
+		"a pipe as the settings of nginx":  {host: nginx, before: `mkfifo "ROOT/etc/nginx/nginx.conf"`, files: map[string]string{"/etc/nginx/x": ""}, want: "unread|the settings of nginx in ROOT/etc/nginx/nginx.conf|no such file"},
+		"a pipe as the settings of Apache": {host: apache, before: `mkfifo "ROOT/etc/httpd.conf"`, files: map[string]string{"/etc/x": ""}, want: "unread|the settings of httpd in ROOT/etc/httpd.conf|no such file"},
+		"a file of the kernel that has no end": {host: nginx, files: map[string]string{"/proc/kmsg": "http {\n}\n"}, links: map[string]string{"/etc/nginx/nginx.conf": "ROOT/proc/kmsg"},
+			want: "unread|the settings of nginx in ROOT/etc/nginx/nginx.conf|no such file"},
+		"more files than any web server has": {host: nginx, files: many, want: "unread|the settings of nginx in ROOT/etc/nginx/nginx.conf|more than 300 files", conf: 300},
+		"a line without an end": {host: nginx, files: map[string]string{"/etc/nginx/nginx.conf": "http {\n  root " + strings.Repeat("a/", 100_000) + ";\n}\n"},
+			want: "unread|the settings of nginx in ROOT/etc/nginx/nginx.conf|a line is too long", conf: 1},
+		"a path without an end": {host: nginx, files: map[string]string{"/etc/nginx/nginx.conf": "http {\n  root " + strings.Repeat("a/", 9_000) + ";\n}\n"}, conf: 1},
+		"the time is up": {host: nginx, files: many, before: `cred_stat() { echo '755|0|0|0|0'; case "$1" in *002) echo 65.01 80.20 > ROOT/proc/uptime ;; esac; }`,
+			want: "unread|the settings of nginx in ROOT/etc/nginx/nginx.conf|reading stopped after 15 seconds", conf: 4},
+		"the time is up with the first file": {host: nginx, files: map[string]string{"/etc/nginx/nginx.conf": main + strings.Repeat("include a*;\n", 9000)},
+			before: `cred_stat() { echo '755|0|0|0|0'; case "$1" in *.conf) echo 65.01 80.20 > ROOT/proc/uptime ;; esac; }`,
+			want:   "unread|the settings of nginx in ROOT/etc/nginx/nginx.conf|reading stopped after 15 seconds", conf: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c.host.files, c.host.links, c.host.before = c.files, c.links, c.before
+			start := time.Now()
+			section := c.host.section(t)
+			t.Log(time.Since(start))
+			got := strings.Join(regexp.MustCompile(`(?m)^unread.*$`).FindAllString(section, -1), "\n")
+			got = regexp.MustCompile(` in /.*(/etc/)`).ReplaceAllString(got, " in ROOT$1")
+			if conf := strings.Count(section, "\nconf|"); got != c.want || conf != c.conf {
+				t.Errorf("%q, %d files, want %q, %d", got, conf, c.want, c.conf)
+			}
+		})
+	}
+}
+
+// A pattern in the settings of a container is about the files in there, also when it fits files of the host.
+func TestPatternsInAContainer(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"shop.conf", "other.conf"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("server {\n  listen 81;\n  root /www/shop;\n}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	section := webHost{
+		name: "nginx", uid: "0", exe: "/usr/sbin/nginx", args: "-c /etc/nginx/nginx.conf", group: "/docker/" + webBox,
+		files: map[string]string{"/usr/sbin/nginx": "", "/etc/nginx/nginx.conf": "http {\n  include " + dir + "/*.conf;\n}\n",
+			dir + "/a.conf": "server {\n  listen 80;\n  root /www/shop;\n}\n", dir + "/b*.conf": "server {\n  listen 80;\n  root /www/blog;\n}\n"},
+	}.section(t)
+	if a, b := strings.Contains(section, "\nconf|"+dir+"/a.conf|"), strings.Contains(section, "\nconf|"+dir+"/b*.conf|"); !a || !b || strings.Contains(section, "listen\t81") {
+		t.Errorf("a.conf %v, b*.conf %v:\n%s", a, b, section)
+	}
+}
+
 // A link inside a container leads to a place in there, also when it begins with "/". On the host, another file has
 // that name.
 func TestLinksInAContainer(t *testing.T) {
@@ -203,7 +276,7 @@ func TestLinksInAContainer(t *testing.T) {
 			name: "nginx", uid: "0", exe: "/usr/sbin/nginx", args: "-c /etc/nginx/nginx.conf", group: "/docker/" + webBox, links: links,
 			files: map[string]string{"/usr/sbin/nginx": "", "/www/shop/index.html": "", "/etc/nginx/nginx.conf": "http {\n  include sites/*;\n}\n", "/etc/nginx/available/shop": site},
 		}.section(t)
-		if strings.Contains(section, "81") {
+		if strings.Contains(section, "listen\t81") {
 			t.Errorf("%s: a file of the host was read:\n%s", name, section)
 		}
 		plan, _ := webPlan(t, section)
