@@ -228,6 +228,7 @@ type Config struct {
 	AD           ADConfig           `json:"ad,omitempty" yaml:"ad,omitempty"`
 	Enforcement  EnforcementConfig  `json:"enforcement,omitempty" yaml:"enforcement,omitempty"`
 	AutoDefense  AutoDefenseConfig  `json:"auto_defense,omitempty" yaml:"auto_defense,omitempty"`
+	Abuse        AbuseConfig        `json:"abuse,omitzero" yaml:"abuse,omitempty"`
 }
 
 // TrapsConfig configures optional Module 5 decoy value kinds, external decoy routes, and the protocol listener.
@@ -843,6 +844,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.AutoDefense.Validate(); err != nil {
+		return err
+	}
+	if err := c.Abuse.Validate(); err != nil {
 		return err
 	}
 	if err := c.Tarpit.FakeConsole.Validate(); err != nil {

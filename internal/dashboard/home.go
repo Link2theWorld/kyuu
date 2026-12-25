@@ -22,7 +22,6 @@ import (
 const (
 	maxHomeEvents  = 12
 	maxHomeSources = 5
-	maxHomeActions = 100
 )
 
 // Values of HomeResponse.Audit.
@@ -73,6 +72,7 @@ type HomeResponse struct {
 	Decoys      []HomeDecoy             `json:"decoys"`
 	Blocking    HomeBlocking            `json:"blocking"`
 	Actions     []EnforcementActionView `json:"actions"`
+	Abuse       *HomeAbuse              `json:"abuse,omitempty"` // missing when this process prepares no reports
 	Engine      string                  `json:"engine"`
 	Engines     []ChatEngine            `json:"engines"`
 }
@@ -169,13 +169,6 @@ type HomeDecoy struct {
 	Host string `json:"host"`
 	Used bool   `json:"used"`
 	Hits int    `json:"hits"`
-}
-
-// HomeBlocking is the enforcement mode in effect and the most permissive one kyuu.yaml allows.
-type HomeBlocking struct {
-	Enabled bool   `json:"enabled"`
-	Mode    string `json:"mode"`
-	Limit   string `json:"limit"`
 }
 
 func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
@@ -283,21 +276,14 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 			TrapPlan: s.command("trap", "plan"),
 			Serve:    s.command("serve", "--dashboard", "--dashboard-interactive"),
 		},
-		Alerts:  alerts,
-		Fixed:   fixed,
-		Checked: core.HostsRead(facts),
-		Missed:  []HomeMiss{},
-		Actions: defense.RecentActions,
-		Blocking: HomeBlocking{
-			Enabled: defense.Capabilities.EnforcementEnabled,
-			Mode:    defense.EffectiveMode,
-			Limit:   defense.ConfiguredMode,
-		},
-		Engine:  "rules",
-		Engines: []ChatEngine{},
-	}
-	if len(out.Actions) > maxHomeActions {
-		out.Actions = out.Actions[:maxHomeActions]
+		Alerts:   alerts,
+		Fixed:    fixed,
+		Checked:  core.HostsRead(facts),
+		Missed:   []HomeMiss{},
+		Actions:  defense.RecentActions,
+		Blocking: defense.Blocking,
+		Engine:   "rules",
+		Engines:  []ChatEngine{},
 	}
 	if s.cfg.Audits != nil {
 		out.Audits = &HomeAudits{Running: audits.Requested, Last: formatTimestampUTC(audits.Last, time.Time{})}
@@ -325,7 +311,8 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	s.fillDecoyActivity(&out, decoys, events, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
-	return out, nil
+	out.Abuse, err = s.homeAbuse(ctx)
+	return out, err
 }
 
 func (s *Server) command(args ...string) string {

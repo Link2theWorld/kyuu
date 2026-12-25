@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -99,6 +100,7 @@ type ProcessRecord struct {
 	Flags          []string `json:"flags,omitempty"`
 	Deleted        bool     `json:"deleted"`
 	Memfd          bool     `json:"memfd"`
+	Replaced       bool     `json:"replaced,omitempty"` // an update put another file at ExePath while the program ran
 	SuspiciousPath bool     `json:"suspicious_path"`
 	SHA256         string   `json:"sha256,omitempty"`
 }
@@ -765,7 +767,15 @@ func parseStructuredProcLine(line string) (ProcessRecord, bool) {
 	return rec, true
 }
 
+// dataDirs hold no installed programs, so a program that was started there is not one that an update replaced.
+var dataDirs = []string{"/tmp/", "/var/tmp/", "/dev/", "/run/", "/var/run/", "/proc/", "/sys/", "/var/log/", "/var/spool/", "/var/cache/"}
+
 func enrichProcessFlags(rec *ProcessRecord) {
+	inDataDir := slices.ContainsFunc(dataDirs, func(dir string) bool { return strings.HasPrefix(rec.ExePath, dir) })
+	if slices.Contains(rec.Flags, "replaced") && !inDataDir {
+		rec.Replaced = true
+		rec.ExePath = strings.TrimSuffix(rec.ExePath, " (deleted)")
+	}
 	exeLower := strings.ToLower(strings.TrimSpace(rec.ExePath))
 	if strings.Contains(exeLower, "(deleted)") {
 		rec.Deleted = true
@@ -1537,6 +1547,7 @@ func SnapshotToFacts(collectorID, targetID string, snap Snapshot) []core.Fact {
 			"flags":           p.Flags,
 			"deleted":         p.Deleted,
 			"memfd":           p.Memfd,
+			"replaced":        p.Replaced,
 			"suspicious_path": p.SuspiciousPath,
 			"exe_sha256":      p.SHA256,
 		})

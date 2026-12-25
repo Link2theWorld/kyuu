@@ -2,8 +2,11 @@ package containment
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,9 +24,11 @@ import (
 //	port=11434
 //	allow=198.51.100.0/24
 //	expires=2026-12-10T08:00:00Z
+//	ttl=86400
 //	end
 //
-// The script answers with a receipt framed by KYUU-ENFORCE-RECEIPT/1 and end.
+// expires is the end of the rules by the clock of KYUU and only names them. ttl is how many seconds the kernel of the
+// host keeps them. The script answers with a receipt framed by KYUU-ENFORCE-RECEIPT/1 and end.
 const (
 	EnforceRequestHeader = "KYUU-ENFORCE/1"
 	EnforceReceiptHeader = "KYUU-ENFORCE-RECEIPT/1"
@@ -38,6 +43,7 @@ const (
 	EnforceRenew    EnforceOp = "renew"
 	EnforceList     EnforceOp = "list"
 	EnforceInspect  EnforceOp = "inspect"
+	EnforceLogins   EnforceOp = "logins" // a list, with the SSH logins on the host
 	EnforceOff      EnforceOp = "off"
 )
 
@@ -65,10 +71,16 @@ type EnforceRequest struct {
 	Burst      int
 	Allow      []string
 	Src        string
-	Domains    []string
-	Suffixes   []string
-	Except     []string
-	Expires    time.Time
+	// Owners are addresses and networks of the owner inside Src. What they have open goes on.
+	Owners   []string
+	Domains  []string
+	Suffixes []string
+	Except   []string
+	Expires  time.Time
+	// Life is how long the rules last at most: the clock of KYUU can have been set back since Expires was chosen.
+	Life time.Duration
+	// Since is how far back the logins go.
+	Since time.Duration
 }
 
 // Validate mirrors the checks of kyuu-enforce.sh.
@@ -80,6 +92,11 @@ func (r EnforceRequest) Validate() error {
 	}
 	switch r.Op {
 	case EnforceList, EnforceInspect, EnforceOff:
+		return nil
+	case EnforceLogins:
+		if r.Since < time.Second || r.Since > ownerFor {
+			return invalidf("logins of the last %s were asked for, at most %s are kept", r.Since, ownerFor)
+		}
 		return nil
 	case EnforceRollback:
 		if !ValidEnforceID(r.ID) {
@@ -101,7 +118,7 @@ func (r EnforceRequest) Validate() error {
 		if r.Proto != "tcp" || r.Port < 1 || r.Port > 65535 {
 			return invalidf("restrict_service_port needs proto tcp and a port")
 		}
-		if len(r.Allow) > maxEnforceAllows {
+		if len(r.Allow) > MaxEnforceAllows {
 			return invalidf("too many allow entries")
 		}
 		for _, a := range r.Allow {
@@ -116,7 +133,7 @@ func (r EnforceRequest) Validate() error {
 		if r.RatePerSec < 1 || r.RatePerSec > 100000 || r.Burst < 1 || r.Burst > 100000 {
 			return invalidf("rate_limit_port needs positive rate_per_sec and burst (1..100000)")
 		}
-		if len(r.Allow) > maxEnforceAllows {
+		if len(r.Allow) > MaxEnforceAllows {
 			return invalidf("too many allow entries")
 		}
 		for _, a := range r.Allow {
@@ -127,6 +144,14 @@ func (r EnforceRequest) Validate() error {
 	case ActionBlockSource:
 		if _, err := CanonicalSource(r.Src); err != nil {
 			return err
+		}
+		if len(r.Owners) > MaxEnforceAllows {
+			return invalidf("too many owner addresses")
+		}
+		for _, o := range r.Owners {
+			if _, err := core.ParseAddrOrPrefix(o); err != nil {
+				return invalidf("owner %q must be an address or a network", o)
+			}
 		}
 	case ActionBlockOOBEgress:
 		n := len(r.Domains) + len(r.Suffixes)
@@ -146,10 +171,22 @@ func (r EnforceRequest) Validate() error {
 
 func enforceTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05Z") }
 
-// Render returns the request text sent on stdin.
-func (r EnforceRequest) Render() (string, error) {
+// Render returns the request text sent on stdin at now.
+func (r EnforceRequest) Render(now time.Time) (string, error) {
 	if err := r.Validate(); err != nil {
 		return "", err
+	}
+	ttl := int64(r.Expires.Sub(now) / time.Second)
+	if r.Life > 0 {
+		ttl = min(ttl, int64(r.Life/time.Second))
+	}
+	if r.Op == EnforceApply || r.Op == EnforceRenew {
+		if ttl < 1 {
+			return "", invalidf("expires at %s, which has passed", enforceTime(r.Expires))
+		}
+		if ttl > int64(MaxBlockTTL/time.Second) {
+			return "", invalidf("expires at %s, more than %s from now", enforceTime(r.Expires), MaxBlockTTL)
+		}
 	}
 	var b strings.Builder
 	b.WriteString(EnforceRequestHeader + "\n")
@@ -159,6 +196,9 @@ func (r EnforceRequest) Render() (string, error) {
 	}
 	if r.ID != "" {
 		b.WriteString("id=" + r.ID + "\n")
+	}
+	if r.Op == EnforceLogins {
+		b.WriteString("since=" + strconv.FormatInt(int64(r.Since/time.Second), 10) + "\n")
 	}
 	if r.Op == EnforceApply || r.Op == EnforceRenew {
 		b.WriteString("kind=" + string(r.Kind) + "\n")
@@ -180,6 +220,9 @@ func (r EnforceRequest) Render() (string, error) {
 		case ActionBlockSource:
 			src, _ := CanonicalSource(r.Src)
 			b.WriteString("src=" + src + "\n")
+			for _, o := range r.Owners {
+				b.WriteString("owner=" + o + "\n")
+			}
 		case ActionBlockOOBEgress:
 			for _, d := range r.Domains {
 				b.WriteString("domain=" + d + "\n")
@@ -192,6 +235,7 @@ func (r EnforceRequest) Render() (string, error) {
 			}
 		}
 		b.WriteString("expires=" + enforceTime(r.Expires) + "\n")
+		b.WriteString("ttl=" + strconv.FormatInt(ttl, 10) + "\n")
 	}
 	b.WriteString("end\n")
 	return b.String(), nil
@@ -206,6 +250,53 @@ type EnforceInspectedRule struct {
 	Expires string `json:"expires,omitempty"`
 }
 
+// States of the rules of an action on a host. Only RulesInEffect stops anything.
+const (
+	RulesInEffect = "ok"
+	RulesEnded    = "ended"   // the kernel ended them
+	RulesPartial  = "partial" // some are missing
+	RulesUnused   = "unused"  // nothing leads into their chain
+	RulesOld      = "old"     // written by an earlier KYUU
+)
+
+// HostAction is an action that has rules on a host.
+type HostAction struct {
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	Expires string `json:"expires,omitempty"`
+	Rules   int    `json:"rules"`
+}
+
+// HostLogin is an SSH login on a host that is open now, or that was made with a key.
+type HostLogin struct {
+	Addr    netip.Addr
+	How     string // core.OwnerByKey, core.OwnerByPass, or core.OwnerByLogin when nobody knows
+	Account string
+	Ago     time.Duration // since the login; meaningless with core.OwnerByLogin
+	Open    bool
+}
+
+// parseHostLogin reads address, way, account, seconds since the login, and "open" or "over".
+func parseHostLogin(raw string) (HostLogin, bool) {
+	f := strings.Split(raw, ",")
+	if len(f) != 5 {
+		return HostLogin{}, false
+	}
+	addr, err := netip.ParseAddr(f[0])
+	addr = addr.Unmap()
+	l := HostLogin{Addr: addr, Account: f[2], Open: f[4] == "open"}
+	secs, serr := strconv.ParseInt(f[3], 10, 32)
+	switch {
+	case err != nil || !addr.IsGlobalUnicast() || addr.Zone() != "":
+		return HostLogin{}, false
+	case serr != nil || f[1] != core.OwnerByKey && f[1] != core.OwnerByPass:
+		l.How = core.OwnerByLogin
+	default:
+		l.How, l.Ago = f[1], time.Duration(secs)*time.Second
+	}
+	return l, l.Open || l.How == core.OwnerByKey
+}
+
 // EnforceReceipt is the parsed answer of kyuu-enforce.
 type EnforceReceipt struct {
 	Op           string                 `json:"op"`
@@ -218,7 +309,13 @@ type EnforceReceipt struct {
 	DockerUser   string                 `json:"docker_user,omitempty"`
 	Expires      string                 `json:"expires,omitempty"`
 	Active       map[string]int         `json:"active,omitempty"`
+	Actions      []HostAction           `json:"actions,omitempty"`
 	InspectRules []EnforceInspectedRule `json:"inspect_rules,omitempty"`
+	// Left are the rules that an undo or an off could not remove: backend, place, number of rules.
+	Left   []string    `json:"left,omitempty"`
+	Logins []HostLogin `json:"-"`
+	// LoginsRead tells what the host could say about its logins: which are open, and which there were.
+	LoginsRead struct{ Open, Log bool } `json:"-"`
 }
 
 // OK reports whether the receipt carries status=ok.
@@ -226,7 +323,8 @@ func (r EnforceReceipt) OK() bool { return r.Status == "ok" }
 
 var (
 	receiptValuePattern     = regexp.MustCompile(`^[A-Za-z0-9_.,:-]{0,80}$`)
-	receiptRuleValuePattern = regexp.MustCompile(`^[A-Za-z0-9_.,:/| +-]{1,200}$`)
+	receiptRuleValuePattern = regexp.MustCompile(`^[A-Za-z0-9_.,:/| +!=@{}-]{1,200}$`)
+	receiptLoginPattern     = regexp.MustCompile(`^[A-Za-z0-9_.,:-]{1,120}$`)
 )
 
 // ParseEnforceReceipt parses a receipt, ignoring anything outside the receipt frame.
@@ -267,6 +365,12 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 			}
 			continue
 		}
+		if key == "login" && receiptLoginPattern.MatchString(val) {
+			if l, ok := parseHostLogin(val); ok {
+				rc.Logins = append(rc.Logins, l)
+			}
+			continue
+		}
 		if !receiptValuePattern.MatchString(val) {
 			return EnforceReceipt{}, fmt.Errorf("containment: malformed receipt line")
 		}
@@ -297,6 +401,16 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 				}
 				rc.Active[id], _ = strconv.Atoi(n)
 			}
+		case "action":
+			if f := strings.SplitN(val, ",", 3); len(f) == 3 && ValidEnforceID(f[0]) {
+				rc.Actions = append(rc.Actions, HostAction{ID: f[0], State: f[1], Expires: f[2]})
+			}
+		case "left":
+			rc.Left = append(rc.Left, val)
+		case "open_logins":
+			rc.LoginsRead.Open = val == "yes"
+		case "login_log":
+			rc.LoginsRead.Log = val == "yes" || val == "cut"
 		}
 	}
 	if !in || !done {
@@ -305,7 +419,69 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 	if rc.Status != "ok" && rc.Status != "error" {
 		return EnforceReceipt{}, fmt.Errorf("containment: receipt status %q", rc.Status)
 	}
+	if len(rc.Actions) == 0 {
+		// The script of an earlier KYUU only counts rules.
+		for id := range rc.Active {
+			rc.Actions = append(rc.Actions, HostAction{ID: id, State: RulesOld})
+		}
+		slices.SortFunc(rc.Actions, func(a, b HostAction) int { return strings.Compare(a.ID, b.ID) })
+	}
+	for i, a := range rc.Actions {
+		rc.Actions[i].Rules = rc.Active[a.ID]
+	}
 	return rc, nil
+}
+
+// ErrEnforceScriptOld means that a server has the kyuu-enforce.sh of an earlier KYUU. It takes no new actions.
+var ErrEnforceScriptOld = errors.New("the script on the server is of an earlier KYUU, kyuu-target-init.sh --enforce installs the current one")
+
+// enforceErrors puts the refusals of kyuu-enforce.sh into words that a person can act on.
+var enforceErrors = map[string]string{
+	"not_root":            "the script does not run as root",
+	"busy":                "another change of the firewall is not finished",
+	"no_firewall":         "the server has neither nft nor iptables",
+	"no_iptables":         "the server has no iptables",
+	"no_nftables":         "the server has no nft",
+	"family_unavailable":  "the server has no firewall for IPv6",
+	"read_failed":         "the firewall does not list its rules",
+	"nft_failed":          "nft refused the rules",
+	"iptables_failed":     "iptables refused the rules",
+	"not_in_effect":       "the firewall accepted the rules but does not hold them",
+	"rules_left":          "rules are left in the firewall",
+	"ssh_port":            "the port carries SSH",
+	"ssh_client":          "KYUU itself connects from there",
+	"ssh_client_unparsed": "the address of the SSH session is unknown",
+	"protected_range":     "the address is protected",
+	"too_broad":           "the network is wider than /8 (IPv4) or /32 (IPv6)",
+}
+
+// EnforceAnswer reads what kyuu-enforce.sh on targetID printed. runErr is the error of the command or of the connection.
+func EnforceAnswer(targetID string, op EnforceOp, stdout string, runErr error) (EnforceReceipt, error) {
+	rc, err := ParseEnforceReceipt(stdout)
+	if err != nil {
+		if runErr != nil {
+			err = runErr
+		}
+		return EnforceReceipt{}, fmt.Errorf("kyuu-enforce on %s: %w", targetID, err)
+	}
+	return rc, rc.failure(targetID, op)
+}
+
+func (r EnforceReceipt) failure(targetID string, op EnforceOp) error {
+	if r.OK() {
+		return nil
+	}
+	if r.Error == "unknown_key" || r.Error == "invalid_op" {
+		return fmt.Errorf("kyuu-enforce on %s refused %s: %w", targetID, op, ErrEnforceScriptOld)
+	}
+	why := enforceErrors[r.Error]
+	if why == "" {
+		why = r.Error
+	}
+	if len(r.Left) > 0 {
+		why += " (" + strings.Join(r.Left, " ") + ")"
+	}
+	return fmt.Errorf("kyuu-enforce on %s refused %s: %s", targetID, op, why)
 }
 
 var (
@@ -342,7 +518,7 @@ func SNIApexHex(domain string) string {
 	return fmt.Sprintf("|00%04x|%s", len(domain), domain)
 }
 
-// HostRuleCommands returns, in order, the iptables/ip6tables argv kyuu-enforce.sh runs to add the rules of an
+// HostRuleCommands returns, in order, the iptables/ip6tables argv that add the rules kyuu-enforce.sh adds for an
 // apply or renew request. sshClient is the SSH_CLIENT address the script adds to service allowlists ("" for none).
 // dockerUser reports per family whether DOCKER-USER exists; families lists the available families (4, 6).
 func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dockerUser map[int]bool) ([][]string, error) {
@@ -352,95 +528,69 @@ func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dock
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	tail := []string{"-m", "comment", "--comment", "kyuu-" + req.ID, "-m", "time", "--datestop", req.Expires.UTC().Format("2006-01-02T15:04:05")}
-	rule := func(family int, verb, chain string, pos bool, match []string, target string) []string {
+	var out [][]string
+	add := func(family int, verb, chain, target string, match []string) {
 		argv := []string{enforceBin(family), "-w", verb, chain}
-		if pos {
+		if verb == "-I" {
 			argv = append(argv, "1")
 		}
 		argv = append(argv, match...)
-		argv = append(argv, tail...)
-		return append(argv, "-j", target)
+		out = append(out, append(argv, "-m", "comment", "--comment", "", "-m", "time", "--datestop",
+			req.Expires.UTC().Format("2006-01-02T15:04:05"), "-j", target))
 	}
-	var out [][]string
 	for _, f := range families {
 		fwd := dockerUser[f]
+		port := strconv.Itoa(req.Port)
+		// Replies to connections that start here can arrive on the same port number.
+		in := []string{"-p", req.Proto, "--dport", port, "!", "-i", "lo", "-m", "conntrack", "--ctdir", "ORIGINAL"}
+		published := []string{"-p", req.Proto, "-m", "conntrack", "--ctstate", "DNAT", "--ctorigdstport", port, "--ctdir", "ORIGINAL"}
 		switch req.Kind {
 		case ActionBlockSource:
 			src, _ := CanonicalSource(req.Src)
 			if enforceFamilyOf(src) != f {
 				continue
 			}
-			out = append(out,
-				rule(f, "-I", ChainKYUUIn, true, []string{"-s", src}, "DROP"),
-				rule(f, "-I", ChainKYUUOut, true, []string{"-d", src}, "DROP"))
+			places := [][2]string{{ChainKYUUIn, "-s"}, {ChainKYUUOut, "-d"}}
 			if fwd {
-				out = append(out,
-					rule(f, "-I", ChainKYUUFwd, true, []string{"-s", src}, "DROP"),
-					rule(f, "-I", ChainKYUUFwd, true, []string{"-d", src}, "DROP"))
+				places = append(places, [2]string{ChainKYUUFwd, "-s"}, [2]string{ChainKYUUFwd, "-d"})
 			}
-		case ActionRestrictServicePort:
+			for _, p := range places {
+				add(f, "-I", p[0], "DROP", []string{p[1], src})
+			}
+			blocked, _ := core.ParseAddrOrPrefix(src)
+			for _, o := range req.Owners {
+				if a, err := core.ParseAddrOrPrefix(o); err != nil || !blocked.Overlaps(a) {
+					continue
+				}
+				for _, p := range places {
+					add(f, "-I", p[0], "RETURN", []string{p[1], o, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED"})
+				}
+			}
+		case ActionRestrictServicePort, ActionRateLimitPort:
 			allow := builtinAllowV4
 			if f == 6 {
 				allow = builtinAllowV6
 			}
 			allow = append([]string(nil), allow...)
-			for _, a := range req.Allow {
-				if enforceFamilyOf(a) == f {
+			for _, a := range append(append([]string(nil), req.Allow...), sshClient) {
+				if a != "" && enforceFamilyOf(a) == f {
 					allow = append(allow, a)
 				}
 			}
-			if sshClient != "" && enforceFamilyOf(sshClient) == f {
-				allow = append(allow, sshClient)
-			}
-			port := strconv.Itoa(req.Port)
-			in := []string{"-p", "tcp", "--dport", port}
-			for _, a := range allow {
-				out = append(out, rule(f, "-A", ChainKYUUIn, false, append(append([]string(nil), in...), "-s", a), "RETURN"))
-			}
-			out = append(out, rule(f, "-A", ChainKYUUIn, false, in, "DROP"))
-			if fwd {
-				fm := []string{"-p", "tcp", "-m", "conntrack", "--ctstate", "DNAT", "--ctorigdstport", port, "--ctdir", "ORIGINAL"}
+			ports := func(chain string, match []string) {
 				for _, a := range allow {
-					out = append(out, rule(f, "-A", ChainKYUUFwd, false, append(append([]string(nil), fm...), "-s", a), "RETURN"))
+					add(f, "-A", chain, "RETURN", append(slices.Clip(match), "-s", a))
 				}
-				out = append(out, rule(f, "-A", ChainKYUUFwd, false, fm, "DROP"))
-			}
-		case ActionRateLimitPort:
-			allow := builtinAllowV4
-			if f == 6 {
-				allow = builtinAllowV6
-			}
-			allow = append([]string(nil), allow...)
-			for _, a := range req.Allow {
-				if enforceFamilyOf(a) == f {
-					allow = append(allow, a)
+				if req.Kind == ActionRateLimitPort {
+					match = append(slices.Clip(match), "-m", "conntrack", "--ctstate", "NEW",
+						"-m", "hashlimit", "--hashlimit-above", strconv.Itoa(req.RatePerSec)+"/sec", "--hashlimit-burst", strconv.Itoa(req.Burst),
+						"--hashlimit-mode", "srcip", "--hashlimit-name", "k_"+strings.TrimPrefix(req.ID, "enf_"))
 				}
+				add(f, "-A", chain, "DROP", match)
 			}
-			if sshClient != "" && enforceFamilyOf(sshClient) == f {
-				allow = append(allow, sshClient)
-			}
-			port := strconv.Itoa(req.Port)
-			rateSpec := strconv.Itoa(req.RatePerSec) + "/sec"
-			burstSpec := strconv.Itoa(req.Burst)
-			hlName := "k_" + strings.TrimPrefix(req.ID, "enf_")
-			in := []string{"-p", req.Proto, "--dport", port}
-			for _, a := range allow {
-				out = append(out, rule(f, "-A", ChainKYUUIn, false, append(append([]string(nil), in...), "-s", a), "RETURN"))
-			}
-			hlMatch := append(append([]string(nil), in...),
-				"-m", "hashlimit", "--hashlimit-above", rateSpec, "--hashlimit-burst", burstSpec,
-				"--hashlimit-mode", "srcip", "--hashlimit-name", hlName)
-			out = append(out, rule(f, "-A", ChainKYUUIn, false, hlMatch, "DROP"))
+			ports(ChainKYUUIn, in)
 			if fwd {
-				fm := []string{"-p", req.Proto, "-m", "conntrack", "--ctstate", "DNAT", "--ctorigdstport", port, "--ctdir", "ORIGINAL"}
-				for _, a := range allow {
-					out = append(out, rule(f, "-A", ChainKYUUFwd, false, append(append([]string(nil), fm...), "-s", a), "RETURN"))
-				}
-				fmRL := append(append([]string(nil), fm...),
-					"-m", "hashlimit", "--hashlimit-above", rateSpec, "--hashlimit-burst", burstSpec,
-					"--hashlimit-mode", "srcip", "--hashlimit-name", hlName)
-				out = append(out, rule(f, "-A", ChainKYUUFwd, false, fmRL, "DROP"))
+				ports(ChainKYUUFwd, published)
 			}
 		case ActionBlockOOBEgress:
 			chains := []string{ChainKYUUOut}
@@ -453,7 +603,7 @@ func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dock
 						// Containers' own outbound connections only: no replies, no inbound traffic to published ports.
 						match = append(append(append([]string(nil), match[:4]...), "-m", "conntrack", "!", "--ctstate", "DNAT", "--ctdir", "ORIGINAL"), match[4:]...)
 					}
-					out = append(out, rule(f, "-A", chain, false, match, target))
+					add(f, "-A", chain, target, match)
 				}
 				for _, e := range req.Except {
 					dnsMatches(e, func(m []string) { add(m, "RETURN") })
@@ -474,6 +624,9 @@ func HostRuleCommands(req EnforceRequest, sshClient string, families []int, dock
 				}
 			}
 		}
+	}
+	for _, argv := range out {
+		argv[slices.Index(argv, "--comment")+1] = fmt.Sprintf("kyuu-%s|%s|%d", req.ID, enforceTime(req.Expires), len(out))
 	}
 	return out, nil
 }
@@ -498,6 +651,7 @@ func RenderHostDraft(req EnforceRequest, header string) (contain, rollback strin
 	}
 	var c, r strings.Builder
 	writeDraftHeader(&c, header, "Run as root on the target. Rules expire on their own at "+enforceTime(req.Expires)+".")
+	c.WriteString("set -e\nchanged=0\n")
 	for _, f := range []int{4, 6} {
 		bin := enforceBin(f)
 		fmt.Fprintf(&c, "if %s -w -n -L INPUT >/dev/null 2>&1; then\n", bin)
@@ -520,8 +674,9 @@ func RenderHostDraft(req EnforceRequest, header string) (contain, rollback strin
 				fmt.Fprintf(&c, "  %s\n", line)
 			}
 		}
-		c.WriteString("fi\n")
+		c.WriteString("  changed=1\nfi\n")
 	}
+	c.WriteString("[ \"$changed\" = 1 ] || { echo 'iptables is not available here. Nothing was changed.' >&2; exit 1; }\n")
 	writeDraftHeader(&r, header, "Run as root on the target. Removes only the rules of this action.")
 	for _, argv := range cmds {
 		del := append([]string{argv[0], "-w", "-D", argv[3]}, argv[4:]...)

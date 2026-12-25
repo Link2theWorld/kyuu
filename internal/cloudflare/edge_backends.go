@@ -68,6 +68,22 @@ func (g *WAFApprovalGate) tokenForAction(action WAFAction) (string, error) {
 	if !enabled {
 		return "", ErrWAFActionDisabled
 	}
+	return g.edgeToken(ref)
+}
+
+// tokenForRemoval returns the token that wrote rule. The switch of its backend can be off by now.
+func (g *WAFApprovalGate) tokenForRemoval(rule WAFAppliedRule) (string, error) {
+	switch {
+	case rule.Action == WAFActionUnderAttack:
+		return g.edgeToken(g.cfg.UnderAttack.TokenVaultRef)
+	case rule.ListID != "":
+		return g.edgeToken(g.cfg.IPList.TokenVaultRef)
+	default:
+		return g.resolveMinimalPrivilegeToken()
+	}
+}
+
+func (g *WAFApprovalGate) edgeToken(ref string) (string, error) {
 	token, err := g.vault.Get(strings.TrimSpace(ref))
 	if err != nil {
 		return "", err
@@ -109,10 +125,16 @@ func (g *WAFApprovalGate) rememberPending(rule WAFAppliedRule) error {
 	return nil
 }
 
+// forgetRejected drops the record of a change that was not made. When nobody knows that, it returns a WAFWriteError.
 func (g *WAFApprovalGate) forgetRejected(rule WAFAppliedRule, err error) error {
+	if err == nil {
+		return nil
+	}
 	var api *edgeAPIError
 	if !errors.As(err, &api) || api.status >= 500 {
-		return err
+		if err = unconfirmedWrite(err, false); errors.As(err, new(*WAFWriteError)) {
+			return err
+		}
 	}
 	if g.cfg.DeletePending != nil {
 		if deleteErr := g.cfg.DeletePending(rule); deleteErr != nil {
@@ -314,16 +336,16 @@ func (g *WAFApprovalGate) addListIP(ctx context.Context, token string, rule *WAF
 	}
 	rule.ListOperationID = op.ID
 	if err := g.updateListPending(*rule); err != nil {
-		return err
+		return &WAFWriteError{Err: err}
 	}
 	if err := g.waitListOperation(ctx, token, rule.ListAccountID, op); err != nil {
 		if op.ID != "" {
 			// Reconcile the accepted operation on the next cleanup pass, even if
 			// this approval context has expired.
 			rule.ExpiresAt = rule.AppliedAt
-			return errors.Join(err, g.updateListPending(*rule))
+			err = errors.Join(err, g.updateListPending(*rule))
 		}
-		return err
+		return &WAFWriteError{Err: err}
 	}
 	return nil
 }
@@ -346,7 +368,7 @@ func (g *WAFApprovalGate) updateListPending(rule WAFAppliedRule) error {
 }
 
 func (g *WAFApprovalGate) removeListIP(ctx context.Context, token string, rule WAFAppliedRule) error {
-	if rule.ListID != g.cfg.IPList.ID || rule.ListAccountID != g.cfg.IPList.AccountID || !g.cfg.IPList.Enabled {
+	if rule.ListID != g.cfg.IPList.ID || rule.ListAccountID != g.cfg.IPList.AccountID {
 		return errors.New("cloudflare: restore the original IP List configuration before revoking items")
 	}
 	if rule.ListOperationID != "" {

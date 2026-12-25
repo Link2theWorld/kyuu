@@ -351,7 +351,7 @@ func TestLiveFindingsCauseNoAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	outcome, err := engine.RespondToCriticalFindings(context.Background(), "web-01", all)
+	outcome, err := engine.RespondToCriticalFindings(context.Background(), containment.Target{ID: "web-01", Here: true}, all)
 	if err != nil || len(outcome.Actions) > 0 {
 		t.Errorf("actions %+v, %v", outcome, err)
 	}
@@ -467,6 +467,7 @@ func TestServeTellsWhatTheLogsShow(t *testing.T) {
 		time.Sleep(6 * time.Second)
 		write(line("203.0.113.7", "POST /key/generate", 200), line("203.0.113.8", "POST /key/generate", 401))
 		time.Sleep(10 * time.Second)
+		synctest.Wait()
 		if len(told) != 1 || told[0].Title != "203.0.113.7 changed the AI gateway: POST /key/generate" || told[0].Asset.Host != "web-01" {
 			t.Errorf("told %+v", told)
 		}

@@ -149,13 +149,12 @@ func TestWakeLogNamesWhatHappened(t *testing.T) {
 	if line := run(core.AutoDefenseModeDryRun, nil); !strings.Contains(line, "status=dry_run ") {
 		t.Errorf("dry_run: %q", line)
 	}
-	runners := &recordingHotDeployRunners{}
 	applied := run(core.AutoDefenseModeAuto, func(o *AutoDefenseServiceConfig) {
 		o.Config.Enforcement.LocalWAF = core.LocalWAFConfig{Enabled: true, Engine: "nginx", SnippetDir: filepath.Join(t.TempDir(), "waf")}
 		o.Policy.WAFBackend = "local_nginx"
 		o.Config.Targets[0].Type = "local"
 		o.HotDeployOptions = HotDeployOptions{
-			LocalCommandRunner: recordingFWRunner{parent: runners}, LocalWAFRunner: recordingWAFRunner{parent: runners}, LocalFirewallBackend: "nftables",
+			Host: &recordingHostChannel{available: map[string]bool{o.Config.Targets[0].ID: true}}, LocalWAFRunner: testAppLocalWAFRunner{},
 		}
 	})
 	if !strings.Contains(applied, "status=applied · waf=1 · firewall=1") {

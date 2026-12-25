@@ -32,6 +32,11 @@ func blockCand(target, src string, confirmed, edge bool) Candidate {
 	}
 }
 
+func seenInLog(c Candidate) Candidate {
+	c.Source = "auto_defense"
+	return c
+}
+
 func chatCand(target, app, itemType, itemID string, sev core.RiskLevel) Candidate {
 	return Candidate{
 		Key: candidateKey(ActionDisableChatUIItem, target, itemType+":"+itemID), Kind: ActionDisableChatUIItem, TargetID: target,
@@ -79,6 +84,20 @@ func testClassifierConfig(t *testing.T, rules core.EnforcementRules) ClassifierC
 	}
 }
 
+// The block of an IPv6 address holds for all that its client can switch to, but never for a server of yours.
+func TestBlockOfAnIPv6Client(t *testing.T) {
+	e := &Enforcer{cfg: EnforcerConfig{Classifier: testClassifierConfig(t, core.EnforcementRules{})}}
+	for source, want := range map[string]string{
+		"2001:db8:5::7": "2001:db8:5::/64",
+		"2001:db8::7":   "2001:db8::7", // next to a server
+		"203.0.113.7":   "203.0.113.7",
+	} {
+		if c := e.wholeClient(blockCand("web-1", source, true, true)); c.Subject() != want || c.Key != candidateKey(ActionBlockSource, "web-1", want) {
+			t.Errorf("%s: blocks %s with the key %s, want %s", source, c.Subject(), c.Key, want)
+		}
+	}
+}
+
 func TestClassifyDefaultsRulesAndAntiLockout(t *testing.T) {
 	allowAll := core.EnforcementRules{Allow: []string{"*"}}
 	cases := []struct {
@@ -117,6 +136,7 @@ func TestClassifyDefaultsRulesAndAntiLockout(t *testing.T) {
 			rules: core.EnforcementRules{Ask: []string{"block_oob_egress(*.oast.pro)"}}, want: VerdictAsk, reason: "rule_ask"},
 
 		{name: "decoy used", c: blockCand("web-1", "203.0.113.7", true, true), want: VerdictExecute, reason: "decoy_used"},
+		{name: "attack in a log", c: seenInLog(blockCand("web-1", "203.0.113.7", true, true)), want: VerdictExecute, reason: "attack_seen"},
 		{name: "unconfirmed", c: blockCand("web-1", "203.0.113.7", false, false), want: VerdictAsk, reason: "unconfirmed"},
 		{name: "network", c: blockCand("web-1", "203.0.113.0/26", true, false), want: VerdictAsk, reason: "network_range"},
 		{name: "cgnat", c: blockCand("web-1", "100.64.1.2", true, false), want: VerdictAsk, reason: "shared_range"},
@@ -125,6 +145,8 @@ func TestClassifyDefaultsRulesAndAntiLockout(t *testing.T) {
 		{name: "cloudflare edge v6", c: blockCand("web-1", "2606:4700::1", true, false), want: VerdictAsk, reason: "shared_range"},
 		{name: "crawler range", c: blockCand("web-1", "203.0.113.200", true, true), want: VerdictAsk, reason: "shared_range"},
 		{name: "ipv6 decoy used", c: blockCand("web-1", "2001:db8:5::7", true, false), want: VerdictExecute, reason: "decoy_used"},
+		{name: "ipv6 client", c: blockCand("web-1", "2001:db8:5::/64", true, false), want: VerdictExecute, reason: "decoy_used"},
+		{name: "ipv6 network", c: blockCand("web-1", "2001:db8:5::/63", true, false), want: VerdictAsk, reason: "network_range"},
 		{name: "target address", c: blockCand("web-1", "192.0.2.10", true, false), rules: allowAll, want: VerdictDeny, reason: "protected_address"},
 		{name: "network holding a target", c: blockCand("web-1", "192.0.2.0/24", true, false), rules: allowAll, want: VerdictDeny, reason: "protected_address"},
 		{name: "kyuu host", c: blockCand("web-1", "192.0.2.250", true, false), rules: allowAll, want: VerdictDeny, reason: "protected_address"},

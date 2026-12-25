@@ -153,6 +153,8 @@ func openHotDeployForCLI(
 	} else if hdOpts.Mode == "" {
 		if strings.TrimSpace(cfg.AutoDefense.Mode) != "" {
 			hdOpts.Mode = containmentModeFromAutoDefense(cfg.AutoDefense.Mode)
+		} else if strings.TrimSpace(cfg.Enforcement.Mode) == "" {
+			hdOpts.Mode = containment.ModeAuto // whoever types the command has approved it
 		} else if parsed, perr := containment.ParseEnforcementMode(cfg.Enforcement.Mode); perr == nil {
 			hdOpts.Mode = parsed
 		} else {

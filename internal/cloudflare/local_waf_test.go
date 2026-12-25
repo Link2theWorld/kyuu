@@ -3,8 +3,10 @@ package cloudflare
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -248,6 +250,24 @@ func TestLocalWAFDoesNotTurnEveryoneAway(t *testing.T) {
 			tc.spec.Backend = backend
 			if _, _, err := ValidateWAFRuleSpec(tc.spec, WAFRuleGuard{}); (err == nil) != tc.ok {
 				t.Errorf("%s on %s: %v", tc.name, backend, err)
+			}
+		}
+	}
+}
+
+// The rule has to end while KYUU does not run as well, so nginx reads the clock.
+func TestNginxRuleEndsWithoutKYUU(t *testing.T) {
+	condition := regexp.MustCompile(`if \(\$msec ~ "([^"]+)"\) \{\n    set \$kyuu_waf_rule 0;`)
+	for _, expiry := range []int64{1798154030, 1798154039, 1799999999, 1800000000, 1899999990, 2999999999} {
+		snippet := CompileNginxWAFRule("rule", WAFRuleSpec{Action: WAFActionBlock, Predicate: WAFRulePredicate{PathPrefixes: []string{"/login"}}}, time.Unix(expiry, 0))
+		m := condition.FindStringSubmatch(snippet)
+		if m == nil {
+			t.Fatalf("no lifetime:\n%s", snippet)
+		}
+		over := regexp.MustCompile(m[1])
+		for _, d := range []int64{-1e9, -1e6, -86400, -3600, -61, -10, -9, -1, 0, 1, 9, 10, 11, 61, 3600, 86400, 1e6, 1e9} {
+			if msec := fmt.Sprintf("%d.125", expiry+d); over.MatchString(msec) != (d >= 0) {
+				t.Errorf("expiry %d: at %s over is %v", expiry, msec, over.MatchString(msec))
 			}
 		}
 	}
