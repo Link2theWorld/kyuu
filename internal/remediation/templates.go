@@ -29,6 +29,7 @@ const (
 	TemplateProxyRejectBareIPTLS        = "PROXY-01/nginx-ssl-reject-handshake"
 	TemplateProxyUniformErrorEnvelope   = "PROXY-02/nginx-uniform-error-envelope"
 	TemplateWAFAntiOCRAuthChallenge     = "WAF-01/anti-ocr-auth-challenge"
+	TemplateKeepChange                  = "FIX-01/keep-change"
 )
 
 type dynamicTemplate struct {
@@ -104,6 +105,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		dynamicTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
 		dynamicTemplate{id: TemplateProxyUniformErrorEnvelope, render: renderUniformErrors},
 		dynamicTemplate{id: TemplateWAFAntiOCRAuthChallenge, render: renderAuthChallenge},
+		hostTemplate{id: TemplateKeepChange, render: renderKeepChange},
 	}
 }
 

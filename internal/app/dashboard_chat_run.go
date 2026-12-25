@@ -539,7 +539,7 @@ func (r *chatRun) respond(ctx context.Context, home dashboard.HomeResponse, id s
 		}
 	}
 	if len(found) > 0 {
-		run := store.Run{Kind: store.RunMission, Time: r.c.now(), Keep: func(core.Finding, time.Time) bool { return true }}
+		run := store.Run{Kind: store.RunMission, Version: r.c.cfg.Global.versionString(), Time: r.c.now(), Keep: func(core.Finding, time.Time) bool { return true }}
 		if _, err := st.UpsertRunFindings(ctx, found, run); err != nil {
 			return fmt.Errorf("app: store evidence findings: %w", err)
 		}
