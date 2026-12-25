@@ -713,8 +713,9 @@ func (p *play) wrongAfterStop() string {
 }
 
 // minutesToSettle is how long KYUU takes at most to put in order what it finds: to give up a request that is under way,
-// to carry the action out itself, and to wait until its trial has ended on a server that it cannot reach.
-const minutesToSettle = int((crashedAfter+trialLife)/time.Minute) + 2
+// to carry the action out itself, and to wait until its trial has ended on a server that it cannot reach. Two processes
+// can have tried the same.
+const minutesToSettle = int((crashedAfter+2*trialLife)/time.Minute) + 2
 
 // wrongInTheEnd says what is not in order when nothing else goes wrong for a while.
 func (p *play) wrongInTheEnd() string {

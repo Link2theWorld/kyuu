@@ -437,16 +437,23 @@ func (e *Enforcer) lastWord(ctx context.Context, c Candidate) (*core.Enforcement
 	return lastWord(recs, e.now()), err
 }
 
-func lastWord(newestFirst []core.EnforcementRecord, now time.Time) *core.EnforcementRecord {
-	for _, r := range newestFirst {
-		switch r = undone(r); {
-		case (r.Status == core.EnforcementRolledBack || r.Status == core.EnforcementRejected) && before(r.ExpiresAt, now):
-			return &r
-		case r.Open(), r.Status == core.EnforcementExpired && !r.Auto:
-			return nil // somebody wanted it since
+func lastWord(recs []core.EnforcementRecord, now time.Time) *core.EnforcementRecord {
+	var word *core.EnforcementRecord
+	for _, r := range recs {
+		r = undone(r)
+		if (r.Status == core.EnforcementRolledBack || r.Status == core.EnforcementRejected) && before(r.ExpiresAt, now) &&
+			(word == nil || r.UpdatedAt.After(word.UpdatedAt)) {
+			word = &r
 		}
 	}
-	return nil
+	if word == nil || slices.ContainsFunc(recs, func(r core.EnforcementRecord) bool {
+		// Somebody wanted it since. With a clock that was set back, only what is surely later counts.
+		later := r.CreatedAt.After(word.UpdatedAt) && r.UpdatedAt.After(word.UpdatedAt) && !r.CreatedAt.After(now)
+		return later && (r.Open() && r.Undo == nil || r.Status == core.EnforcementExpired && !r.Auto)
+	}) {
+		return nil
+	}
+	return word
 }
 
 // undone returns an action as it is once its undo has been carried out.

@@ -104,3 +104,34 @@ func TestApprovedRequestLastsAsLongAsItAskedFor(t *testing.T) {
 		t.Fatalf("the rules last %s", got)
 	}
 }
+
+// The clock was ahead when alice blocked an address for the first time. Later she ended the second block of it.
+func TestUndoCountsWhenTheClockWasSetBack(t *testing.T) {
+	ctx := context.Background()
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	c := blockCand("web-1", "203.0.113.7", true, false)
+	block := func(life time.Duration) string {
+		t.Helper()
+		out, err := h.e.ProcessDirect(ctx, c, life, "cli:alice", "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Record.ID
+	}
+	h.ahead = 72 * time.Hour
+	first := block(time.Hour)
+	h.ahead = 0
+	second := block(48 * time.Hour)
+	h.wait(25 * time.Hour)
+	h.minute()
+	if got := h.get(first); got.Status != core.EnforcementExpired {
+		t.Fatalf("the first block: %+v", got)
+	}
+	if _, err := h.e.Rollback(ctx, second, "cli:alice", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(time.Hour)
+	if rep := h.process(c); len(rep.Outcomes) != 1 || rep.Outcomes[0].Event != EventQueued || rep.Outcomes[0].Record.Reason != askUndone {
+		t.Fatalf("an hour after a person undid the block: %+v", rep.Outcomes)
+	}
+}
