@@ -466,11 +466,13 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		litellm  string // whether the settings file of LiteLLM has a master key
 		service  string // the unit that makes the container, and its file
 		uid      int
+		free     bool // from AppArmor and SELinux
 	}
 	type unset struct{ file, service, name, setting string }
 	byID := map[string]*record{}
 	var order []string
 	labels := map[string]map[string]string{}
+	confines := map[string]bool{} // by engine
 	var compose []ComposeLine
 	var missing []unset
 	for _, line := range strings.Split(content, "\n") {
@@ -478,6 +480,8 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		switch {
 		case strings.HasPrefix(line, "engine="):
 			read = true
+		case strings.HasPrefix(line, "confines "):
+			confines[strings.TrimPrefix(line, "confines ")] = true
 		case strings.HasPrefix(line, "{"):
 			var d struct {
 				Engine string
@@ -532,6 +536,8 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 				rec.litellm = val
 			case "service":
 				rec.service = val
+			case "opt":
+				rec.free = rec.free || val == "unconfined"
 			case "label":
 				if k, v, ok := strings.Cut(val, "="); ok {
 					if labels[id] == nil {
@@ -554,7 +560,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			}
 		}
 		c := convertDockerDocToRuntime(rec.doc)
-		c.ID, c.Engine = id, rec.engine
+		c.ID, c.Engine, c.Confined = id, rec.engine, confines[rec.engine] && !rec.free
 		c.ComposeService = labels[id]["com.docker.compose.service"]
 		c.ComposeProject = labels[id]["com.docker.compose.project"]
 		c.ComposeDir = labels[id]["com.docker.compose.project.working_dir"]

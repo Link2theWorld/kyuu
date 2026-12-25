@@ -1,6 +1,7 @@
 package remediation
 
 import (
+	"cmp"
 	_ "embed"
 	"fmt"
 	"path"
@@ -25,8 +26,9 @@ type GrantKind string
 
 const (
 	GrantPrivileged GrantKind = "privileged"
-	GrantSocket     GrantKind = "socket" // of the container engine
-	GrantMount      GrantKind = "mount"  // the container can write to what decides who is root, or to what root runs
+	GrantSocket     GrantKind = "socket"  // of the container engine
+	GrantSystemd    GrantKind = "systemd" // its socket, or that of the system bus
+	GrantMount      GrantKind = "mount"   // the container can write to what decides who is root, or to what root runs
 	GrantCapability GrantKind = "capability"
 )
 
@@ -36,6 +38,7 @@ var (
 	engineDir = regexp.MustCompile(`^(/var)?/run(/(containerd|crio|k3s(/containerd)?|podman|user(/[0-9]+(/podman)?)?))?$`)
 	// otherSocket takes requests in another language than that of Docker, which no proxy for Docker understands.
 	otherSocket  = regexp.MustCompile(`/(containerd|crio|k3s|user/[0-9]+$)`)
+	systemd      = regexp.MustCompile(`^(/var)?/run/(dbus(/system_bus_socket)?|systemd(/private)?)$`)
 	takeoverCaps = []string{"ALL", "BPF", "DAC_READ_SEARCH", "SYS_ADMIN", "SYS_MODULE", "SYS_RAWIO"}
 
 	// Whoever can write to one of the first directories, or to anything in the others, decides who is root on the host or
@@ -105,6 +108,8 @@ func (c HostContainer) Grants() []Grant {
 		case engineSocket.MatchString(m), engineDir.MatchString(m), m == "/" && readOnly && c.Root:
 			// A socket takes requests on a read-only mount too.
 			out = append(out, Grant{GrantSocket, m})
+		case systemd.MatchString(m) && c.Root && !c.Confined:
+			out = append(out, Grant{GrantSystemd, m})
 		case !readOnly:
 			if takesOver, _ := c.takesOver(m); takesOver {
 				out = append(out, Grant{GrantMount, m})
@@ -112,7 +117,7 @@ func (c HostContainer) Grants() []Grant {
 		}
 	}
 	for _, name := range c.Caps {
-		if c.Root && slices.Contains(takeoverCaps, name) {
+		if c.Root && (slices.Contains(takeoverCaps, name) || name == "SYS_PTRACE" && c.HostPID && !c.Confined) {
 			out = append(out, Grant{GrantCapability, name})
 		}
 	}
@@ -161,8 +166,8 @@ func renderContainerLeastPrivilege(h *Host, f core.Finding, _ map[string]string)
 		services[service] = true
 		less := lessRightsOf(c)
 		switch {
-		case otherSocket.MatchString(less.socket):
-			notes = append(notes, note("controls_host", "name", c.Name, "path", less.socket))
+		case less.systemd != "" || otherSocket.MatchString(less.socket):
+			notes = append(notes, note("controls_host", "name", c.Name, "path", cmp.Or(less.systemd, less.socket)))
 			continue
 		case less.socket != "":
 			notes = append(notes, note("uses_docker", "name", c.Name, "path", less.socket))
@@ -225,6 +230,7 @@ type lessRights struct {
 	readOnly   []string // mounts that stay for reading
 	unmount    []string // mounts with data of the owner, who knows which part of them it needs
 	socket     string   // the engine takes requests from it
+	systemd    string   // systemd does
 
 	// caps and devices are what its programs use of full rights now, and total what only full rights allow.
 	caps, devices, total []string
@@ -248,6 +254,8 @@ func lessRightsOf(c HostContainer) lessRights {
 			less.dropCaps = append(less.dropCaps, g.Name)
 		case g.Kind == GrantSocket:
 			less.socket = g.Name
+		case g.Kind == GrantSystemd:
+			less.systemd = g.Name
 		default:
 			if _, above := c.takesOver(g.Name); above {
 				less.unmount = append(less.unmount, g.Name)

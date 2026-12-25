@@ -89,6 +89,7 @@ func TestContainerRightsWithoutCommands(t *testing.T) {
 		"home directory":        {files: compose("    volumes:\n      - /home/ops:/srv\n"), more: map[string]any{"writable_mounts": []string{"/home/ops"}}, notes: "by_hand,mount_less"},
 		"engine socket":         {files: privileged, more: map[string]any{"privileged": true, "sensitive_host_mounts": []string{"/run/docker.sock"}}, notes: "uses_docker"},
 		"socket of containerd":  {files: compose(""), more: map[string]any{"sensitive_host_mounts": []string{"/run/containerd"}}, notes: "controls_host"},
+		"system bus":            {files: privileged, more: map[string]any{"privileged": true, "sensitive_host_mounts": []string{"/run/dbus"}}, notes: "controls_host"},
 		"containers of its own": {files: privileged, more: map[string]any{"privileged": true, "uses": []string{"containers"}}, notes: "runs_containers"},
 		"disk":                  {files: privileged, more: map[string]any{"privileged": true, "uses": []string{"/dev/sda1", "/dev/snd/timer"}}, notes: "needs_rights"},
 		"panel":                 {files: privileged, more: map[string]any{"privileged": true, "paas_platform": "coolify"}, notes: "by_panel,leave_out"},
@@ -243,9 +244,15 @@ func TestContainerGrants(t *testing.T) {
 		"files in them": {map[string]any{"sensitive_host_mounts": []string{"/etc/cron.d/report", "/root/.ssh/authorized_keys"}, "writable_mounts": []string{"/home/ops/.bashrc", "/usr/bin/docker", "/lib/modules", "/var/lib/docker/containers"}},
 			"[{mount /etc/cron.d/report} {mount /root/.ssh/authorized_keys} {mount /home/ops/.bashrc} {mount /usr/bin/docker} {mount /lib/modules} {mount /var/lib/docker/containers}]"},
 		"directory of containerd": {map[string]any{"sensitive_host_mounts": []string{"/run/containerd", "/var/run/podman"}, "read_only_mounts": []string{"/run/containerd"}}, "[{socket /run/containerd} {socket /var/run/podman}]"},
-		"data":                    {map[string]any{"writable_mounts": []string{"/home/ops/shop/data", "/home/ops/.config/shop", "/root/shop", "/root/.ssh/known_hosts", "/opt/shop", "/var/log", "/usr/share/zoneinfo/UTC", "/var/lib/docker/volumes/shop_data/_data", "/etc/letsencrypt", "/sys/fs/cgroup", "/proc/meminfo"}}, "[]"},
-		"settings without root":   {map[string]any{"sensitive_host_mounts": []string{"/etc"}, "running_as_root": false}, "[]"},
-		"capabilities":            {map[string]any{"dangerous_caps": []string{"NET_ADMIN", "SYS_PTRACE", "DAC_OVERRIDE", "SYS_ADMIN", "ALL"}}, "[{capability SYS_ADMIN} {capability ALL}]"},
+		"systemd": {map[string]any{"sensitive_host_mounts": []string{"/run/dbus", "/var/run/dbus/system_bus_socket", "/run/systemd/journal"}, "read_only_mounts": []string{"/run/dbus"}},
+			"[{systemd /run/dbus} {systemd /var/run/dbus/system_bus_socket}]"},
+		"systemd, kept away by the kernel": {map[string]any{"sensitive_host_mounts": []string{"/run/dbus"}, "confined": true}, "[]"},
+		"systemd without root":             {map[string]any{"sensitive_host_mounts": []string{"/run/dbus"}, "running_as_root": false}, "[]"},
+		"processes of the host":            {map[string]any{"dangerous_caps": []string{"SYS_PTRACE"}, "pid_mode": "host"}, "[{capability SYS_PTRACE}]"},
+		"processes of the host, kept away": {map[string]any{"dangerous_caps": []string{"SYS_PTRACE"}, "pid_mode": "host", "confined": true}, "[]"},
+		"data":                             {map[string]any{"writable_mounts": []string{"/home/ops/shop/data", "/home/ops/.config/shop", "/root/shop", "/root/.ssh/known_hosts", "/opt/shop", "/var/log", "/usr/share/zoneinfo/UTC", "/var/lib/docker/volumes/shop_data/_data", "/etc/letsencrypt", "/sys/fs/cgroup", "/proc/meminfo"}}, "[]"},
+		"settings without root":            {map[string]any{"sensitive_host_mounts": []string{"/etc"}, "running_as_root": false}, "[]"},
+		"capabilities":                     {map[string]any{"dangerous_caps": []string{"NET_ADMIN", "SYS_PTRACE", "DAC_OVERRIDE", "SYS_ADMIN", "ALL"}}, "[{capability SYS_ADMIN} {capability ALL}]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := fmt.Sprint(remediation.ContainerFromFact(containerFact(nil, tc.data)).Grants()); got != tc.want {

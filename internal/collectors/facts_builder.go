@@ -286,6 +286,12 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	if c.NetworkMode != "" {
 		data["network_mode"] = c.NetworkMode
 	}
+	if c.PIDMode != "" {
+		data["pid_mode"] = c.PIDMode
+	}
+	if c.Confined {
+		data["confined"] = true
+	}
 	if c.AutoRemove {
 		data["auto_remove"] = true
 	}

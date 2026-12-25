@@ -160,6 +160,7 @@ type dockerContainerDoc struct {
 	HostConfig *struct {
 		Privileged  bool     `json:"Privileged"`
 		NetworkMode string   `json:"NetworkMode"`
+		PidMode     string   `json:"PidMode"`
 		CapAdd      []string `json:"CapAdd"`
 		Binds       []string `json:"Binds"`
 		AutoRemove  bool     `json:"AutoRemove"`
@@ -238,13 +239,13 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		user = strings.TrimSpace(d.Config.User)
 	}
 	privileged := false
-	netMode := ""
+	netMode, pidMode := "", ""
 	var capAdd []string
 	var mounts bindMounts
 
 	if d.HostConfig != nil {
 		privileged = d.HostConfig.Privileged
-		netMode = d.HostConfig.NetworkMode
+		netMode, pidMode = d.HostConfig.NetworkMode, d.HostConfig.PidMode
 		capAdd = d.HostConfig.CapAdd
 		for _, b := range d.HostConfig.Binds {
 			mounts.addSpec(b)
@@ -321,6 +322,7 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		Ports:               ports,
 		Platform:            platform,
 		NetworkMode:         netMode,
+		PIDMode:             pidMode,
 		AIConfig:            aiConfig,
 		AIEnvComplete:       aiConfig != nil,
 		OwnConfig:           ownConfig,

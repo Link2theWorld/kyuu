@@ -167,6 +167,8 @@ type HostContainer struct {
 	UIDs           []int    // other accounts that its programs run as
 	Homes          []string // the home directories that administrators of the host with these numbers have
 	Privileged     bool
+	HostPID        bool // it sees the processes of the host
+	Confined       bool // AppArmor or SELinux keeps it from them and from systemd, as long as it has no full rights
 	AutoRemove     bool // started with --rm
 	Caps           []string
 	Mounts         []string // files and directories of the host that it sees
@@ -443,7 +445,8 @@ func ContainerFromFact(f core.Fact) HostContainer {
 		Name: strings.TrimPrefix(factStr(f, "name"), "/"), ID: factStr(f, "container_id"), Engine: factStr(f, "engine"), Image: factStr(f, "image"),
 		ComposeProject: factStr(f, "compose_project"), ComposeService: factStr(f, "compose_service"), ComposeDir: factStr(f, "compose_dir"),
 		ComposeFiles: factList(f, "compose_files"), EnvFiles: factList(f, "compose_env_files"), Unset: factList(f, "compose_unset"),
-		Unit: factStr(f, "service_unit"), UnitFile: factStr(f, "service_file"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"), Privileged: factBool(f, "privileged"), AutoRemove: factBool(f, "auto_remove"),
+		Unit: factStr(f, "service_unit"), UnitFile: factStr(f, "service_file"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"),
+		Privileged: factBool(f, "privileged"), HostPID: factStr(f, "pid_mode") == "host", Confined: factBool(f, "confined"), AutoRemove: factBool(f, "auto_remove"),
 		Caps: factList(f, "dangerous_caps"), Mounts: factList(f, "sensitive_host_mounts"), ReadOnly: factList(f, "read_only_mounts"),
 		Uses: factList(f, "uses"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
 	}

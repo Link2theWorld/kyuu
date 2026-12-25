@@ -297,6 +297,8 @@ type ContainerRuntimeEntry struct {
 	Ports               []string
 	Platform            string
 	NetworkMode         string
+	PIDMode             string
+	Confined            bool // AppArmor or SELinux keeps it from the processes of the host, when it has no full rights
 	// AIConfig holds whitelisted settings of a self-hosted AI service image (core.AIConfigFromEnv), never raw values.
 	AIConfig map[string]string
 	// AIEnvComplete is true when AIConfig was read from the full container environment, false when part of it

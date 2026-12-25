@@ -129,6 +129,7 @@ var (
 		// Settings that turn the login of a service off, next to the same ones with a password.
 		"arg c1 --ServerApp.token=", "arg c1 --NotebookApp.token=§", "arg c1 --basic_auth=admin:§", "arg c1 --auth", "arg c1 none", "arg c1 --auth=§",
 		"env c1 NEO4J_AUTH=none", "env c1 NEO4J_AUTH=neo4j/§",
+		"opt c1 seccomp={\"names\": [\"§\"]}", "opt c1 apparmor=§", "opt c1 label=disable",
 	}
 	// What the firewall tools print, by command. A rule can look for a word in the traffic, too.
 	linesOfFirewalls = map[string][]string{
@@ -234,7 +235,7 @@ func TestCollectorPrintsNoValues(t *testing.T) {
 			}
 			emit_containers`, write("containers", marked(linesOfContainers, "%s")),
 			"env c1 POSTGRES_PASSWORD", "env c1 POSTGRES_USER=shop", "Host(`shop.example.com`)", "arg c1 --requirepass", "arg c1 --token",
-			"arg c1 --ServerApp.token=\n", "arg c1 --NotebookApp.token\n", "arg c1 --basic_auth\n", "arg c1 --auth=none\n", "env c1 NEO4J_AUTH=none\n", "env c1 NEO4J_AUTH\n")
+			"arg c1 --ServerApp.token=\n", "arg c1 --NotebookApp.token\n", "arg c1 --basic_auth\n", "arg c1 --auth=none\n", "env c1 NEO4J_AUTH=none\n", "env c1 NEO4J_AUTH\n", "opt c1 unconfined\n")
 		for i, lines := range linesOfServices {
 			text := marked(lines, "%s")
 			if err := yaml.Unmarshal([]byte(text), &map[string]any{}); err != nil {

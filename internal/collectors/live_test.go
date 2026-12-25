@@ -134,12 +134,14 @@ host=h
 collector=2
 ===KYUU_SECTION:containers===
 engine=docker running=2
-{"Engine":"docker","Id":"a1","Name":"/gw","Config":{"User":"","Image":"docker.litellm.ai/berriai/litellm:main-stable"},"HostConfig":{"Privileged":true,"NetworkMode":"gw_default","CapAdd":["CAP_SYS_ADMIN"]},"Mounts":[{"Type":"bind","Source":"/etc","Destination":"/host/etc","RW":false},{"Type":"bind","Source":"/root","Destination":"/r","RW":true}]}
+confines docker
+{"Engine":"docker","Id":"a1","Name":"/gw","Config":{"User":"","Image":"docker.litellm.ai/berriai/litellm:main-stable"},"HostConfig":{"Privileged":true,"NetworkMode":"gw_default","PidMode":"host","CapAdd":["CAP_SYS_ADMIN"]},"Mounts":[{"Type":"bind","Source":"/etc","Destination":"/host/etc","RW":false},{"Type":"bind","Source":"/root","Destination":"/r","RW":true}]}
 {"Engine":"docker","Id":"b2","Name":"/own","Config":{"User":"","Image":"example.com/own-litellm:1"}}
 litellm b2 none
 service b2 own.service /etc/containers/systemd/own.container
 uid a1 0
 uid b2 1000
+opt b2 unconfined
 user b2 1000 1000 own
 user b2 33 33,1000 www
 uses a1 /dev/ttyUSB0
@@ -171,6 +173,8 @@ unset|/srv/gw/compose.yml||SUFFIX|
 		"sensitive_host_mounts": "[/etc /root]",
 		"read_only_mounts":      "[/etc]",
 		"writable_mounts":       "[/root]",
+		"pid_mode":              "host",
+		"confined":              "true",
 		"compose_env_files":     "[prod.env]",
 		"compose_lines":         "[/srv/gw/compose.yml:1:services: /srv/gw/compose.yml:9:  gw:]",
 		// AZURE_API_KEY is empty in the container too, and PORT belongs to another service.
@@ -181,7 +185,7 @@ unset|/srv/gw/compose.yml||SUFFIX|
 			t.Errorf("%s: got %s, want %s", key, got, want)
 		}
 	}
-	if own := factsOf(facts, collectors.FactContainerRuntime)["own"]; own["service_unit"] != "own.service" || own["service_file"] != "/etc/containers/systemd/own.container" || fmt.Sprint(own["uids"]) != "[1000 33]" {
+	if own := factsOf(facts, collectors.FactContainerRuntime)["own"]; own["service_unit"] != "own.service" || own["service_file"] != "/etc/containers/systemd/own.container" || fmt.Sprint(own["uids"]) != "[1000 33]" || own["confined"] != nil {
 		t.Errorf("own: %v", own)
 	}
 }
@@ -201,9 +205,10 @@ func TestContainerFormatsWorkInPodman(t *testing.T) {
 			Labels      map[string]string
 		}
 		HostConfig struct {
-			Privileged, AutoRemove bool
-			NetworkMode, CapAdd    string
-			RestartPolicy          struct{ Name string }
+			Privileged, AutoRemove       bool
+			NetworkMode, PidMode, CapAdd string
+			SecurityOpt                  []string
+			RestartPolicy                struct{ Name string }
 		}
 		Mounts          []string
 		NetworkSettings struct{ Ports []string }
