@@ -304,6 +304,7 @@ type EnforceReceipt struct {
 	Error        string                 `json:"error,omitempty"`
 	ID           string                 `json:"id,omitempty"`
 	Backend      string                 `json:"backend,omitempty"`
+	Time         time.Time              `json:"time,omitzero"` // by the clock of the server, in seconds
 	Rules        int                    `json:"rules"`
 	Families     string                 `json:"families,omitempty"`
 	DockerUser   string                 `json:"docker_user,omitempty"`
@@ -385,6 +386,10 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 			rc.ID = val
 		case "backend":
 			rc.Backend = val
+		case "time":
+			if n, err := strconv.ParseInt(val, 10, 64); err == nil {
+				rc.Time = time.Unix(n, 0).UTC()
+			}
 		case "rules":
 			rc.Rules, _ = strconv.Atoi(val)
 		case "families":

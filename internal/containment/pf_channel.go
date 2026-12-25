@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
@@ -48,7 +49,7 @@ func (c *LocalHostChannel) pfInForce(ctx context.Context) error {
 }
 
 func (c *LocalHostChannel) enforcePF(ctx context.Context, req EnforceRequest) (EnforceReceipt, error) {
-	rc := EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Backend: "pf", Families: "4,6"}
+	rc := EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Backend: "pf", Families: "4,6", Time: c.cfg.Clock().UTC().Truncate(time.Second)}
 	fail := func(err error) (EnforceReceipt, error) {
 		rc.Status = "error"
 		return rc, fmt.Errorf("containment: pf: %w", err)

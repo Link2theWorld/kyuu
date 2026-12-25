@@ -30,9 +30,15 @@ OP=none
 ID=''
 PROC=/proc
 
+# answer STATUS: begins the receipt. time is the clock of this host, by which iptables ends its rules.
+answer() {
+    printf '%s\n' "$RECEIPT_HEADER" "op=$OP" "status=$1" "time=$(date -u +%s)"
+}
+
 # fail CODE [LINE...]
 fail() {
-    printf '%s\n' "$RECEIPT_HEADER" "op=$OP" "status=error" "error=$1"
+    answer error
+    printf 'error=%s\n' "$1"
     shift
     [ -z "$ID" ] || printf 'id=%s\n' "$ID"
     for _line in "$@"; do
@@ -988,7 +994,7 @@ csv() {
 }
 
 ok() {
-    printf '%s\n' "$RECEIPT_HEADER" "op=$OP" "status=ok"
+    answer ok
     for _kv in "$@"; do
         printf '%s\n' "$_kv"
     done
@@ -1066,7 +1072,8 @@ case "$OP" in
         _backend=''
         [ "$NFT" = 0 ] || _backend=nftables
         [ -z "$FAMS" ] || _backend="$_backend${_backend:+,}iptables"
-        printf '%s\n' "$RECEIPT_HEADER" "op=$OP" "status=ok" "backend=$_backend" "families=$FAMILIES"
+        answer ok
+        printf '%s\n' "backend=$_backend" "families=$FAMILIES"
         if [ "$OP" = inspect ]; then
             all_rules | awk '{
                 place = $1; id = $3; expiry = $4 == "-" ? "" : $4

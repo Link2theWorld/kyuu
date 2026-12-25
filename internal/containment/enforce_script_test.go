@@ -274,8 +274,8 @@ func TestEnforceScriptLifetimeNeedsNoClock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if rc := s.run(t, body); !rc.OK() {
-				t.Fatalf("KYUU is %s off: %+v", off, rc)
+			if rc := s.run(t, body); !rc.OK() || rc.Time.Unix() != s.firewall(t).Now {
+				t.Fatalf("KYUU is %s off, the server has %d: %+v", off, s.firewall(t).Now, rc)
 			}
 			s.wait(t, 9*time.Minute)
 			if a := s.enforce(t, EnforceRequest{Op: EnforceList}).Actions; len(a) != 1 || a[0].State != RulesInEffect {
