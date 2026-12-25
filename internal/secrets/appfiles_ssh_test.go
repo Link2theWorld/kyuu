@@ -345,9 +345,10 @@ func TestFilesOfARepository(t *testing.T) {
 		"opt/closed":   {".env"},
 		"opt/sha256":   {".env"},
 		"opt/linked":   {".env"},
+		"opt/split":    {".env"},
 	}
 	options := map[string][]string{"opt/sha256": {"--object-format=sha256"}, "opt/linked": {"--separate-git-dir", filepath.Join(root, "srv/linked.git")}}
-	for _, repo := range []string{"srv/mono", "srv/mono/own", "opt/pipe", "opt/closed", "opt/sha256", "opt/linked"} {
+	for _, repo := range []string{"srv/mono", "srv/mono/own", "opt/pipe", "opt/closed", "opt/sha256", "opt/linked", "opt/split"} {
 		for _, file := range tracked[repo] {
 			write(repo + "/" + file)
 		}
@@ -356,6 +357,7 @@ func TestFilesOfARepository(t *testing.T) {
 		git(repo, "remote", "add", "origin", "https://git.example.com/x.git")
 	}
 	git("srv/mono", "update-index", "--skip-worktree", "skipped/.env")
+	git("opt/split", "update-index", "--split-index")
 	// Ten characters: the byte with the length of the path ends a line.
 	write("srv/mono/shop/x.env")
 	if err := os.WriteFile(filepath.Join(root, "srv/mono/changed/.env"), []byte("DB_PASSWORD=x3k9q7w2z8\n"), 0o644); err != nil {
@@ -381,7 +383,7 @@ func TestFilesOfARepository(t *testing.T) {
 		t.Errorf("lines\n%s\nwant\n%s", got, strings.Join(want, "\n"))
 	}
 	unread := "unread|/opt/closed/.git/config|cannot be read\nunread|/opt/linked/.git|its repository is elsewhere\n" +
-		"unread|/opt/pipe/.git/index|cannot be read\nunread|/opt/sha256/.git/index|SHA-256"
+		"unread|/opt/pipe/.git/index|cannot be read\nunread|/opt/sha256/.git/index|SHA-256\nunread|/opt/split/.git/index|it is in two files"
 	if got := kinds(lines, "unread"); got != unread {
 		t.Errorf("not read\n%s\nwant\n%s", got, unread)
 	}

@@ -902,6 +902,7 @@ app_index() {
             want[path] = 1; keys[key] = path; end[substr(key, length(key) - 3)] = 1
             next
         }
+        $0 == "link" { print "split" }
         length($0) > 3 && substr($0, length($0) - 3) in end {
             if ($0 in keys) print at - 22 + length($0) - length(keys[$0]) "|" keys[$0]
             else if ($0 in want) print "overlooked|" $0
@@ -911,6 +912,8 @@ app_index() {
             }
         }
         { at += length($0) + 1 }')
+    # An index that names another file in its part "link" has most of its entries there.
+    case "$NL$gt_has$NL" in *"${NL}split$NL"*) echo "unread|$2/index|it is in two files" ;; esac
 }
 
 app_git() {
