@@ -204,6 +204,9 @@ func TestEnforceScriptClosesThePublishedPort(t *testing.T) {
 		if rc := s.enforce(t, req); !rc.OK() {
 			t.Fatalf("receipt %+v", rc)
 		}
+		if in := append(s.rules(t, "iptables KYUU-IN"), s.rules(t, "inet kyuu prerouting")...); !strings.Contains(strings.Join(in, "\n"), "100.64.0.0/10") {
+			t.Errorf("closed to those who come over Tailscale: %q", in)
+		}
 		if backend == "iptables" {
 			for _, r := range s.rules(t, "iptables KYUU-FWD") {
 				if !strings.Contains(r, "--ctorigdstport 3000") || strings.Contains(r, "--dport") {
