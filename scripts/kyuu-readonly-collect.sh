@@ -121,9 +121,16 @@ sudoers_rules() {
 }
 
 # login_keys FILE: the keys of an authorized_keys file, with the program that a key is limited to and without its
-# arguments and variables. Nothing else in the file is printed: some people keep a password there.
+# arguments and variables. Nothing else in the file is printed: some people keep a password there. Behind a key, only
+# what looks like a name is: that of an account and a computer, one word, or words of letters.
 login_keys() {
-    awk '
+    awk "$AWK_RANDOM"'
+        function owner(text) {
+            if (text ~ /^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+([ \t]|$)/) { sub(/[ \t].*/, "", text); return text }
+            if (text ~ /^[A-Za-z0-9._+-]+$/) return length(text) > 64 || random(text) ? "" : text
+            if (text !~ /[!-~]/) return text
+            return text ~ /[^A-Za-z \047-]/ || tolower(text) ~ /(^|[ -])(pw|pwd|pass|passw[a-z]*|passphrase|pin|secret|token|login)([ -]|$)/ ? "" : text
+        }
         BEGIN { KEY = "^(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp[0-9]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\\.com)[ \t]+AAAA[A-Za-z0-9+/]+=*([ \t]|$)" }
         {
             line = $0; sub(/^[ \t]+/, "", line); out = ""
@@ -137,7 +144,10 @@ login_keys() {
                     (option !~ /=/ && name !~ /^((no-)?(agent-forwarding|port-forwarding|pty|touch-required|user-rc|x11-forwarding)|cert-authority|restrict|verify-required)$/)) option = "unknown" end
                 out = out option
             }
-            if (line ~ KEY) print out line
+            if (line !~ KEY) next
+            match(line, /^[^ \t]+[ \t]+[^ \t]+[ \t]*/)
+            text = substr(line, RLENGTH + 1); sub(/[ \t\r]+$/, "", text)
+            print out substr(line, 1, RLENGTH) owner(text)
         }' "$1"
 }
 
@@ -204,12 +214,21 @@ emit_authorized_keys() {
 CRED_MAX=4194304
 CRED_NF=0
 CRED_ROOT_REAL=""
-# A word of 20 letters and digits or more is a key, not a name.
+# A word of 20 letters and digits or more is a key, not a name. An address without its keys leads to the same directory.
 AWK_RANDOM='
 function random(s,   i, m, part) {
     m = split(s, part, /[^A-Za-z0-9]+/)
     for (i = 1; i <= m; i++) if (length(part[i]) >= 20 && part[i] ~ /[0-9][A-Za-z]|[A-Za-z][0-9]/) return 1
     return 0
+}
+function address(s,   part, out) {
+    if (!random(s)) return s
+    while (match(s, /[A-Za-z0-9]+/)) {
+        part = substr(s, RSTART, RLENGTH)
+        out = out substr(s, 1, RSTART - 1) (random(part) ? "_" : part)
+        s = substr(s, RSTART + RLENGTH)
+    }
+    return out s
 }
 '
 CRED_AWK_LIB="$AWK_RANDOM"'
@@ -1052,7 +1071,7 @@ function put(end,   i, out, d) {
     else if (d == "location") most(3)
     else if (d == "try_files") { for (i = 2; i <= n; i++) sub(/\?.*/, "?", W[i]) }
     else if (d !~ /^(listen|server_name)$/) n = 1
-    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(if|location|rewrite|try_files)$/ && random(W[i]) ? "_" : W[i])
+    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(if|location|rewrite|try_files)$/ ? address(W[i]) : W[i])
     print out (end == ";" ? "" : "\t" end)
 }
 END { exit (deep || skip || lua || q != "" ? 3 : 0) }
@@ -1091,14 +1110,14 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     else if (d ~ /^(authtype|sethandler)$/) n = 1
     else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|virtualdocumentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user)$/) next
     out = NR "\t" d
-    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect)/ && random(W[i]) ? "_" : W[i])
+    for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect|proxypass)/ || i == 2 && d ~ /^alias/ ? address(W[i]) : W[i])
     print out
 }
 END { exit (deep || more != "" ? 3 : 0) }
 '
 WEB_AWK_CADDY="$AWK_RANDOM"'
 function words(from,   i, text) {
-    for (i = from; i <= n; i++) text = text "\t" (random(W[i]) ? "_" : W[i])
+    for (i = from; i <= n; i++) text = text "\t" address(W[i])
     return text
 }
 function show(text, from) {
@@ -1138,7 +1157,7 @@ function put(   d, i, m) {
     else if (d == "try_files") { for (i = 2; i <= n; i++) sub(/\?.*/, "?", W[i]); open = 0; show(NR "\ttry_files\t*", 2) }
     else if (d ~ /^(root|redir|rewrite|uri|basic_auth|forward_auth|invoke|handle|handle_path|route|abort|error|respond|reverse_proxy|file_server)$/) {
         i = 2; m = "*"
-        if ((n > 2 || d !~ /^(root|redir|rewrite)$/) && W[2] ~ /^([\/@]|\*$)/) { i = 3; m = random(W[2]) ? "_" : W[2] }
+        if ((n > 2 || d !~ /^(root|redir|rewrite)$/) && W[2] ~ /^([\/@]|\*$)/) { i = 3; m = address(W[2]) }
         if (d != "root") n = 0
         if (open && d !~ /^(handle|handle_path|route|file_server)$/) { skip = 1; open = 0 }
         show(NR "\t" d "\t" m, i)
