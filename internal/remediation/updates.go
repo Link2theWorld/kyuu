@@ -225,7 +225,7 @@ func renderUpgradeDependency(h *Host, f core.Finding, _ map[string]string) core.
 	if d.is("builds") {
 		plan.After = append(plan.After, note("rebuild_app", "dir", dir))
 	}
-	services := slices.DeleteFunc(sliceFromEvidence(f.Evidence, "services"), func(s string) bool { return !unitParam.MatchString(s) })
+	services := slices.DeleteFunc(slices.Clone(sliceFromEvidence(f.Evidence, "services")), func(s string) bool { return !unitParam.MatchString(s) })
 	if len(services) > 0 {
 		restart := h.command([]step{run("systemctl try-restart %s", strings.Join(services, " "))})
 		plan.After = append(plan.After, note("restart_app_services", "dir", dir, "command", restart))
@@ -293,7 +293,7 @@ var (
 func (d dependency) install(version string) string {
 	pkg, spec, pinned, tool := d.str("package"), d.str("spec"), d.str("pinned"), d.str("tool")
 	switch {
-	case !versionParam.MatchString(version), !dependencyParam.MatchString(pkg), d.is("replaced"), d.is("generated"), d.is("workspace"):
+	case !versionParam.MatchString(version), !dependencyParam.MatchString(pkg), d.is("replaced"), d.is("generated"), d.is("split"), d.is("workspace"):
 		return ""
 	case pinned != "" && pinned != d.str("installed_version"): // the manifest may be ahead
 		return ""
@@ -370,8 +370,11 @@ func (d dependency) pipInstall(version string) string {
 	if version == from {
 		from = d.str("fixed_version")
 	}
-	return fmt.Sprintf(`sed -E "s/^( *%s)%s([^0-9A-Za-z.]|\$)/\1%s\2/" requirements.txt > requirements.new && { %snew && cp requirements.new requirements.txt; s=$?; rm requirements.new; exit $s; }`,
-		regexp.QuoteMeta(line), regexp.QuoteMeta(from), to, pip)
+	pattern := func(version string) string {
+		return fmt.Sprintf(`^([[:space:]]*%s)%s([^0-9A-Za-z.]|\$)`, regexp.QuoteMeta(line), regexp.QuoteMeta(version))
+	}
+	return fmt.Sprintf(`sed -E "s/%s/\1%s\2/" requirements.txt > requirements.new && { if grep -Eq "%s" requirements.new; then %snew && cp requirements.new requirements.txt; `+
+		`else echo "requirements.txt: %s%s not found"; false; fi; s=$?; rm requirements.new; exit $s; }`, pattern(from), to, pattern(to), pip, line, from)
 }
 
 // newMajor reports whether the numbers of two versions announce changes that a program has to follow. Below 1.0 the

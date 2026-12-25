@@ -231,16 +231,6 @@ var pythonEvidence = map[string]any{
 }
 
 func TestUpgradeDependency(t *testing.T) {
-	with := func(base map[string]any, more ...any) map[string]any {
-		out := map[string]any{}
-		for k, v := range base {
-			out[k] = v
-		}
-		for i := 0; i < len(more); i += 2 {
-			out[more[i].(string)] = more[i+1]
-		}
-		return out
-	}
 	for name, tc := range map[string]struct {
 		evidence map[string]any
 		without  string // a tool that the host lacks
@@ -298,20 +288,22 @@ func TestUpgradeDependency(t *testing.T) {
 		},
 		"pip": {
 			evidence: pythonEvidence, variant: "pip", before: "undo_dependency,pip_conflict",
-			command: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^( *idna==)3\.6([^0-9A-Za-z.]|\$)/\13.7\2/" requirements.txt > requirements.new && ` +
-				`{ .venv/bin/pip install --disable-pip-version-check -r requirements.new && cp requirements.new requirements.txt; s=$?; rm requirements.new; exit $s; }'`,
-			undo: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^( *idna==)3\.7([^0-9A-Za-z.]|\$)/\13.6\2/" requirements.txt > requirements.new && ` +
-				`{ .venv/bin/pip install --disable-pip-version-check -r requirements.new && cp requirements.new requirements.txt; s=$?; rm requirements.new; exit $s; }'`,
+			command: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^([[:space:]]*idna==)3\.6([^0-9A-Za-z.]|\$)/\13.7\2/" requirements.txt > requirements.new && ` +
+				`{ if grep -Eq "^([[:space:]]*idna==)3\.7([^0-9A-Za-z.]|\$)" requirements.new; then .venv/bin/pip install --disable-pip-version-check -r requirements.new && ` +
+				`cp requirements.new requirements.txt; else echo "requirements.txt: idna==3.6 not found"; false; fi; s=$?; rm requirements.new; exit $s; }'`,
+			undo: `sudo -u web sh -c 'cd /srv/api && sed -E "s/^([[:space:]]*idna==)3\.7([^0-9A-Za-z.]|\$)/\13.6\2/" requirements.txt > requirements.new && ` +
+				`{ if grep -Eq "^([[:space:]]*idna==)3\.6([^0-9A-Za-z.]|\$)" requirements.new; then .venv/bin/pip install --disable-pip-version-check -r requirements.new && ` +
+				`cp requirements.new requirements.txt; else echo "requirements.txt: idna==3.7 not found"; false; fi; s=$?; rm requirements.new; exit $s; }'`,
 			after: "restart_app",
 		},
 		"pip with a range": {
-			evidence: with(pythonEvidence, "spec", "idna>=3.0,<4", "pinned", nil), variant: "pip", before: "undo_dependency,pip_conflict",
+			evidence: with(pythonEvidence, map[string]any{"spec": "idna>=3.0,<4", "pinned": nil}), variant: "pip", before: "undo_dependency,pip_conflict",
 			command: `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.7'\'''`,
 			undo:    `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.6'\'''`,
 			after:   "restart_app",
 		},
 		"one of the holes has no fixed version": {
-			evidence: with(pythonEvidence, "spec", "idna>=3.0,<4", "pinned", nil, "open_holes", []string{"CVE-2099-0002"}), variant: "pip", before: "rest_unfixed,undo_dependency,pip_conflict",
+			evidence: with(pythonEvidence, map[string]any{"spec": "idna>=3.0,<4", "pinned": nil, "open_holes": []string{"CVE-2099-0002"}}), variant: "pip", before: "rest_unfixed,undo_dependency,pip_conflict",
 			command: `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.7'\'''`,
 			undo:    `sudo -u web sh -c 'cd /srv/api && .venv/bin/pip install --disable-pip-version-check -r requirements.txt '\''idna==3.6'\'''`,
 			after:   "restart_app",
@@ -373,6 +365,7 @@ func TestUpgradeDependencyWithoutCommands(t *testing.T) {
 		"a directory that a shell reads": {map[string]any{"manifest_path": "/srv/$(id)/package.json"}, "dependency_by_hand"},
 		"a name that a shell reads":      {map[string]any{"package": "a$(id)"}, "dependency_by_hand"},
 		"a module in place of another":   {map[string]any{"tool": "go", "tool_path": "/usr/bin/go", "replaced": true}, "dependency_by_hand"},
+		"a requirement on two lines":     {with(pythonEvidence, map[string]any{"split": true}), "dependency_by_hand"},
 		"requirements with checksums":    {map[string]any{"tool": "pip", "tool_version": "24.0", "venv_path": "/srv/web/.venv", "generated": true}, "dependency_by_hand"},
 		"no virtual environment":         {map[string]any{"tool": "pip", "tool_version": nil, "venv_path": nil}, "dependency_by_hand"},
 		"pip that ignores conflicts":     {map[string]any{"tool": "pip", "tool_version": "20.2.4", "venv_path": "/srv/web/.venv"}, "dependency_by_hand"},
@@ -405,30 +398,41 @@ func TestUpgradeDependencyInRepository(t *testing.T) {
 	}
 }
 
-// The pip in this test stands for one that finds a conflict, or none.
+// The pip in this test stands for one that finds a conflict, or none. The command never succeeds without the change.
 func TestRequirementsChangeOnlyWithTheirPackages(t *testing.T) {
-	const before = "requests==2.31.0\n  idna==3.6 ; python_version >= \"3.9\"\nidna==3.65; python_version < \"3.9\"\nidna-ssl==3.6\n"
-	const after = "requests==2.31.0\n  idna==3.7 ; python_version >= \"3.9\"\nidna==3.65; python_version < \"3.9\"\nidna-ssl==3.6\n"
-	for pip, want := range map[string]string{"exit 0": after, "exit 1": before} {
+	const before = "requests==2.31.0\n\t idna==3.6 ; python_version >= \"3.9\"\nidna==3.65; python_version < \"3.9\"\nidna-ssl==3.6\n"
+	const after = "requests==2.31.0\n\t idna==3.7 ; python_version >= \"3.9\"\nidna==3.65; python_version < \"3.9\"\nidna-ssl==3.6\n"
+	const other = "requests==2.31.0\nidna==3.5\nidna-ssl==3.6\n"
+	for name, tc := range map[string]struct {
+		have, pip, want string
+		fails           bool
+	}{
+		"the packages fit":       {before, "exit 0", after, false},
+		"a conflict":             {before, "exit 1", before, true},
+		"the command once more":  {after, "exit 0", after, false},
+		"somebody was faster":    {other, "exit 0", other, true},
+		"a line that continues":  {"idna==\\\n3.6\n", "exit 0", "idna==\\\n3.6\n", true},
+		"nothing but the change": {"idna==3.6", "exit 0", "idna==3.7", false},
+	} {
 		dir := t.TempDir()
 		file := filepath.Join(dir, "requirements.txt")
 		if err := os.MkdirAll(filepath.Join(dir, ".venv", "bin"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, ".venv", "bin", "pip"), []byte("#!/bin/sh\ngrep -q 'idna==3.7 ;' requirements.new || exit 3\n"+pip+"\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, ".venv", "bin", "pip"), []byte("#!/bin/sh\ntest -s requirements.new || exit 3\n"+tc.pip+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(file, []byte(before), 0o644); err != nil {
+		if err := os.WriteFile(file, []byte(tc.have), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		plan := remediation.AttachRemediations(nil, []core.Finding{dependencyFinding(pythonEvidence)}, dependencyHost("sudo"))[0].Remediation
 		line := strings.NewReplacer("sudo -u web ", "", "cd /srv/api", "cd "+dir).Replace(plan.Commands[0])
 		out, err := exec.Command("sh", "-c", line).CombinedOutput()
-		if raw, _ := os.ReadFile(file); string(raw) != want || (err == nil) != (want == after) {
-			t.Errorf("%s: %v\n%s\nrequirements.txt:\n%s", pip, err, out, raw)
+		if raw, _ := os.ReadFile(file); string(raw) != tc.want || (err != nil) != tc.fails {
+			t.Errorf("%s: %v\n%s\nrequirements.txt:\n%s", name, err, out, raw)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "requirements.new")); err == nil {
-			t.Errorf("%s leaves requirements.new behind", pip)
+			t.Errorf("%s: requirements.new stays behind", name)
 		}
 	}
 }

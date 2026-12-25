@@ -37,6 +37,7 @@ type DependencyEntry struct {
 	Vendored    bool   // go.mod has a vendor directory beside it
 	Replaced    bool   // go.mod puts it in the place of another module
 	Generated   bool   // requirements.txt holds checksums, or was written by a program
+	Split       bool   // what requirements.txt asks for goes on in the next line
 
 	OwnerUID *int     // of the directory, on a running host
 	OwnHome  bool     // the owner has a home that belongs to it
@@ -224,6 +225,7 @@ func ParseRequirementsTxt(manifestPath, content string) []DependencyEntry {
 			Package:      strings.ToLower(strings.ReplaceAll(m[1], "_", "-")),
 			Spec:         line,
 			Generated:    generated,
+			Split:        !strings.Contains(content, line),
 		}
 		if pin := rePinned.FindStringSubmatch(m[2]); pin != nil {
 			d.Version, d.Pinned = pin[1], pin[1]

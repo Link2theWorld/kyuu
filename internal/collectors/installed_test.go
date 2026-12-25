@@ -170,6 +170,8 @@ func TestInstalledDependencyDetails(t *testing.T) {
 		"py/.venv/lib/python3.11/site-packages/requests-2.30.0.dist-info/METADATA": "",
 		"py/.venv/lib/python3.11/site-packages/pip-24.0.dist-info/METADATA":        "",
 		"hashed/requirements.txt": "idna==3.4 --hash=sha256:00\n",
+		"split/requirements.txt":  "idna==\\\n3.4\n",
+		"joined/requirements.txt": "\tidna==3.4 \\\n  ; python_version >= '3.8'\n",
 	} {
 		full := filepath.Join(root, file)
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -207,6 +209,11 @@ func TestInstalledDependencyDetails(t *testing.T) {
 	}
 	if d := one("hashed/requirements.txt"); !d.Generated || d.Venv != "" {
 		t.Errorf("pip with checksums: %+v", d)
+	}
+	for file, split := range map[string]bool{"split/requirements.txt": true, "joined/requirements.txt": false} {
+		if d := one(file); d.Split != split || d.Version != "3.4" {
+			t.Errorf("%s: %+v, want split %v", file, d, split)
+		}
 	}
 }
 

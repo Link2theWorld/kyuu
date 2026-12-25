@@ -80,7 +80,7 @@ func (d DependencyEntry) Installation() map[string]any {
 	}
 	for name, value := range map[string]bool{
 		"workspace": d.Workspace, "installed": d.Installed, "without_dev": d.WithoutDev, "builds": d.Builds,
-		"vendored": d.Vendored, "replaced": d.Replaced, "generated": d.Generated,
+		"vendored": d.Vendored, "replaced": d.Replaced, "generated": d.Generated, "split": d.Split,
 	} {
 		if value {
 			out[name] = true
