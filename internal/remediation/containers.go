@@ -1,6 +1,7 @@
 package remediation
 
 import (
+	_ "embed"
 	"fmt"
 	"path"
 	"regexp"
@@ -273,9 +274,36 @@ func (f *composeFile) readOnlyMount(mount *yaml.Node, dirs []string) string {
 	case said > 0:
 		f.replace(said, "read_only: true")
 	default:
-		f.insert(line, "read_only: true")
+		f.insert(f.place(line), "read_only: true")
 	}
 	return dir
+}
+
+func (less lessRights) want(service string) []string {
+	var out []string
+	is := func(sign, key, entry string) { out = append(out, reads(sign, service, key, entry)) }
+	if less.privileged {
+		is("-", "privileged", "true")
+	}
+	for _, name := range less.dropCaps {
+		is("-", "cap_add", "- (CAP_)?"+name)
+	}
+	for _, name := range less.caps {
+		is("+", "cap_add", "- (CAP_)?"+name)
+	}
+	for _, name := range less.devices {
+		is("+", "devices", "- (source: )?"+regexp.QuoteMeta(name))
+	}
+	for _, dir := range less.readOnly {
+		is("-", "volumes", "- ((.*[|])?source: )?"+regexp.QuoteMeta(dir)+"/?")
+	}
+	return out
+}
+
+// reads is a pattern for change-compose.sh: Compose reads the entry, or the start of one, with the sign +, and does not
+// read it with -.
+func reads(sign, service, key, entry string) string {
+	return fmt.Sprintf("%s^%s[|]%s[|]%s([:|]|$)", sign, regexp.QuoteMeta(service), key, entry)
 }
 
 func (less lessRights) options(compose bool) []core.PlanNote {
@@ -344,6 +372,7 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 		byHand        []core.PlanNote // besides the change, when the commands cannot make it
 		before, after []core.PlanNote // whoever makes it
 		randomKey     = "echo sk-$(openssl rand -hex 24)"
+		salt          string
 	)
 	compose := &composeRun{host: h, mark: "kyuu-login"}
 	isSet := func(name string) bool {
@@ -358,7 +387,7 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 		byHand = []core.PlanNote{note("change_login")}
 		plan.Before = []core.PlanNote{note("no_way_back", "name", c.Name)}
 		plan.After = []core.PlanNote{note("new_login", "name", c.Name)}
-		compose.first = []step{run("docker exec %s python3 -c %s", shellWord(c.Name), shellQuote(newLogin))}
+		compose.last = fmt.Sprintf("docker exec %s python3 -c %s", shellWord(c.Name), shellQuote(newLogin))
 		if isSet("WEBUI_SECRET_KEY") {
 			after = []core.PlanNote{note("old_logins", "name", c.Name)} // without it, a new container signs with a new one
 		}
@@ -368,19 +397,17 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 		file := c.envFiles()[max(len(c.EnvFiles), 1)-1]
 		plan.Variant, set = "litellm", settings{{"LITELLM_MASTER_KEY", "${LITELLM_MASTER_KEY:?}"}}
 		byHand = []core.PlanNote{note("choose_key", "command", randomKey)}
-		plan.After = []core.PlanNote{note("new_key", "name", c.Name, "command", h.command([]step{run("grep ^LITELLM_MASTER_KEY= %s", file)}))}
-		salt := ""
+		plan.After = []core.PlanNote{note("new_key", "name", c.Name, "command", h.command([]step{run("grep ^LITELLM_MASTER_KEY= %s", shellWord(file))}))}
+		compose.vars = []string{"LITELLM_MASTER_KEY=" + checkValue}
 		if issues[0] == "default_key" && isSet("DATABASE_URL") && !slices.Contains(c.EnvNames, "LITELLM_SALT_KEY") {
 			// Without a salt, LiteLLM has encrypted what is in its database with the old key.
-			set, salt = append(set, [2]string{"LITELLM_SALT_KEY", "${LITELLM_SALT_KEY:?}"}), newSalt
+			salt = "sk-1234"
+			set, compose.vars = append(set, [2]string{"LITELLM_SALT_KEY", "${LITELLM_SALT_KEY:?}"}), append(compose.vars, "LITELLM_SALT_KEY="+checkValue)
 		}
 		if len(c.ComposeFiles) > 0 {
-			compose.first = []step{run("sh -ec %s", shellQuote(fmt.Sprintf(newKey, file, c.ComposeFiles[0], salt)))}
-			compose.back = []step{run("sh -ec %s", shellQuote(fmt.Sprintf(oldKey, file)))}
+			compose.last = fmt.Sprintf("set -- \"$1\" %s %s %s\n%s", shellQuote(file), shellQuote(c.ComposeFiles[0]), shellQuote(salt), strings.TrimSpace(newKeyScript))
 		}
-		if !plainText.MatchString(file + strings.Join(c.ComposeFiles, "")) {
-			c.ComposeLines = nil // sh would need more quotes than anybody can read
-		}
+		compose.undo = func(mark string) []step { return []step{script(oldKeyScript, mark, file)} }
 	case "default_key_in_file":
 		return core.RemediationPlan{Before: []core.PlanNote{note("key_in_file", "name", c.Name, "command", randomKey)}, After: after}
 	case "proxy_auth_off":
@@ -431,50 +458,24 @@ func renderAIServiceSettings(h *Host, f core.Finding, _ map[string]string) core.
 
 // newLogin is a program that gives the account of Open WebUI a password of its own while the login is off. Everybody
 // is that account until then, with the password admin, which goes on working once the login is on.
-const newLogin = `
-import json, os, secrets, time, urllib.error, urllib.request
-def ask(what, token="", **data):
-    request = urllib.request.Request("http://127.0.0.1:" + os.getenv("PORT", "8080") + "/api/v1/auths/" + what, json.dumps(data).encode())
-    request.add_header("Content-Type", "application/json")
-    if token:
-        request.add_header("Authorization", "Bearer " + token)
-    return json.load(urllib.request.urlopen(request, timeout=60))
-for attempt in range(60):
-    try:
-        token = ask("signin", email="admin@localhost", password="admin")["token"]
-        break
-    except OSError as e:
-        if getattr(e, "code", 0) in (400, 401, 403):
-            raise SystemExit # it has another password already
-        time.sleep(5)
-password = secrets.token_urlsafe(12) + "-Aa1"
-ask("update/password", token, password="admin", new_password=password)
-print("admin@localhost", password)
-`
+//
+//go:embed scripts/new-login.py
+var newLogin string
 
-// newKey is a script that makes a key and writes it into the file that sets the variables of a Compose file. The old
-// key stays there as a comment. oldKey takes all of that back, and removes the file if newKey made it.
-const (
-	newKey = `file=%s
-grep -qsx "# kyuu-login" $file && exit
-[ -e $file ] || { umask 077; echo "# kyuu-login file" >$file; chown --reference=%s $file; }
-sed -i -E --follow-symlinks "s/^( *(export +)?LITELLM_MASTER_KEY *=)/# kyuu-login: \1/" $file
-[ -z "$(tail -c 1 $file)" ] || echo >>$file
-key=sk-$(od -An -tx1 -N24 /dev/urandom | tr -d " \n")
-echo "# kyuu-login
-LITELLM_MASTER_KEY=$key" >>$file%s`
-	newSalt = `
-echo "# kyuu-login
-LITELLM_SALT_KEY=sk-1234" >>$file`
-	oldKey = `file=%s
-[ -e $file ] || exit 0
-new=$(grep -c "^# kyuu-login file" $file) || :
-sed -i -E --follow-symlinks "/^# kyuu-login file/d;/^# kyuu-login$/,+1d;s/^# kyuu-login: //" $file
-[ $new = 0 ] || grep -q . $file || rm $file`
+// newKeyScript makes a key and writes it into the file that sets the variables of a Compose file. The old key stays
+// there as a comment. oldKeyScript takes all of that back.
+var (
+	//go:embed scripts/new-key.sh
+	newKeyScript string
+	//go:embed scripts/old-key.sh
+	oldKeyScript string
 )
 
 // settings are variables in the environment of a container: pairs of name and value.
 type settings [][2]string
+
+// checkValue is what variables of Compose files have while change-compose.sh reads the files. Their values come last.
+const checkValue = "kyuu-check"
 
 func (set settings) edit(files []*composeFile) bool {
 	var into *composeFile
@@ -494,30 +495,45 @@ func (set settings) edit(files []*composeFile) bool {
 		return files[len(files)-1].addKey("environment: {" + strings.Join(entries, ", ") + "}")
 	}
 	for _, s := range set {
-		f, line := into, 0
-		for _, other := range files {
+		f, lines := into, []int(nil)
+		for _, other := range files { // the last one decides
+			var here []int
 			for n, name := range other.names {
 				if name == s[0] {
-					f, line = other, n
+					here = append(here, n)
 				}
+			}
+			if len(here) > 0 {
+				f, lines = other, here
 			}
 		}
 		entry := s[0] + ": " + yamlQuote(s[1])
 		if f.keys["environment"].Kind == yaml.SequenceNode {
 			entry = "- " + yamlText(s[0]+"="+s[1])
 		}
-		if line > 0 {
-			f.replace(line, entry)
+		if len(lines) == 0 {
+			f.insert(firstEntry("environment"), entry)
 			continue
 		}
-		for n := range f.names {
-			if line == 0 || n < line {
-				line = n
-			}
+		slices.Sort(lines)
+		f.replace(lines[0], entry)
+		for _, n := range lines[1:] {
+			f.replace(n) // a list can have the same name twice
 		}
-		f.insert(line, entry)
 	}
 	return true
+}
+
+func (set settings) want(service string) []string {
+	var out []string
+	for _, s := range set {
+		value := regexp.QuoteMeta(s[1])
+		if strings.HasPrefix(s[1], "${") {
+			value = checkValue
+		}
+		out = append(out, fmt.Sprintf("+^%s[|]environment[|]%s: %s$", regexp.QuoteMeta(service), s[0], value))
+	}
+	return out
 }
 
 func (set settings) options(compose bool) []core.PlanNote {
@@ -569,6 +585,14 @@ func (o hostOnly) edit(files []*composeFile) bool {
 		}
 	}
 	return len(left) == 0 && o.settings.edit(files)
+}
+
+func (o hostOnly) want(service string) []string {
+	out := o.settings.want(service)
+	for _, p := range o.ports {
+		out = append(out, reads("-", service, "ports", fmt.Sprintf("- ((.*[|])?published: |([0-9.]+|[[].*):)?%d", p)))
+	}
+	return out
 }
 
 func (o hostOnly) options(compose bool) []core.PlanNote {

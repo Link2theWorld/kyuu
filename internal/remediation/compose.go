@@ -1,7 +1,10 @@
 package remediation
 
 import (
+	"cmp"
+	_ "embed"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -14,18 +17,16 @@ import (
 
 // composeFile is what a Compose file says about one service, and the changes to make there.
 type composeFile struct {
-	path   string
-	lines  map[int]string // by number, as the audit read them
-	header int            // the line that names the service
-	keys   map[string]*yaml.Node
-	at     map[string]int // the lines of keys
-	names  map[int]string // the variables of its environment by line
-	edits  map[int]*composeEdit
+	path  string
+	lines map[int]string // by number, as the audit read them
+	keys  map[string]*yaml.Node
+	at    map[string]int // the lines of keys
+	names map[int]string // the variables of its environment by line
+	edits map[string]*composeEdit
 }
 
-// composeEdit puts lines in front of one, or in its place when cut is set.
+// composeEdit puts lines in front of a place, or in its place when cut is set.
 type composeEdit struct {
-	match string // pattern of the line
 	lines []string
 	cut   bool
 }
@@ -43,7 +44,7 @@ var (
 func composeFilesOf(c HostContainer) (files []*composeFile, ok bool) {
 	for _, file := range c.ComposeFiles {
 		f := &composeFile{
-			path: file, lines: map[int]string{}, keys: map[string]*yaml.Node{}, at: map[string]int{}, names: map[int]string{}, edits: map[int]*composeEdit{},
+			path: file, lines: map[int]string{}, keys: map[string]*yaml.Node{}, at: map[string]int{}, names: map[int]string{}, edits: map[string]*composeEdit{},
 		}
 		var numbers []int
 		for _, l := range c.ComposeLines {
@@ -56,7 +57,6 @@ func composeFilesOf(c HostContainer) (files []*composeFile, ok bool) {
 		if len(numbers) < 3 {
 			continue // "services:", the service, and what it says
 		}
-		f.header = numbers[1]
 		text := make([]string, numbers[len(numbers)-1])
 		for n, line := range f.lines {
 			text[n-1] = line
@@ -64,7 +64,7 @@ func composeFilesOf(c HostContainer) (files []*composeFile, ok bool) {
 		var doc struct {
 			Services map[string]yaml.Node `yaml:"services"`
 		}
-		if yaml.Unmarshal([]byte(strings.Join(text, "\n")), &doc) != nil || !composeHeader.MatchString(f.lines[f.header]) {
+		if yaml.Unmarshal([]byte(strings.Join(text, "\n")), &doc) != nil || !composeHeader.MatchString(f.lines[numbers[1]]) {
 			return nil, false
 		}
 		service := doc.Services[c.ComposeService]
@@ -84,28 +84,44 @@ func composeFilesOf(c HostContainer) (files []*composeFile, ok bool) {
 	return files, len(files) > 0
 }
 
-func (f *composeFile) edit(line int) *composeEdit {
-	if f.edits[line] == nil {
-		match := regexp.QuoteMeta(strings.TrimSpace(f.lines[line])) + `([[:space:]].*)?`
-		if name := f.names[line]; name != "" {
-			match = `(- *)?[^A-Za-z0-9_#]?` + name + `([^A-Za-z0-9_].*)?` // the audit does not read the value
+// Places in a service, as change-compose.sh finds them: "key|entry|which". Which counts the entries that read the same.
+// Without an entry, 1 is the line of the key, and 0 is in front of its first entry. newKey is in front of the first key.
+const newKey = "||0"
+
+func firstEntry(key string) string { return key + "||0" }
+
+func (f *composeFile) place(line int) string {
+	key, start := "", 0
+	for name, n := range f.at {
+		if n <= line && n > start {
+			key, start = name, n
 		}
-		f.edits[line] = &composeEdit{match: match}
 	}
-	return f.edits[line]
+	if start == line {
+		return key + "||1"
+	}
+	text := func(n int) string { return cmp.Or(f.names[n], strings.TrimSpace(f.lines[n])) }
+	which := 1
+	for n := start + 1; n < line; n++ {
+		if text(n) == text(line) {
+			which++
+		}
+	}
+	return fmt.Sprintf("%s|%s|%d", key, text(line), which)
+}
+
+// insert puts lines in front of a place.
+func (f *composeFile) insert(place string, lines ...string) *composeEdit {
+	if f.edits[place] == nil {
+		f.edits[place] = &composeEdit{}
+	}
+	e := f.edits[place]
+	e.lines = append(e.lines, lines...)
+	return e
 }
 
 // replace takes a line out and puts others in its place.
-func (f *composeFile) replace(line int, with ...string) {
-	e := f.edit(line)
-	e.lines, e.cut = append(e.lines, with...), true
-}
-
-// insert puts lines in front of one.
-func (f *composeFile) insert(line int, lines ...string) {
-	e := f.edit(line)
-	e.lines = append(e.lines, lines...)
-}
+func (f *composeFile) replace(line int, with ...string) { f.insert(f.place(line), with...).cut = true }
 
 // addKey gives the service a key of its own. It fails when the service may have the key from elsewhere, which its own
 // would replace.
@@ -113,14 +129,24 @@ func (f *composeFile) addKey(text string) bool {
 	if _, merged := f.keys["<<"]; merged {
 		return false
 	}
-	line, ok := f.at["privileged"]
-	for _, n := range f.at {
-		if !ok && (line == 0 || n < line) {
-			line = n
-		}
-	}
-	f.insert(line, text)
+	f.insert(newKey, text)
 	return true
+}
+
+// changes returns the changes for change-compose.sh. ok is false for a line that has its separator.
+func (f *composeFile) changes(service string) (changes []string, ok bool) {
+	for _, place := range slices.Sorted(maps.Keys(f.edits)) {
+		e, what := f.edits[place], "keep"
+		if e.cut {
+			what = "cut"
+		}
+		fields := append(append([]string{f.path, service}, strings.Split(place, "|")...), append([]string{what}, e.lines...)...)
+		if strings.Contains(strings.Join(e.lines, "")+f.path, "|") || len(fields) != 6+len(e.lines) {
+			return nil, false
+		}
+		changes = append(changes, strings.Join(fields, "|"))
+	}
+	return changes, true
 }
 
 // changeList changes the entries of a list: to returns what an entry becomes, or "" when it goes. add are new ones.
@@ -132,11 +158,13 @@ func (f *composeFile) changeList(key string, to func(entry string) string, add [
 	var entries []string
 	changed := map[int]string{}
 	for i, n := range list.Content {
-		entry := n.Value
-		if n.Kind == yaml.ScalarNode {
-			if entry = to(n.Value); entry != n.Value {
-				changed[i] = entry
-			}
+		if n.Kind != yaml.ScalarNode {
+			entries = append(entries, "") // written over several lines, which stay
+			continue
+		}
+		entry := to(n.Value)
+		if entry != n.Value {
+			changed[i] = entry
 		}
 		if entry != "" {
 			entries = append(entries, yamlText(entry))
@@ -167,7 +195,7 @@ func (f *composeFile) changeList(key string, to func(entry string) string, add [
 		}
 	}
 	for _, entry := range add {
-		f.insert(list.Content[0].Line, "- "+entry)
+		f.insert(firstEntry(key), "- "+entry)
 	}
 	if len(entries)+len(add) == 0 {
 		f.replace(f.at[key]) // Compose refuses a key without entries
@@ -190,41 +218,12 @@ func yamlQuote(s string) string {
 // plainText is a string that needs no quotes, neither in YAML nor in a shell.
 var plainText = regexp.MustCompile(`^[A-Za-z0-9_./][A-Za-z0-9_./:=@+-]*$`)
 
-// scripts returns the scripts of sed that make the edits and take them back. Lines that go stay in the file as
-// comments. The first script also takes back what it did before, so a second run ends in the same file. ok is false
-// for a line that sed would not take.
-func (f *composeFile) scripts(mark string) (change, back string, ok bool) {
-	head := strings.ReplaceAll(f.lines[f.header], ".", "[.]")
-	service := fmt.Sprintf("/^%s/,/^ {0,%d}[^[:space:]#]/", head, len(head)-len(strings.TrimLeft(head, " ")))
-	back = fmt.Sprintf("s/# %s: //;/# %s/d", mark, mark)
-	var lines []int
-	for n := range f.edits {
-		lines = append(lines, n)
-	}
-	slices.Sort(lines)
-	change = back
-	for _, n := range lines {
-		e, with := f.edits[n], ""
-		for _, line := range e.lines {
-			with += `\1` + strings.NewReplacer(`\`, `\\`, `&`, `\&`).Replace(line) + " # " + mark + `\n`
-		}
-		if e.cut {
-			with += `\1# ` + mark + `: \2`
-		} else {
-			with += "&"
-		}
-		if strings.Contains(e.match+with, "|") {
-			return "", "", false
-		}
-		change += fmt.Sprintf(";s|^( *)(%s)$|%s|", e.match, with)
-	}
-	return service + "{" + change + "}", service + "{" + back + "}", true
-}
-
 // containerChange is a change to the way a container is made.
 type containerChange interface {
 	// edit makes the change in the Compose files. It returns false when what has to change is not there.
 	edit(files []*composeFile) bool
+	// want is what Compose reads about a service after it, as patterns for change-compose.sh.
+	want(service string) []string
 	// options describes the change to a person, in the words of a Compose file or as options of docker run.
 	options(compose bool) []core.PlanNote
 }
@@ -235,15 +234,18 @@ type composeRun struct {
 	mark  string // start of the marks on the lines that it writes and takes out
 	guard string // name of the automatic undo, for changes that can cut off who makes them
 
-	first        []step // before the files change
-	change, back []step
-	starts       []*composeStart
+	last     string   // command for what comes after the change in the files, with the mark as $1
+	vars     []string // that last sets for Compose: "NAME=value", with a value for the check of the files
+	undo     func(mark string) []step
+	projects []*composeProject
 }
 
-// composeStart starts services of a project again.
-type composeStart struct {
-	compose  string // the command line of Compose for the project
-	services []string
+// composeProject is a project with services that change.
+type composeProject struct {
+	compose             string // the command line of Compose for it
+	files               []string
+	services            []string
+	read, changes, want []string
 }
 
 // make adds a change to a container, or returns what to do in place of it.
@@ -281,57 +283,72 @@ func (r *composeRun) make(c HostContainer, what containerChange) []core.PlanNote
 		if d.ComposeProject != c.ComposeProject || !composeName.MatchString(d.ComposeService) {
 			return byHand()
 		}
-		if !slices.Contains(services, d.ComposeService) {
-			services = append(services, d.ComposeService)
-		}
+		services = append(services, d.ComposeService)
 	}
-	// Each change has a mark of its own: it is made once, and undone without what other changes did.
-	mark := r.mark + "-" + shortHash(fmt.Sprint(c.ComposeLines, what))
-	var change, back []step
+	var changes []string
 	for _, f := range files {
-		if len(f.edits) == 0 {
-			continue
-		}
-		edit, undo, ok := f.scripts(mark)
+		of, ok := f.changes(c.ComposeService)
 		if !ok {
 			return byHand()
 		}
-		file := shellWord(f.path)
-		change = append(change, run("sed -i -E --follow-symlinks %s %s", shellQuote(edit), file), run("grep '# %s' %s", mark, file))
-		back = append(back, run("sed -i -E --follow-symlinks %s %s", shellQuote(undo), file))
+		changes = append(changes, of...)
 	}
-	r.change, r.back = append(r.change, change...), append(r.back, back...)
 
 	compose := r.host.compose(c)
-	i := slices.IndexFunc(r.starts, func(s *composeStart) bool { return s.compose == compose })
+	i := slices.IndexFunc(r.projects, func(p *composeProject) bool { return p.compose == compose })
 	if i < 0 {
-		i, r.starts = len(r.starts), append(r.starts, &composeStart{compose: compose})
+		i, r.projects = len(r.projects), append(r.projects, &composeProject{compose: compose, files: c.ComposeFiles})
 	}
+	p := r.projects[i]
 	for _, name := range services {
-		if !slices.Contains(r.starts[i].services, name) {
-			r.starts[i].services = append(r.starts[i].services, name)
+		if !slices.Contains(p.services, name) {
+			p.services = append(p.services, name)
 		}
 	}
+	p.read = append(p.read, fmt.Sprint(c.ComposeLines))
+	p.changes, p.want = append(p.changes, changes...), append(p.want, what.want(c.ComposeService)...)
 	return nil
 }
 
+//go:embed scripts/change-compose.sh
+var changeCompose string
+
 // apply puts the changes into the plan.
 func (r *composeRun) apply(plan *core.RemediationPlan) {
-	var starts, apart []step
-	for _, s := range r.starts {
-		up := fmt.Sprintf("%s up -d --no-deps %s", s.compose, strings.Join(s.services, " "))
-		starts = append(starts, step{run: up})
-		apart = append(apart, run("systemd-run --quiet --collect --wait --pipe %s", up))
+	var change, back, backUp, starts []step
+	for _, p := range r.projects {
+		// Each change has a mark of its own: it is made once, and undone without what other changes did.
+		mark := r.mark + "-" + shortHash(strings.Join(slices.Concat(p.read, p.changes), "\n"))
+		edit := script(changeCompose, mark, strings.Join(p.changes, "\n"), strings.Join(p.want, "\n"), r.last)
+		vars := ""
+		if len(r.vars) > 0 {
+			vars = "env " + strings.Join(r.vars, " ") + " "
+		}
+		up := fmt.Sprintf("%s up -d --no-deps %s", p.compose, strings.Join(p.services, " "))
+		start := step{run: up}
+		if r.guard != "" {
+			// Whoever is logged in through a container that starts again may lose the terminal, and a command in it ends
+			// with it.
+			start = run("systemd-run --quiet --collect --wait --pipe %s", up)
+		}
+		change = append(change, step{run: edit.run + " " + vars + p.compose}, start)
+		if r.undo != nil {
+			back = append(back, r.undo(mark)...)
+		}
+		for _, file := range p.files {
+			if slices.ContainsFunc(p.changes, func(c string) bool { return strings.HasPrefix(c, file+"|") }) {
+				back = append(back, run("sed -i --follow-symlinks 's/# %[1]s: //;/# %[1]s/d' %[2]s", mark, shellWord(file)))
+			}
+		}
+		starts, backUp = append(starts, step{run: up}), append(backUp, start)
 	}
-	change, back := slices.Concat(r.first, r.change), r.back
 	if r.guard == "" {
-		r.host.apply(plan, append(change, starts...), append(back, starts...))
+		r.host.apply(plan, change, append(back, starts...))
 		return
 	}
-	// Whoever is logged in through a container that starts again may lose the terminal, and a command in it ends with
-	// it. The undo service has no terminal, but may come before Docker after a restart.
-	r.host.applyGuarded(plan, r.guard, append(change, apart...), slices.Concat([]step{run("systemctl start docker")}, back, starts))
-	plan.Undo = []string{r.host.command(append(back, apart...))}
+	// The undo service has no terminal, but may come before Docker after a restart.
+	r.host.applyGuarded(plan, r.guard, change, slices.Concat([]step{run("systemctl start docker")}, back, starts))
+	plan.Undo = []string{r.host.command(append(back, backUp...))}
 }
 
 // compose is the command line of Compose for the project of a container. With other options, Compose starts a second
