@@ -122,9 +122,16 @@ func (l *Ledger) Append(action, actor, target string, details map[string]string)
 		return LedgerEntry{}, err
 	}
 	defer f.Close()
-	entries, err := readAndVerify(f)
+	entries, end, err := readAndVerify(f)
 	if err != nil {
 		return LedgerEntry{}, err
+	}
+	if info, err := f.Stat(); err != nil {
+		return LedgerEntry{}, err
+	} else if info.Size() > end {
+		if err := os.Truncate(l.path, end); err != nil { // f only appends, and Windows does not cut a file through it
+			return LedgerEntry{}, err
+		}
 	}
 
 	prevHash := GenesisPrevHash
@@ -219,16 +226,21 @@ func (l *Ledger) readAndVerifyLocked() ([]LedgerEntry, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return readAndVerify(f)
+	entries, _, err := readAndVerify(f)
+	return entries, err
 }
 
-func readAndVerify(f *os.File) ([]LedgerEntry, error) {
+// readAndVerify returns the entries and where the last one ends. Its line break finishes an entry: what a full disk or a
+// power cut left of another one behind that is no entry, and gives way to the next.
+func readAndVerify(f *os.File) ([]LedgerEntry, int64, error) {
 	raw, err := io.ReadAll(f)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
+	raw = raw[:bytes.LastIndexByte(raw, '\n')+1]
+	end := int64(len(raw))
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil, nil
+		return nil, end, nil
 	}
 
 	var entries []LedgerEntry
@@ -244,23 +256,23 @@ func readAndVerify(f *os.File) ([]LedgerEntry, error) {
 		lineNum++
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
-			return nil, fmt.Errorf("%w: unexpected blank line at line %d", ErrLedgerTampered, lineNum)
+			return nil, 0, fmt.Errorf("%w: unexpected blank line at line %d", ErrLedgerTampered, lineNum)
 		}
 		var entry LedgerEntry
 		if err := json.Unmarshal(line, &entry); err != nil {
-			return nil, fmt.Errorf("%w: malformed entry at line %d: %v", ErrLedgerTampered, lineNum, err)
+			return nil, 0, fmt.Errorf("%w: malformed entry at line %d: %v", ErrLedgerTampered, lineNum, err)
 		}
 		if entry.Seq != expectedSeq {
-			return nil, fmt.Errorf("%w: sequence discontinuity at line %d (got seq=%d, expected seq=%d)",
+			return nil, 0, fmt.Errorf("%w: sequence discontinuity at line %d (got seq=%d, expected seq=%d)",
 				ErrLedgerTampered, lineNum, entry.Seq, expectedSeq)
 		}
 		if entry.PrevHash != expectedPrev {
-			return nil, fmt.Errorf("%w: broken prev_hash link at seq %d (got %s, expected %s)",
+			return nil, 0, fmt.Errorf("%w: broken prev_hash link at seq %d (got %s, expected %s)",
 				ErrLedgerTampered, entry.Seq, entry.PrevHash, expectedPrev)
 		}
 		computed := ComputeEntryHash(entry)
 		if entry.Hash != computed {
-			return nil, fmt.Errorf("%w: hash mismatch at seq %d (got %s, computed %s)",
+			return nil, 0, fmt.Errorf("%w: hash mismatch at seq %d (got %s, computed %s)",
 				ErrLedgerTampered, entry.Seq, entry.Hash, computed)
 		}
 		entries = append(entries, entry)
@@ -268,7 +280,7 @@ func readAndVerify(f *os.File) ([]LedgerEntry, error) {
 		expectedPrev = entry.Hash
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("%w: read error: %v", ErrLedgerTampered, err)
+		return nil, 0, fmt.Errorf("%w: read error: %v", ErrLedgerTampered, err)
 	}
-	return entries, nil
+	return entries, end, nil
 }
