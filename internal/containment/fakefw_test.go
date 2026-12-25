@@ -33,6 +33,7 @@ type fakeServer struct {
 var fakeTools = map[string]func(fw *fakeFirewall, args []string) error{
 	"nft": fakeNFT, "iptables": fakeIPTables, "ip6tables": fakeIPTables, "iptables-restore": fakeRestore,
 	"ip6tables-restore": fakeRestore, "sshd": fakeSSHD, "date": fakeDate, "ss": fakeSS, "journalctl": fakeJournal, "timeout": fakeTimeout,
+	"flock": fakeFlock,
 }
 
 func TestMain(m *testing.M) {
@@ -168,6 +169,14 @@ func fakeJournal(fw *fakeFirewall, args []string) error {
 			fmt.Printf("%d.000000 web sshd[%d]: Connection from %s port %d on 192.0.2.10 port 22 rdomain \"\"\n", l.At, 1000+i, l.Peer, l.port(i))
 			fmt.Printf("%d.000000 web sshd[%d]: Accepted %s for %s from %s port %d ssh2: ED25519 SHA256:abc\n", l.At, 1000+i, l.By, l.Account, l.Peer, l.port(i))
 		}
+	}
+	return nil
+}
+
+// fakeFlock is the flock of busybox, which cannot wait for a number of seconds.
+func fakeFlock(_ *fakeFirewall, args []string) error {
+	if strings.Join(args, " ") != "-n 9" {
+		return fmt.Errorf("flock: %q", args)
 	}
 	return nil
 }
@@ -481,7 +490,7 @@ func newFakeServer(t *testing.T, shell string, docker bool, tools ...string) *fa
 		}
 	}
 	fw := &fakeFirewall{Now: 1766563200, SSH: []int{22}, Chains: make(map[string][]*fakeChain)}
-	for _, tool := range append([]string{"sshd", "date", "ss", "journalctl", "timeout"}, tools...) {
+	for _, tool := range append([]string{"sshd", "date", "ss", "journalctl", "timeout", "flock"}, tools...) {
 		if err := os.Symlink(self, filepath.Join(s.dir, tool)); err != nil {
 			t.Fatal(err)
 		}

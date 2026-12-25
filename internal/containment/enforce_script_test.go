@@ -449,6 +449,27 @@ func TestEnforceScriptNamesWhatIsLeft(t *testing.T) {
 	})
 }
 
+// Without flock two changes could mix, so nothing is added, and the answer says why. An undo and a stop go on.
+func TestEnforceScriptWithoutFlock(t *testing.T) {
+	onFirewalls(t, func(t *testing.T, s *fakeServer, _ string) {
+		exp := s.expires(t, time.Hour)
+		s.enforce(t, blockReq("enf_00000000000a", "203.0.113.7", exp))
+		s.enforce(t, blockReq("enf_00000000000b", "203.0.113.8", exp))
+		if err := os.Remove(filepath.Join(s.dir, "flock")); err != nil {
+			t.Fatal(err)
+		}
+		if rc := s.enforce(t, blockReq("enf_00000000000c", "203.0.113.9", exp)); rc.Error != "no_flock" {
+			t.Errorf("a block: %+v", rc)
+		}
+		if rc := s.enforce(t, EnforceRequest{Op: EnforceRollback, ID: "enf_00000000000a"}); !rc.OK() || kyuuRules(t, s)["enf_00000000000a"] != 0 {
+			t.Errorf("undo: %+v", rc)
+		}
+		if rc := s.enforce(t, EnforceRequest{Op: EnforceOff}); !rc.OK() || len(kyuuRules(t, s)) != 0 {
+			t.Errorf("stop: %+v, left %v", rc, kyuuRules(t, s))
+		}
+	})
+}
+
 // Rules that an earlier KYUU wrote do not end by themselves everywhere. They are shown, and can be undone.
 func TestEnforceScriptUndoesRulesOfAnEarlierVersion(t *testing.T) {
 	onFirewalls(t, func(t *testing.T, s *fakeServer, backend string) {

@@ -29,6 +29,8 @@ RECEIPT_HEADER="KYUU-ENFORCE-RECEIPT/1"
 OP=none
 ID=''
 PROC=/proc
+LOCK=/run/kyuu-enforce.lock
+[ -d /run ] || LOCK=/var$LOCK
 
 # answer STATUS: begins the receipt. time is the clock of this host, by which iptables ends its rules.
 answer() {
@@ -53,7 +55,7 @@ fail() {
 if [ "$(id -u)" -ne 0 ]; then
     if [ -n "${KYUU_ENFORCE_TEST_BIN:-}" ]; then
         PATH="$KYUU_ENFORCE_TEST_BIN"
-        PROC="$KYUU_ENFORCE_TEST_BIN/proc"
+        PROC="$PATH/proc" LOCK="$PATH/lock"
     else
         fail not_root
     fi
@@ -595,9 +597,29 @@ logins() {
 
 # ---- firewall -----------------------------------------------------------------------------------
 
-if [ "$(id -u)" -eq 0 ] && [ -d /run ] && command -v flock >/dev/null 2>&1 && exec 9>/run/kyuu-enforce.lock; then
+# locked SECONDS: waits until no other request is under way. The flock of busybox cannot do that by itself.
+locked() {
+    _left=$(($1 * 5))
+    until flock -n 9 2>/dev/null; do
+        [ "$_left" -gt 0 ] || return 1
+        if sleep 0.2 2>/dev/null; then
+            _left=$((_left - 1))
+        else
+            sleep 1
+            _left=$((_left - 5))
+        fi
+    done
+}
+
+if ! command -v flock >/dev/null 2>&1; then
+    # Two changes could mix. An undo and a stop have to work all the same.
+    case "$OP" in
+        apply | renew) fail no_flock ;;
+    esac
+elif [ -w "${LOCK%/*}" ]; then
+    exec 9>"$LOCK"
     # The emergency stop does not wait for a change that hangs.
-    flock -w 10 9 || [ "$OP" = off ] || flock -w 20 9 || fail busy
+    locked 10 || [ "$OP" = off ] || locked 20 || fail busy
 fi
 
 bin_for() {

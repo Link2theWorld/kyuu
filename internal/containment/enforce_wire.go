@@ -444,6 +444,7 @@ var ErrEnforceScriptOld = errors.New("the script on the server is of an earlier 
 var enforceErrors = map[string]string{
 	"not_root":            "the script does not run as root",
 	"busy":                "another change of the firewall is not finished",
+	"no_flock":            "the command flock is missing on the server, the package util-linux has it",
 	"no_firewall":         "the server has neither nft nor iptables",
 	"no_iptables":         "the server has no iptables",
 	"no_nftables":         "the server has no nft",
