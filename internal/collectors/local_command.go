@@ -37,7 +37,7 @@ type localRunner struct {
 // systemRunner is the default CommandRunner of LocalCollector.
 var systemRunner = localRunner{
 	dirs:      []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"},
-	timeout:   60 * time.Second,
+	timeout:   2 * time.Minute, // the limits of the sections of the script add up to one
 	maxOutput: maxSSHOutputBytes,
 }
 
