@@ -611,7 +611,8 @@ func (set settings) edit(files []*composeFile) bool {
 		for _, s := range set {
 			entries = append(entries, s[0]+": "+yamlQuote(s[1]))
 		}
-		return files[len(files)-1].addKey("environment: {" + strings.Join(entries, ", ") + "}")
+		files[len(files)-1].insert(newKey, "environment: {"+strings.Join(entries, ", ")+"}")
+		return true
 	}
 	for _, s := range set {
 		f, lines := into, []int(nil)

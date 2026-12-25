@@ -474,6 +474,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 	labels := map[string]map[string]string{}
 	confines := map[string]bool{} // by engine
 	var compose []ComposeLine
+	shares := map[[2]string]bool{} // services that take settings from others or give them, by file
 	var missing []unset
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimRight(line, "\r")
@@ -502,6 +503,9 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			}
 			n, _ := strconv.Atoi(parts[2])
 			compose = append(compose, ComposeLine{File: parts[1], Line: n, Service: parts[3], Text: parts[4]})
+			if sharedSetting.MatchString(parts[4]) {
+				shares[[2]string{parts[1], parts[3]}] = true
+			}
 		case strings.HasPrefix(line, "unset|"):
 			if parts := strings.Split(line, "|"); len(parts) == 4 {
 				missing = append(missing, unset{file: parts[1], service: parts[2], name: parts[3]})
@@ -608,7 +612,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		sort.Strings(c.EnvNames)
 		c.Flags = rec.flags
 		for _, l := range compose {
-			if (l.Service == c.ComposeService || l.Service == "") && slices.Contains(c.ComposeFiles, l.File) {
+			if (l.Service == c.ComposeService || l.Service == "" || shares[[2]string{l.File, l.Service}]) && slices.Contains(c.ComposeFiles, l.File) {
 				c.ComposeLines = append(c.ComposeLines, l)
 			}
 		}
@@ -649,6 +653,9 @@ func parseSwarm(content string) []SwarmService {
 	}
 	return out
 }
+
+// sharedSetting is a line of a Compose file with extends, an anchor or an alias.
+var sharedSetting = regexp.MustCompile(`^ *extends *:|[:[,-] *[&*][A-Za-z0-9_.-]`)
 
 // ComposeLine is a line of a Compose file with its indentation, without comments and values of variables.
 type ComposeLine struct {

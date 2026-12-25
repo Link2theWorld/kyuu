@@ -23,6 +23,8 @@ type composeFile struct {
 	at    map[string]int // the lines of keys
 	names map[int]string // the variables of its environment by line
 	edits map[string]*composeEdit
+	// shared are the keys that other services have from this one, or that it has from elsewhere as well.
+	shared map[string]bool
 }
 
 // composeEdit puts lines in front of a place, or in its place when cut is set.
@@ -32,8 +34,8 @@ type composeEdit struct {
 }
 
 var (
-	// composeHeader is a line that names a service and says nothing else.
-	composeHeader = regexp.MustCompile(`^ +["']?[A-Za-z0-9._-]+["']? *:$`)
+	// composeHeader is a line that names a service, and an anchor for others that copy it, and says nothing else.
+	composeHeader = regexp.MustCompile(`^ +["']?[A-Za-z0-9._-]+["']? *:( +&[A-Za-z0-9_.-]+)?$`)
 	composeName   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	// composePath is a path that single quotes make one word, for a shell and for systemd.
 	composePath = regexp.MustCompile(`^/[^'\\$[:cntrl:]]+$`)
@@ -53,21 +55,32 @@ func composeFilesOf(c HostContainer) (files []*composeFile, ok bool) {
 				numbers = append(numbers, l.Line)
 			}
 		}
-		slices.Sort(numbers)
-		if len(numbers) < 3 {
-			continue // "services:", the service, and what it says
+		if len(numbers) == 0 {
+			continue
 		}
-		text := make([]string, numbers[len(numbers)-1])
+		text := make([]string, slices.Max(numbers))
 		for n, line := range f.lines {
 			text[n-1] = line
 		}
 		var doc struct {
-			Services map[string]yaml.Node `yaml:"services"`
+			Services yaml.Node `yaml:"services"`
 		}
-		if yaml.Unmarshal([]byte(strings.Join(text, "\n")), &doc) != nil || !composeHeader.MatchString(f.lines[numbers[1]]) {
+		if yaml.Unmarshal([]byte(strings.Join(text, "\n")), &doc) != nil {
 			return nil, false
 		}
-		service := doc.Services[c.ComposeService]
+		services := map[string]*yaml.Node{}
+		for i := 0; i+1 < len(doc.Services.Content); i += 2 {
+			name := doc.Services.Content[i]
+			if name.Value == c.ComposeService && !composeHeader.MatchString(f.lines[name.Line]) {
+				return nil, false
+			}
+			services[name.Value] = doc.Services.Content[i+1]
+		}
+		service := services[c.ComposeService]
+		if service == nil || service.Kind != yaml.MappingNode {
+			continue // the file says nothing about it
+		}
+		f.shared = sharedKeys(c.ComposeService, services)
 		for i := 0; i+1 < len(service.Content); i += 2 {
 			key := service.Content[i]
 			f.keys[key.Value], f.at[key.Value] = service.Content[i+1], key.Line
@@ -82,6 +95,85 @@ func composeFilesOf(c HostContainer) (files []*composeFile, ok bool) {
 		files = append(files, f)
 	}
 	return files, len(files) > 0
+}
+
+// changedKeys are the keys of a service that changes are made to.
+var changedKeys = []string{"cap_add", "devices", "environment", "ports", "privileged", "volumes"}
+
+// sharedKeys finds the keys that a service gives to others, or has from another place: a template, another service, or
+// another file.
+func sharedKeys(name string, services map[string]*yaml.Node) map[string]bool {
+	shared := map[string]bool{}
+	share := func(keys ...string) {
+		for _, key := range keys {
+			if slices.Contains(changedKeys, key) {
+				shared[key] = true
+			}
+		}
+	}
+	var inherit func(n *yaml.Node)
+	inherit = func(n *yaml.Node) {
+		switch {
+		case n.Kind == yaml.AliasNode && n.Alias.Kind == yaml.ScalarNode && n.Alias.Value == "":
+			// a template with nothing that the audit prints
+		case n.Kind == yaml.AliasNode:
+			inherit(n.Alias)
+		case n.Kind == yaml.SequenceNode:
+			for _, template := range n.Content {
+				inherit(template)
+			}
+		case n.Kind == yaml.MappingNode:
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				if n.Content[i].Value == "<<" {
+					inherit(n.Content[i+1])
+				}
+				share(n.Content[i].Value)
+			}
+		default: // written in a way that the audit does not print
+			share(changedKeys...)
+		}
+	}
+	var marked func(n *yaml.Node) bool
+	marked = func(n *yaml.Node) bool {
+		return n.Anchor != "" || n.Kind == yaml.AliasNode || slices.ContainsFunc(n.Content, marked)
+	}
+	for _, other := range services {
+		for i := 0; i+1 < len(other.Content); i += 2 {
+			if extends := other.Content[i+1]; other.Content[i].Value == "extends" &&
+				(extends.Value == name || slices.ContainsFunc(extends.Content, func(n *yaml.Node) bool { return n.Value == name })) {
+				share(changedKeys...)
+			}
+		}
+	}
+	service := services[name]
+	if service.Anchor != "" {
+		share(changedKeys...)
+	}
+	for i := 0; i+1 < len(service.Content); i += 2 {
+		switch key, value := service.Content[i].Value, service.Content[i+1]; {
+		case key == "extends":
+			share(changedKeys...)
+		case key == "<<":
+			inherit(value)
+		case marked(value):
+			share(key)
+		}
+	}
+	return shared
+}
+
+// touches reports whether one of the edits is to one of keys.
+func (f *composeFile) touches(keys map[string]bool) bool {
+	for place, e := range f.edits {
+		key, _, _ := strings.Cut(place, "|")
+		if keys[key] || place == newKey && slices.ContainsFunc(e.lines, func(line string) bool {
+			added, _, _ := strings.Cut(line, ":")
+			return keys[added]
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // Places in a service, as change-compose.sh finds them: "key|entry|which". Which counts the entries that read the same.
@@ -123,16 +215,6 @@ func (f *composeFile) insert(place string, lines ...string) *composeEdit {
 // replace takes a line out and puts others in its place.
 func (f *composeFile) replace(line int, with ...string) { f.insert(f.place(line), with...).cut = true }
 
-// addKey gives the service a key of its own. It fails when the service may have the key from elsewhere, which its own
-// would replace.
-func (f *composeFile) addKey(text string) bool {
-	if _, merged := f.keys["<<"]; merged {
-		return false
-	}
-	f.insert(newKey, text)
-	return true
-}
-
 // changes returns the changes for change-compose.sh. ok is false for a line that has its separator.
 func (f *composeFile) changes(service string) (changes []string, ok bool) {
 	for _, place := range slices.Sorted(maps.Keys(f.edits)) {
@@ -153,7 +235,10 @@ func (f *composeFile) changes(service string) (changes []string, ok bool) {
 func (f *composeFile) changeList(key string, to func(entry string) string, add []string) bool {
 	list := f.keys[key]
 	if list == nil {
-		return len(add) == 0 || f.addKey(key+": ["+strings.Join(add, ", ")+"]")
+		if len(add) > 0 {
+			f.insert(newKey, key+": ["+strings.Join(add, ", ")+"]")
+		}
+		return true
 	}
 	var entries []string
 	changed := map[int]string{}
@@ -252,8 +337,13 @@ type composeProject struct {
 
 // make adds a change to a container, or returns what to do in place of it.
 func (r *composeRun) make(c HostContainer, what containerChange) []core.PlanNote {
+	shared := map[string]bool{}
 	byHand := func() []core.PlanNote {
-		return append([]core.PlanNote{note("by_hand", "name", c.Name, "file", c.ComposeFiles[len(c.ComposeFiles)-1])}, what.options(true)...)
+		notes := append([]core.PlanNote{note("by_hand", "name", c.Name, "file", c.ComposeFiles[len(c.ComposeFiles)-1])}, what.options(true)...)
+		if len(shared) > 0 {
+			notes = append(notes, note("shared_settings", "name", c.Name))
+		}
+		return notes
 	}
 	switch {
 	case c.PaaS != "":
@@ -272,8 +362,12 @@ func (r *composeRun) make(c HostContainer, what containerChange) []core.PlanNote
 		return []core.PlanNote{note("need_compose")}
 	}
 	files, ok := composeFilesOf(c)
+	for _, f := range files {
+		maps.Copy(shared, f.shared)
+	}
 	paths := slices.Concat(c.ComposeFiles, c.envFiles(), []string{c.ComposeDir})
-	if !ok || !composeName.MatchString(c.ComposeProject) || slices.ContainsFunc(paths, func(p string) bool { return !composePath.MatchString(p) }) || !what.edit(files) {
+	if !ok || !composeName.MatchString(c.ComposeProject) || slices.ContainsFunc(paths, func(p string) bool { return !composePath.MatchString(p) }) || !what.edit(files) ||
+		slices.ContainsFunc(files, func(f *composeFile) bool { return f.touches(shared) }) {
 		return byHand()
 	}
 	services := []string{c.ComposeService}

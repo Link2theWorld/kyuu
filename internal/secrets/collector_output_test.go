@@ -58,6 +58,9 @@ var (
 		"services:", "  db:", "    environment:", "      PRIVATE_KEY: \"-----BEGIN RSA PRIVATE KEY-----", "§", "§: x", "  §: x", "    §: x", "-----END RSA PRIVATE KEY-----\"", "      TOKEN: \"§\"", "  app:", "    privileged: true",
 	}, {
 		"services:", "  app:", "    environment:", "      A: ${A:-§}", "      B: \"§ ${B-x § ${C:-§}} §\"", "      DB_PASSWORD: ${D:?§}", "      E: §$§$$§", "    command: x ${F:-§} x$§", "    labels: [\"a=${G:-§}\", \"§\"]", "    privileged: true",
+	}, {
+		"x-key: &key §", "x-list: &list [§, \"§\"]", "x-text: &text |", "  privileged: §", "x-env: &env", "  TOKEN: &token \"§\"", "  \"§\": x", "  <<: {TOKEN: §}", "x-base: &base", "  privileged: &flag §", "  environment: {A: §}",
+		"  <<: [*env, {B: §}]", "services:", "  db: &db {environment: {TOKEN: §}}", "  app: &app", "    <<: {environment: {A: §}}", "    environment: &all", "      <<: {B: §}", "      A: &a §", "    labels: &labels [§]", "    privileged: true",
 	}}
 	// What the containers of such files have.
 	linesOfBoxes = []string{"has app image=§", "has app command=sh -c § ", "has app A=§", "has app TEXT=§", "§", "set §=§", "has § A=§", "has app port 80/tcp {\"HostIp\":\"§\",\"HostPort\":\"§\"}"}

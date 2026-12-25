@@ -225,6 +225,55 @@ compose|DIR/compose.yml|2|web|  web:
 compose|DIR/compose.yml|3|web|    image: shop
 `, "DIR", "HOST/srv/my.project.d"))
 
+	// What services share: only the names of settings, and where they are taken from.
+	h.write("srv/shared/compose.yml", `version: "3"
+x-base: &base
+  restart: always
+  privileged: true
+  environment: {TOKEN: abc}
+  <<: {cap_add: [ALL]}
+x-key: &key abc
+volumes:
+  data:
+    labels:
+      ports: abc
+services:
+  app: &app # the first
+    <<: *base
+    environment: &env
+      <<: *more
+    extends: {service: web}
+    cap_add:
+      - &admin SYS_ADMIN
+  web: *app
+  db: &db {privileged: true}
+  job:
+    <<: {privileged: true}
+    environment: *env
+`)
+	h.expect("emit_compose_files '"+h.labels("a1", "srv/shared", "compose.yml")+"'", strings.ReplaceAll(`
+compose|DIR/compose.yml|2||x-base: &base
+compose|DIR/compose.yml|4||  privileged:
+compose|DIR/compose.yml|5||  environment:
+compose|DIR/compose.yml|6||  <<: inline
+compose|DIR/compose.yml|7||x-key: &key inline
+compose|DIR/compose.yml|8||volumes:
+compose|DIR/compose.yml|11||      ports:
+compose|DIR/compose.yml|12||services:
+compose|DIR/compose.yml|13|app|  app: &app
+compose|DIR/compose.yml|14|app|    <<: *base
+compose|DIR/compose.yml|15|app|    environment: &env
+compose|DIR/compose.yml|16|app|      <<:
+compose|DIR/compose.yml|17|app|    extends: {service: web}
+compose|DIR/compose.yml|18|app|    cap_add:
+compose|DIR/compose.yml|19|app|      - &admin SYS_ADMIN
+compose|DIR/compose.yml|20|web|  web: inline
+compose|DIR/compose.yml|21|db|  db: inline
+compose|DIR/compose.yml|22|job|  job:
+compose|DIR/compose.yml|23|job|    <<: inline
+compose|DIR/compose.yml|24|job|    environment: *env
+`, "DIR", "HOST/srv/shared"))
+
 	// A pipe that nobody writes into would keep the audit waiting.
 	for _, pipe := range []string{"srv/pipe/compose.yml", "srv/pipe/.env"} {
 		if err := os.MkdirAll(filepath.Join(h.dir, "srv/pipe"), 0o755); err != nil {

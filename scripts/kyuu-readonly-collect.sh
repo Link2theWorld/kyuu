@@ -1834,7 +1834,8 @@ emit_compose_file() {
             return s
         }
         BEGIN {
-            plain = "^(<<|image|privileged|network_mode|ports|volumes|cap_add|devices)$"
+            plain = "^(<<|extends|image|privileged|network_mode|ports|volumes|cap_add|devices)$"
+            links = "^<<:[[:space:]]*([*][A-Za-z0-9_.-]+|\\[[][*A-Za-z0-9_., -]+\\])$"
             # sudo sets these, so .env does not decide about them.
             own["HOME"] = "/root"
             own["USER"] = own["LOGNAME"] = "root"
@@ -1908,7 +1909,17 @@ emit_compose_file() {
             inside = body ~ /^services[[:space:]]*:$/
             if (inside) emit("services:")
         }
-        !inside { if (col || body !~ /^name:/) unset(body); next } # the commands of a plan have the name of the project
+        !inside {
+            if (col || body !~ /^name:/) unset(body) # the commands of a plan have the name of the project
+            # What services can take from a template: the names of the settings, and anchors.
+            at = index(body, ":")
+            name = bare(substr(body, 1, at - 1))
+            body = substr(body, at + 1)
+            at = match(body, /^[[:space:]]+&[A-Za-z0-9_.-]+/) ? substr(body, 1, RLENGTH) : ""
+            if (name == "<<") emit(("<<:" body) ~ links ? "<<:" body : "<<: inline")
+            else if (name ~ /^[A-Za-z0-9_.-]+$/ && (!col && body == "" || at != "" || name ~ plain || name == "environment")) emit(name ":" at (at != "" && length(body) > length(at) ? " inline" : ""))
+            next
+        }
         col == 0 { next }
         !service_col { service_col = col }
         col <= service_col {
@@ -1917,7 +1928,7 @@ emit_compose_file() {
             service = bare(service)
             key = ""
             key_col = 0
-            emit(substr(body, 1, index(body, ":")))
+            emit(body ~ /:([[:space:]]+&[A-Za-z0-9_.-]+)?$/ ? body : substr(body, 1, index(body, ":")) " inline")
             if (cut) emit("\"")
             next
         }
@@ -1928,7 +1939,7 @@ emit_compose_file() {
             entry_col = 0
             if (key == "environment") {
                 unset(body)
-                emit(body ~ /:$/ ? body : "environment: inline")
+                emit(body ~ /:([[:space:]]+[&*][A-Za-z0-9_.-]+)?$/ ? body : "environment: inline")
                 next
             }
         }
@@ -1946,7 +1957,7 @@ emit_compose_file() {
             next
         }
         { unset(body, quote != "") }
-        key == "<<" { body = "<<:" }
+        key == "<<" && body !~ links && body !~ /^-[[:space:]]+[*][A-Za-z0-9_.-]+$/ { body = body ~ /:$/ ? body : "<<: inline" }
         key ~ plain { emit(body) }' input=1 - input=2 "$1"
 }
 

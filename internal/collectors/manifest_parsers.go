@@ -318,7 +318,8 @@ type ContainerRuntimeEntry struct {
 	EnvFiles       []string // files named with --env-file, or nil for .env
 	ServiceUnit    string   // the systemd unit that makes a container of Podman
 	ServiceFile    string
-	// ComposeLines are the lines of the service in its Compose files that set ports, rights and variables.
+	// ComposeLines are the lines in its Compose files that set ports, rights and variables: those of the service, of
+	// templates, and of services that share settings with others.
 	ComposeLines []ComposeLine
 	// ComposeUnset are variables in the Compose files that .env does not set, and that give the container something
 	// else than it has when it is made again.

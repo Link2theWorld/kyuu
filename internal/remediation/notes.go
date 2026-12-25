@@ -45,6 +45,7 @@ var notes = map[string]string{
 	"by_service":        "{name} is created by a service of the system. Make this change in {file}, then run: {command}",
 	"create_again":      "{name} does not come from a Compose file. Remove it and create it again with the command that made it, and this change. Files inside that are in no volume are lost.",
 	"by_hand":           "The commands cannot make this change to {name}. Make it in {file}, then create the container again from that file.",
+	"shared_settings":   "In the Compose file, {name} shares settings with other services through extends, << or &. Where the shared part has the same setting, change it there as well. That changes every service that uses it.",
 	"leave_out":         "Leave out: {options}",
 	"add_options":       "Add: {options}",
 	"mount_less":        "Do not hand over the whole of {paths}. Mount only the directories that {name} uses.",

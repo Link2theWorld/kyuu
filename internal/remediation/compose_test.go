@@ -529,6 +529,10 @@ func TestComposeChanges(t *testing.T) {
 			files: []string{app("    cap_add:\n      - NET_RAW\n"), app("    privileged: true\n")}, plan: rights(box{privileged: true, host: true}),
 			want: "{privileged: , cap_add: [NET_RAW, NET_ADMIN]}", notes: "starts_again,keeps_rights",
 		},
+		"template without the flag": {
+			files: []string{"x-release: &release a\nvolumes:\n  data:\n    labels:\n      ports: x\nx-common: &common\n  restart: always\n  logging: &log\n    driver: json-file\n" + app("    <<: *common\n    logging: *log\n    privileged: true\n    network_mode: host\n") + "  other:\n    <<: *common\n    image: example.com/other:1\n"},
+			plan:  rights(box{privileged: true, host: true}), want: "{privileged: , cap_add: [NET_ADMIN]}", notes: "starts_again,keeps_rights",
+		},
 		"names that are there more than once": {
 			files: []string{"x-app: &x\n  privileged: true\n" + app("    privileged: true\n") + "  other:\n    image: example.com/other:1\n    privileged: true\nvolumes:\n  app:\n    labels:\n      privileged: \"true\"\n"},
 			plan:  rights(box{privileged: true}), want: "privileged:", notes: "starts_again",
@@ -662,11 +666,59 @@ func TestComposeFilesForAPerson(t *testing.T) {
 		"text as far left as a name":      app + "    environment:\n      KEY: \"a\n      b\"\n",
 		"text as far left as a setting":   app + "    command: 'sh\n    -c true'\n",
 		"text at the left in front of it": "  db:\n    environment:\n      KEY: \"a\nb\"\n" + app,
+		"copy of another service":         "  db: &db\n    image: example.com/app:1\n    privileged: true\n  app: *db\n",
 	} {
 		p := newProject(t, "compose.yml", "services:\n"+text)
 		if plan := p.plan(rightsFinding("app-1"), box{privileged: true}); len(plan.Commands) > 0 || noteCodes(plan) != "by_hand,leave_out" {
 			t.Errorf("%s: %+v", name, plan)
 		}
+	}
+}
+
+// So are settings that a service has from elsewhere as well, where its own line is not the last word, and those that
+// other services have from it.
+func TestSharedSettingsAreForAPerson(t *testing.T) {
+	const (
+		image = "    image: example.com/app:1\n"
+		app   = "services:\n  app:\n" + image
+	)
+	flag, admin, etc := box{privileged: true}, box{caps: []string{"SYS_ADMIN"}}, box{mounts: []string{"/etc:/host/etc"}}
+	for name, tc := range map[string]struct {
+		text string
+		box  box
+	}{
+		"extends":                               {app + "    extends:\n      file: common.yml\n      service: base\n    privileged: true\n", flag},
+		"extends on one line":                   {app + "    privileged: true\n    extends: {service: base}\n  base:\n    privileged: true\n", flag},
+		"template with the flag":                {"x-base: &base\n  restart: always\n  privileged: true # for all\n" + app + "    <<: *base\n    privileged: true\n", flag},
+		"template of a template":                {"x-a: &a\n  privileged: true\nx-b: &b\n  <<: *a\n  restart: always\n" + app + "    <<: *b\n    privileged: true\n", flag},
+		"one of two templates":                  {"x-a: &a\n  restart: always\nx-b: &b\n  privileged: true\n" + app + "    <<: [*a, *b]\n    privileged: true\n", flag},
+		"templates in a list":                   {"x-a: &a\n  restart: always\nx-b: &b\n  privileged: true\n" + app + "    <<:\n      - *a\n      - *b\n    privileged: true\n", flag},
+		"template without a name":               {app + "    <<: {privileged: true}\n    privileged: true\n", flag},
+		"template of one on one line":           {"x-a: &a\n  <<: {privileged: true}\n" + app + "    <<: *a\n    privileged: true\n", flag},
+		"template in the other file":            {"x-base: &base\n  privileged: true\n" + app + "    <<: *base\n---\n" + app + "    privileged: true\n", flag},
+		"template of capabilities":              {"x-base: &base\n  cap_add: [SYS_ADMIN]\n" + app + "    <<: *base\n    cap_add:\n      - SYS_ADMIN\n", admin},
+		"template with a new key":               {"x-base: &base\n  cap_add: [NET_RAW]\n" + app + "    <<: *base\n    privileged: true\n    network_mode: host\n", box{privileged: true, host: true}},
+		"service that others copy":              {"services:\n  app: &app\n" + image + "    privileged: true\n  worker:\n    <<: *app\n    command: work\n", flag},
+		"service that others extend":            {app + "    privileged: true\n  worker:\n    extends: app\n    command: work\n", flag},
+		"service that others extend, long form": {app + "    privileged: true\n  worker:\n    extends:\n      service: app\n", flag},
+		"list that others copy":                 {app + "    cap_add: &caps\n      - SYS_ADMIN\n  worker:\n    cap_add: *caps\n", admin},
+		"copy of another service":               {"services:\n  db: &db\n" + image + "    privileged: true\n  app:\n    <<: *db\n    privileged: true\n", flag},
+		"list from a template":                  {"x-caps: &caps\n  - SYS_ADMIN\n" + app + "    cap_add: *caps\n", admin},
+		"mount that others copy":                {app + "    volumes:\n      - &etc /etc:/host/etc\n  worker:\n    volumes: [*etc]\n", etc},
+	} {
+		first, second, two := strings.Cut(tc.text, "---\n")
+		files := []string{"compose.yml", first}
+		if two {
+			files = append(files, "override.yml", second)
+		}
+		p := newProject(t, files...)
+		if plan := p.plan(rightsFinding("app-1"), tc.box); len(plan.Commands) > 0 || !strings.HasPrefix(noteCodes(plan), "by_hand,") || !strings.HasSuffix(noteCodes(plan), ",shared_settings") {
+			t.Errorf("%s: %s %d commands", name, noteCodes(plan), len(plan.Commands))
+		}
+	}
+	p := newProject(t, "compose.yml", "services:\n  app:\n    environment: &env\n      WEBUI_AUTH: \"False\"\n  worker:\n    environment: *env\n")
+	if plan := p.plan(aiFinding("login_off"), webUIBox); len(plan.Commands) > 0 || !strings.Contains(noteCodes(plan), "shared_settings") {
+		t.Errorf("environment that others copy: %s %d commands", noteCodes(plan), len(plan.Commands))
 	}
 }
 
