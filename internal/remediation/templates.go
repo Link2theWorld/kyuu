@@ -36,6 +36,7 @@ const (
 	TemplateReconCleanRuntimeConfig     = "RECON-05/clean-runtime-config"
 	TemplateReconDisableDebugErrors     = "RECON-06/disable-debug-errors"
 	TemplateReconReviewAPIDisclosure    = "RECON-07/review-api-disclosure"
+	TemplateKeepChange                  = "FIX-01/keep-change"
 )
 
 type dynamicTemplate struct {
@@ -117,6 +118,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		dynamicTemplate{id: TemplateReconCleanRuntimeConfig, render: renderRuntimeConfig},
 		dynamicTemplate{id: TemplateReconDisableDebugErrors, render: renderErrorPage},
 		dynamicTemplate{id: TemplateReconReviewAPIDisclosure, render: renderAPIPaths},
+		hostTemplate{id: TemplateKeepChange, render: renderKeepChange},
 	}
 }
 

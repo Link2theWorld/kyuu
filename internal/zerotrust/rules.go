@@ -70,6 +70,13 @@ func DefaultRules() []core.Rule {
 				return evaluateContainerLeastPrivilege(eval)
 			},
 		},
+		core.RuleFunc{
+			RuleID:     RuleUnconfirmedChange,
+			ModuleName: ModuleID,
+			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
+				return evaluateUnconfirmedChanges(eval)
+			},
+		},
 	}
 	rules = append(rules, windowsRules()...)
 	return append(rules, aiReconRules()...)

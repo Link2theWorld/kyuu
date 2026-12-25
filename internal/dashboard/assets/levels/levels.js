@@ -62,7 +62,7 @@ export const LEVELS = [
     goal: ['有人用了假密码，抓住他', 'Someone used a fake password. Catch him', '누군가 가짜 비밀번호를 썼습니다. 잡으세요', '誰かが偽パスワードを使った。捕まえる'],
     title: ['抓到了', 'Got him', '잡았습니다', '捕まえました'],
     learn: ['先拦住他，再换密码，日志别删。', 'Stop him first, then change the passwords. Keep the logs.', '먼저 막고, 그다음 비밀번호를 바꿉니다. 로그는 지우지 않습니다.', 'まず止めて、次にパスワードを変えます。ログは消しません。'],
-    use: ['有人用了假密码时，打开「{intrusions}」看 KYUU 建议怎么做。启动控制台时加 {interactive}，封锁由你在页面上批准。', 'When someone uses a fake password, open {intrusions} to see what KYUU suggests. Start the console with {interactive} and approve each block yourself.', '누가 가짜 비밀번호를 쓰면 “{intrusions}”에서 KYUU의 제안을 확인하세요. 콘솔을 {interactive} 옵션으로 시작하면 차단을 직접 승인할 수 있습니다.', '誰かが偽パスワードを使ったら、「{intrusions}」で KYUU の提案を見ます。コンソールを {interactive} 付きで起動すると、ブロックを自分で承認できます。'],
+    use: ['有人用了假密码时，打开「{intrusions}」看 KYUU 建议怎么做。要在页面上批准封锁，在 kyuu.yaml 里写 {mode}，启动控制台时加 {interactive}。', 'When someone uses a fake password, open {intrusions} to see what KYUU suggests. To approve blocks on the page, set {mode} in kyuu.yaml and start the console with {interactive}.', '누가 가짜 비밀번호를 쓰면 “{intrusions}”에서 KYUU의 제안을 확인하세요. 화면에서 차단을 승인하려면 kyuu.yaml에 {mode}을(를) 적고, 콘솔을 {interactive} 옵션으로 시작하세요.', '誰かが偽パスワードを使ったら、「{intrusions}」で KYUU の提案を見ます。画面でブロックを承認するには、kyuu.yaml に {mode} と書き、コンソールを {interactive} 付きで起動します。'],
   },
 ];
 
@@ -93,7 +93,7 @@ export const HOSTS = { 'host-01': 1, 'host-02': 3, 'host-03': 2 };
 
 // Level 2: the ports of host-02 that face the internet.
 export const DOORS = [
-  { id: 'web', port: 80, icon: 'web', name: ['官网', 'Website', '홈페이지', '公式サイト'], who: ['客人用', 'for visitors', '손님용', 'お客さん用'], knock: ['公司官网，本来就给客人看。没什么可偷的。', 'The company website. It is there for visitors. Nothing to steal.', '회사 홈페이지입니다. 원래 손님에게 보여 주는 곳이라 훔칠 것이 없습니다.', '会社のサイトです。もともとお客さんに見せるもので、盗むものはありません。'] },
+  { id: 'web', port: 80, icon: 'web', name: ['官网', 'Website', '홈페이지', '公式サイト'], who: ['客人用', 'for visitors', '손님용', 'お客さん用'], knock: ['公司官网，本来就给客人看。', 'The company website. It is there for visitors.', '회사 홈페이지입니다. 원래 손님에게 보여 주는 곳입니다.', '会社のサイトです。もともとお客さんに見せるものです。'] },
   { id: 'redis', port: 6379, icon: 'db', name: ['Redis', 'Redis', 'Redis', 'Redis'], who: ['官网自己用', 'for the website', '홈페이지 내부용', 'サイトの内部用'], knock: ['没有密码，直接进来了！里面的数据随便看，随便删。', 'No password, straight in! All the data is there to read or delete.', '비밀번호가 없어 바로 들어왔습니다! 데이터를 마음대로 보고 지울 수 있습니다.', 'パスワードなしで入れました！中のデータは見放題、消し放題です。'] },
   { id: 'jenkins', port: 8080, icon: 'wrench', name: ['Jenkins', 'Jenkins', 'Jenkins', 'Jenkins'], who: ['员工用', 'for staff', '직원용', '社員用'], knock: ['员工发布程序的工具。没人拦着，可以慢慢试密码。', 'The release tool of the staff. Nobody stops you from guessing passwords.', '직원이 프로그램을 배포하는 도구입니다. 막는 사람이 없어 비밀번호를 천천히 시도할 수 있습니다.', '社員がプログラムを公開するツールです。誰にも止められず、ゆっくりパスワードを試せます。'] },
 ];
@@ -172,7 +172,7 @@ export const RESPONSE = {
     options: [
       { id: 'isolate', icon: 'lock', ok: true, t: ['隔离 {h}', 'Isolate {h}', '{h} 격리', '{h} を隔離'] },
       { id: 'rotate', icon: 'key', t: ['马上换密码', 'Change the passwords', '바로 비밀번호 바꾸기', 'すぐにパスワードを変更'], no: ['他还在里面，新密码他也看得到。', 'He is still inside and sees the new ones too.', '공격자가 아직 안에 있어 새 비밀번호도 볼 수 있습니다.', '攻撃者はまだ中にいて、新しいパスワードも見えます。'] },
-      { id: 'reboot', icon: 'power', t: ['关机重启', 'Restart the server', '서버 다시 시작', 'サーバーを再起動'], no: ['一重启，他留下的痕迹就没了。', 'A restart wipes the traces he left.', '다시 시작하면 공격자가 남긴 흔적이 사라집니다.', '再起動すると、攻撃者の残した跡が消えます。'] },
+      { id: 'reboot', icon: 'power', t: ['关机重启', 'Restart the server', '서버 다시 시작', 'サーバーを再起動'], no: ['一重启，内存里的痕迹就没了。', 'A restart wipes the traces in memory.', '다시 시작하면 메모리에 남은 흔적이 사라집니다.', '再起動すると、メモリーに残った跡が消えます。'] },
     ],
   },
   last: {

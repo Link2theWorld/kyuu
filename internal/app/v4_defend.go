@@ -369,7 +369,7 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	}
 
 	var storeErr error
-	if err := storeMissionFindings(ctx, st, suite.Rules, report, opts.FastTriage, g.nowUTC()); err != nil {
+	if err := storeMissionFindings(ctx, st, suite.Rules, report, opts.FastTriage, g.versionString(), g.nowUTC()); err != nil {
 		storeErr = fmt.Errorf("app: store mission findings: %w", err)
 	}
 	if err := storeMissionCoverage(ctx, st, report); err != nil {

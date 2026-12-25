@@ -12,6 +12,7 @@ export const TEXT = {
   mineGoal: ['修好第一个真实的问题', 'Fix your first real problem', '첫 번째 실제 문제 고치기', '最初の本物の問題を直す'],
   mineDone: ['第一个真实的问题修好了', 'Your first real problem is fixed', '첫 번째 실제 문제를 고쳤습니다', '最初の本物の問題を直しました'],
   startOver: ['从头再玩', 'Start over', '처음부터 다시', '最初から'],
+  forget: ['清空进度', 'Clear the progress', '진행 기록 지우기', '進行状況を消す'],
   begin: ['开始', 'Start', '시작', '始める'],
   goOn: ['接着玩', 'Continue', '이어서 하기', '続ける'],
   replay: ['再玩一次', 'Play again', '다시 하기', 'もう一度遊ぶ'],
@@ -89,6 +90,7 @@ export const TEXT = {
   overnight: ['过一夜', 'Wait one night', '하룻밤 지내기', '一晩待つ'],
   searching: ['夜里，他来翻东西了。', 'At night, he comes and searches the rooms.', '밤이 되자 공격자가 와서 뒤집니다.', '夜になり、攻撃者が探りに来ました。'],
   bait: ['假密码', 'Fake password', '가짜 비밀번호', '偽パスワード'],
+  steps: ['{n} 个脚印', '{n} footprints', '발자국 {n}개', '足跡 {n} つ'],
 
   // Level 5
   tooSlow: ['你慢了一步。', 'You were a step too slow.', '한발 늦었습니다.', '一歩遅れました。'],
@@ -118,15 +120,18 @@ export const TEXT = {
   onlyThis: ['只有这一个问题', 'Only one problem', '문제는 이것 하나입니다', '問題はこれだけです'],
   firstThis: ['先修这个', 'Start with this one', '이것부터 고치세요', 'まずこれを直します'],
   another: ['换一个', 'Pick another one', '다른 문제 고르기', 'ほかの問題を選ぶ'],
+  noCommands: ['没有现成的命令，要自己动手改。', 'There are no ready-made commands. This one takes work by hand.', '준비된 명령이 없습니다. 직접 고쳐야 합니다.', '用意されたコマンドはありません。自分で直す必要があります。'],
   thenCheck: ['运行完，再体检一次。', 'When the commands are done, check again.', '모두 실행했으면 다시 점검하세요.', '実行し終えたら、もう一度点検します。'],
   secondTerminal: ['在另一个终端、同一个目录里运行', 'Run in another terminal, in the same directory', '다른 터미널의 같은 디렉터리에서 실행하세요', '別のターミナルの同じディレクトリで実行します'],
   still: ['{time} 体检过，问题还在。', 'Checked at {time}. The problem is still there.', '{time}에 점검했습니다. 문제가 아직 있습니다.', '{time} に点検しました。問題はまだあります。'],
-  unread: ['{time} 体检时没读到 {host}，还不知道修好没有。', 'The check at {time} could not read {host}, so the result is unknown.', '{time} 점검에서 {host}을(를) 읽지 못해 결과를 알 수 없습니다.', '{time} の点検では {host} を読み取れず、結果は不明です。'],
+  unread: ['最近一次体检没读到 {host}，还不知道修好没有。', 'The last check could not read {host}, so the result is unknown.', '최근 점검에서 {host}을(를) 읽지 못해 결과를 알 수 없습니다.', '最後の点検では {host} を読み取れず、結果は不明です。'],
   unsure: ['{time} 体检过，还不能确认修好没有。', 'Checked at {time}. It is not certain yet that the problem is fixed.', '{time}에 점검했지만, 고쳐졌는지 아직 확인할 수 없습니다.', '{time} に点検しましたが、直ったかどうかはまだ確認できません。'],
   notInCheck: ['体检不查这个问题。', 'A check does not look for this problem.', '점검에서는 이 문제를 확인하지 않습니다.', '点検では、この問題を調べません。'],
   fixed: ['修好了', 'Fixed', '고쳤습니다', '直りました'],
   leftOver: ['还有 {n} 个问题。', 'Problems left: {n}.', '남은 문제는 {n}개입니다.', '残りの問題は {n} 件です。'],
   noneLeft: ['没有别的问题了。', 'No other problems are left.', '남은 문제가 없습니다.', 'ほかに問題はありません。'],
+  onlyLogs: ['体检没有发现问题', 'The check found no problems', '점검에서 문제가 나오지 않았습니다', '点検で問題は見つかりませんでした'],
+  inLogs: ['日志里还有 {n} 件事要看。', 'The logs show more to look at: {n}.', '로그에 확인할 일이 {n}건 있습니다.', 'ログに確認が必要なことが {n} 件あります。'],
   serversChecked: ['体检了 {n} 台服务器。', 'Servers checked: {n}.', '서버 {n}대를 점검했습니다.', 'サーバー {n} 台を点検しました。'],
   parts: ['{host} 没读到：{parts}', 'Not read on {host}: {parts}', '{host}에서 읽지 못함: {parts}', '{host} で読み取れず: {parts}'],
   readAgain: ['要读到这些，按顺序重新运行 kyuu init 列出的命令。', 'To let KYUU read them, run the commands that kyuu init listed again, in order.', 'KYUU가 이 내용을 읽게 하려면 kyuu init이 표시한 명령을 차례로 다시 실행하세요.', 'KYUU がこれらを読み取れるように、kyuu init が表示したコマンドを、もう一度順に実行します。'],
@@ -140,7 +145,7 @@ const setup = ['按顺序做完 kyuu init 列出的命令，最后一条就是�
 const folder = ['检查 kyuu.yaml 里写的目录。', 'Check the folder named in kyuu.yaml.', 'kyuu.yaml에 적힌 폴더를 확인하세요.', 'kyuu.yaml に書いたフォルダーを確認します。'];
 export const NEXT = {
   host_key: setup, no_key: setup, login: setup, not_found: folder, empty: folder,
-  host_key_changed: ['重装或换过服务器：运行 ssh-keygen -R 加服务器的地址，再按顺序运行下面列出的命令。都没有：先不要登录，问服务商。', 'If the server was installed again or replaced, run ssh-keygen -R with its address, then the commands listed below in order. If not, do not log in, and ask the provider.', '서버를 다시 설치했거나 교체했다면 ssh-keygen -R 뒤에 서버 주소를 붙여 실행한 다음, 아래에서 표시되는 명령을 차례로 실행하세요. 그런 적이 없다면 로그인하지 말고 제공업체에 문의하세요.', 'サーバーを入れ直したか交換した場合は、ssh-keygen -R にサーバーのアドレスを付けて実行し、下で表示されるコマンドを順に実行します。心当たりがなければ、ログインせずに事業者へ問い合わせます。'],
+  host_key_changed: ['重装或换过服务器：运行 ssh-keygen -R 加服务器的地址，再按顺序运行下面列出的命令。登录端口不是 22 时，地址写成 "[地址]:端口"，引号也要。都没有：先不要登录，问服务商。', 'If the server was installed again or replaced, run ssh-keygen -R with its address, then the commands listed below in order. If its SSH port is not 22, write "[address]:port", with the quotes. If it was not, do not log in, and ask the provider.', '서버를 다시 설치했거나 교체했다면 ssh-keygen -R 뒤에 서버 주소를 붙여 실행한 다음, 아래에서 표시되는 명령을 차례로 실행하세요. SSH 포트가 22가 아니면 따옴표까지 포함해 "[주소]:포트"로 적습니다. 그런 적이 없다면 로그인하지 말고 제공업체에 문의하세요.', 'サーバーを入れ直したか交換した場合は、ssh-keygen -R にサーバーのアドレスを付けて実行し、下で表示されるコマンドを順に実行します。SSH のポートが 22 でなければ、引用符も含めて "[アドレス]:ポート" と書きます。心当たりがなければ、ログインせずに事業者へ問い合わせます。'],
   unreachable: ['看三件事：服务器开着没有，kyuu.yaml 里的地址和端口对不对，防火墙有没有放行这台电脑。', 'Check three things: the server is on, the address and port in kyuu.yaml are right, and the firewall of the server lets this computer in.', '세 가지를 확인하세요. 서버가 켜져 있는지, kyuu.yaml의 주소와 포트가 맞는지, 서버 방화벽이 이 컴퓨터를 허용하는지입니다.', '3 つ確認します。サーバーが動いているか、kyuu.yaml のアドレスとポートが正しいか、サーバーのファイアウォールがこのコンピューターを通すか。'],
   ports: ['在服务器上装好 ss 命令，软件包叫 iproute2 或 iproute。', 'Install the ss command on the server. The package is iproute2 or iproute.', '서버에 ss 명령을 설치하세요. 패키지 이름은 iproute2 또는 iproute입니다.', 'サーバーに ss コマンドを入れます。パッケージ名は iproute2 か iproute です。'],
 };

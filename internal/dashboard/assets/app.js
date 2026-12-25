@@ -3,7 +3,7 @@ import { alertCopy } from './alerts.js';
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
-import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, isNew, keepFocus, languages, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, unsure, whyMissed } from './page.js';
+import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, groups, isNew, keepFocus, languages, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
@@ -87,7 +87,7 @@ const menu = (id, ...rest) => choices(ui.menu === id, id, ...rest);
 
 const chat = createChat({
   api, icon, mark, copy, alertById, when, reason,
-  plan: (a, title) => plan(t, a, title),
+  plan: (a, title) => html`${plan(t, a, title)}${undo(t, a)}`,
   again: () => auditButton(t, d, 'btn small') || command(t, 'audit', d.commands.audit),
   onChange: () => {
     if (ui.page !== 'chat') return side();
@@ -169,7 +169,7 @@ function alertRow(a) {
   return html`<li><button class="row" data-open="${a.id}" aria-expanded="${isOpen}"><i class="dot ${a.u}"></i>
     <span class="grow"><b>${c.title}</b><span class="sub">${a.host} · ${c.action}</span></span>
     <span class="pill ${a.u}">${t(a.u)}</span>${icon('chev', 18, 1.8, 'chev')}</button>
-    ${isOpen ? html`<div class="more">${plan(t, a)}${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}
+    ${isOpen ? html`<div class="more">${plan(t, a)}${undo(t, a)}${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}
     <div class="facts"><span>${t('rawName')} <b>${a.raw}</b></span><span>${t('number')} <b class="mono">${a.id}</b></span>${a.ticket ? html`<a href="${a.ticket}" target="_blank" rel="noreferrer">${t('ticket')}</a>` : ''}</div>${handOff(a.id)}</div>` : ''}</li>`;
 }
 const eventRows = () => (d.events.length
@@ -292,7 +292,7 @@ const VIEWS = {
     const c = countBy(d.alerts);
     const list = d.alerts.filter((a) => ui.urgency === 'all' || a.u === ui.urgency);
     const seg = (u, n) => html`<button class="seg" data-urgency="${u}" aria-pressed="${ui.urgency === u}">${t(u)} <span class="num">${n}</span></button>`;
-    const byHost = Object.entries(Object.groupBy(d.alerts, (a) => a.host)).sort((a, b) => b[1].length - a[1].length).slice(0, MAX_HOSTS);
+    const byHost = groups(d.alerts, (a) => a.host).sort((a, b) => b[1].length - a[1].length).slice(0, MAX_HOSTS);
     const rows = byHost.map(([host, items]) => {
       const k = countBy(items);
       return html`<div class="stackrow"><span title="${host}">${host}</span><div class="stack" data-w="${(items.length / byHost[0][1].length) * 100}">${URGENCY.filter((u) => k[u]).map((u) => html`<i class="${u}" data-grow="${k[u]}" data-tip="${`${host}\n${t(u)} ${k[u]}`}"></i>`)}</div><b class="num">${items.length}</b></div>`;
@@ -456,7 +456,7 @@ document.addEventListener('click', async (e) => {
   else if (k.open) { ui.open = ui.open === k.open ? null : k.open; ui.missing = ''; }
   else if (k.urgency) ui.urgency = k.urgency;
   else if (k.mode || k.engine || k.verb || k.step || 'audit' in k) {
-    if (!(await act(b, () => change(b, k)))) return;
+    if (b.ariaDisabled === 'true' || !(await act(b, () => change(b, k)))) return;
   }
   else if (k.copy) {
     await copyNear(b, t);

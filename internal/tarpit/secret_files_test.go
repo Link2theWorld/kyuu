@@ -2,6 +2,7 @@ package tarpit
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -11,19 +12,22 @@ import (
 func TestSecretNames(t *testing.T) {
 	for path, want := range map[string]secretName{
 		"/.env": {kind: "environment"}, "/.env.production": {kind: "environment"}, "/.env.bak": {kind: "environment"}, "/backend/.env": {kind: "environment"},
-		"/.git/config": {kind: "git"}, "/api/.git/config": {kind: "git"}, "/.aws/credentials": {kind: "aws"}, "/.ssh/id_rsa": {kind: "ssh"},
+		"/.git/config": {kind: ".git", folder: true}, "/api/.git/objects/4b/825dc642": {kind: ".git", folder: true}, "/.svn/wc.db": {kind: ".svn", folder: true},
+		"/.aws/credentials": {kind: "aws"}, "/.ssh/id_rsa": {kind: "ssh"}, "/server.key": {kind: "key"}, "/frontend/.env": {kind: "environment"},
 		"/wp-config.php.bak": {kind: "php"}, "/wp-config.php~": {kind: "php"}, "/config.php.old": {kind: "php"},
 		"/backup.sql": {kind: kindBackup}, "/backup-2026-04-01.tar.gz": {kind: kindBackup}, "/www.zip": {kind: kindBackup},
-		"/backups/customers-7f3a.tar.gz": {kind: kindBackup}, "/litellm_config.yaml": {kind: kindGateway},
-		"/config.yaml": {kindGateway, true}, "/config/yaml": {kindGateway, true}, "/docker-compose.yml": {kindCompose, true},
+		"/backups/customers-7f3a.tar.gz": {kind: kindBackup}, "/backup-2026.04.01.zip": {kind: kindBackup}, "/db_backup2.sql.gz": {kind: kindBackup}, "/users.sql": {kind: kindBackup},
+		"/app.example.test.zip": {kind: kindBackup}, "/litellm_config.yaml": {kind: kindGateway},
+		"/config.yaml": {kind: kindGateway, public: true}, "/config/yaml": {kind: kindGateway, public: true}, "/docker-compose.yml": {kind: kindCompose, public: true},
 
 		// published on purpose, or made for others to copy
 		"/.env.example": {}, "/.env.sample": {}, "/backend/.env.template": {}, "/.gitignore": {}, "/.well-known/security.txt": {},
 		"/user/project/raw/main/.env": {}, "/docs/.env": {}, "/examples/.aws/credentials": {}, "/environment": {}, "/.envoy.yaml": {},
 		"/downloads/release.zip": {}, "/release-2.4.zip": {}, "/config.json": {}, "/config.php": {}, "/wp-config.php": {},
-		"/backup": {}, "/backups/": {}, "/": {}, "": {},
+		"/backup/plugin-2.4.1.zip": {}, "/db.json.gz": {}, "/web.js.gz": {}, "/schema.sql": {}, "/install.sql": {}, "/other.example.test.zip": {},
+		"/backup": {}, "/backups/": {}, "/.git": {}, "/": {}, "": {},
 	} {
-		if got := secretNameOf(path); got != want {
+		if got := secretNameOf(path, "app.example.test"); got != want {
 			t.Errorf("%s: %+v, want %+v", path, got, want)
 		}
 	}
@@ -79,18 +83,30 @@ func (v visit) with(obs ProbeObservation) visit {
 }
 
 func TestSecretFiles(t *testing.T) {
-	refuses := []visit{see(visitor, "/old-page", 404, 146), see(visitor, "/jobs", 404, 146)}
-	unnamed := ProbeObservation{Host: "-", Log: "/var/log/nginx/access.log"}
+	refuses := []visit{see(visitor, "/old-page", 404, 146), see(visitor, "/jobs", 404, 146), see(visitor, "/team", 404, 146), see(visitor, "/press", 404, 146), see(visitor, "/imprint", 404, 146)}
+	unnamed := func(visits ...visit) (out []visit) {
+		for _, v := range visits {
+			out = append(out, v.with(ProbeObservation{Host: "-", Log: "/var/log/nginx/access.log"}))
+		}
+		return out
+	}
+	by := func(program string, v visit) visit { v.UserAgent = program; return v }
+	crawl := func(v visit) visit { return by("Mozilla/5.0 (compatible; SomeBot/1.0; +https://example.com/bot)", v) }
+	from := func(page string, v visit) visit {
+		v.Markers = InspectRequest(RequestInspection{Host: "app.example.test", RawTarget: v.path, Header: http.Header{"Referer": {"https://app.example.test" + page}}})
+		return v
+	}
+	madeUp := ProbeObservation{Host: "x7f3a", Site: "app.example.test"}
 	for _, tc := range []struct {
 		name   string
 		visits []visit
 		given  []string
 		takers []string
 	}{
-		{"the site turns down other names", append(refuses, see(stranger, "/.env", 200, 733)), []string{"/.env 198.51.100.7 2"}, nil},
+		{"the site turns down other names", append(refuses, see(stranger, "/.env", 200, 733)), []string{"/.env 198.51.100.7 5"}, nil},
 		{"the site turns them down later", append([]visit{see(stranger, "/.env", 200, 733)}, refuses...), []string{"/.env 198.51.100.7 0"}, nil},
 		{"every download", append(refuses, see(stranger, "/.env", 200, 733), see(stranger, "/.env", 200, 733), see(second, "/.env", 200, 733)),
-			[]string{"/.env 198.51.100.7 2", "/.env 198.51.100.7 3", "/.env 198.51.100.8 4"}, nil},
+			[]string{"/.env 198.51.100.7 5", "/.env 198.51.100.7 6", "/.env 198.51.100.8 7"}, nil},
 		{"nothing is known about the site", []visit{see(stranger, "/.env", 200, 733)}, nil, nil},
 		{"one name turned down is a rule of the server", []visit{see(visitor, "/old-page", 404, 146), see(stranger, "/.env", 200, 733)}, nil, nil},
 		{"only files and routes of the API turned down", []visit{see(visitor, "/a.js", 404, 146), see(visitor, "/b.css", 404, 146), see(visitor, "/api/x", 404, 20), see(visitor, "/api/y", 404, 20),
@@ -107,9 +123,9 @@ func TestSecretFiles(t *testing.T) {
 		{"two files of different sizes", []visit{see(stranger, "/.env", 200, 733), see(stranger, "/.git/config", 200, 281)}, nil, []string{stranger}},
 		{"three files of different sizes", []visit{see(stranger, "/.env", 200, 733), see(stranger, "/.git/config", 200, 281), see(stranger, "/backup.sql", 200, 90211)},
 			[]string{"/.env 198.51.100.7 0", "/.git/config 198.51.100.7 1", "/backup.sql 198.51.100.7 2"}, []string{stranger}},
-		{"one file, and another name", append(refuses, see(stranger, "/.env", 200, 733), see(stranger, "/.aws/credentials", 404, 146)), []string{"/.env 198.51.100.7 2"}, []string{stranger}},
-		{"two names for one kind of file", append(refuses, see(stranger, "/.env", 200, 733), see(stranger, "/.env.production", 404, 146)), []string{"/.env 198.51.100.7 2"}, nil},
-		{"spelled in another way", append(refuses, see(stranger, "/.ENV", 200, 733), see(second, "/x/../.env", 200, 733)), []string{"/.ENV 198.51.100.7 2", "/.env 198.51.100.8 3"}, nil},
+		{"one file, and another name", append(refuses, see(stranger, "/.env", 200, 733), see(stranger, "/.aws/credentials", 404, 146)), []string{"/.env 198.51.100.7 5"}, []string{stranger}},
+		{"two names for one kind of file", append(refuses, see(stranger, "/.env", 200, 733), see(stranger, "/.env.production", 404, 146)), []string{"/.env 198.51.100.7 5"}, nil},
+		{"spelled in another way", append(refuses, see(stranger, "/.ENV", 200, 733), see(second, "/x/../.env", 200, 733)), []string{"/.ENV 198.51.100.7 5", "/.env 198.51.100.8 6"}, nil},
 		{"published on purpose", append(refuses, see(stranger, "/config.yaml", 200, 1620), see(stranger, "/docker-compose.yml", 200, 2413), see(stranger, "/.env.example", 200, 911)), nil, nil},
 		{"only asked for the size", append(refuses, see(stranger, "/.env", 200, 733).with(ProbeObservation{Method: "HEAD"})), nil, nil},
 		{"next to nothing in it", append(refuses, see(stranger, "/.env", 200, 11)), nil, nil},
@@ -119,24 +135,38 @@ func TestSecretFiles(t *testing.T) {
 		{"behind a password", append(refuses, see(stranger, "/.env", 401, 179), see(stranger, "/.env", 200, 733).with(ProbeObservation{HasUser: true})), nil, nil},
 		{"behind the password for something else", append(refuses, see(stranger, "/backup.sql", 401, 179), see(stranger, "/backup.sql", 200, 90211).with(ProbeObservation{HasUser: true}),
 			see(stranger, "/.env", 200, 733).with(ProbeObservation{HasUser: true})), nil, nil},
-		{"with a name that nobody asked for", append(refuses, see(stranger, "/.env", 200, 733).with(ProbeObservation{HasUser: true})), []string{"/.env 198.51.100.7 2"}, nil},
+		{"with a name that nobody asked for", append(refuses, see(stranger, "/.env", 200, 733).with(ProbeObservation{HasUser: true})), []string{"/.env 198.51.100.7 5"}, nil},
 		{"the owner looks at what others got", append(refuses, see(stranger, "/.env", 200, 733), see(stranger, "/.git/config", 200, 281), see(second, "/.env", 200, 733), see(second, "/.git/config", 200, 281)),
-			[]string{"/.env 198.51.100.7 2", "/.git/config 198.51.100.7 3", "/.env 198.51.100.8 4", "/.git/config 198.51.100.8 5"}, []string{stranger}},
+			[]string{"/.env 198.51.100.7 5", "/.git/config 198.51.100.7 6", "/.env 198.51.100.8 7", "/.git/config 198.51.100.8 8"}, []string{stranger}},
 		{"through a proxy", append(refuses, see("172.18.0.4", "/.env", 200, 733).with(ProbeObservation{SharedSource: true}), see("172.18.0.4", "/.git/config", 200, 281).with(ProbeObservation{SharedSource: true})),
-			[]string{"/.env  2", "/.git/config  3"}, nil},
+			[]string{"/.env  5", "/.git/config  6"}, nil},
 		{"through a proxy, on an unknown site", []visit{see("172.18.0.4", "/.env", 200, 733).with(ProbeObservation{SharedSource: true}), see("172.18.0.4", "/.git/config", 200, 281).with(ProbeObservation{SharedSource: true}),
 			see("172.18.0.4", "/backup.sql", 200, 90211).with(ProbeObservation{SharedSource: true})}, nil, nil},
 
-		{"sites without names, others turned down", []visit{see(visitor, "/old-page", 404, 146).with(unnamed), see(visitor, "/jobs", 404, 146).with(unnamed), see(stranger, "/.env", 200, 733).with(unnamed)}, nil, nil},
-		{"sites without names, turned down itself", []visit{see(stranger, "/old-page", 404, 146).with(unnamed), see(stranger, "/jobs", 404, 146).with(unnamed), see(stranger, "/.env", 200, 733).with(unnamed)},
-			[]string{"/.env 198.51.100.7 2"}, nil},
+		{"sites without names", append(unnamed(refuses...), unnamed(see(stranger, "/.env", 200, 733))...), []string{"/.env 198.51.100.7 5"}, nil},
+		{"sites without names, one of them with a page for every name", append(unnamed(append(refuses, see(visitor, "/a", 200, 900), see(visitor, "/b", 200, 900), see(visitor, "/c", 200, 900))...),
+			unnamed(see(stranger, "/.env", 200, 2413))...), nil, nil},
 
-		{"the gateway with what is in its settings", append(refuses, see(stranger, "/config.yaml", 200, 412), see(stranger, "/model/info", 200, 3361)), nil, []string{stranger}},
-		{"the gateway with another program", append(refuses, see(stranger, "/config.yaml", 200, 412).with(ProbeObservation{UserAgent: "clash-verge/v2.4.3"}),
-			see(stranger, "/model/info", 200, 3361).with(ProbeObservation{UserAgent: "axios/1.7.9"})), nil, nil},
-		{"the gateway does not answer", append(refuses, see(stranger, "/config.yaml", 200, 412), see(stranger, "/model/info", 401, 40)), nil, nil},
-		{"the console of the gateway", append(refuses, see(stranger, "/config.yaml", 200, 412),
-			see(stranger, "/model/info", 200, 3361).with(ProbeObservation{Markers: RequestMarkers{CanonicalPath: "/model/info", RawPath: "/model/info", refererKey: 1}})), nil, nil},
+		{"in parts", append(refuses, see(stranger, "/.env", 206, 31), see(stranger, "/.env", 206, 31)), []string{"/.env 198.51.100.7 6"}, nil},
+		{"with POST", append(refuses, see(stranger, "/.env", 200, 733).with(ProbeObservation{Method: "POST"})), []string{"/.env 198.51.100.7 5"}, nil},
+		{"a page for names of one kind", append(refuses, see(stranger, "/.env.1", 200, 5401), see(stranger, "/.env.2", 200, 5402), see(stranger, "/.env.3", 200, 5403), see(stranger, "/.env.4", 200, 5404), see(stranger, "/.env.5", 200, 5405)),
+			[]string{"/.env.1 198.51.100.7 5", "/.env.2 198.51.100.7 6", "/.env.3 198.51.100.7 7"}, nil},
+		{"a repository", append(refuses, see(stranger, "/.git/index", 200, 90211), see(stranger, "/.git/HEAD", 200, 41), see(stranger, "/.git/objects/4b/825dc642", 200, 733)),
+			[]string{"/.git/index 198.51.100.7 5"}, nil},
+		{"the page that others got compressed", append(refuses, see(visitor, "/a", 200, 610), see(visitor, "/b", 200, 610), see(visitor, "/c", 200, 610), see(stranger, "/backup.sql", 200, 1234)), nil, nil},
+		{"a download from a page", append(refuses, see(stranger, "/lesson", 200, 8123), from("/lesson", see(stranger, "/database.sql", 200, 48211))), nil, nil},
+		{"a crawler", append(refuses, crawl(see(stranger, "/.env", 200, 733)), crawl(see(stranger, "/.git/config", 200, 281))), []string{"/.env 198.51.100.7 5", "/.git/config 198.51.100.7 6"}, nil},
+		{"under names of sites that nobody else uses", []visit{see(stranger, "/.env", 200, 733).with(madeUp), see(stranger, "/.git/config", 200, 281).with(madeUp)}, nil, []string{stranger}},
+
+		{"the gateway with what is in its settings", append(refuses, by("curl/8.5.0", see(stranger, "/config.yaml", 200, 412)), by("curl/8.5.0", see(stranger, "/model/info", 200, 3361))),
+			[]string{"/config.yaml 198.51.100.7 5"}, []string{stranger}},
+		{"the gateway with another program", append(refuses, by("clash-verge/v2.4.3", see(stranger, "/config.yaml", 200, 412)), by("axios/1.7.9", see(stranger, "/model/info", 200, 3361))),
+			[]string{"/config.yaml 198.51.100.7 5"}, nil},
+		{"the gateway with two other programs", append(refuses, by("curl/8.5.0", see(stranger, "/config.yaml", 200, 412)), by("axios/1.7.9", see(stranger, "/model/info", 200, 3361)), by("axios/1.7.9", see(stranger, "/key/list", 200, 911))),
+			[]string{"/config.yaml 198.51.100.7 5"}, []string{stranger}},
+		{"the gateway does not answer", append(refuses, by("curl/8.5.0", see(stranger, "/config.yaml", 200, 412)), by("curl/8.5.0", see(stranger, "/model/info", 401, 40))), nil, nil},
+		{"the console of the gateway", append(refuses, by("Firefox", see(stranger, "/config.yaml", 200, 412)), by("Firefox", see(stranger, "/ui/", 200, 5120)), by("Firefox", from("/ui/", see(stranger, "/model/info", 200, 3361)))),
+			[]string{"/config.yaml 198.51.100.7 5"}, nil},
 	} {
 		given, takers := observeVisits(tc.visits...)
 		if !slices.Equal(given, tc.given) || !slices.Equal(takers, tc.takers) {

@@ -3,6 +3,7 @@
 package fixlab
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -103,6 +104,37 @@ func init() {
 			h.typeOnLaptop(n.Args["command"])
 			h.key = "/root/.ssh/id_ed25519"
 		}})
+}
+
+func init() {
+	passwordRefused := func(h *host) error {
+		if _, err := h.stranger(logInWithPassword(h.user, adminPassword, "$V4")); err == nil {
+			return errors.New("sshd takes passwords again")
+		}
+		return nil
+	}
+	setups = append(setups, setup{
+		template: remediation.TemplateKeepChange, name: "ssh-keys", about: "sshd takes keys only, and nobody confirmed that",
+		rule: "fix.unconfirmed", asset: ":kyuu-undo-ssh-keys",
+		make: func(h *host) {
+			found := h.audit()
+			i := slices.IndexFunc(found, func(f core.Finding) bool { return f.RuleID == "zt02.ssh_password_login" })
+			if i < 0 {
+				h.t.Fatalf("sshd takes passwords, and kyuu audit reports only:\n%s", list(found))
+			}
+			for _, c := range found[i].Remediation.Commands {
+				if out, status := h.terminal().typeCommand(c); status != "0" {
+					h.t.Fatalf("exit status %s of\n%s\n%s", status, c, out)
+				}
+			}
+		},
+		// What is left to end is the service that undoes the change.
+		attack: func(h *host) error {
+			_, err := h.tryRoot("ls /etc/systemd/system/kyuu-undo-ssh-keys.service")
+			return err
+		},
+		works: passwordRefused,
+	})
 }
 
 // rootOnly leaves root as the only account that logs in, the way many providers hand out a server.

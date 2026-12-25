@@ -13,7 +13,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -27,24 +26,18 @@ import (
 
 const (
 	defaultLogPollInterval = 5 * time.Second
-	maxLogLineBytes        = 16 * 1024
+	maxLogLineBytes        = 1024 * 1024 // servers accept requests of tens of kilobytes, and write four bytes for some of them
+	logBuffer              = 64 * 1024
 	maxLogBytesPerPoll     = 4 * 1024 * 1024
 	maxLogLinesPerPoll     = 4096
 	maxDrainPasses         = 32
 	// maxLogLag is how far Run may fall behind the end of a log, and logTail what it still reads after it gave up on the rest.
 	maxLogLag             = 32 * 1024 * 1024
 	logTail               = 4 * 1024 * 1024
+	logSample             = 256 * 1024 // to learn the format of a log from
 	defaultSSHWindow      = 2 * time.Hour
 	defaultSSHMaxSources  = 4096
 	defaultSSHMaxEventsIP = 64
-)
-
-var (
-	// Common / Combined log format: <ip> <ident> <user> [<time>] "<method> <uri> <proto>" <status> <size> ["<ref>" "<ua>"]
-	// A client can send any name for the user, with spaces in it.
-	reCLFLine = regexp.MustCompile(`^(\S+)\s+\S+\s+(\S.*?)\s+\[([^\]]+)\]\s+"([A-Z]+)\s+(\S+)(?:\s+[^"]*)?"\s+(\d{3})\s+(\S+)(?:\s+"([^"]*)"\s+"([^"]*)")?(.*)$`)
-	reKVHost  = regexp.MustCompile(`(?:^|\s)host=([^\s"]+)`)
-	reKVCT    = regexp.MustCompile(`(?:^|\s)(?:ct|content_type)="?([^"\s;]+)`)
 )
 
 // ErrLogTooLong is the cause of a LogError when Drain stopped before the end of the log.
@@ -94,6 +87,7 @@ type tailFileState struct {
 	lastInfo          os.FileInfo
 
 	// Of an access log.
+	format  logFormat
 	sites   logSites
 	traffic surgeWatch
 	notices []Notice // of the lines that were read last
@@ -244,6 +238,8 @@ func (w *LogTailWatcher) askForDecoys(ctx context.Context) {
 	w.mu.Unlock()
 }
 
+func (st *tailFileState) unknownFormat(min int) bool { return !st.isSSH && st.format.unknown(min) }
+
 // catchUp leaves out what Run will not get to, and returns how much that is. A flood writes a log faster than a small
 // server reads it, and what happens now matters more than what happened minutes ago.
 func (st *tailFileState) catchUp() int64 {
@@ -281,8 +277,12 @@ func (w *LogTailWatcher) Drain(ctx context.Context) (int, error) {
 		}
 		open = advanced
 	}
-	for _, st := range open {
-		if info, err := os.Stat(st.path); err == nil && info.Size() > st.offset {
+	for _, st := range w.files {
+		if st.unknownFormat(1) {
+			unread = append(unread, LogError{st.path, ErrLogFormat})
+			continue
+		}
+		if info, err := os.Stat(st.path); slices.Contains(open, st) && err == nil && info.Size() > st.offset {
 			unread = append(unread, LogError{st.path, fmt.Errorf("%w: read the first %d of %d KB", ErrLogTooLong, st.offset>>10, info.Size()>>10)})
 		}
 	}
@@ -303,6 +303,9 @@ func (w *LogTailWatcher) Run(ctx context.Context) error {
 		for _, st := range w.files {
 			if left := st.catchUp(); left > 0 {
 				unread = append(unread, LogError{st.path, fmt.Errorf("%w: left out %d MB", ErrLogTooFast, left>>20)})
+			}
+			if st.unknownFormat(unknownLines) {
+				unread = append(unread, LogError{st.path, ErrLogFormat})
 			}
 		}
 		failing := make(map[string]bool)
@@ -373,7 +376,13 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 			st.traffic.start(w.clock())
 			st.offset = info.Size()
 			st.skippingOversized = false
+			if !st.isSSH {
+				w.learnFormat(st, info, max(0, info.Size()-logSample))
+			}
 			return nil, false, nil
+		}
+		if !st.isSSH {
+			w.learnFormat(st, info, 0)
 		}
 	} else {
 		// Handle logrotate (new inode) or copytruncate (file shrank below offset).
@@ -388,20 +397,11 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 		return nil, false, nil
 	}
 
-	f, err := os.Open(st.path)
+	f, err := openLog(st.path, info)
 	if err != nil {
 		return nil, false, err
 	}
 	defer func() { _ = f.Close() }()
-
-	// Verify opened fd is still a regular file and matches the Lstat'd inode (symlink/TOCTOU hardening).
-	fdInfo, fErr := f.Stat()
-	if fErr != nil {
-		return nil, false, fErr
-	}
-	if !fdInfo.Mode().IsRegular() || !os.SameFile(info, fdInfo) {
-		return nil, false, fmt.Errorf("anomaly: opened log %q failed regular-file/inode verification", st.path)
-	}
 
 	if st.offset > 0 {
 		if _, err := f.Seek(st.offset, io.SeekStart); err != nil {
@@ -412,7 +412,7 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 	// Hard-cap total bytes read from disk per poll at maxLogBytesPerPoll so a giant newline-less line
 	// can never bypass the per-poll budget or stall the watcher loop.
 	limited := io.LimitReader(f, maxLogBytesPerPoll)
-	reader := bufio.NewReaderSize(limited, maxLogLineBytes)
+	reader := bufio.NewReaderSize(limited, logBuffer)
 	var (
 		bytesRead int64
 		linesRead int
@@ -481,6 +481,9 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 			} else {
 				for _, ev := range w.processAccessLineLocked(trimmed, st) {
 					batch = append(batch, ev)
+					if ev.AskFirst == core.AskUnsureSource {
+						continue
+					}
 					if login, found := w.recheckSSHLoginsLocked(ev.SourceIP); found {
 						logins = keepLatestPerSource(logins, login)
 					}
@@ -495,6 +498,42 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 		}
 	}
 	return append(batch, logins...), bytesRead > 0, nil
+}
+
+// openLog opens the regular file that info describes, not one that took its place since (symlink/TOCTOU hardening).
+func openLog(path string, info os.FileInfo) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := f.Stat()
+	if err == nil && (!opened.Mode().IsRegular() || !os.SameFile(info, opened)) {
+		err = fmt.Errorf("anomaly: opened log %q failed regular-file/inode verification", path)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// learnFormat reads some lines of an access log to know how to read the others.
+func (w *LogTailWatcher) learnFormat(st *tailFileState, info os.FileInfo, from int64) {
+	f, err := openLog(st.path, info)
+	if err != nil {
+		return // reported when the log is read
+	}
+	defer func() { _ = f.Close() }()
+	sample := make([]byte, min(logSample, info.Size()-from))
+	n, _ := f.ReadAt(sample, from)
+	lines := bytes.Split(sample[:n], []byte("\n"))
+	if from > 0 {
+		lines = lines[1:] // the end of a line
+	}
+	for _, line := range lines[:max(0, len(lines)-1)] {
+		st.format.parse(string(line), w.clock().UTC())
+	}
+	st.format.requests, st.format.others = 0, 0
 }
 
 // readBoundedLine reads one line capped at maxLineBytes memory and maxReadBytes total scan budget.
@@ -526,7 +565,6 @@ func readBoundedLine(r *bufio.Reader, maxLineBytes, maxReadBytes int) (line []by
 			return bytes.TrimRight(buf, "\r\n"), consumed, true, false, nil
 		}
 		if errors.Is(rErr, bufio.ErrBufferFull) {
-			truncated = true
 			if consumed >= maxReadBytes {
 				return nil, consumed, false, true, nil
 			}
@@ -542,6 +580,7 @@ func readBoundedLine(r *bufio.Reader, maxLineBytes, maxReadBytes int) (line []by
 type parsedAccessLog struct {
 	Timestamp          time.Time
 	SourceIP           string
+	Unsure             bool // someone else may have sent the request
 	Host               string
 	HasUser            bool
 	Method             string
@@ -558,7 +597,7 @@ type parsedAccessLog struct {
 }
 
 func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState) []AnomalyEvent {
-	entry, ok := parseAccessLogLine(line, w.clock().UTC())
+	entry, ok := st.format.parse(line, w.clock().UTC())
 	if !ok || entry.SourceIP == "" {
 		return nil
 	}
@@ -587,7 +626,9 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		Log:                  st.path,
 		ResponseBytes:        entry.ResponseBytes,
 		HasUser:              entry.HasUser,
-		OwnDecoy:             w.decoys[entry.Markers.CanonicalPath],
+		OwnDecoy:             w.decoys[entry.Markers.FilePath()],
+		Site:                 st.sites.siteOf(strings.ToLower(entry.Host), entry.SourceIP),
+		Unsure:               entry.Unsure,
 		Markers:              entry.Markers,
 	}
 	assessment := w.httpDetector.Observe(obs)
@@ -626,7 +667,7 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		events = append(events, ev)
 	}
 	notices := accessNotices(&entry, &assessment, &st.traffic)
-	if w.signedInWithKeyLocked(entry.SourceIP) {
+	if !entry.Unsure && w.signedInWithKeyLocked(entry.SourceIP) {
 		notices = slices.DeleteFunc(notices, func(n Notice) bool { return n.Rule == core.RuleLiveGatewayChange })
 	}
 	host, logHost := core.SanitizeUntrustedText(entry.Host, 128), ""
@@ -640,6 +681,9 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		ev.Source = SourceAccessLog
 		ev.TargetID = firstNonEmpty(ev.TargetID, w.targetID)
 		ev.Hostname = host
+		if entry.Unsure {
+			ev.AskFirst = core.AskUnsureSource
+		}
 		if logHost != "" {
 			ev.Metadata[MetaLogHost] = logHost
 		}
@@ -848,17 +892,6 @@ func detectSSHAdaptiveBackoff(events []sshProbeEntry) bool {
 	return float64(postMed) >= float64(floor)*2.5
 }
 
-func parseAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog, bool) {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" {
-		return parsedAccessLog{}, false
-	}
-	if strings.HasPrefix(trimmed, "{") {
-		return parseJSONAccessLogLine(trimmed, fallbackNow)
-	}
-	return parseCLFAccessLogLine(trimmed, fallbackNow)
-}
-
 func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog, bool) {
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(line), &raw); err != nil || len(raw) == 0 {
@@ -995,51 +1028,6 @@ func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog
 	}
 	out.Markers = tarpit.InspectRequest(tarpit.RequestInspection{RawTarget: rawTarget, Host: out.Host, Header: hdrs})
 	return out, true
-}
-
-func parseCLFAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog, bool) {
-	m := reCLFLine.FindStringSubmatch(line)
-	if m == nil {
-		return parsedAccessLog{}, false
-	}
-	ip := normalizeSourceIP(stripHostPort(m[1]))
-	if ip == "" {
-		return parsedAccessLog{}, false
-	}
-	ts := fallbackNow
-	if parsed, err := time.Parse("02/Jan/2006:15:04:05 -0700", m[3]); err == nil {
-		ts = parsed.UTC()
-	}
-	status, _ := strconv.Atoi(m[6])
-	size, _ := strconv.Atoi(m[7]) // "-" without an answer
-	path, query := splitPathQuery(m[5])
-	ua, extra := m[9], m[10]
-	host := ""
-	if hm := reKVHost.FindStringSubmatch(extra); len(hm) >= 2 {
-		host = hm[1]
-	}
-	ct := ""
-	if cm := reKVCT.FindStringSubmatch(extra); len(cm) >= 2 {
-		ct = cm[1]
-	}
-	return parsedAccessLog{
-		Timestamp:     ts,
-		SourceIP:      ip,
-		HasUser:       m[2] != "-" && m[2] != `""`,
-		Host:          host,
-		Method:        m[4],
-		Path:          path,
-		Query:         query,
-		StatusCode:    status,
-		ResponseBytes: size,
-		UserAgent:     ua,
-		ContentType:   ct,
-		Markers: tarpit.InspectRequest(tarpit.RequestInspection{
-			RawTarget: m[5],
-			Host:      host,
-			Header:    http.Header{"Referer": {m[8]}, "User-Agent": {ua}},
-		}),
-	}, true
 }
 
 func cleanRegularLogPath(raw string) (string, error) {
