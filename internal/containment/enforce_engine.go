@@ -86,6 +86,8 @@ type EnforcementStore interface {
 	ListEnforcementRecords(ctx context.Context, f core.EnforcementFilter) ([]core.EnforcementRecord, error)
 	EnforcementState(ctx context.Context, key string) (string, error)
 	SetEnforcementState(ctx context.Context, key, value string) error
+	// EnforcementStates returns the settings whose keys begin with prefix.
+	EnforcementStates(ctx context.Context, prefix string) (map[string]string, error)
 	// Owners lists the addresses of the owner, last seen first, with those that a person removed.
 	Owners(ctx context.Context) ([]core.Owner, error)
 	// SeeOwner records that the owner was seen at an address. It leaves alone what a person decided about it.
@@ -280,10 +282,13 @@ func (e *Enforcer) overrideMode(ctx context.Context, override string, mode Mode,
 	if err := e.cfg.Store.SetEnforcementState(ctx, EnforcementStateModeOverride, override); err != nil {
 		return err
 	}
-	_, err = e.cfg.Ledger.Append(LedgerEnforcementModeChanged, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "enforcement", map[string]string{
+	if !adds(mode) {
+		err = e.forgetAnswers(ctx) // whoever stops KYUU is asked again afterwards
+	}
+	_, lerr := e.cfg.Ledger.Append(LedgerEnforcementModeChanged, firstNonEmpty(strings.TrimSpace(actor), "unknown"), "enforcement", map[string]string{
 		"from": string(prev), "to": string(mode), "via": via,
 	})
-	return err
+	return errors.Join(err, lerr)
 }
 
 // ClassifierConfig returns the classifier settings in use.
@@ -556,9 +561,26 @@ type wish struct {
 	ttl     time.Duration
 	actor   string
 	backend string
-	// waiting is an open request with the same key. It becomes this action when KYUU takes it by itself, and is left alone
-	// otherwise.
+	// waiting is an open request with the same key. It becomes this action when KYUU takes it by itself, and this request
+	// when that says more. It is left alone otherwise.
 	waiting *core.EnforcementRecord
+	// list keeps a request for a person even where nothing can carry it out. The list says what is missing.
+	list bool
+}
+
+// supersedes reports whether a request says more than the one that waits already: its source did worse, or something else
+// has to be decided.
+func supersedes(next, waiting core.EnforcementRecord) bool {
+	return next.Status == core.EnforcementPending && !forAPerson(waiting) &&
+		(next.Deed.Worse(waiting.Deed) || next.Verdict != waiting.Verdict || len(next.Channels) > len(waiting.Channels))
+}
+
+// succeed gives a request the place of the one that waited, and what is worse of what the two say about the source.
+func succeed(next *core.EnforcementRecord, waiting core.EnforcementRecord) {
+	next.ID, next.CreatedAt, next.ExpiresAt = waiting.ID, waiting.CreatedAt, waiting.ExpiresAt
+	if !next.Deed.Worse(waiting.Deed) {
+		next.Deed, next.Severity, next.Summary, next.SourceRef = waiting.Deed, waiting.Severity, waiting.Summary, waiting.SourceRef
+	}
 }
 
 // propose classifies a candidate and stores the action that follows from it. It returns nil when a request goes on
@@ -577,13 +599,19 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 	if err != nil {
 		return nil, err
 	}
+	if byItself && d.Verdict == VerdictExecute {
+		if mode, err = e.modeFor(ctx, mode, c); err != nil {
+			return nil, err
+		}
+	}
 	ttl := e.cfg.DefaultTTL
 	if w.ttl > 0 {
 		ttl = w.ttl
 	}
 	rec.Actor = strings.TrimSpace(w.actor)
 	actor := firstNonEmpty(rec.Actor, e.cfg.Actor)
-	rec.Status, rec.ExpiresAt, rec.RuleTTL = plannedStatus(mode, d, len(legs) > 0), timePtr(now.Add(ttl)), ttl
+	listed := len(legs) > 0 || w.list && mode == ModeApproveOnly
+	rec.Status, rec.ExpiresAt, rec.RuleTTL = plannedStatus(mode, d, listed), timePtr(now.Add(ttl)), ttl
 	if c.Kind == ActionBlockSource && rec.Status != core.EnforcementRefused {
 		owners, err := e.Owners(ctx)
 		if err != nil {
@@ -591,7 +619,7 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		}
 		rec.Owner = ownerIn(owners, c.Block.Source)
 	}
-	if byItself && (rec.Status == core.EnforcementActive || rec.Status == core.EnforcementPending && rec.Owner != nil) {
+	if byItself && (rec.Status == core.EnforcementActive || rec.Status == core.EnforcementPending && (rec.Owner != nil || d.Verdict == VerdictExecute)) {
 		why, err := e.asksFirst(ctx, &rec, c, legs)
 		if err != nil {
 			return nil, err
@@ -601,11 +629,24 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 			rec.Status, rec.Verdict, rec.Reason, rec.Rule = core.EnforcementPending, string(d.Verdict), d.Reason, ""
 		}
 	}
-	if w.waiting != nil && (rec.Status != core.EnforcementActive || same && forAPerson(*w.waiting)) {
-		return nil, nil
+	if rec.Status == core.EnforcementPending {
+		rec.Channels, rec.ExpiresAt = legs, timePtr(now.Add(e.cfg.ApprovalTTL))
 	}
-	if same {
+	tell := true
+	if w.waiting != nil {
+		goesOn := !same || !supersedes(rec, *w.waiting)
+		if rec.Status == core.EnforcementActive {
+			goesOn = same && forAPerson(*w.waiting)
+		}
+		if goesOn {
+			return nil, nil
+		}
+	}
+	if same && rec.Status == core.EnforcementActive {
 		rec.ID = w.waiting.ID
+	} else if same {
+		tell = rec.Deed.Worse(w.waiting.Deed)
+		succeed(&rec, *w.waiting)
 	}
 	if rec.Status != core.EnforcementRefused {
 		rec.DraftDir = e.writeDrafts(rec, c)
@@ -626,7 +667,6 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		}
 	case core.EnforcementPending:
 		ledger, st.out.Event = LedgerEnforcementQueued, EventQueued
-		rec.Channels, rec.ExpiresAt = legs, timePtr(now.Add(e.cfg.ApprovalTTL))
 	default:
 		rec.Status, rec.Actor, rec.Channels, rec.Auto = core.EnforcementApplying, actor, legs, byItself
 		if !c.Expiring() {
@@ -646,27 +686,25 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		if err := e.ledger(LedgerEnforcementDispatched, actor, rec, sent); err != nil {
 			return nil, err
 		}
-		if !same {
-			err = e.cfg.Store.PutEnforcementRecord(ctx, rec)
-		} else {
-			taken := *w.waiting
-			if err = e.change(ctx, &taken, func(r *core.EnforcementRecord) { *r = rec }); errors.Is(err, errRecordChanged) {
-				return nil, nil // a person decided on it at this moment
-			}
-			rec = taken
-		}
-		if err != nil {
-			return nil, err
-		}
-		st.out.Record, st.out.Decision = rec, d
-		st.send = func(ctx context.Context) (string, error) { return e.carryOut(ctx, &st.out.Record, c) }
-		return st, nil
 	}
-	st.out.Record, st.out.Decision = rec, d
-	if err := e.cfg.Store.PutEnforcementRecord(ctx, rec); err != nil {
+	if !same {
+		err = e.cfg.Store.PutEnforcementRecord(ctx, rec)
+	} else {
+		taken := *w.waiting
+		if err = e.change(ctx, &taken, func(r *core.EnforcementRecord) { *r = rec }); errors.Is(err, errRecordChanged) {
+			return nil, nil // a person decided on it at this moment
+		}
+		rec = taken
+	}
+	if err != nil {
 		return nil, err
 	}
-	if rec.Status == core.EnforcementPending {
+	st.out.Record, st.out.Decision = rec, d
+	switch {
+	case rec.Status == core.EnforcementApplying:
+		st.send = func(ctx context.Context) (string, error) { return e.carryOut(ctx, &st.out.Record, c) }
+		return st, nil
+	case rec.Status == core.EnforcementPending && tell:
 		e.notify(ctx, rec, "pending")
 	}
 	return st, e.ledger(ledger, actor, rec, details)
@@ -691,6 +729,7 @@ func (e *Enforcer) newRecord(c Candidate, d Decision, now time.Time) (core.Enfor
 		Source:    c.Source,
 		SourceRef: c.SourceRef,
 		Candidate: string(raw),
+		Deed:      c.Deed,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}, nil
@@ -857,7 +896,7 @@ func (e *Enforcer) approveWAF(ctx context.Context, rec core.EnforcementRecord, a
 	if res.Record.ID != "" {
 		rec = res.Record
 	}
-	if res.Requeued != nil {
+	if res.Requeued != nil && ctx.Value(quiet{}) == nil {
 		next := *res.Requeued
 		next.Summary = core.SanitizeUntrustedText("Replaces "+rec.ID+", which was not applied because its rule changed under the current configuration. "+next.Summary, 200)
 		e.notify(ctx, next, "pending")
@@ -1089,12 +1128,13 @@ func (e *Enforcer) ledger(action, actor string, rec core.EnforcementRecord, extr
 }
 
 func (e *Enforcer) notify(ctx context.Context, rec core.EnforcementRecord, event string) {
-	if e.cfg.Notify == nil {
-		return
+	if event != "executed" || ctx.Value(quiet{}) == nil {
+		e.send(ctx, noticeOf(rec, event))
 	}
-	e.noticeMu.Lock()
-	defer e.noticeMu.Unlock()
-	e.cfg.Notify(ctx, core.EnforcementNotice{
+}
+
+func noticeOf(rec core.EnforcementRecord, event string) core.EnforcementNotice {
+	n := core.EnforcementNotice{
 		ActionID:  rec.ID,
 		Event:     event,
 		Kind:      rec.Kind,
@@ -1105,7 +1145,21 @@ func (e *Enforcer) notify(ctx context.Context, rec core.EnforcementRecord, event
 		Severity:  rec.Severity,
 		ExpiresAt: rec.ExpiresAt,
 		Owner:     rec.Owner,
-	})
+		Deed:      rec.Deed,
+		Auto:      rec.Auto,
+	}
+	if rec.WaitsWithAttack() {
+		n.Attack = rec.Attack()
+	}
+	return n
+}
+
+func (e *Enforcer) send(ctx context.Context, n core.EnforcementNotice) {
+	if e.cfg.Notify != nil {
+		e.noticeMu.Lock()
+		defer e.noticeMu.Unlock()
+		e.cfg.Notify(ctx, n)
+	}
 }
 
 func (e *Enforcer) writeDrafts(rec core.EnforcementRecord, c Candidate) string {

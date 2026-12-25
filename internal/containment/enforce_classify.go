@@ -178,7 +178,7 @@ func decide(v Verdict, reason, detail string) Decision {
 }
 
 // Classify returns Execute, Ask or Deny for one candidate. Order: invalid or deny rule, anti-lockout guard
-// (no rule overrides it), ask rule, allow rule, then the default judgement of the action kind.
+// (no rule overrides it), the doubts of the candidate, ask rule, allow rule, then the default judgement of the action kind.
 func Classify(c Candidate, cfg ClassifierConfig) Decision {
 	if err := c.Validate(); err != nil {
 		return decide(VerdictDeny, "invalid", err.Error())
@@ -190,6 +190,9 @@ func Classify(c Candidate, cfg ClassifierConfig) Decision {
 	}
 	if reason, detail := guardCheck(c, cfg); reason != "" {
 		return decide(VerdictDeny, reason, detail)
+	}
+	if c.Ask != "" {
+		return decide(VerdictAsk, string(c.Ask), c.Ask.String())
 	}
 	if rule, ok := firstMatch(cfg.Rules.Ask, c); ok {
 		d := decide(VerdictAsk, "rule_ask", "operator ask rule")
