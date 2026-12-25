@@ -476,6 +476,7 @@ func (c *FixtureCollector) collectFromSnapshot(
 			platform := ""
 			netMode := ""
 			ports := cnt.Ports
+			var readOnly []string
 			var aiConfig map[string]string
 			aiEnvComplete := false
 			if lc, ok := localByName[cnt.Name]; ok {
@@ -484,6 +485,7 @@ func (c *FixtureCollector) collectFromSnapshot(
 				}
 				platform = lc.Platform
 				netMode = lc.NetworkMode
+				readOnly = lc.ReadOnlyMounts
 				aiConfig, aiEnvComplete = lc.AIConfig, lc.AIEnvComplete
 				if len(ports) == 0 {
 					ports = lc.Ports
@@ -498,6 +500,7 @@ func (c *FixtureCollector) collectFromSnapshot(
 				Privileged:          cnt.Privileged,
 				DockerSockMounted:   cnt.DockerSockMounted,
 				SensitiveHostMounts: cnt.SensitiveHostMounts,
+				ReadOnlyMounts:      readOnly,
 				DangerousCaps:       cnt.DangerousCaps,
 				Ports:               ports,
 				Platform:            platform,

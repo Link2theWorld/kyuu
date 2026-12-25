@@ -189,8 +189,8 @@ func (h *Host) moveToEnvFile(f core.Finding) core.RemediationPlan {
 	for _, c := range h.Containers {
 		if slices.Contains(c.ComposeFiles, file) {
 			project = c.ComposeFiles
-			if c.ComposeEnvFile != "" {
-				reads = c.ComposeEnvFile
+			if len(c.EnvFiles) > 0 {
+				reads = strings.Join(c.EnvFiles, ", ")
 			} else if c.ComposeDir != "" {
 				reads = path.Join(c.ComposeDir, ".env")
 			}
@@ -344,24 +344,7 @@ func (h *Host) startAgain(c HostContainer) core.PlanNote {
 		}
 		return note("start_with_run", "name", c.Name, "old", old, "command", stop)
 	}
-	// With other options, docker compose starts a second set of containers, or the same ones without their settings.
-	command, dir := "compose", path.Dir(c.ComposeFiles[0])
-	if c.ComposeDir != "" && c.ComposeDir != dir {
-		dir = c.ComposeDir
-		command += " --project-directory " + shellQuote(dir)
-	}
-	if c.ComposeProject != "" && c.ComposeProject != path.Base(dir) {
-		command += " -p " + shellQuote(c.ComposeProject)
-	}
-	if c.ComposeEnvFile != "" {
-		for _, f := range strings.Split(c.ComposeEnvFile, ",") {
-			command += " --env-file " + shellQuote(f)
-		}
-	}
-	for _, f := range c.ComposeFiles {
-		command += " -f " + shellQuote(f)
-	}
-	return note("start_with_compose", "command", h.engineCommand(c, command+" up -d"))
+	return note("start_with_compose", "command", h.command([]step{run("%s up -d", h.compose(c))}))
 }
 
 func (h *Host) engineCommand(c HostContainer, command string) string {

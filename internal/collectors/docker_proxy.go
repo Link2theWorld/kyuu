@@ -1,6 +1,7 @@
 package collectors
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -230,37 +231,34 @@ func parseDockerContainersPayload(raw []byte) ([]ContainerRuntimeEntry, []docker
 func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 	name := entriesNameForDoc(d)
 	img := strings.TrimSpace(d.Image)
-	if d.Config != nil && d.Config.Image != "" {
-		img = strings.TrimSpace(d.Config.Image) // Image is only the digest when Docker describes one container
-	}
 	user := ""
 	if d.Config != nil {
+		// In the answer for one container, the other Image is the ID.
+		img = cmp.Or(strings.TrimSpace(d.Config.Image), img)
 		user = strings.TrimSpace(d.Config.User)
 	}
 	privileged := false
 	netMode := ""
 	var capAdd []string
-	var hostSources []string
+	var mounts bindMounts
 
 	if d.HostConfig != nil {
 		privileged = d.HostConfig.Privileged
 		netMode = d.HostConfig.NetworkMode
 		capAdd = d.HostConfig.CapAdd
 		for _, b := range d.HostConfig.Binds {
-			if src := extractBindMountSource(b); src != "" {
-				hostSources = append(hostSources, src)
-			}
+			mounts.addSpec(b)
 		}
 	}
 	ownConfig := false
 	for _, m := range d.Mounts {
 		if (m.Type == "" || m.Type == "bind") && strings.HasPrefix(m.Source, "/") {
-			hostSources = append(hostSources, m.Source)
+			mounts.add(m.Source, !m.RW)
 		}
 		ownConfig = ownConfig || strings.Contains(m.Destination, "conf") || strings.HasPrefix(m.Destination, "/etc/")
 	}
 
-	dockerSock, sensitive := ClassifyHostMounts(hostSources)
+	dockerSock, sensitive := ClassifyHostMounts(mounts.sources)
 	caps := FilterDangerousCaps(capAdd)
 
 	var ports []string
@@ -317,6 +315,7 @@ func convertDockerDocToRuntime(d dockerContainerDoc) ContainerRuntimeEntry {
 		Privileged:          privileged,
 		DockerSockMounted:   dockerSock,
 		SensitiveHostMounts: sensitive,
+		ReadOnlyMounts:      mounts.readOnly(sensitive),
 		DangerousCaps:       caps,
 		Ports:               ports,
 		Platform:            platform,

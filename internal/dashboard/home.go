@@ -439,7 +439,7 @@ func alertVars(f core.Finding, v FindingView) map[string]string {
 	} else if f.Asset.Location != "" {
 		put("f", path.Base(strings.ReplaceAll(f.Asset.Location, `\`, "/")))
 	}
-	put("n", strconv.Itoa(max(1, listLen(ev["privileged_containers"]), listLen(ev["docker_sock_containers"]))))
+	put("n", strconv.Itoa(max(1, listLen(ev["containers"]), listLen(ev["privileged_containers"]), listLen(ev["docker_sock_containers"]))))
 	return vars
 }
 

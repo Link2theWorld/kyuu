@@ -448,7 +448,7 @@ func TestSSHCollector_ForcedCommandAndDockerSocketProxy(t *testing.T) {
 			_, _ = io.WriteString(w, `[{"Id":"abc123456789","Names":["/dokploy-app"],"Image":"nginx:1.27-alpine","Labels":{"dokploy.app":"web","traefik.enable":"true","traefik.http.routers.web.rule":"Host(`+"`web.example.com`"+`)"}}]`)
 		case "/containers/abc123456789/json":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"Id":"abc123456789","Name":"/dokploy-app","Config":{"User":"101:101","Image":"nginx:1.27-alpine","Labels":{"dokploy.app":"web"}},"HostConfig":{"Privileged":false,"NetworkMode":"dokploy-network","CapAdd":[],"Binds":[]}}`)
+			_, _ = io.WriteString(w, `{"Id":"abc123456789","Name":"/dokploy-app","Image":"sha256:9d6b58feebd2dbd3c56ab5853333d627cc6e281011cfd6050fa4bcf2072c9496","Config":{"User":"101:101","Image":"nginx:1.27-alpine","Labels":{"dokploy.app":"web"}},"HostConfig":{"Privileged":false,"NetworkMode":"dokploy-network","CapAdd":[],"Binds":[]}}`)
 		case "/images/json":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `[{"Id":"sha256:111","RepoTags":["nginx:1.27-alpine"]}]`)
@@ -513,7 +513,7 @@ func TestSSHCollector_ForcedCommandAndDockerSocketProxy(t *testing.T) {
 	}
 	eval := core.NewEvalContext(facts, nil, time.Now().UTC())
 	cnts := eval.FactsOfKind(collectors.FactContainerRuntime)
-	if len(cnts) != 1 || cnts[0].Data["paas_platform"] != "dokploy" {
+	if len(cnts) != 1 || cnts[0].Data["paas_platform"] != "dokploy" || cnts[0].Data["image"] != "nginx:1.27-alpine" {
 		t.Fatalf("expected dokploy container runtime fact, got %+v", cnts)
 	}
 	if routes := eval.FactsOfKind(collectors.FactHostProxyRoute); len(routes) != 1 {

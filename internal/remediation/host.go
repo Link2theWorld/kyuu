@@ -149,23 +149,35 @@ type HostKey struct {
 // HostContainer is a container of the host.
 type HostContainer struct {
 	Name           string
+	ID             string
 	Engine         string // docker, podman
 	Image          string
 	ComposeProject string
 	ComposeService string
 	ComposeDir     string
 	ComposeFiles   []string
-	ComposeEnvFile string // named with --env-file
 	ComposeLines   []ComposeLine
-	PaaS           string // coolify, dokploy: the platform that writes the Compose file
+	EnvFiles       []string // files named with --env-file
+	Unset          []string // variables of the Compose files that came from the shell that started it
+	PaaS           string   // coolify, dokploy: the platform that writes the Compose file
+	Unit           string   // the systemd unit that makes a container of Podman
+	UnitFile       string
 	NetworkMode    string
+	Root           bool // its main process runs as root
 	Privileged     bool
 	AutoRemove     bool // started with --rm
-	EnvNames       []string
-	Settings       []string
+	Caps           []string
+	Mounts         []string // files and directories of the host that it sees
+	ReadOnly       []string // those of Mounts that it cannot write to
+	// Uses are the devices its programs have open, "net:" with an interface they made, and "containers" when they
+	// run some.
+	Uses     []string
+	EnvNames []string
+	Settings []string
 }
 
-// ComposeLine is a line of a Compose file that sets a port, a privilege or a mount of a container.
+// ComposeLine is a line of a Compose file that says something about a container, with its indentation and without
+// comments and values of variables.
 type ComposeLine struct {
 	File string
 	Line int
@@ -222,7 +234,7 @@ func Hosts(facts []core.Fact) map[string]*Host {
 		case "host.socket":
 			at(f).Sockets = append(at(f).Sockets, socketFromFact(f))
 		case "container.runtime":
-			at(f).Containers = append(at(f).Containers, containerFromFact(f))
+			at(f).Containers = append(at(f).Containers, ContainerFromFact(f))
 		case "host.user":
 			at(f).Accounts = append(at(f).Accounts, accountFromFact(f))
 		}
@@ -416,12 +428,24 @@ func socketFromFact(f core.Fact) HostSocket {
 	return s
 }
 
-func containerFromFact(f core.Fact) HostContainer {
+// ContainerFromFact reads a container from the fact that describes it.
+func ContainerFromFact(f core.Fact) HostContainer {
 	c := HostContainer{
-		Name: factStr(f, "name"), Engine: factStr(f, "engine"), Image: factStr(f, "image"),
+		Name: strings.TrimPrefix(factStr(f, "name"), "/"), ID: factStr(f, "container_id"), Engine: factStr(f, "engine"), Image: factStr(f, "image"),
 		ComposeProject: factStr(f, "compose_project"), ComposeService: factStr(f, "compose_service"), ComposeDir: factStr(f, "compose_dir"),
-		ComposeFiles: factList(f, "compose_files"), ComposeEnvFile: factStr(f, "compose_env_file_path"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"),
-		Privileged: factBool(f, "privileged"), AutoRemove: factBool(f, "auto_remove"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
+		ComposeFiles: factList(f, "compose_files"), EnvFiles: factList(f, "compose_env_files"), Unset: factList(f, "compose_unset"),
+		Unit: factStr(f, "service_unit"), UnitFile: factStr(f, "service_file"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"), Privileged: factBool(f, "privileged"), AutoRemove: factBool(f, "auto_remove"),
+		Caps: factList(f, "dangerous_caps"), Mounts: factList(f, "sensitive_host_mounts"), ReadOnly: factList(f, "read_only_mounts"),
+		Uses: factList(f, "uses"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
+	}
+	if root, known := f.Data["running_as_root"].(bool); known {
+		c.Root = root
+	} else {
+		user, _, _ := strings.Cut(factStr(f, "user"), ":")
+		c.Root = user == "" || user == "0" || user == "root"
+	}
+	if factBool(f, "docker_sock_mounted") && !slices.ContainsFunc(c.Mounts, engineSocket.MatchString) {
+		c.Mounts = append(slices.Clone(c.Mounts), "/var/run/docker.sock")
 	}
 	for _, l := range factList(f, "compose_lines") {
 		// file:line:content, where the content may hold colons.

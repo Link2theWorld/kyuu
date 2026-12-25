@@ -74,7 +74,8 @@ func AIPackageFromImage(image string) (svc Service, version string, ok bool) {
 	return svc, v, true
 }
 
-func imageRepository(image string) string {
+// ImageRepository is a container image reference without its tag and digest, in lower case.
+func ImageRepository(image string) string {
 	ref := strings.ToLower(strings.TrimSpace(image))
 	if i := strings.IndexByte(ref, '@'); i >= 0 {
 		ref = ref[:i]
@@ -121,36 +122,38 @@ func PublishedPorts(bindings []string) []PublishedPort {
 }
 
 // AIConfigFromEnv keeps only the settings KYUU checks for a self-hosted AI service, reduced to fixed values, from
-// KEY=VALUE pairs. It never keeps a raw value: switches become "true"/"false", roles a fixed word, and SSO client
-// settings only "set". Empty values and ${...} interpolation are skipped. It returns an empty map, not nil, for a
-// known service so callers can tell "read, nothing set" from "not read".
+// KEY=VALUE pairs. It never keeps a raw value: a switch becomes what the program reads in it, a role a fixed word, and
+// the key of LiteLLM "default", the example that everybody knows, or "set". It returns an empty map, not nil, for a known
+// service so callers can tell "read, nothing set" from "not read".
 func AIConfigFromEnv(slug string, env []string) map[string]string {
 	out := map[string]string{}
 	for _, kv := range env {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok {
+		if !ok || strings.Contains(v, "$") {
 			continue
 		}
 		k = strings.ToUpper(strings.TrimSpace(k))
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		if v == "" || strings.Contains(v, "$") {
-			continue
-		}
-		lv := strings.ToLower(v)
+		v = strings.ToLower(strings.Trim(strings.TrimSpace(v), `"'`))
 		switch slug + "|" + k {
-		case "open-webui|ENABLE_SIGNUP", "open-webui|WEBUI_AUTH", "litellm|STORE_MODEL_IN_DB", "litellm|DISABLE_ADMIN_UI":
-			out[k] = strconv.FormatBool(lv == "true")
+		case "open-webui|ENABLE_SIGNUP", "open-webui|WEBUI_AUTH", "open-webui|ENABLE_PERSISTENT_CONFIG":
+			out[k] = strconv.FormatBool(v == "true")
 		case "open-webui|DEFAULT_USER_ROLE":
-			switch lv {
+			switch v {
 			case "pending", "user", "admin":
-				out[k] = lv
+				out[k] = v
 			default:
 				out[k] = "other"
 			}
-		case "litellm|GOOGLE_CLIENT_ID", "litellm|MICROSOFT_CLIENT_ID", "litellm|GENERIC_CLIENT_ID":
-			out["SSO"] = "set"
+		case "litellm|LITELLM_MASTER_KEY":
+			switch v {
+			case "":
+			case "sk-1234", "default": // kyuu-readonly-collect.sh prints the second for the first
+				out["MASTER_KEY"] = "default"
+			default:
+				out["MASTER_KEY"] = "set"
+			}
 		case "mcp-inspector|DANGEROUSLY_OMIT_AUTH":
-			if lv != "false" && lv != "0" {
+			if v == "true" || v == "1" {
 				out[k] = "true"
 			}
 		}

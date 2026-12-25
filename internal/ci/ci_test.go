@@ -136,6 +136,9 @@ spec:
 		if f.IsKEV() {
 			sawKEV = true
 		}
+		if f.Asset.Type == "container_config" && (len(f.Remediation.Commands) > 0 || len(f.Remediation.Before) != 1) {
+			t.Errorf("%s: a sentence for the author of the file is not a command: %+v", f.RuleID, f.Remediation)
+		}
 		// Verify zero raw secrets ever reside in Finding.Evidence.
 		if err := core.ValidateEvidence(f.Evidence); err != nil {
 			t.Fatalf("ValidateEvidence failed on %s: %v", f.RuleID, err)

@@ -32,12 +32,14 @@ type setup struct {
 	rule  string
 	asset string
 	// variant is the way the plan must fix the host. withheld is the code of the note that it must give in place of
-	// commands, and resolve does what the note asks for, after which the plan has to have them.
+	// commands, and resolve does what the note asks for, after which the plan has to have them, or the problem is
+	// gone when settles is set.
 	variant  string
 	withheld string
 	resolve  func(h *host, n core.PlanNote)
 	// steps does what the notes say in place of commands. It ends the problem.
-	steps func(h *host, plan core.RemediationPlan)
+	steps   func(h *host, plan core.RemediationPlan)
+	settles bool
 
 	// closes names the machines that lose a port, and the port: "stranger 22". Whatever else could be reached
 	// before the fix can be reached after it, and nothing more.
@@ -55,6 +57,8 @@ type setup struct {
 	leaves []string
 	// patient waits until the timer of the automatic undo runs out, in place of starting the undo by hand.
 	patient bool
+	// drops marks commands that cut off the login in which they are typed. The administrator logs in again.
+	drops bool
 }
 
 var setups []setup
@@ -173,6 +177,12 @@ func (r *run) try(l *lab, sys System) {
 		}
 		r.at("do what the note says")
 		r.resolve(r.h, plan.Before[i])
+		if r.settles {
+			r.result.Detail = plan.Before[i].Text
+			r.expect(false)
+			r.gone(first)
+			return
+		}
 		first, ours = r.find()
 		plan = ours.Remediation
 	}
@@ -274,6 +284,10 @@ func (r *run) timeUp(plan core.RemediationPlan) {
 		return
 	}
 	r.h.root(fmt.Sprintf("systemctl daemon-reload; systemctl start %s.service; systemctl stop %s", strings.TrimSuffix(timer, ".timer"), timer))
+	if r.drops {
+		r.h.rejoin()
+		r.h.wait("the administrator to log in again", time.Minute, r.h.canLogin)
+	}
 }
 
 func (r *run) restored(start []string) {
@@ -289,7 +303,15 @@ func (r *run) restored(start []string) {
 func (r *run) typeAll(commands []string) {
 	r.Helper()
 	for _, c := range commands {
-		out, status := r.h.terminal().typeCommand(c)
+		t := r.h.terminal()
+		t.mayClose = r.drops
+		out, status := t.typeCommand(c)
+		if status == "" {
+			r.h.hangUp()
+			r.h.wait("the administrator to log in again", time.Minute, r.h.canLogin)
+			r.h.wait("the commands to end", time.Minute, func() error { _, err := r.h.tryRoot("! pgrep -f 'up -d'"); return err })
+			continue
+		}
 		if status != "0" {
 			r.fatalf("exit status %s of\n%s\n%s", status, c, out)
 		}

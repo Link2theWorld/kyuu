@@ -67,7 +67,7 @@ func CandidatesFromFindings(findings []core.Finding, cc CandidateContext) []Cand
 		}
 		slug := strings.ToLower(evStr(f.Evidence, "service"))
 		for _, issue := range evStrings(f.Evidence, "issues") {
-			if issue == "login_off" || issue == "proxy_auth_off" {
+			if issue == "login_off" || issue == "no_key" || issue == "proxy_auth_off" {
 				authOff[f.Asset.Host+"|"+slug] = true
 			}
 		}

@@ -84,6 +84,8 @@ func (l *lab) boot(t *testing.T, sys System, s setup) *host {
 	if err := os.Mkdir(filepath.Join(l.dir, h.work), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// fsync and the like succeed at once. Nobody needs the files of a server after it, and all labs share the disk.
+	noSync := "seccomp=" + filepath.Join("testdata", "no-sync.json")
 	// The addresses stay the same when the host restarts, also while other labs start hosts.
 	var at int
 	for {
@@ -100,7 +102,7 @@ func (l *lab) boot(t *testing.T, sys System, s setup) *host {
 		}
 		if err == nil {
 			_, err = docker(nil, slices.Concat([]string{"run", "-d", "--name", h.name, "--hostname", "web"}, network, []string{
-				"--privileged", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
+				"--privileged", "--security-opt", noSync, "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
 				"-v", "/var/lib/docker", "-v", "/var/lib/containerd", "-v", "/var/lib/containers", image})...)
 		}
 		if err == nil {
@@ -388,7 +390,8 @@ type terminal struct {
 	stop  context.CancelFunc
 	ended chan struct{}
 
-	answers map[*regexp.Regexp]string // to questions besides those in questions
+	answers  map[*regexp.Regexp]string // to questions besides those in questions
+	mayClose bool                      // the commands can cut the connection
 
 	mu  sync.Mutex
 	out strings.Builder
@@ -505,6 +508,9 @@ func (t *terminal) wait(from int, typed string) string {
 		}
 		select {
 		case <-t.ended:
+			if t.mayClose {
+				return out
+			}
 			t.h.t.Fatalf("the terminal closed after %q:\n%s", typed, out)
 		default:
 		}
@@ -517,7 +523,7 @@ func (t *terminal) wait(from int, typed string) string {
 
 var reStatus = regexp.MustCompile(`status:(\d+)`)
 
-// typeCommand types a command and returns what it prints and its exit status.
+// typeCommand types a command and returns what it prints and its exit status, which is "" when the connection is cut.
 func (t *terminal) typeCommand(command string) (string, string) {
 	t.h.t.Helper()
 	from := len(t.text())
@@ -526,6 +532,9 @@ func (t *terminal) typeCommand(command string) (string, string) {
 	from = len(t.text())
 	_, _ = io.WriteString(t.in, "echo status:$?\n")
 	m := reStatus.FindStringSubmatch(t.wait(from, command))
+	if m == nil && t.mayClose {
+		return out, ""
+	}
 	if m == nil {
 		t.h.t.Fatalf("no exit status of %q", command)
 	}

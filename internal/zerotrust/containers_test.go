@@ -1,0 +1,80 @@
+package zerotrust_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
+)
+
+// A container is reported when it can take over the host, and not because its processes run as root.
+func TestContainersThatControlTheHost(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	container := func(name string, data map[string]any) core.Fact {
+		d := map[string]any{"name": name, "image": "example.com/app:1", "user": "", "running_as_root": true}
+		for k, v := range data {
+			d[k] = v
+		}
+		return core.NewFact("ssh", "web", "container.runtime", name, d)
+	}
+	sock := []string{"/var/run/docker.sock"}
+	// Another project of the host. Its file has nothing to do with the containers below.
+	other := core.NewFact("ssh", "web", "secret.metadata", "s", map[string]any{"location": "/opt/other/compose.yml"})
+
+	for name, tc := range map[string]struct {
+		facts []core.Fact
+		want  []string // severity, asset and title of each finding
+		score int
+	}{
+		"root, clock and settings to read": {facts: []core.Fact{
+			container("redis", nil),
+			container("clock", map[string]any{"sensitive_host_mounts": []string{"/etc/localtime"}, "read_only_mounts": []string{"/etc/localtime"}}),
+			container("exporter", map[string]any{"sensitive_host_mounts": []string{"/proc", "/sys"}, "read_only_mounts": []string{"/proc", "/sys"}}),
+			container("vpn", map[string]any{"dangerous_caps": []string{"NET_ADMIN"}}),
+		}, score: 100},
+		"programs that run containers": {facts: []core.Fact{
+			container("portainer", map[string]any{"image": "portainer/portainer-ce:2.33.6", "sensitive_host_mounts": sock, "docker_sock_mounted": true}),
+			container("watchtower", map[string]any{"image": "docker.io/containrrr/watchtower", "sensitive_host_mounts": sock}),
+			container("coolify-proxy", map[string]any{"image": "traefik:v3.6", "sensitive_host_mounts": sock, "paas_platform": "coolify"}),
+			container("dind", map[string]any{"image": "docker:28-dind", "privileged": true}),
+			container("socket-proxy", map[string]any{"image": "tecnativa/docker-socket-proxy:v0.4.1", "sensitive_host_mounts": sock}),
+		}, score: 100},
+		"programs that only read from Docker": {facts: []core.Fact{
+			container("proxy", map[string]any{"image": "traefik:v3.6", "sensitive_host_mounts": sock, "read_only_mounts": sock, "compose_path": "/opt/web/compose.yml"}),
+			container("logs", map[string]any{"image": "amir20/dozzle:latest", "sensitive_host_mounts": sock, "compose_path": "/opt/web/compose.yml"}),
+		}, want: []string{
+			"MEDIUM web:container:logs Container docker.sock mount · logs",
+			"MEDIUM web:container:proxy Container docker.sock mount · proxy",
+		}},
+		"unknown program with the socket": {facts: []core.Fact{container("agent", map[string]any{"sensitive_host_mounts": sock})},
+			want: []string{"HIGH web:container:agent Container docker.sock mount · agent"}},
+		"one Compose file": {facts: []core.Fact{
+			container("a", map[string]any{"privileged": true, "compose_path": "/opt/app/compose.yml"}),
+			container("b", map[string]any{"dangerous_caps": []string{"SYS_ADMIN"}, "compose_path": "/opt/app/compose.yml"}),
+			container("c", map[string]any{"compose_path": "/opt/app/compose.yml"}),
+		}, want: []string{"HIGH web:compose:/opt/app/compose.yml 1 privileged container · compose.yml"}, score: 33},
+		"directory and capability": {facts: []core.Fact{
+			container("backup", map[string]any{"sensitive_host_mounts": []string{"/etc"}, "dangerous_caps": []string{"SYS_ADMIN"}, "compose_path": "/opt/backup/compose.yml"}),
+		}, want: []string{"HIGH web:compose:/opt/backup/compose.yml Container can take over the host through /etc, SYS_ADMIN · compose.yml"}},
+		"no Compose file": {facts: []core.Fact{other, container("builder", map[string]any{"privileged": true})},
+			want: []string{"HIGH web:container:builder 1 privileged container · builder"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			findings := evaluateAll(t, tc.facts, now)
+			var got []string
+			for _, f := range findings {
+				got = append(got, fmt.Sprintf("%s %s %s", strings.ToUpper(string(f.Severity)), f.Asset.ID, f.Title))
+			}
+			if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+			law := lawByID(t, zerotrust.EvaluateZeroTrust(core.NewEvalContext(tc.facts, nil, now), findings), core.LawZT06)
+			if law.ResolvedScore() != tc.score {
+				t.Errorf("ZT-06 = %d, want %d", law.ResolvedScore(), tc.score)
+			}
+		})
+	}
+}

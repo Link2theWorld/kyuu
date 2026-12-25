@@ -453,21 +453,26 @@ func (l *liveSections) parseAccounts(content string, today int) {
 }
 
 // parseContainers parses the containers section: one JSON object per container followed by its
-// environment names, labels, flags and the relevant lines of its Compose files.
+// environment names, labels, flags, what it uses of its rights, and the relevant lines of its Compose files.
 func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool) {
 	type record struct {
 		doc      dockerContainerDoc
 		engine   string
 		env      []string
 		flags    []string
+		uses     []string
 		known    []string
 		programs []Program
+		litellm  string // whether the settings file of LiteLLM has a master key
+		service  string // the unit that makes the container, and its file
 		uid      int
 	}
+	type unset struct{ file, service, name, setting string }
 	byID := map[string]*record{}
 	var order []string
 	labels := map[string]map[string]string{}
 	var compose []ComposeLine
+	var missing []unset
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimRight(line, "\r")
 		switch {
@@ -493,6 +498,10 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			}
 			n, _ := strconv.Atoi(parts[2])
 			compose = append(compose, ComposeLine{File: parts[1], Line: n, Service: parts[3], Text: parts[4]})
+		case strings.HasPrefix(line, "unset|"):
+			if parts := strings.Split(line, "|"); len(parts) == 5 {
+				missing = append(missing, unset{file: parts[1], service: parts[2], name: parts[3], setting: parts[4]})
+			}
 		default:
 			kind, rest, _ := strings.Cut(line, " ")
 			id, val, ok := strings.Cut(rest, " ")
@@ -517,6 +526,12 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 				rec.env = append(rec.env, val)
 			case "arg":
 				rec.flags = appendUniqueString(rec.flags, val)
+			case "uses":
+				rec.uses = append(rec.uses, val)
+			case "litellm":
+				rec.litellm = val
+			case "service":
+				rec.service = val
 			case "label":
 				if k, v, ok := strings.Cut(val, "="); ok {
 					if labels[id] == nil {
@@ -543,8 +558,21 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		c.ComposeService = labels[id]["com.docker.compose.service"]
 		c.ComposeProject = labels[id]["com.docker.compose.project"]
 		c.ComposeDir = labels[id]["com.docker.compose.project.working_dir"]
-		c.ComposeEnvFile = labels[id]["com.docker.compose.project.environment_file"]
-		c.ComposeFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.config_files"], func(r rune) bool { return r == ',' })
+		comma := func(r rune) bool { return r == ',' }
+		c.ComposeFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.config_files"], comma)
+		c.EnvFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.environment_file"], comma)
+		c.ServiceUnit, c.ServiceFile, _ = strings.Cut(rec.service, " ")
+		c.Uses = rec.uses
+		if c.AIConfig != nil && rec.litellm != "" {
+			key := rec.litellm
+			switch key {
+			case "none", "env":
+				key = cmp.Or(c.AIConfig["MASTER_KEY"], "none")
+			case "default":
+				key = "default_in_file"
+			}
+			c.AIConfig["MASTER_KEY"] = key
+		}
 		if rec.uid >= 0 {
 			c.RunningAsRoot = rec.uid == 0
 			c.UIDKnown = true
@@ -565,13 +593,14 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		sort.Strings(c.EnvNames)
 		c.Flags = rec.flags
 		for _, l := range compose {
-			if l.Service != c.ComposeService {
-				continue
+			if (l.Service == c.ComposeService || l.Service == "") && slices.Contains(c.ComposeFiles, l.File) {
+				c.ComposeLines = append(c.ComposeLines, l)
 			}
-			for _, f := range c.ComposeFiles {
-				if f == l.File {
-					c.ComposeLines = append(c.ComposeLines, l)
-				}
+		}
+		for _, u := range missing {
+			empty := u.setting != "" && (!slices.Contains(c.EnvNames, u.setting) || slices.Contains(c.Settings, u.setting+"="))
+			if (u.service == c.ComposeService || u.service == "") && slices.Contains(c.ComposeFiles, u.file) && !empty {
+				c.ComposeUnset = appendUniqueString(c.ComposeUnset, u.name)
 			}
 		}
 		entries = append(entries, c)
@@ -607,7 +636,7 @@ func parseSwarm(content string) []SwarmService {
 	return out
 }
 
-// ComposeLine is a port mapping, a privileged switch or a docker.sock mount in a Compose file.
+// ComposeLine is a line of a Compose file with its indentation, without comments and values of variables.
 type ComposeLine struct {
 	File    string
 	Line    int

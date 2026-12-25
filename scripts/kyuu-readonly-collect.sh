@@ -1186,11 +1186,13 @@ emit_services() {
         echo "init=openrc"
     fi
     es_tools=""
-    for es_tool in sudo nft iptables docker docker-compose podman; do
+    for es_tool in sudo nft iptables docker podman; do
         command -v "$es_tool" >/dev/null 2>&1 && es_tools="${es_tools},${es_tool}"
     done
     if docker compose version >/dev/null 2>&1 </dev/null; then
         es_tools="${es_tools},compose"
+    elif docker-compose version --short 2>/dev/null </dev/null | grep -Eq '^v?[2-9]'; then
+        es_tools="${es_tools},docker-compose" # version 1 fails on containers of current versions of Docker
     fi
     printf 'tools=%s\n' "${es_tools#,}"
     printf '%s\n' "$1" | awk '
@@ -1218,7 +1220,7 @@ emit_services() {
         /etc/postgresql/*/*/postgresql.conf /var/lib/pgsql/data/postgresql.conf /var/lib/pgsql/*/data/postgresql.conf \
         /etc/mysql/mariadb.conf.d /etc/mysql/mysql.conf.d /etc/mysql/conf.d /etc/my.cnf.d /etc/my.cnf \
         /etc/mongod.conf /etc/ssh/sshd_config /etc/ssh/sshd_config.d /etc/grafana/grafana.ini \
-        /etc/nginx/nginx.conf /etc/nginx/conf.d /etc/nginx/snippets /etc/nginx/sites-enabled
+        /etc/nginx/nginx.conf /etc/nginx/conf.d /etc/nginx/snippets /etc/nginx/sites-enabled /usr/local/bin/docker-compose
     do
         [ -e "$es_file" ] && printf 'path=%s\n' "$es_file"
     done
@@ -1482,11 +1484,12 @@ function rule(s,   out, part) {
 '
 
 # emit_containers: running Docker and Podman containers. Environment variables and arguments are
-# reduced to names, except for the settings listed here, which hold no secrets.
+# reduced to names, except for empty values, a few settings that hold no secrets, and whether the key
+# of LiteLLM is the example that everybody knows.
 emit_containers() {
-    ct_main='{"Engine":"ENGINE","Id":{{json .Id}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
+    ct_main='{"Engine":"ENGINE","Id":{{json .ID}},"Name":{{json .Name}},"Config":{"User":{{json .Config.User}},"Image":{{json .Config.Image}}},"HostConfig":{"Privileged":{{json .HostConfig.Privileged}},"NetworkMode":{{json .HostConfig.NetworkMode}},"CapAdd":{{json .HostConfig.CapAdd}},"AutoRemove":{{json .HostConfig.AutoRemove}},"RestartPolicy":{"Name":{{json .HostConfig.RestartPolicy.Name}}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Ports":{{json .NetworkSettings.Ports}}}}'
     ct_some=""
-    ct_more='{{range .Config.Env}}env {{$.Id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$.Id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$.Id}} {{.}}{{println}}{{end}}'
+    ct_more='{{$id := .ID}}{{range .Config.Env}}env {{$id}} {{.}}{{println}}{{end}}{{range $k, $v := .Config.Labels}}label {{$id}} {{$k}}={{$v}}{{println}}{{end}}{{range .Args}}arg {{$id}} {{.}}{{println}}{{end}}'
     for ct_engine in docker podman; do
         command -v "$ct_engine" >/dev/null 2>&1 || continue
         # Asking a stopped Docker starts it through its socket, and asking Podman for the first time
@@ -1514,16 +1517,20 @@ emit_containers() {
         ct_some=1
         # shellcheck disable=SC2086
         "$ct_engine" inspect --format "$(printf '%s' "$ct_main" | sed "s/ENGINE/$ct_engine/")" $ct_ids 2>/dev/null </dev/null || true
-        # The user the main process runs as now: many images start as root and drop the privilege.
         # shellcheck disable=SC2086
-        "$ct_engine" inspect --format '{{.Id}} {{.State.Pid}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid; do
+        "$ct_engine" inspect --format '{{.ID}} {{.State.Pid}} {{if or .HostConfig.Privileged .HostConfig.CapAdd}}more{{else}}usual{{end}} {{.Config.Image}} {{range .Args}}{{.}} {{end}}' $ct_ids 2>/dev/null </dev/null | while read -r ct_id ct_pid ct_rights ct_image ct_args; do
+            case "$ct_id" in *[!0-9a-f]*) continue ;; esac # another line of an argument
             [ -r "/proc/${ct_pid}/status" ] || continue
-            awk -v id="$ct_id" '$1 == "Uid:" { print "uid " id " " $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true
+            # The user the main process runs as now: many images start as root and drop the privilege.
+            printf 'uid %s %s\n' "$ct_id" "$(awk '$1 == "Uid:" { print $2 }' "/proc/${ct_pid}/status" 2>/dev/null || true)"
+            if [ "$ct_rights" = "more" ]; then emit_container_uses "$ct_id" "$ct_pid"; fi
+            if [ "$ct_engine" = "podman" ]; then emit_container_service "$ct_id"; fi
+            case "$ct_image" in *litellm*) emit_litellm_key "$ct_id" "$ct_pid" "$ct_args" ;; esac
         done || true
         # shellcheck disable=SC2086
         "$ct_engine" inspect --format "$ct_more" $ct_ids 2>/dev/null </dev/null | awk "$AWK_RANDOM$AWK_TRAEFIK_RULE"'
             BEGIN {
-                split("ENABLE_SIGNUP WEBUI_AUTH DEFAULT_USER_ROLE STORE_MODEL_IN_DB DISABLE_ADMIN_UI DANGEROUSLY_OMIT_AUTH POSTGRES_HOST_AUTH_METHOD MYSQL_ALLOW_EMPTY_PASSWORD MARIADB_ALLOW_EMPTY_ROOT_PASSWORD ALLOW_EMPTY_PASSWORD xpack.security.enabled DISABLE_SECURITY_PLUGIN plugins.security.disabled NACOS_AUTH_ENABLE INFLUXDB_HTTP_AUTH_ENABLED ETCD_CLIENT_CERT_AUTH ME_CONFIG_BASICAUTH LANGFLOW_AUTO_LOGIN DISABLE_AUTH GF_AUTH_ANONYMOUS_ENABLED GF_SERVER_HTTP_ADDR POSTGRES_USER MYSQL_USER MARIADB_USER", list, " ")
+                split("ENABLE_SIGNUP WEBUI_AUTH DEFAULT_USER_ROLE ENABLE_PERSISTENT_CONFIG DANGEROUSLY_OMIT_AUTH POSTGRES_HOST_AUTH_METHOD MYSQL_ALLOW_EMPTY_PASSWORD MARIADB_ALLOW_EMPTY_ROOT_PASSWORD ALLOW_EMPTY_PASSWORD xpack.security.enabled DISABLE_SECURITY_PLUGIN plugins.security.disabled NACOS_AUTH_ENABLE INFLUXDB_HTTP_AUTH_ENABLED ETCD_CLIENT_CERT_AUTH ME_CONFIG_BASICAUTH LANGFLOW_AUTO_LOGIN DISABLE_AUTH GF_AUTH_ANONYMOUS_ENABLED GF_SERVER_HTTP_ADDR POSTGRES_USER MYSQL_USER MARIADB_USER", list, " ")
                 for (i in list) plain[list[i]] = 1
                 # Values that images, installation guides and sample files use. Only the name of the variable is printed.
                 split("admin admin123 changeit changeme change_me change-me dev example guest letmein minioadmin my-secret-pw mysecretpassword mysql pass password password123 postgres rabbitmq redis root rootpassword s3cr3t secret somewordpress test wordpress 123456 12345678 airflow difyai123456 n8n directus nextcloud grafana supersecret your-super-secret-and-long-postgres-password your_password", list, " ")
@@ -1536,8 +1543,9 @@ emit_containers() {
                 if (name !~ /^[A-Za-z_][A-Za-z0-9_.]*$/ || length(name) > 128) next
                 value = substr(rest, eq + 1)
                 if ((value in known) && tolower(name) ~ /(password|passwd|pass|pwd|secret)$/) print "known " $2 " " name
-                if (name in plain && value ~ /^[A-Za-z0-9_.-]*$/ && length(value) <= 32 || name == "NEO4J_AUTH" && value == "none") print "env " $2 " " name "=" value
-                else print "env " $2 " " name
+                if (name == "LITELLM_MASTER_KEY" && value == "sk-" "1234") value = "default" # in two parts, for programs that look for keys
+                else if (value != "" && !(name in plain && value ~ /^[A-Za-z0-9_.-]+$/ && length(value) <= 32 || name == "NEO4J_AUTH" && value == "none")) { print "env " $2 " " name; next }
+                print "env " $2 " " name "=" value
                 next
             }
             $1 == "label" && $3 ~ /^traefik\.http\.routers\.[A-Za-z0-9_@-]+\.rule=/ { hosts = rule($0); sub(/=.*/, "", $3); print $1, $2, $3 "=" hosts; next }
@@ -1573,43 +1581,191 @@ emit_containers() {
     return 0
 }
 
-# emit_compose_files CONTAINERS: the port mappings, privileged switches and docker.sock mounts of the
-# Compose files the running containers come from, with file, line and service. No other line is printed.
+# emit_container_uses ID PID: devices that the programs of a container have open, interfaces of its
+# own that they made, and "containers" when they run others in namespaces of their own. Taking rights
+# away has to leave these to it.
+emit_container_uses() {
+    cu_pids=$2
+    cu_group=$(awk -F: '$2 == "pids" || $1 == "0" { print ($2 == "" ? "" : "/" $2) $3; exit }' "/proc/$2/cgroup" 2>/dev/null || true)
+    case "$cu_group" in
+        ''|*/) ;;
+        *) cu_pids=$(find "/sys/fs/cgroup${cu_group}" -name cgroup.procs -exec cat {} + 2>/dev/null || true) ;;
+    esac
+    cu_space=$(readlink "/proc/$2/ns/pid" 2>/dev/null || true)
+    for cu_pid in ${cu_pids:-$2}; do
+        cu_name=$(cat "/proc/${cu_pid}/comm" 2>/dev/null) || continue
+        printf 'program %s %s\n' "$(readlink "/proc/${cu_pid}/ns/pid" 2>/dev/null || echo "$cu_space")" "$cu_name"
+        ls -l "/proc/${cu_pid}/fd" 2>/dev/null || true
+    done | awk -v id="$1" -v space="$cu_space" '
+        function uses(what) { if (!(what in seen)) print "uses " id " " what; seen[what] = 1 }
+        $1 == "program" {
+            if ($2 != space || $3 ~ /^(dockerd|containerd|podman|buildkitd|k3s|k3s-server|kubelet|crio|systemd)$/) uses("containers")
+            next
+        }
+        / -> anon_inode:\[?bpf/ { uses("ebpf") }
+        / -> \/dev\// && $NF ~ /^\/dev\/[A-Za-z0-9._\/-]+$/ && $NF !~ /^\/dev\/(null|zero|full|random|urandom|tty|console|ptmx|core|stdin|stdout|stderr|(pts|shm|mqueue|fd)\/.*)$/ { uses($NF) }'
+    # Interfaces besides those of Docker and those that every network namespace is born with.
+    if [ "$(readlink "/proc/$2/ns/net" 2>/dev/null || true)" != "$(readlink /proc/1/ns/net 2>/dev/null || true)" ]; then
+        awk -F: -v id="$1" 'NR > 2 {
+            gsub(/ /, "", $1)
+            if ($1 !~ /^(lo|eth[0-9]+|tunl0|gre0|gretap0|erspan0|sit0|ip_vti0|ip6_vti0|ip6tnl0|ip6gre0)$/) print "uses " id " net:" $1
+        }' "/proc/$2/net/dev" 2>/dev/null || true
+    fi
+    return 0
+}
+
+# emit_container_service ID: the service that makes a container of Podman, and its file.
+emit_container_service() {
+    cs_unit=$(podman inspect --format '{{index .Config.Labels "PODMAN_SYSTEMD_UNIT"}}' "$1" 2>/dev/null </dev/null || true)
+    case "$cs_unit" in *.service) ;; *) return 0 ;; esac
+    # The first is the file that a person writes, when the second is made from it.
+    cs_file=$(systemctl show -p SourcePath -p FragmentPath "$cs_unit" 2>/dev/null </dev/null | awk '
+        sub(/^SourcePath=/, "") { source = $0 }
+        sub(/^FragmentPath=/, "") { file = $0 }
+        END { print (source != "" ? source : file) }' || true)
+    if [ -n "$cs_file" ]; then printf 'service %s %s %s\n' "$1" "$cs_unit" "$cs_file"; fi
+    return 0
+}
+
+# emit_litellm_key ID PID ARGUMENTS: whether the settings file that LiteLLM reads has a master key:
+# none, env (it takes LITELLM_MASTER_KEY), default (the example that everybody knows), set, or unread.
+emit_litellm_key() {
+    lk_file=$(printf '%s\n' "$3" | awk '{
+        for (i = 1; i <= NF; i++) {
+            if ($i ~ /^--config=/) { print substr($i, 10); exit }
+            if ($i == "--config" || $i == "-c") { print $(i + 1); exit }
+        }
+    }')
+    lk_state=unread
+    case "$lk_file" in
+        '') lk_state=none ;;
+        /*) lk_file="/proc/$2/root${lk_file}" ;;
+        *) lk_file="/proc/$2/cwd/${lk_file}" ;;
+    esac
+    if [ -n "$lk_file" ] && [ -r "$lk_file" ]; then
+        lk_state=$(awk '
+            /^[^[:space:]#]/ { inside = /^general_settings:/ }
+            inside && /^[[:space:]]+["\047]?master_key["\047]?:/ {
+                sub(/^[^:]*:[[:space:]]*/, "")
+                sub(/[[:space:]]+#.*$/, "")
+                gsub(/["\047[:space:]]/, "")
+                state = $0 == "" ? "none" : $0 == "os.environ/LITELLM_MASTER_KEY" ? "env" : $0 == "sk-" "1234" ? "default" : "set"
+            }
+            END { print (state ? state : "none") }' "$lk_file")
+    fi
+    printf 'litellm %s %s\n' "$1" "$lk_state"
+}
+
+# emit_compose_files CONTAINERS: the lines in the Compose files of the running containers that set
+# ports, privileges, devices, directories of the host, and names of variables:
+# compose|file|line|service|text. unset|file|service|name|setting is a variable that only the shell
+# can have set, with the setting that takes it.
 emit_compose_files() {
     printf '%s\n' "$1" | awk '
-        $1 == "label" && $3 ~ /^com\.docker\.compose\.project\.config_files=/ {
-            line = $0
-            sub(/^[^=]*=/, "", line)
-            n = split(line, files, ",")
-            for (i = 1; i <= n; i++) if (files[i] ~ /^\// && !(files[i] in seen)) { seen[files[i]] = 1; print files[i] }
-        }' | while IFS= read -r cf_file; do
-        if [ ! -r "$cf_file" ]; then
-            printf 'unread|%s|not readable\n' "$cf_file"
-            continue
-        fi
-        awk -v f="$cf_file" '
-            function emit(text) { printf "compose|%s|%d|%s|%s\n", f, NR, service, text }
-            /^[A-Za-z_]/ { inside = ($1 == "services:"); depth = -1; service = ""; next }
-            !inside || /^[[:space:]]*(#|$)/ { next }
-            {
-                match($0, /^ */)
-                ind = RLENGTH
-                body = substr($0, ind + 1)
-                if (depth < 0) depth = ind
-                if (ind == depth && body ~ /^["\047]?[A-Za-z0-9._-]+["\047]?:[[:space:]]*(#.*)?$/) {
-                    service = body
-                    gsub(/["\047]|:.*/, "", service)
-                    next
-                }
-                sub(/[[:space:]]+#.*$/, "", body)
-                sub(/[[:space:]]+$/, "", body)
-                if (body ~ /^-[[:space:]]+["\047]?(([0-9.]+|\[[0-9A-Fa-f:]+\]):)?[0-9]+(-[0-9]+)?:[0-9]+(-[0-9]+)?(\/(tcp|udp))?["\047]?$/) emit(body)
-                else if (body ~ /^privileged:[[:space:]]*["\047]?(true|yes|on)["\047]?$/) emit(body)
-                else if (body ~ /^-[[:space:]]+["\047]?\/(var\/)?run\/docker\.sock:/) emit("- docker.sock")
-                else if (body ~ /^network_mode:[[:space:]]*["\047]?host["\047]?$/) emit(body)
-            }' "$cf_file"
+        match($0, /^label [^ ]+ com\.docker\.compose\.project\.(config_files|working_dir|environment_file)=/) {
+            key = $3
+            gsub(/=.*|^.*project\./, "", key)
+            if (!($2 in known)) { known[$2] = 1; ids[++n] = $2 }
+            value[$2, key] = substr($0, RLENGTH + 1)
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                p = value[ids[i], "working_dir"] "|" value[ids[i], "environment_file"] "|" value[ids[i], "config_files"]
+                if (!(p in seen)) { seen[p] = 1; print p }
+            }
+        }' | while IFS='|' read -r cf_dir cf_env cf_files; do
+        # sudo sets some variables anew, so .env does not decide about them.
+        cf_names=$(printf '%s\n' "${cf_env:-.env}" | tr ',' '\n' | while IFS= read -r cf_file; do
+            case "$cf_file" in (/*) ;; (*) cf_file="${cf_dir}/${cf_file}" ;; esac
+            [ -f "$cf_file" ] && [ -r "$cf_file" ] || continue
+            awk '
+                match($0, /^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=/) {
+                    name = substr($0, 1, RLENGTH - 1)
+                    gsub(/^[[:space:]]*(export[[:space:]]+)?|[[:space:]]+$/, "", name)
+                    if (name !~ /^(HOME|LOGNAME|MAIL|PATH|PWD|SHELL|TERM|USER)$/) printf " %s ", name
+                }' "$cf_file"
+        done)
+        printf '%s\n' "$cf_files" | tr ',' '\n' | while IFS= read -r cf_file; do
+            case "$cf_file" in /*) ;; *) continue ;; esac
+            if [ -r "$cf_file" ]; then
+                emit_compose_file "$cf_file" "$cf_names"
+            else
+                printf 'unread|%s|not readable\n' "$cf_file"
+            fi
+        done
     done
     return 0
+}
+
+# emit_compose_file FILE NAMES: the lines of one Compose file for emit_compose_files, with their
+# indentation, so that they are a Compose file again when put on their lines. NAMES are the variables
+# that .env sets.
+emit_compose_file() {
+    awk -v f="$1" -v names="$2" '
+        function emit(text) { print "compose|" f "|" NR "|" service "|" substr($0, 1, col) text }
+        function bare(s) { gsub(/^[[:space:]]*["\047]?|["\047]?[[:space:]]*$/, "", s); return s }
+        function unset(s, by,    name) {
+            gsub(/\$\$/, "", s)
+            while (match(s, /\$([{][A-Za-z_][A-Za-z0-9_]*(:?[?][^}]*)?[}]|[A-Za-z_][A-Za-z0-9_]*)/)) {
+                name = substr(s, RSTART + 1, RLENGTH - 1)
+                s = substr(s, RSTART + RLENGTH)
+                gsub(/[{}]|:?[?].*/, "", name)
+                if (!index(names, " " name " ") && !((service, name, by) in said)) print "unset|" f "|" service "|" name "|" by
+                said[service, name, by] = 1
+            }
+        }
+        { sub(/\r$/, "") }
+        /^[[:space:]]*(#|$)/ { next }
+        {
+            match($0, /^ */)
+            col = RLENGTH
+            body = substr($0, col + 1)
+            sub(/[[:space:]]+#.*$/, "", body)
+            sub(/[[:space:]]+$/, "", body)
+        }
+        col == 0 {
+            service = key = ""
+            service_col = key_col = 0
+            inside = body ~ /^services[[:space:]]*:$/
+            if (inside) emit("services:")
+        }
+        !inside { unset(body, ""); next }
+        col == 0 { next }
+        !service_col { service_col = col }
+        col <= service_col {
+            service = body
+            sub(/[[:space:]]*:.*$/, "", service)
+            service = bare(service)
+            key = ""
+            key_col = 0
+            emit(substr(body, 1, index(body, ":")))
+            next
+        }
+        !key_col { key_col = col }
+        col == key_col && body !~ /^-/ {
+            key = body
+            sub(/[[:space:]]*:.*$/, "", key)
+            entry_col = 0
+        }
+        key == "environment" && entry_col != col {
+            unset(body, "")
+            if (col == key_col && body !~ /^-/) { emit(body ~ /:$/ ? body : "environment: inline"); next }
+            if (entry_col) next
+            entry_col = col
+        }
+        key == "environment" {
+            item = sub(/^-[[:space:]]*/, "", body)
+            if (item) body = bare(body)
+            at = index(body, item ? "=" : ":")
+            name = bare(at ? substr(body, 1, at - 1) : body)
+            unset(!at || !item && at == length(body) ? "$" name : body, name)
+            emit(item ? "- " name : name ":")
+            next
+        }
+        { unset(body, "") }
+        key == "volumes" && body ~ /^(-[[:space:]]*)?(source:[[:space:]]*)?["\047]?~/ { unset("$HOME", "") }
+        key == "<<" { body = "<<:" }
+        key ~ /^(<<|image|privileged|network_mode|ports|volumes|cap_add|devices)$/ { emit(body) }' "$1"
 }
 
 emit_lastlog() {

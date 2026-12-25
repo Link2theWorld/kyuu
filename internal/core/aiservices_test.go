@@ -2,6 +2,7 @@ package core
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -11,8 +12,10 @@ func TestAIServiceCatalogLookups(t *testing.T) {
 	}{
 		{"ghcr.io/berriai/litellm:main-v1.55.3", "litellm", "1.55.3"},
 		{"ghcr.io/berriai/litellm-database:main-latest", "litellm", ""},
+		{"docker.litellm.ai/berriai/litellm:main-stable", "litellm", ""},
 		{"ghcr.io/open-webui/open-webui:v0.6.30", "open-webui", "0.6.30"},
 		{"ghcr.io/open-webui/open-webui:main", "open-webui", ""},
+		{"openwebui/open-webui:main", "open-webui", ""},
 		{"ollama/ollama:0.5.7", "ollama", "v0.5.7"},
 		{"docker.io/ollama/ollama:latest", "ollama", ""},
 		{"vllm/vllm-openai:v0.6.4.post1", "vllm", "0.6.4.post1"},
@@ -54,22 +57,35 @@ func TestAIServiceCatalogLookups(t *testing.T) {
 	}
 }
 
-func TestAIConfigFromEnvKeepsOnlyNormalizedSettings(t *testing.T) {
-	got := AIConfigFromEnv("open-webui", []string{
-		"ENABLE_SIGNUP=True", "DEFAULT_USER_ROLE=Admin", "WEBUI_SECRET_KEY=kyuu_synth_secret", "WEBUI_AUTH=${WEBUI_AUTH:-true}",
-	})
-	if len(got) != 2 || got["ENABLE_SIGNUP"] != "true" || got["DEFAULT_USER_ROLE"] != "admin" {
-		t.Fatalf("open-webui config = %v", got)
-	}
-	got = AIConfigFromEnv("litellm", []string{"STORE_MODEL_IN_DB=1", "GENERIC_CLIENT_ID=kyuu_synth_client", "LITELLM_MASTER_KEY=kyuu_synth_key"})
-	if len(got) != 2 || got["STORE_MODEL_IN_DB"] != "false" || got["SSO"] != "set" {
-		t.Fatalf("litellm config = %v", got)
-	}
-	if got := AIConfigFromEnv("mcp-inspector", []string{"DANGEROUSLY_OMIT_AUTH=false"}); len(got) != 0 {
-		t.Fatalf("explicit false treated as omitted auth: %v", got)
-	}
-	if got := AIConfigFromEnv("ollama", []string{"OLLAMA_HOST=0.0.0.0"}); got == nil || len(got) != 0 {
-		t.Fatalf("known service without checked settings should give an empty map, got %v", got)
+// The expected values are what the programs make of their environment.
+func TestAIConfigFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		slug, env string
+		want      string
+	}{
+		{"open-webui", "ENABLE_SIGNUP=True DEFAULT_USER_ROLE=Admin WEBUI_SECRET_KEY=kyuu_synth_secret WEBUI_AUTH=${WEBUI_AUTH:-true}", "DEFAULT_USER_ROLE=admin ENABLE_SIGNUP=true"},
+		{"open-webui", "WEBUI_AUTH=", "WEBUI_AUTH=false"}, // everything but true turns the login off
+		{"open-webui", "WEBUI_AUTH=0 ENABLE_PERSISTENT_CONFIG=False", "ENABLE_PERSISTENT_CONFIG=false WEBUI_AUTH=false"},
+		{"litellm", "LITELLM_MASTER_KEY=kyuu_synth_key STORE_MODEL_IN_DB=True", "MASTER_KEY=set"},
+		{"litellm", "LITELLM_MASTER_KEY=sk-1234", "MASTER_KEY=default"},
+		{"litellm", "LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:?} DATABASE_URL=kyuu_synth_url", ""},
+		{"mcp-inspector", "DANGEROUSLY_OMIT_AUTH=true", "DANGEROUSLY_OMIT_AUTH=true"},
+		{"mcp-inspector", "DANGEROUSLY_OMIT_AUTH=1", "DANGEROUSLY_OMIT_AUTH=true"},
+		{"mcp-inspector", "DANGEROUSLY_OMIT_AUTH=false", ""}, // no login in version 1, a login in version 2
+		{"mcp-inspector", "DANGEROUSLY_OMIT_AUTH=", ""},
+		{"ollama", "OLLAMA_HOST=0.0.0.0", ""},
+	} {
+		got := AIConfigFromEnv(tc.slug, strings.Fields(tc.env))
+		if got == nil {
+			t.Fatalf("%s %s: nil says that nothing was read", tc.slug, tc.env)
+		}
+		var pairs []string
+		for k, v := range got {
+			pairs = append(pairs, k+"="+v)
+		}
+		if slices.Sort(pairs); strings.Join(pairs, " ") != tc.want {
+			t.Errorf("%s %s: got %v, want %s", tc.slug, tc.env, pairs, tc.want)
+		}
 	}
 }
 

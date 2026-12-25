@@ -204,7 +204,7 @@ func TestMoveToEnvFile(t *testing.T) {
 		facts   []core.Fact
 	}{
 		"env_in_git_first": {composeInGit(map[string]any{"env_file_in_git": true}), shop(nil)},
-		"other_env_file":   {composeInGit(nil), shop(map[string]any{"compose_env_file_path": "/etc/shop/prod.env"})},
+		"other_env_file":   {composeInGit(nil), shop(map[string]any{"compose_env_files": []string{"/etc/shop/prod.env"}})},
 		"need_compose":     {composeInGit(nil), sshHost("ubuntu", "ufw", nil, hostFact("host.services", "web", map[string]any{"init": "systemd", "tools": []string{"sudo"}, "programs_read": true}))},
 		"readers_unknown":  {composeInGit(nil), sshHost("ubuntu", "ufw", nil)},
 		"no_common_group":  {composeInGit(map[string]any{"used_by": []string{"ops (docker compose)"}}), shop(nil)},
@@ -350,16 +350,16 @@ func TestChangeDefaultPassword(t *testing.T) {
 		"postgres": {
 			database("shop-db-1", "postgres:16", with(map[string]any{"env_names": []string{"POSTGRES_PASSWORD"}, "settings": []string{"POSTGRES_USER=shop"}})), []string{"POSTGRES_PASSWORD"},
 			"default_in_use,change_in_database,start_with_compose",
-			[]string{"sudo docker exec -it shop-db-1 psql -d postgres -U shop", `\password shop`, "sudo docker compose -f '/srv/shop/compose.yml' up -d"},
+			[]string{"sudo docker exec -it shop-db-1 psql -d postgres -U shop", `\password shop`, "sudo docker compose -p shop -f /srv/shop/compose.yml up -d"},
 		},
 		// Without them, docker compose starts a second set of containers, or the same ones without their settings.
 		"started with options": {
 			database("shop-db-1", "postgres:16", map[string]any{
-				"compose_dir": "/srv", "compose_project": "prod", "compose_env_file_path": "/etc/shop/a.env,/etc/shop/b.env",
+				"compose_dir": "/srv", "compose_project": "prod", "compose_env_files": []string{"/etc/shop/a.env", "/etc/shop/b.env"},
 				"compose_files": []string{"/srv/shop/compose.yml", "/srv/shop/prod.yml"}, "env_names": []string{"POSTGRES_PASSWORD"},
 			}), []string{"POSTGRES_PASSWORD"},
 			"default_in_use,change_in_database,start_with_compose",
-			[]string{"sudo docker compose --project-directory '/srv' -p 'prod' --env-file '/etc/shop/a.env' --env-file '/etc/shop/b.env' -f '/srv/shop/compose.yml' -f '/srv/shop/prod.yml' up -d"},
+			[]string{"sudo docker compose -p prod --project-directory /srv --env-file /etc/shop/a.env --env-file /etc/shop/b.env -f /srv/shop/compose.yml -f /srv/shop/prod.yml up -d"},
 		},
 		// Each password has an account of its own.
 		"mysql": {

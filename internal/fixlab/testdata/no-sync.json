@@ -1,0 +1,1 @@
+{"defaultAction": "SCMP_ACT_ALLOW", "syscalls": [{"names": ["fdatasync", "fsync", "msync", "sync", "sync_file_range", "syncfs"], "action": "SCMP_ACT_ERRNO", "errnoRet": 0}]}

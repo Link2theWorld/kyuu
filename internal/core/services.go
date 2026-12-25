@@ -568,7 +568,7 @@ func ServiceInName(name string) (Service, bool) {
 // ServiceForImage returns the service a container image runs. Registry and account do not count: mirrors and copies
 // of an image keep its name.
 func ServiceForImage(image string) (Service, bool) {
-	repo := imageRepository(image)
+	repo := ImageRepository(image)
 	if repo == "" {
 		return Service{}, false
 	}

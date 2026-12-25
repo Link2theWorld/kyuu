@@ -1,13 +1,16 @@
 package collectors_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -105,8 +108,9 @@ func TestLiveHostFacts(t *testing.T) {
 	if db["compose_service"] != "db" || db["compose_dir"] != "/opt/app" || db["privileged"] != true || db["running_as_root"] != false {
 		t.Errorf("app-db-1: %v", db)
 	}
-	if got := fmt.Sprint(db["compose_lines"]); got != `[/opt/app/compose.yml:9:- "6390:6379" /opt/app/compose.yml:10:privileged: true]` {
-		t.Errorf("compose lines: %s", got)
+	if lines := db["compose_lines"].([]string); len(lines) != 9 || lines[0] != "/opt/app/compose.yml:1:services:" ||
+		lines[8] != "/opt/app/compose.yml:10:    privileged: true" {
+		t.Errorf("compose lines: %q", lines)
 	}
 	if len(containers) != 3 || len(factsOf(ubuntu, core.FactKindContainerInventory)) != 1 {
 		t.Errorf("containers: %v", containers)
@@ -120,6 +124,105 @@ func TestLiveHostFacts(t *testing.T) {
 	users := factsOf(ubuntu, collectors.FactHostUser)
 	if ops := users["ops"]; ops["has_password"] != false || ops["nopasswd"] != true {
 		t.Errorf("ops: %v", ops)
+	}
+}
+
+// What a fix has to leave to a container, and the variables it would lose.
+func TestLiveContainerRights(t *testing.T) {
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"}, `===KYUU_META===
+host=h
+collector=2
+===KYUU_SECTION:containers===
+engine=docker running=2
+{"Engine":"docker","Id":"a1","Name":"/gw","Config":{"User":"","Image":"docker.litellm.ai/berriai/litellm:main-stable"},"HostConfig":{"Privileged":true,"NetworkMode":"gw_default","CapAdd":["CAP_SYS_ADMIN"]},"Mounts":[{"Type":"bind","Source":"/etc","Destination":"/host/etc","RW":false},{"Type":"bind","Source":"/root","Destination":"/r","RW":true}]}
+{"Engine":"docker","Id":"b2","Name":"/own","Config":{"User":"","Image":"example.com/own-litellm:1"}}
+litellm b2 none
+service b2 own.service /etc/containers/systemd/own.container
+uid a1 0
+uses a1 /dev/ttyUSB0
+uses a1 net:wg0
+litellm a1 none
+env a1 OPENAI_API_KEY
+env a1 AZURE_API_KEY=
+label a1 com.docker.compose.project=gw
+label a1 com.docker.compose.service=gw
+label a1 com.docker.compose.project.working_dir=/srv/gw
+label a1 com.docker.compose.project.config_files=/srv/gw/compose.yml
+label a1 com.docker.compose.project.environment_file=prod.env
+compose|/srv/gw/compose.yml|1||services:
+compose|/srv/gw/compose.yml|2|db|  db:
+compose|/srv/gw/compose.yml|9|gw|  gw:
+unset|/srv/gw/compose.yml|gw|OPENAI_API_KEY|OPENAI_API_KEY
+unset|/srv/gw/compose.yml|gw|AZURE_API_KEY|AZURE_API_KEY
+unset|/srv/gw/compose.yml|gw|TAG|
+unset|/srv/gw/compose.yml|db|PORT|
+unset|/srv/gw/compose.yml||SUFFIX|
+===KYUU_END===
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := factsOf(facts, collectors.FactContainerRuntime)["gw"]
+	for key, want := range map[string]string{
+		"uses":                  "[/dev/ttyUSB0 net:wg0]",
+		"sensitive_host_mounts": "[/etc /root]",
+		"read_only_mounts":      "[/etc]",
+		"compose_env_files":     "[prod.env]",
+		"compose_lines":         "[/srv/gw/compose.yml:1:services: /srv/gw/compose.yml:9:  gw:]",
+		// AZURE_API_KEY is empty in the container too, and PORT belongs to another service.
+		"compose_unset": "[OPENAI_API_KEY TAG SUFFIX]",
+		"ai_config":     "map[MASTER_KEY:none]",
+	} {
+		if got := fmt.Sprint(gw[key]); got != want {
+			t.Errorf("%s: got %s, want %s", key, got, want)
+		}
+	}
+	if own := factsOf(facts, collectors.FactContainerRuntime)["own"]; own["service_unit"] != "own.service" || own["service_file"] != "/etc/containers/systemd/own.container" {
+		t.Errorf("own: %v", own)
+	}
+}
+
+// Podman puts a format into {{range .}}, and knows the field by the name ID that is Id in its JSON. Docker takes both.
+func TestContainerFormatsWorkInPodman(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "kyuu-readonly-collect.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var container struct {
+		ID, Name string
+		Args     []string
+		Config   struct {
+			User, Image string
+			Env         []string
+			Labels      map[string]string
+		}
+		HostConfig struct {
+			Privileged, AutoRemove bool
+			NetworkMode, CapAdd    string
+			RestartPolicy          struct{ Name string }
+		}
+		Mounts          []string
+		NetworkSettings struct{ Ports []string }
+	}
+	container.ID, container.Args = "a1", []string{"--port"}
+	container.Config.Env, container.Config.Labels = []string{"TZ=UTC"}, map[string]string{"app": "shop"}
+	var out strings.Builder
+	for _, format := range regexp.MustCompile(`(?m)^    ct_(?:main|more)='(.*)'$`).FindAllSubmatch(script, -1) {
+		inspect, err := template.New("inspect").Funcs(template.FuncMap{"json": func(v any) (string, error) {
+			raw, err := json.Marshal(v)
+			return string(raw), err
+		}}).Parse("{{range .}}" + string(format[1]) + "{{end}}")
+		if err == nil {
+			err = inspect.Execute(&out, []any{container})
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	for _, want := range []string{`"Id":"a1"`, "env a1 TZ=UTC\n", "label a1 app=shop\n", "arg a1 --port\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
 	}
 }
 

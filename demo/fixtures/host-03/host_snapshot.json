@@ -242,6 +242,7 @@
     {
       "name": "acme-web",
       "image": "node:20-alpine",
+      "compose_path": "/data/coolify/applications/acme-saas/compose.yml",
       "user": "1000:1000",
       "privileged": false,
       "docker_sock_mounted": false,
@@ -251,6 +252,7 @@
     {
       "name": "acme-postgres",
       "image": "postgres:15.5-alpine",
+      "compose_path": "/data/coolify/applications/acme-saas/compose.yml",
       "user": "70:70",
       "privileged": false,
       "docker_sock_mounted": false,
@@ -260,6 +262,7 @@
     {
       "name": "acme-worker",
       "image": "golang:1.22-alpine",
+      "compose_path": "/data/coolify/applications/acme-saas/compose.yml",
       "user": "0:0",
       "privileged": true,
       "docker_sock_mounted": false,
@@ -269,6 +272,7 @@
     {
       "name": "acme-ops-agent",
       "image": "alpine:3.20",
+      "compose_path": "/data/coolify/applications/acme-saas/compose.yml",
       "user": "0:0",
       "privileged": true,
       "docker_sock_mounted": true,

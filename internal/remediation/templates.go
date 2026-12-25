@@ -59,10 +59,8 @@ var (
 	winNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$`)
 )
 
-// AI service settings parameters: a container name, environment variable names and an absolute compose path.
 var (
 	containerNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-	envKeyParam        = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 	composePathParam   = regexp.MustCompile(`^/[A-Za-z0-9_./-]{1,240}$`)
 	safeURLPathParam   = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{1,64}$`)
 )
@@ -91,8 +89,8 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateZT02ClosePort, render: renderClosePort},
 		hostTemplate{id: TemplateZT02SSHRestrictTailscale, render: renderSSHTunnelOnly},
 		hostTemplate{id: TemplateZT02SSHKeysOnly, render: renderSSHKeysOnly},
-		dynamicTemplate{id: TemplateZT02AIServiceSettings, render: renderAIServiceSettings},
-		dynamicTemplate{id: TemplateZT06ContainerLeastPrivilege, render: renderContainerLeastPrivilege},
+		hostTemplate{id: TemplateZT02AIServiceSettings, render: renderAIServiceSettings},
+		hostTemplate{id: TemplateZT06ContainerLeastPrivilege, render: renderContainerLeastPrivilege},
 		hostTemplate{id: TemplateZT01ComposeSecretRotate, render: renderComposeSecret},
 		hostTemplate{id: TemplateZT01EnvTokenRotate, render: renderEnvToken},
 		hostTemplate{id: TemplateZT01SecretOnWebsite, render: renderHideFromWebsite},

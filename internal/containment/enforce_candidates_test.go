@@ -69,7 +69,7 @@ func TestCandidatesFromFindings(t *testing.T) {
 		mk(SourceRuleZT02Panel, core.RiskCritical, socket(3000), map[string]any{"service": "open-webui", "port": 3000, "proto": "tcp", "auth_enabled": true}),
 		mk(SourceRuleZT02Panel, core.RiskCritical, socket(4000), map[string]any{"service": "litellm", "port": "4000", "proto": "tcp"}),
 		mk(SourceRuleZT02AIConfig, core.RiskHigh, core.Asset{Type: "container", ID: "gpu-01:container:litellm", Host: "gpu-01"},
-			map[string]any{"service": "litellm", "issues": []any{"login_off"}}),
+			map[string]any{"service": "litellm", "issues": []any{"no_key"}}),
 		mk(SourceRuleZT02Panel, core.RiskHigh, socket(9000), map[string]any{"service": "portainer", "port": 9000}),
 		mk(SourceRuleZT02Panel, core.RiskHigh, socket(8000), map[string]any{"service": "vllm", "port": 8000, "proto": "udp"}),
 		mk(SourceRuleZT02Panel, core.RiskHigh, core.Asset{Type: "proxy_route", ID: "gpu-01:route", Host: "gpu-01"}, map[string]any{"service": "ollama", "port": 11434}),
@@ -125,7 +125,7 @@ func TestCandidatesFromFindings(t *testing.T) {
 		t.Errorf("open-webui with auth on must not be auth_off: %+v", c)
 	}
 	if c := byKey["restrict_service_port|gpu-01|4000"]; !c.AuthOff {
-		t.Errorf("litellm with login_off must be auth_off: %+v", c)
+		t.Errorf("litellm without a key must be auth_off: %+v", c)
 	}
 	in := byKey["block_oob_egress|gpu-01|interactsh"]
 	if !reflect.DeepEqual(in.Egress.Domains, []string{"oast.fun", "oast.pro"}) || !reflect.DeepEqual(in.Egress.Suffixes, []string{"interact.sh"}) ||
