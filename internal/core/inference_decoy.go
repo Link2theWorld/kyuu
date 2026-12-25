@@ -34,6 +34,9 @@ const (
 	InferenceEventHeader = "kyuu.inference"
 	// InferenceStageProbe is an event for a key check, a model listing, or another request without a prompt.
 	InferenceStageProbe = "probe"
+	// InferenceStageCall is an event for a request with an issued key to a path that is not an inference
+	// endpoint, such as the management API of an LLM gateway.
+	InferenceStageCall = "call"
 	// InferenceStageUsed is an event for a request that carried a prompt or an embedding input.
 	InferenceStageUsed = "used"
 )

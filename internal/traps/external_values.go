@@ -508,3 +508,10 @@ func withExternalUseHeaders(headers map[string]string, use *externalUse, useIP s
 	}
 	return out
 }
+
+// IsExternalValueUse reports whether ev is a use of a value that KYUU served to one network on a public decoy
+// route. A key check and a request for the backup link do not count: secret scanners and crawlers make them too.
+func IsExternalValueUse(ev core.TrapTriggerEvent) bool {
+	return ev.Kind == core.TrapEventExternalValueUsed && !ev.SelfTest &&
+		ev.Headers[core.InferenceEventHeader] != core.InferenceStageProbe && ev.Headers[intelValueKind] != valueKindBackup
+}

@@ -1067,7 +1067,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		OnIntrusion:   onIntrusionHook,
 
 		InferenceBaseURL: cfg.Traps.InferenceDecoy.KeyBaseURL(),
-		OnEvent:          inferenceEventHook(ctx, cfg, autoDefSvc),
+		OnEvent:          externalUseHook(ctx, autoDefSvc),
 	})
 	if err != nil {
 		return err

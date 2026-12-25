@@ -954,6 +954,9 @@ func TestProtocolListener_PerSourceLoginIsExternalValueUsed(t *testing.T) {
 	kinds := map[string]bool{}
 	for _, ev := range uses {
 		kinds[ev.Headers[intelValueKind]] = true
+		if !IsExternalValueUse(ev) {
+			t.Errorf("sign-in is not a value use: %+v", ev)
+		}
 		if ev.RoutePath != "/.env" || ev.Headers[intelReadNetwork] != "203.0.113.0/24" || ev.Headers[intelUseNetwork] != "127.0.0.0/24" {
 			t.Errorf("use event = %+v", ev)
 		}
