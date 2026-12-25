@@ -100,6 +100,84 @@ func (p place) script(name string, args ...string) (string, error) {
 	return p.sh(strings.TrimSpace(string(text)), args...)
 }
 
+// The passwords of a Compose file end up in the .env file, also those on command lines. What the command does not know
+// how to change is named.
+func TestMovePasswords(t *testing.T) {
+	const pw = "kq8v2m1p9X"
+	for name, c := range map[string]struct {
+		lines, places     string
+		want, env, output string
+	}{
+		"health check below the variable": {
+			lines:  "MYSQL_ROOT_PASSWORD: PW\ntest: [\"CMD\", \"mysqladmin\", \"ping\", \"-uroot\", \"-pPW\"]",
+			places: "1:MYSQL_ROOT_PASSWORD 2:--password", env: "MYSQL_ROOT_PASSWORD",
+			want: "MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}\ntest: [\"CMD\", \"mysqladmin\", \"ping\", \"-uroot\", \"-p${MYSQL_ROOT_PASSWORD}\"]",
+		},
+		"health check above it": {
+			lines:  "test: nc -p 3306 db && mariadb-admin ping --password=PW || exit 1\nMARIADB_ROOT_PASSWORD: 'PW'",
+			places: "1:--password 2:MARIADB_ROOT_PASSWORD", env: "MARIADB_ROOT_PASSWORD",
+			want: "test: nc -p 3306 db && mariadb-admin ping --password=${MARIADB_ROOT_PASSWORD} || exit 1\nMARIADB_ROOT_PASSWORD: '${MARIADB_ROOT_PASSWORD}'",
+		},
+		"variable of the shell": {
+			lines:  "- POSTGRES_PASSWORD=PW\ntest: [\"CMD-SHELL\", \"PGPASSWORD=PW psql -U shop -c 'select 1'\"]",
+			places: "1:POSTGRES_PASSWORD 2:PGPASSWORD", env: "POSTGRES_PASSWORD",
+			want: "- POSTGRES_PASSWORD=${POSTGRES_PASSWORD}\ntest: [\"CMD-SHELL\", \"PGPASSWORD=${POSTGRES_PASSWORD} psql -U shop -c 'select 1'\"]",
+		},
+		"Redis": {
+			lines:  "command: [\"redis-server\", \"--requirepass\", \"PW\"]\ntest: redis-cli -a PW ping | grep PONG",
+			places: "1:requirepass 2:--pass", env: "REDIS_PASSWORD",
+			want: "command: [\"redis-server\", \"--requirepass\", \"${REDIS_PASSWORD}\"]\ntest: redis-cli -a ${REDIS_PASSWORD} ping | grep PONG",
+		},
+		"a line for each word": {
+			lines:  "- mysqladmin\n- -pPW\n- redis-cli\n- -a\n- \"PW\"\n- \"-p\"\n  \"PW\",",
+			places: "2:--password 5:--pass 7:--password", env: "DB_PASSWORD",
+			want: "- mysqladmin\n- -p${DB_PASSWORD}\n- redis-cli\n- -a\n- \"${DB_PASSWORD}\"\n- \"-p\"\n  \"${DB_PASSWORD}\",",
+		},
+		"MongoDB": {
+			lines:  "test: echo 'db.runCommand(\"ping\").ok' | mongosh localhost:27017/test -u root -p PW --quiet",
+			places: "1:--password", env: "DB_PASSWORD",
+			want: "test: echo 'db.runCommand(\"ping\").ok' | mongosh localhost:27017/test -u root -p ${DB_PASSWORD} --quiet",
+		},
+		"somewhere else": {
+			lines:  "ELASTIC_PASSWORD: PW\ntest: curl -u elastic:PW localhost\nELASTIC_USER: PW\n# PW",
+			places: "1:ELASTIC_PASSWORD", env: "ELASTIC_PASSWORD",
+			want: "ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}\ntest: curl -u elastic:PW localhost\nELASTIC_USER: PW\n# PW",
+			output: "Line 2 of compose.yaml has the value of ELASTIC_PASSWORD too. Write ${ELASTIC_PASSWORD} there before you commit the file.\n" +
+				"Line 4 of compose.yaml has the value of ELASTIC_PASSWORD too. Write ${ELASTIC_PASSWORD} there before you commit the file.\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fill := strings.NewReplacer("PW", pw, "PGPASSWORD", "PGPASSWORD").Replace
+			p := newPlace(t, map[string]string{"shop/compose.yaml": fill(c.lines) + "\n"})
+			move := func() (string, error) {
+				return p.script("move-to-env.sh", p.dir+"/copies", p.dir+"/shop", p.dir+"/shop", "compose.yaml", c.places, "", p.dir+"/shop/compose.yaml")
+			}
+			out, err := move()
+			if err != nil || out != c.output {
+				t.Errorf("%v: %q, want %q", err, out, c.output)
+			}
+			if got, want := p.read("shop/compose.yaml"), "-rw-r--r-- "+fill(c.want)+"\n"; got != want {
+				t.Errorf("Compose file\n%s\nwant\n%s", got, want)
+			}
+			if got, want := p.read("shop/.env"), "-rw------- "+c.env+"='"+pw+"'\n"; got != want {
+				t.Errorf(".env file\n%s\nwant\n%s", got, want)
+			}
+			before := p.read("shop/compose.yaml") + p.read("shop/.env")
+			if out, err := move(); err != nil || out != "" || p.read("shop/compose.yaml")+p.read("shop/.env") != before {
+				t.Errorf("a second time: %v %s", err, out)
+			}
+		})
+	}
+
+	// Somebody can have changed the file since the audit.
+	p := newPlace(t, map[string]string{"shop/compose.yaml": "POSTGRES_USER: shop\nPOSTGRES_PASSWORD: " + pw + "\n"})
+	before := p.read("shop/compose.yaml")
+	out, err := p.script("move-to-env.sh", p.dir+"/copies", p.dir+"/shop", p.dir+"/shop", "compose.yaml", "1:POSTGRES_PASSWORD", "", p.dir+"/shop/compose.yaml")
+	if err == nil || !strings.Contains(out, "Line 1 ") || p.read("shop/compose.yaml") != before || p.read("shop/.env") != "" {
+		t.Errorf("another line: %v %s\n%s", err, out, p.read("shop/compose.yaml"))
+	}
+}
+
 // The steps against a file in a repository, for a file that is alone in its directory and a .gitignore file whose last
 // line has no end.
 func TestTakeOutOfARepository(t *testing.T) {

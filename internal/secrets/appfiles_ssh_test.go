@@ -38,6 +38,47 @@ func TestApplicationFilesOfAHost(t *testing.T) {
     command: redis-server --requirepass ` + password + `
   queue:
     command: ["redis-server", "--requirepass", "` + password + `"]
+  mysql:
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-u", "root", "-p` + password + `"]
+  mariadb:
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - /usr/bin/mariadb-admin ping --password=` + password + ` || exit 1
+  valkey:
+    healthcheck:
+      test:
+        - CMD
+        - valkey-cli
+        - -a
+        - "` + password + `"
+        - ping
+  psql:
+    healthcheck:
+      test: ["CMD-SHELL", "PGPASSWORD=` + password + ` psql -U shop -c 'select 1'"]
+  mongo:
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test -u root -p ` + password + ` --quiet
+  formatted:
+    healthcheck:
+      test:
+        ["CMD", "mysqladmin", "ping", "-p` + password + `"]
+  long:
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "redis-cli",
+          "-a",
+          "` + password + `",
+        ]
+  others:
+    command: nginx -p ` + password + ` -a ` + password + `
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-p$$MYSQL_ROOT_PASSWORD", "-P", "3306", "--port=3306"]
+  open:
+    command: redis-server --requirepass "" --appendonly yes
 `
 	root := t.TempDir()
 	write := func(file, text string, mode os.FileMode) {
@@ -72,7 +113,8 @@ func TestApplicationFilesOfAHost(t *testing.T) {
 	for i := range want {
 		want[i] = "static_env_token " + want[i] + " [3 4 5] [DB_PASSWORD DB_PASS STRIPE_KEY]"
 	}
-	want = append(want, "plaintext_compose_credential /opt/shop/docker-compose.yml [6 10 11 14 16] [POSTGRES_PASSWORD DATABASE_URL PGPASSWORD requirepass requirepass]")
+	const inCompose = "docker-compose.yml [6 10 11 14 16 19 24 31 35 38 42 50] [POSTGRES_PASSWORD DATABASE_URL PGPASSWORD requirepass requirepass --password --password --pass PGPASSWORD --password --password --pass]"
+	want = append(want, "plaintext_compose_credential /opt/shop/"+inCompose)
 
 	private := []string{"/home/shop/app/.env", "/root/app/.env", "/srv/closed/.env"}
 	if _, err := exec.LookPath("git"); err == nil {
@@ -100,7 +142,7 @@ func TestApplicationFilesOfAHost(t *testing.T) {
 		write("srv/pushed/deploy/skipped/.env", env, 0o600)
 		write("srv/pushed/deploy/open/.env", env, 0o644)
 		private = append(private, "/srv/pushed/deploy/skipped/.env")
-		want = append(want, "in_git /srv/pushed/deploy/compose.yml [6 10 11 14 16] [POSTGRES_PASSWORD DATABASE_URL PGPASSWORD requirepass requirepass]",
+		want = append(want, "in_git /srv/pushed/deploy/"+strings.Replace(inCompose, "docker-", "", 1),
 			"in_git /srv/pushed/deploy/open/.env [3 4 5] [DB_PASSWORD DB_PASS STRIPE_KEY]", "static_env_token /srv/pushed/deploy/open/.env [3 4 5] [DB_PASSWORD DB_PASS STRIPE_KEY]")
 	}
 

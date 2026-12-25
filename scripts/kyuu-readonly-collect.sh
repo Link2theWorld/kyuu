@@ -343,11 +343,37 @@ function emitval(   leaf, p, k) {
 }
 END { if (pend && !stop) emitval() }
 '
-# APP is set for .env and Compose files, which have more: "export KEY=value", quoted list items, the password of Redis
-# on its command line, and passwords so short that a digest would give them away. They come without one.
+# APP is set for .env and Compose files, which have more: "export KEY=value", quoted list items, passwords on command
+# lines, and passwords so short that a digest would give them away. They come without one.
 CRED_AWK_KV='
 BEGIN { sp = 0; sect = "" }
 function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]); return substr(jc(p, k), 1, MAXK) }
+# Reports the passwords that a command line gives to the client of a database, or to Redis. The words can be on lines of
+# their own. Returns whether there was one.
+function command(s,   w, b, k, v, found) {
+    while (match(s, /[^]["\047 ,\t]+/)) {
+        w = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        b = w; sub(/^.*\//, "", b)
+        k = (w ~ /^--/ ? "" : opt); v = w; opt = ""
+        if (k != "") ;
+        else if (w == "--requirepass") opt = "requirepass"
+        else if (w ~ /^--requirepass=./) { k = "requirepass"; v = substr(w, 15) }
+        else if (w ~ /^(PGPASSWORD|MYSQL_PWD|REDISCLI_AUTH)=./) { k = substr(w, 1, index(w, "=") - 1); v = substr(w, index(w, "=") + 1) }
+        else if (b ~ /^(mysql|mariadb)(-?(admin|dump|check))?$/) prog = "mysql"
+        else if (b ~ /^mongo(sh|dump)?$/) prog = "mongo"
+        else if (b ~ /^(redis|valkey|keydb)-cli$/) prog = "redis"
+        else if (prog == "redis" && w ~ /^(-a|--pass)$/) opt = "--pass"
+        else if (prog == "mongo" && w ~ /^(-p|--password)$/) opt = "--password"
+        else if (prog != "" && w ~ /^--password=./) { k = "--password"; v = substr(w, 12) }
+        else if (prog == "mysql" && w ~ /^-p./) { k = "--password"; v = substr(w, 3) }
+        if (k == "") continue
+        found = 1
+        # A shell in the container puts in the value of "$$NAME".
+        if (v !~ /^[$][$][A-Za-z_{(]/) cand(kp(k), k, v, NR)
+        if (stop) exit
+    }
+    return found
+}
 {
     line = $0; sub(/\r$/, "", line)
     t = line; sub(/^[ \t]+/, "", t)
@@ -358,6 +384,7 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
     tt = t; sub(/[ \t]+$/, "", tt)
     if (c1 == "[" && length(tt) >= 2 && substr(tt, length(tt), 1) == "]") {
         # In YAML it is a list, which has quotes or commas or stands below its key.
+        if (APP) command(t)
         if (APP || ind > 0 || tt ~ /[",\047]/) next
         sect = substr(tt, 2, length(tt) - 2); sub(/^[ \t]+/, "", sect); sub(/[ \t]+$/, "", sect)
         sect = sanc(sect); sp = 0; next
@@ -371,12 +398,14 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
             if (APP) {
                 item = t; sub(/[ \t]+$/, "", item)
                 if (item ~ /^"[A-Za-z_][A-Za-z0-9_]*=[^"]*"$/ || item ~ ("^" SQ "[A-Za-z_][A-Za-z0-9_]*=[^" SQ "]*" SQ "$")) t = substr(item, 2, length(item) - 2)
-                gsub("^[\"" SQ "]+|[\"" SQ "]+$", "", item)
-                if (arg) { arg = 0; cand(kp("requirepass"), "requirepass", item, NR); if (stop) exit; next }
-                if (item == "--requirepass") { arg = 1; next }
             }
         }
     } else if (APP) sub(/^export[ \t]+/, "", t)
+    if (APP) {
+        if (t ~ /^["\047]?[A-Za-z0-9_.-]+["\047]?[ \t]*:([ \t]|$)/ || c1 != "-" && t ~ /^[A-Za-z_][A-Za-z0-9_.]*=/) prog = opt = ""
+        while (sp > 0 && sind[sp] >= ind) sp--
+        if (command(t)) next
+    }
     pe = index(t, "="); pc = 0; s = t; off = 0
     while ((j = index(s, ":")) > 0) {
         x = substr(s, j + 1, 1)
@@ -400,13 +429,6 @@ function kp(k,   i, p) { p = sect; for (i = 1; i <= sp; i++) p = jc(p, skey[i]);
         j = index(v, " #"); if (j > 0) v = substr(v, 1, j - 1)
         j = index(v, "\t#"); if (j > 0) v = substr(v, 1, j - 1)
         sub(/[ \t]+$/, "", v)
-    }
-    if (APP && (j = index(v, "--requirepass")) > 0) {
-        r = substr(v, j + 13)
-        if (match(r, "^[\"" SQ ",= \t]+")) {
-            r = substr(r, RLENGTH + 1)
-            if (match(r, "^[^]\"" SQ ", \t]+")) { k = "requirepass"; v = substr(r, 1, RLENGTH) }
-        }
     }
     cand(kp(k), k, v, NR)
     if (stop) exit

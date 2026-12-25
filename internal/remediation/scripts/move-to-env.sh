@@ -26,10 +26,70 @@ for f in "$file" .env .gitignore; do
     if [ -e "$f" ] || [ -L "$f" ]; then take "$f"; cp -p $it "$work/$f"; fi
 done
 status=0
-awk -v places="$places" -v env="$work/.env" -v add="$work/add" -v SQ="'" '
+: > "$work/left"
+awk -v places="$places" -v env="$work/.env" -v add="$work/add" -v left="$work/left" -v SQ="'" '
+    # Returns where the value of a variable or an option begins in a line, or 0. inside is set on a command line, where
+    # the value is one word, and q is the quote that ends it elsewhere.
+    function find(i, key,   line, from, p, before) {
+        line = L[i]; inside = 1; q = ""; from = 1; p = 0
+        if (key in option) {
+            # Other programs have options of the same name.
+            if (match(line, /(mysql|mariadb|mongo|redis|valkey|keydb)[a-z-]*/)) from = RSTART
+            while (match(substr(line, from), option[key])) {
+                from += RSTART + RLENGTH - 1
+                if (substr(line, from) ~ /^[^\r$]|^[$][^{]/) return from
+                if (substr(line, from) ~ /^[$]/) p = from # moved before
+            }
+            if (p) return p
+            if (L[i - 1] ~ ("(-a|-p|--pass|--password|--requirepass)[\"" SQ ", \t\r]*$") && match(line, "^[ \t]*(-[ \t]+)?[\"" SQ "]?")) return RLENGTH + 1
+            return 0
+        }
+        p = index(line, key)
+        before = substr(line, 1, p - 1); p += length(key)
+        if (p == length(key) || before ~ /[A-Za-z0-9_-]$/ || (substr(line, p) ~ ("^[\"" SQ "]?[ \t]*[:=]")) == 0) return 0
+        inside = (before ~ ("^[ \t]*(-[ \t]+)?(export[ \t]+)?[\"" SQ "]?$")) == 0
+        if (match(before, "[\"" SQ "]$")) q = substr(before, RSTART)
+        if (q && substr(line, p, 1) == q) { p++; q = "" }
+        while (substr(line, p, 1) ~ /[ \t]/) p++
+        if (substr(line, p, 1) == ":") {
+            p++
+            while (substr(line, p, 1) ~ /[ \t]/) p++
+            q = substr(line, p, 1)
+            if (q == "\"" || q == SQ) p++; else q = ""
+        } else p++
+        return p
+    }
+    function move(i, key, p,   line, cr, value, text, e, first, n) {
+        line = L[i]; cr = ""
+        if (sub(/\r$/, "", line)) cr = "\r"
+        value = substr(line, p)
+        if (inside) sub("[][\"" SQ " ,\t].*$", "", value)
+        else if (q) {
+            e = index(value, q)
+            if (e == 0 || substr(value, e + 1, 1) == q) { bad = i; return }
+            value = substr(value, 1, e - 1)
+        } else { sub(/[ \t]+#.*$/, "", value); sub(/[ \t]+$/, "", value) }
+        if (value ~ /^\$\{[A-Za-z0-9_]+\}$/) return
+        text = value
+        gsub(/\$\$/, "\001", value)
+        if (value == "" || index(value, "$") || index(value, SQ) || q == "\"" && index(value, "\\")) { bad = i; return }
+        gsub(/\001/, "$", value)
+        if ((value in moved) == 0) {
+            if (key in usual) key = usual[key]
+            if ((key ~ /^[A-Za-z_][A-Za-z0-9_]*$/) == 0) { gsub(/[^A-Za-z0-9]+/, "_", key); sub(/^[_0-9]+/, "", key); key = toupper(key) }
+            first = key
+            for (n = 2; (key in held) && ((key in has) && has[key] == value) == 0; n++) key = first "_" n
+            if ((key in held) == 0) print key "=" SQ value SQ > add
+            held[key] = 1; has[key] = value; moved[value] = key; was[value] = text
+        }
+        L[i] = substr(line, 1, p - 1) "${" moved[value] "}" substr(line, p + length(text)) cr
+        changed = 1
+    }
     BEGIN {
-        n = split(places, list, " ")
-        for (i = 1; i <= n; i++) { c = index(list[i], ":"); name[substr(list[i], 1, c - 1)] = substr(list[i], c + 1) }
+        option["requirepass"] = "--requirepass[][\"" SQ " ,\t=]+"
+        option["--pass"] = "[][\"" SQ " ,\t](-a|--pass)[][\"" SQ " ,\t]+"
+        option["--password"] = "--password[][\"" SQ " ,\t=]+|[][\"" SQ " ,\t]-p[][\"" SQ " ,\t]*"
+        usual["requirepass"] = "REDIS_PASSWORD"; usual["--pass"] = "REDIS_PASSWORD"; usual["--password"] = "DB_PASSWORD"
         while ((getline l < env) > 0) {
             sub(/\r$/, "", l); sub(/^[ \t]*(export[ \t]+)?/, "", l)
             if (match(l, /^[A-Za-z_][A-Za-z0-9_]*[ \t]*=/) == 0) continue
@@ -39,53 +99,27 @@ awk -v places="$places" -v env="$work/.env" -v add="$work/add" -v SQ="'" '
             else if (v ~ ("^" SQ "[^" SQ "]*" SQ "$")) has[k] = substr(v, 2, length(v) - 2)
         }
     }
-    NR in name {
-        line = $0; cr = ""; q = ""; key = name[NR]
-        if (sub(/\r$/, "", line)) cr = "\r"
-        if (key == "requirepass") {
-            key = "REDIS_PASSWORD"
-            p = index(line, "--requirepass"); p = p ? p + 13 : index(line, "-") + 1
-            while (index("\"" SQ " ,=\t", substr(line, p, 1)) > 0 && p <= length(line)) p++
-            value = substr(line, p); sub("[]\"" SQ " ,\t].*$", "", value)
-        } else {
-            p = index(line, key)
-            if (p > 1 && index("\"" SQ, substr(line, p - 1, 1)) > 0) q = substr(line, p - 1, 1)
-            p += length(key)
-            if (q && substr(line, p, 1) == q) { p++; q = "" }
-            while (substr(line, p, 1) ~ /[ \t]/) p++
-            if (substr(line, p, 1) == ":") {
-                p++
-                while (substr(line, p, 1) ~ /[ \t]/) p++
-                q = substr(line, p, 1)
-                if (q == "\"" || q == SQ) p++; else q = ""
-            } else p++
-            value = substr(line, p)
-            if (q) {
-                e = index(value, q)
-                if (e == 0 || substr(value, e + 1, 1) == q) { bad = NR; exit }
-                value = substr(value, 1, e - 1)
-            } else { sub(/[ \t]+#.*$/, "", value); sub(/[ \t]+$/, "", value) }
-        }
-        rest = substr(line, p + length(value))
-        if (value ~ /^\$\{[A-Za-z0-9_]+\}$/) { print; next }
-        gsub(/\$\$/, "\001", value)
-        if (value == "" || index(value, "$") || index(value, SQ) || q == "\"" && index(value, "\\")) { bad = NR; exit }
-        gsub(/\001/, "$", value)
-        if ((value in moved) == 0) {
-            if ((key ~ /^[A-Za-z_][A-Za-z0-9_]*$/) == 0) { gsub(/[^A-Za-z0-9]+/, "_", key); sub(/^[_0-9]+/, "", key); key = toupper(key) }
-            first = key
-            for (i = 2; (key in held) && ((key in has) && has[key] == value) == 0; i++) key = first "_" i
-            if ((key in held) == 0) print key "=" SQ value SQ > add
-            held[key] = 1; has[key] = value; moved[value] = key
-        }
-        print substr(line, 1, p - 1) "${" moved[value] "}" rest cr
-        changed = 1
-        next
-    }
-    { print }
+    { L[NR] = $0 }
     END {
-        if (bad) print "The value on line " bad " is written in a way that this command does not know."
-        exit bad ? 1 : (changed ? 0 : 3)
+        # Command lines come last, so that the password gets the name that it has as a variable.
+        n = split(places, list, " ")
+        for (turn = 0; turn <= 1; turn++) for (k = 1; k <= n && bad == 0; k++) {
+            c = index(list[k], ":"); i = substr(list[k], 1, c - 1) + 0; key = substr(list[k], c + 1)
+            p = find(i, key)
+            if (p == 0) bad = i; else if (inside == turn) move(i, key, p)
+        }
+        if (bad) { print "Line " bad " has changed since the audit, or its value is written in a way that this command does not know."; exit 1 }
+        for (i = 1; i <= NR; i++) {
+            print L[i]
+            for (v in was) {
+                # A short word can be there for another reason, and so can the value of another variable.
+                if (length(was[v]) < 8 || was[v] ~ /^[a-z]*$/ || (p = index(L[i], was[v])) == 0) continue
+                if (substr(L[i], 1, p - 1) ~ ("^[ \t]*(-[ \t]+)?[\"" SQ "]?[A-Za-z0-9_.-]+[\"" SQ "]?[ \t]*[:=][ \t]*[\"" SQ "]?$") && substr(L[i], p + length(was[v])) ~ ("^[\"" SQ "]?[ \t\r]*(#.*)?$")) continue
+                print i, moved[v] > left
+                break
+            }
+        }
+        exit changed ? 0 : 3
     }' "$work/$file" > "$work/new" || status=$?
 if [ "$status" = 3 ]; then trap - EXIT; rm -rf "$work"; exit 0; fi
 if [ "$status" -gt 0 ]; then tail -n 1 "$work/new"; exit 1; fi
@@ -120,7 +154,10 @@ awk -v add="$work/add" '
     $1 in new { next }
     { bad = 1; exit }
     END { exit bad || i < n }' "$work/before" "$work/now" || { echo "The containers would get other settings."; exit 1; }
-rm -f "$work/new" "$work/add" "$work/before" "$work/now"
+while read -r line name; do
+    echo "Line $line of $file has the value of $name too. Write \${$name} there before you commit the file."
+done < "$work/left"
+rm -f "$work/new" "$work/add" "$work/left" "$work/before" "$work/now"
 for f in "$file" .env .gitignore; do if [ -e "$f" ]; then sha256sum "$f"; fi; done > "$work/after"
 trap - EXIT
 rm -rf "$copies"
