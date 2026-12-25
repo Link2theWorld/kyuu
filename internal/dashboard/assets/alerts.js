@@ -23,6 +23,8 @@ const DO = {
   drop: ['收回权限', 'Drop the privileges', '권한 회수', '権限を外す'],
   pass: ['换掉密码', 'Change the password', '비밀번호 교체', 'パスワードを変更'],
   secret: ['更换密钥', 'Replace the key', '키 교체', 'キーを交換'],
+  move: ['移出代码仓库', 'Take them out', '저장소에서 빼기', 'リポジトリから外す'],
+  hide: ['不让访客下载', 'Refuse the download', '다운로드 막기', 'ダウンロードを拒否'],
   mfa: ['打开两步验证', 'Turn on two-step sign-in', '2단계 인증 켜기', '2 段階認証を有効化'],
   wall: ['打开防火墙', 'Turn on the firewall', '방화벽 켜기', 'ファイアウォールを有効化'],
   outbound: ['限制对外连接', 'Limit outbound traffic', '외부 연결 제한', '外部への通信を制限'],
@@ -39,7 +41,7 @@ const DO = {
 };
 
 const FLAW = ['{p} 有已知漏洞', '{p} has a known flaw', '{p}에 알려진 취약점이 있습니다', '{p} に既知の脆弱性があります'];
-const PLAIN = ['{f} 里写着明文密码', '{f} holds a password in plain text', '{f}에 비밀번호가 그대로 적혀 있습니다', '{f} にパスワードがそのまま書かれています'];
+const SHARED_FILE = ['服务器上的每个账号都能读 {f} 里的密码', 'Every account on the server can read the passwords in {f}', '서버의 모든 계정이 {f}의 비밀번호를 읽을 수 있습니다', 'サーバーのどのアカウントでも {f} のパスワードを読めます'];
 const PLAINKEY = ['{f} 里写着明文密钥', '{f} holds a key in plain text', '{f}에 키가 그대로 적혀 있습니다', '{f} にキーがそのまま書かれています'];
 const OWNS = ['容器 {p} 能控制整台服务器', 'Container {p} can control the whole server', '컨테이너 {p}가 서버 전체를 제어할 수 있습니다', 'コンテナ {p} がサーバー全体を操作できます'];
 const ROOT = ['容器 {p} 以管理员身份运行', 'Container {p} runs as administrator', '컨테이너 {p}가 관리자 권한으로 실행됩니다', 'コンテナ {p} が管理者権限で動いています'];
@@ -52,6 +54,7 @@ const GATE = ['AI 网关里有可疑设置', 'The AI gateway has a suspicious se
 
 const RULES = {
   // What the logs show now
+  'live.secret_served': [['{ip} 从网站拿走了 {f}', '{ip} downloaded {f} from the website', '{ip}에서 웹사이트의 {f}을(를) 내려받았습니다', '{ip} がサイトから {f} をダウンロードしました'], 'hide'],
   'live.gateway_change': [['{ip} 改动了 AI 网关', '{ip} changed the AI gateway', '{ip}에서 AI 게이트웨이를 변경했습니다', '{ip} が AI ゲートウェイを変更しました'], 'who'],
   'live.sign_ups': [['{ip} 接连注册了很多账号', '{ip} registered account after account', '{ip}에서 계정을 잇달아 만들었습니다', '{ip} からアカウントが次々に登録されました'], 'captcha'],
   'live.crowd_claims': [['{n} 个地址各来一次，只为注册或领取', '{n} addresses came once each, only to register or claim', '주소 {n}곳이 한 번씩만 와서 가입하거나 혜택을 받아 갔습니다', '{n} 個のアドレスが 1 回ずつ来て、登録や受け取りだけをしました'], 'captcha'],
@@ -99,12 +102,15 @@ const RULES = {
   'cloud.iam_missing_sts_oidc': [['云账号在用永不过期的密钥', 'The cloud account uses keys that never expire', '클라우드 계정이 만료되지 않는 키를 쓰고 있습니다', 'クラウドアカウントが無期限のキーを使っています'], 'expire'],
 
   // Passwords and secrets
-  'secrets.plaintext_compose_credential': [PLAIN, 'pass'],
+  'secrets.plaintext_compose_credential': [SHARED_FILE, 'drop'],
   'ci.plaintext_secret': [PLAINKEY, 'secret'],
-  'secrets.credential_file': [PLAINKEY, 'secret'],
+  'secrets.credential_file': [['别的账号能读到 {f} 里的密钥', 'Other accounts can read the keys in {f}', '다른 계정이 {f}의 키를 읽을 수 있습니다', '他のアカウントが {f} のキーを読めます'], 'drop'],
   'secrets.hardcoded_repo_secret': [['代码里写着明文密钥（{f}）', 'A key is written into the code ({f})', '코드에 키가 그대로 적혀 있습니다 ({f})', 'コードにキーが書かれています（{f}）'], 'secret'],
-  'secrets.static_env_token': [['{f} 里的密钥永不过期', 'Keys in {f} never expire', '{f}의 키가 만료되지 않습니다', '{f} のキーに有効期限がありません'], 'secret'],
-  'secrets.llm_gateway_key': [['AI 网关的密钥是明文', 'The AI gateway key is in plain text', 'AI 게이트웨이 키가 그대로 적혀 있습니다', 'AI ゲートウェイのキーがそのまま書かれています'], 'secret'],
+  'secrets.static_env_token': [SHARED_FILE, 'drop'],
+  'secrets.in_git': [['代码仓库收进了带密码的文件 {f}', 'The code repository holds {f}, a file with passwords', '코드 저장소에 비밀번호가 든 파일 {f}이(가) 들어 있습니다', 'コードのリポジトリに、パスワードの入ったファイル {f} が入っています'], 'move'],
+  'secrets.on_website': [['网站访客能下载 {f}', 'Visitors of the website can download {f}', '웹사이트 방문자가 {f}을(를) 내려받을 수 있습니다', 'サイトの訪問者が {f} をダウンロードできます'], 'hide'],
+  'secrets.default_password': [['容器 {p} 用的是公开的默认密码', 'Container {p} uses a default password that everyone knows', '컨테이너 {p}가 누구나 아는 기본 비밀번호를 쓰고 있습니다', 'コンテナ {p} が誰でも知っている初期パスワードを使っています'], 'pass'],
+  'secrets.llm_gateway_key': [['别人能拿到 AI 网关的密钥', 'Others can get the key of the AI gateway', '다른 사람이 AI 게이트웨이의 키를 얻을 수 있습니다', '他の人が AI ゲートウェイのキーを手に入れられます'], 'secret'],
 
   // Containers
   'zt06.container_privileged_and_docker_sock': [['{n} 个容器能控制整台服务器', '{n} containers can control the whole server', '컨테이너 {n}개가 서버 전체를 제어할 수 있습니다', '{n} 個のコンテナがサーバー全体を操作できます'], 'drop'],
@@ -179,11 +185,32 @@ const RULES = {
   'ad.weak_password_policy': [['域的密码要求太松', 'Domain password rules are too weak', '도메인 비밀번호 규칙이 너무 약합니다', 'ドメインのパスワード規則が弱すぎます'], 'rules'],
 };
 
+// What strangers reach, where the rule alone does not say it. {kind} of a finding picks the title.
+const CAN = ['谁都能通过 {p} 控制这台服务器', 'Anyone can control this server through {p}', '누구나 {p}(으)로 이 서버를 제어할 수 있습니다', '誰でも {p} からこのサーバーを操作できます'];
+const DATA = ['谁都能读写 {p} 里的数据', 'Anyone can read and change the data in {p}', '누구나 {p}의 데이터를 읽고 바꿀 수 있습니다', '誰でも {p} のデータを読み書きできます'];
+const SHARES = ['{p} 文件共享对全网开放', '{p} file sharing is open to the internet', '{p} 파일 공유가 인터넷에 열려 있습니다', '{p} のファイル共有が外部に公開されています'];
+const KINDS = {
+  'database_open': [DATA, 'local'],
+  'store': [['谁都能连上 {p}', 'Anyone can reach {p}', '누구나 {p}에 접속할 수 있습니다', '誰でも {p} に接続できます'], 'local'],
+  'store_open': [DATA, 'local'],
+  'files': [SHARES, 'inside'],
+  'files_open': [SHARES, 'inside'],
+  'control_open': [CAN, 'inside'],
+  'desktop': [['{p} 远程桌面对全网开放', '{p} remote desktop is open to the internet', '{p} 원격 데스크톱이 인터넷에 열려 있습니다', '{p} のリモートデスクトップが外部に公開されています'], 'inside'],
+  'desktop_open': [CAN, 'inside'],
+  'admin_open': [['{p} 管理后台不用登录就能进', 'The {p} admin panel opens without sign-in', '{p} 관리 화면이 로그인 없이 열립니다', '{p} の管理画面がログインなしで開けます'], 'inside'],
+  'monitoring': [['{p} 监控接口对全网开放', '{p} monitoring is open to the internet', '{p} 모니터링이 인터넷에 열려 있습니다', '{p} の監視情報が外部に公開されています'], 'inside'],
+  'monitoring_open': [['谁都能看到 {p} 的监控数据', 'Anyone can read the monitoring data of {p}', '누구나 {p}의 모니터링 데이터를 볼 수 있습니다', '誰でも {p} の監視データを見られます'], 'inside'],
+  'app': [OPEN, 'inside'],
+  'app_open': [OPEN, 'inside'],
+  'guess': [['{port} 端口对全网开放，看起来是 {p}', 'Port {port} is open to the internet and looks like {p}', '{port} 포트가 인터넷에 열려 있고 {p}(으)로 보입니다', 'ポート {port} が外部に公開されています（{p} と思われます）'], 'inside'],
+};
+
 export const RULE_IDS = Object.keys(RULES);
 
 // Returns { title, action } for an alert from GET /api/v1/home. i is the language column.
 export function alertCopy(a, i, t) {
-  const rule = RULES[a.rule];
+  const rule = KINDS[a.vars?.kind] ?? RULES[a.rule];
   if (!rule) return { title: a.raw, action: t('seeFix') };
   const vars = { ...a.vars };
   if (vars.p?.startsWith('p:')) vars.p = t(vars.p);

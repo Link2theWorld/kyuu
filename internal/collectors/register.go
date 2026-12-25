@@ -96,7 +96,7 @@ func CheckHostData(target core.TargetConfig, facts []core.Fact) error {
 		switch {
 		case f.Kind == FactHostMeta && f.Data["os_id"] == "":
 		case f.Kind == FactHostFirewall && f.Data["known"] == false:
-		case f.Kind == FactExternalExposure:
+		case f.Kind == FactExternalExposure, f.Kind == core.FactKindUnread:
 		default:
 			return nil
 		}

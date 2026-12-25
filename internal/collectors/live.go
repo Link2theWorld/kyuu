@@ -1,12 +1,15 @@
 package collectors
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +17,8 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/hostfw"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
+	"github.com/Link2theWorld/kyuu/internal/website"
 )
 
 // liveSections is the running system as the collector script prints it: sockets, services, firewall,
@@ -28,17 +33,27 @@ type liveSections struct {
 	Containers  []ContainerRuntimeEntry
 	// ContainersRead is true when the container engines were asked, or none is running.
 	ContainersRead bool
+	Swarm          []SwarmService
 	Accounts       map[string]AccountState
 	// SudoersDir is true when a file in /etc/sudoers.d can overrule every other rule of sudo.
-	SudoersDir bool
-	Tunnels    []TunnelEntry
+	SudoersDir   bool
+	Tunnels      []TunnelEntry
+	AppFiles     []credfile.FileRecord
+	Programs     []Program
+	ProgramsRead bool
+	WebServers   []*website.Server
+	// Loaded maps a package to the systemd services that run its code. It is nil when nobody could tell.
+	Loaded  map[string][]string
+	Updates PackageUpdates
+	Kernel  string // release that runs, as uname prints it
 	// Unread lists what the collector could not read, with the reason.
 	Unread []UnreadItem
 }
 
 // UnreadItem is something the collector tried to read and could not.
 type UnreadItem struct {
-	Section string // firewall, sshd, containers, accounts, sudoers, packages, proxy, dependencies
+	// firewall, sshd, containers, container ports, accounts, sudoers, packages, proxy, dependencies, loaded, passwords and keys in files
+	Section string
 	What    string
 	Reason  string
 }
@@ -69,18 +84,23 @@ func summarizeUnread(items []UnreadItem) []string {
 	return out
 }
 
-// oldCollector is the unread part of a host whose installed script predates the services, network, sshd
-// and containers sections.
-const oldCollector = "services, containers and sshd settings: the collector installed on the host is older, run kyuu-target-init.sh again"
+// oldCollector ends the unread part of a host whose installed script does not print a section yet.
+const oldCollector = ": the collector installed on the host is older, run kyuu-target-init.sh again"
 
-// noteOldCollector adds oldCollector to host.meta when the output of an SSH login has no version.
+// noteOldCollector adds what the script installed on a host does not read to host.meta.
 func noteOldCollector(facts []core.Fact, raw string) {
-	if strings.Contains(raw, "\ncollector=") || strings.Contains(raw, "===KYUU_SECTION:services===") || isWindowsCollectorOutput(raw) {
+	if strings.Contains(raw, "===KYUU_SECTION:app_files===") || isWindowsCollectorOutput(raw) {
 		return
+	}
+	missing := []string{core.AppFilesPart + oldCollector}
+	if !strings.Contains(raw, "\ncollector=") && !strings.Contains(raw, "===KYUU_SECTION:services===") {
+		missing = append(missing, "services, containers and sshd settings"+oldCollector)
 	}
 	for i, f := range facts {
 		if f.Kind == FactHostMeta {
-			f.Data[core.HostMetaUnread] = []string{oldCollector}
+			had, _ := f.Data[core.HostMetaUnread].([]string)
+			f.Data[core.HostMetaUnread] = append(slices.Clone(had), missing...)
+			f.Data[core.HostMetaFilesUncollected] = true
 			facts[i].ContentHash = core.ComputeContentHash(f.Kind, f.Key, f.Data)
 		}
 	}
@@ -101,8 +121,9 @@ type ServiceTable struct {
 
 // ProcessUnit is the systemd unit and program of a process.
 type ProcessUnit struct {
-	Unit string
-	Exe  string
+	Unit    string
+	Exe     string
+	Program string // script, archive or class that a runtime such as Java runs
 }
 
 // ListenUnit is a systemd socket unit and the service it starts.
@@ -128,6 +149,8 @@ type NetworkInfo struct {
 	// They differ when the provider translates the public address.
 	Login   string
 	Address string
+	// NAT are the private addresses of the host that the internet reaches under public ones.
+	NAT []string
 	// Clients maps a local TCP port to the connections from other addresses.
 	Clients map[int][]ClientConn
 }
@@ -161,6 +184,68 @@ type AccountState struct {
 	Session time.Time
 }
 
+// PackageUpdates is what the host knows about newer versions of its packages.
+type PackageUpdates struct {
+	Lists   time.Time         // when the host fetched the lists of its package sources
+	Offered map[string]string // newer source version by package
+	Locked  []string          // patterns of the packages that dnf leaves alone
+}
+
+func parseLoaded(content string) map[string][]string {
+	var loaded map[string][]string
+	for _, line := range strings.Split(content, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 || strings.HasPrefix(line, "unread|") {
+			continue
+		}
+		if loaded == nil {
+			loaded = map[string][]string{}
+		}
+		for _, pkg := range f[1:] {
+			loaded[pkg] = append(loaded[pkg], f[0])
+		}
+	}
+	return loaded
+}
+
+func parsePackageUpdates(content string) PackageUpdates {
+	u := PackageUpdates{Offered: map[string]string{}}
+	for _, line := range strings.Split(content, "\n") {
+		if at, ok := strings.CutPrefix(line, "lists="); ok {
+			if n, err := strconv.ParseInt(strings.TrimSpace(at), 10, 64); err == nil && n > 0 {
+				u.Lists = time.Unix(n, 0).UTC()
+			}
+			continue
+		}
+		switch f := strings.Split(strings.TrimRight(line, "\r"), "\t"); {
+		case f[0] == "offer" && len(f) == 4:
+			u.Offered[f[1]] = cmp.Or(f[3], f[2])
+		case f[0] == "locked" && len(f) == 2:
+			u.Locked = append(u.Locked, f[1])
+		}
+	}
+	return u
+}
+
+// locks reports whether dnf leaves the package alone. A pattern names it with or without its version and architecture.
+func (u PackageUpdates) locks(p PackageEntry) bool {
+	epoch, version, ok := strings.Cut(p.Version, ":")
+	if !ok {
+		epoch, version = "0", p.Version
+	}
+	for _, pattern := range u.Locked {
+		for _, name := range []string{
+			p.Name, p.Name + "-" + version, p.Name + "-" + version + ".noarch",
+			p.Name + "-" + epoch + ":" + version, p.Name + "-" + epoch + ":" + version + ".noarch",
+		} {
+			if match, _ := path.Match(pattern, name); match {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func parseUnread(section, content string) []UnreadItem {
 	var out []UnreadItem
 	for _, line := range strings.Split(content, "\n") {
@@ -186,7 +271,7 @@ func parseServices(content string) ServiceTable {
 			if err != nil {
 				continue
 			}
-			u := ProcessUnit{Unit: kv["unit"], Exe: kv["exe"]}
+			u := ProcessUnit{Unit: kv["unit"], Exe: kv["exe"], Program: kv["program"]}
 			if u.Unit == "none" || u.Unit == "init.scope" {
 				u.Unit = ""
 			}
@@ -368,19 +453,26 @@ func (l *liveSections) parseAccounts(content string, today int) {
 }
 
 // parseContainers parses the containers section: one JSON object per container followed by its
-// environment names, labels, flags and the relevant lines of its Compose files.
+// environment names, labels, flags, what it uses of its rights, and the relevant lines of its Compose files.
 func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool) {
 	type record struct {
-		doc    dockerContainerDoc
-		engine string
-		env    []string
-		flags  []string
-		uid    int
+		doc      dockerContainerDoc
+		engine   string
+		env      []string
+		flags    []string
+		uses     []string
+		known    []string
+		programs []Program
+		litellm  string // whether the settings file of LiteLLM has a master key
+		service  string // the unit that makes the container, and its file
+		uid      int
 	}
+	type unset struct{ file, service, name, setting string }
 	byID := map[string]*record{}
 	var order []string
 	labels := map[string]map[string]string{}
 	var compose []ComposeLine
+	var missing []unset
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimRight(line, "\r")
 		switch {
@@ -406,6 +498,10 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 			}
 			n, _ := strconv.Atoi(parts[2])
 			compose = append(compose, ComposeLine{File: parts[1], Line: n, Service: parts[3], Text: parts[4]})
+		case strings.HasPrefix(line, "unset|"):
+			if parts := strings.Split(line, "|"); len(parts) == 5 {
+				missing = append(missing, unset{file: parts[1], service: parts[2], name: parts[3], setting: parts[4]})
+			}
 		default:
 			kind, rest, _ := strings.Cut(line, " ")
 			id, val, ok := strings.Cut(rest, " ")
@@ -418,10 +514,24 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 				if n, err := strconv.Atoi(val); err == nil {
 					rec.uid = n
 				}
+			case "user":
+				uid, more, _ := strings.Cut(val, " ")
+				gids, name, _ := strings.Cut(more, " ")
+				if n, err := strconv.Atoi(uid); err == nil {
+					rec.programs = append(rec.programs, Program{Name: name, UID: n, GIDs: parseGIDs(gids)})
+				}
+			case "known":
+				rec.known = appendUniqueString(rec.known, val)
 			case "env":
 				rec.env = append(rec.env, val)
 			case "arg":
 				rec.flags = appendUniqueString(rec.flags, val)
+			case "uses":
+				rec.uses = append(rec.uses, val)
+			case "litellm":
+				rec.litellm = val
+			case "service":
+				rec.service = val
 			case "label":
 				if k, v, ok := strings.Cut(val, "="); ok {
 					if labels[id] == nil {
@@ -448,10 +558,30 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		c.ComposeService = labels[id]["com.docker.compose.service"]
 		c.ComposeProject = labels[id]["com.docker.compose.project"]
 		c.ComposeDir = labels[id]["com.docker.compose.project.working_dir"]
-		c.ComposeFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.config_files"], func(r rune) bool { return r == ',' })
+		comma := func(r rune) bool { return r == ',' }
+		c.ComposeFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.config_files"], comma)
+		c.EnvFiles = strings.FieldsFunc(labels[id]["com.docker.compose.project.environment_file"], comma)
+		c.ServiceUnit, c.ServiceFile, _ = strings.Cut(rec.service, " ")
+		c.Uses = rec.uses
+		if c.AIConfig != nil && rec.litellm != "" {
+			key := rec.litellm
+			switch key {
+			case "none", "env":
+				key = cmp.Or(c.AIConfig["MASTER_KEY"], "none")
+			case "default":
+				key = "default_in_file"
+			}
+			c.AIConfig["MASTER_KEY"] = key
+		}
 		if rec.uid >= 0 {
 			c.RunningAsRoot = rec.uid == 0
 			c.UIDKnown = true
+		}
+		c.Programs, c.KnownValues = rec.programs, rec.known
+		for _, m := range rec.doc.Mounts {
+			if m.Type == "bind" {
+				c.Mounts = append(c.Mounts, ContainerMount{m.Source, m.Destination})
+			}
 		}
 		for _, e := range rec.env {
 			name, _, _ := strings.Cut(e, "=")
@@ -463,13 +593,14 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		sort.Strings(c.EnvNames)
 		c.Flags = rec.flags
 		for _, l := range compose {
-			if l.Service != c.ComposeService {
-				continue
+			if (l.Service == c.ComposeService || l.Service == "") && slices.Contains(c.ComposeFiles, l.File) {
+				c.ComposeLines = append(c.ComposeLines, l)
 			}
-			for _, f := range c.ComposeFiles {
-				if f == l.File {
-					c.ComposeLines = append(c.ComposeLines, l)
-				}
+		}
+		for _, u := range missing {
+			empty := u.setting != "" && (!slices.Contains(c.EnvNames, u.setting) || slices.Contains(c.Settings, u.setting+"="))
+			if (u.service == c.ComposeService || u.service == "") && slices.Contains(c.ComposeFiles, u.file) && !empty {
+				c.ComposeUnset = appendUniqueString(c.ComposeUnset, u.name)
 			}
 		}
 		entries = append(entries, c)
@@ -477,50 +608,40 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 	return entries, read
 }
 
-// ComposeLine is a port mapping, a privileged switch or a docker.sock mount in a Compose file.
+// SwarmService is a service of the swarm the host is a member of. Every member answers on its published ports, and no
+// container shows them.
+type SwarmService struct {
+	Name, Image string
+	Ports       []publishedPort
+}
+
+// parseSwarm parses the services of a swarm: swarm NAME IMAGE *:8080->80/tcp, *:8443-8444->443-444/tcp
+func parseSwarm(content string) []SwarmService {
+	var out []SwarmService
+	for _, line := range strings.Split(content, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[0] != "swarm" {
+			continue
+		}
+		svc := SwarmService{Name: f[1], Image: f[2]}
+		for _, ports := range f[3:] {
+			ports = strings.TrimSuffix(ports, ",")
+			proto := ports[strings.LastIndex(ports, "/")+1:]
+			for _, p := range core.PublishedPorts([]string{ports}) {
+				svc.Ports = append(svc.Ports, publishedPort{HostIP: "0.0.0.0", HostPort: p.Host, ContainerPort: p.Container, Proto: proto})
+			}
+		}
+		out = append(out, svc)
+	}
+	return out
+}
+
+// ComposeLine is a line of a Compose file with its indentation, without comments and values of variables.
 type ComposeLine struct {
 	File    string
 	Line    int
 	Service string
 	Text    string
-}
-
-// imageServices maps a word in an image name to the service the image runs.
-var imageServices = []struct {
-	match   *regexp.Regexp
-	service string
-}{
-	{regexp.MustCompile(`(^|[/_-])(redis-commander|redisinsight)($|[/_-])`), "redis-admin"},
-	{regexp.MustCompile(`(^|[/_-])(redis|redis-stack|redis-stack-server|valkey|keydb|dragonfly)($|[/_-])`), "redis"},
-	{regexp.MustCompile(`(^|[/_-])(pgadmin|pgadmin4)($|[/_-])`), "pgadmin"},
-	{regexp.MustCompile(`(^|[/_-])(postgres|postgresql|postgis|timescaledb|timescaledb-ha|pgvector)($|[/_-])`), "postgresql"},
-	{regexp.MustCompile(`(^|[/_-])phpmyadmin($|[/_-])`), "phpmyadmin"},
-	{regexp.MustCompile(`(^|[/_-])adminer($|[/_-])`), "adminer"},
-	{regexp.MustCompile(`(^|[/_-])(mysql|mysql-server|mariadb|percona|percona-server)($|[/_-])`), "mysql"},
-	{regexp.MustCompile(`(^|[/_-])mongo-express($|[/_-])`), "mongo-express"},
-	{regexp.MustCompile(`(^|[/_-])(mongo|mongodb|mongodb-community-server)($|[/_-])`), "mongodb"},
-	{regexp.MustCompile(`(^|/)grafana(-oss|-enterprise)?$`), "grafana"},
-	{regexp.MustCompile(`(^|/)portainer(-ce|-ee)?$`), "portainer"},
-	{regexp.MustCompile(`(^|/)coolify$`), "coolify-panel"},
-	{regexp.MustCompile(`(^|/)dokploy$`), "dokploy"},
-	{regexp.MustCompile(`(^|[/_-])jenkins($|[/_-])`), "jenkins"},
-}
-
-// serviceForImage names the service of a container image, or "".
-func serviceForImage(image string) string {
-	name := strings.ToLower(strings.TrimSpace(image))
-	if at := strings.Index(name, "@"); at >= 0 {
-		name = name[:at]
-	}
-	if colon := strings.LastIndex(name, ":"); colon > strings.LastIndex(name, "/") {
-		name = name[:colon]
-	}
-	for _, s := range imageServices {
-		if s.match.MatchString(name) {
-			return s.service
-		}
-	}
-	return ""
 }
 
 // publishedPort is one port a container publishes on the host.
@@ -556,24 +677,52 @@ func (c ContainerRuntimeEntry) publishedPorts() []publishedPort {
 }
 
 // linkLiveSockets adds to every socket the unit, container and connected clients behind it, and adds
-// the published container ports that have no listening process (Docker with userland-proxy off).
+// the published container ports that have no listening process (Docker with userland-proxy off). It notes the ports
+// of containers that no engine listed.
 func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 	type portKey struct {
 		proto string
 		port  int
 	}
-	published := map[portKey]int{}
-	for i, c := range live.Containers {
+	type target struct {
+		publishedPort
+		container ContainerRuntimeEntry
+	}
+	var targets []target
+	for _, c := range live.Containers {
 		for _, p := range c.publishedPorts() {
-			published[portKey{p.Proto, p.HostPort}] = i
+			targets = append(targets, target{p, c})
 		}
 	}
+	for _, svc := range live.Swarm {
+		c := ContainerRuntimeEntry{Name: svc.Name, Image: svc.Image}
+		for _, task := range live.Containers {
+			if strings.HasPrefix(task.Name, svc.Name+".") {
+				c = task
+			}
+		}
+		for _, p := range svc.Ports {
+			targets = append(targets, target{p, c})
+		}
+	}
+	published := map[portKey]target{}
+	for _, t := range targets {
+		published[portKey{t.Proto, t.HostPort}] = t
+	}
+	// Docker holds published ports itself where docker-proxy is turned off, and in older versions those of its swarm.
+	docker, _ := core.ServiceNamed("docker-api")
+	unseen := live.containersUnread() || slices.ContainsFunc(sockets, func(s SocketEntry) bool { return s.Process == "dockerd" && s.Port == 7946 })
 	listed := map[portKey]bool{}
 	for i := range sockets {
 		s := &sockets[i]
+		to, isPublished := published[portKey{s.Proto, s.Port}]
+		if own := slices.Contains(docker.Ports, s.Port) || slices.Contains(docker.Public, s.Port); s.Process == "dockerd" && (isPublished || unseen && !own) {
+			s.Process, s.Service = "docker-proxy", ""
+		}
+		s.Published = s.Process == "docker-proxy"
 		listed[portKey{s.Proto, s.Port}] = true
 		u := live.Services.Units[s.PID]
-		s.Unit, s.Exe = u.Unit, u.Exe
+		s.Unit, s.Exe, s.Program = u.Unit, u.Exe, cmp.Or(u.Program, s.Program)
 		if l, ok := live.Services.listenUnit(s.BindAddress, s.Port); ok {
 			s.SocketUnit = l.Socket
 			if s.Unit == "" {
@@ -584,12 +733,12 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 				if s.Process == "ssh" {
 					s.Process = "sshd"
 				}
-				inferSocketServiceAndTunnel(s)
 			}
 		}
-		if ci, ok := published[portKey{s.Proto, s.Port}]; ok && containerFrontProcess(s.Process) {
-			attachContainer(s, live.Containers[ci])
-			s.Published = true
+		identifyService(s, "")
+		if isPublished && (s.Process == "" || core.ContainerProcess(s.Process)) {
+			s.Published, s.ContainerPort = true, to.ContainerPort
+			attachContainer(s, to.container)
 		} else if id := containerIDFromUnit(s.Unit); id != "" {
 			for _, c := range live.Containers {
 				if strings.HasPrefix(c.ID, id) || strings.HasPrefix(id, c.ID) {
@@ -602,35 +751,34 @@ func linkLiveSockets(sockets []SocketEntry, live *liveSections) []SocketEntry {
 				s.Clients = append(s.Clients, c)
 			}
 		}
-		if s.Service == "redis" && s.Container == "" && !s.HasAuthInfo {
+		s.BehindNAT = slices.Contains(live.Network.NAT, s.BindAddress)
+		if s.Container == "" && !s.HasAuthInfo {
 			for _, r := range live.Services.Redis {
-				if r.Port == s.Port {
+				if r.Port == s.Port && s.Service != "" && strings.Contains(r.Path, s.Service) {
 					s.HasAuthInfo, s.AuthEnabled, s.ConfigPath = true, r.Auth, r.Path
 				}
 			}
 		}
 	}
-	for _, c := range live.Containers {
-		for _, p := range c.publishedPorts() {
-			k := portKey{p.Proto, p.HostPort}
-			if listed[k] {
-				continue
-			}
-			s := SocketEntry{Proto: p.Proto, BindAddress: p.HostIP, Port: p.HostPort, Published: true}
-			attachContainer(&s, c)
-			sockets = append(sockets, s)
+	for _, t := range targets {
+		if listed[portKey{t.Proto, t.HostPort}] {
+			continue
+		}
+		s := SocketEntry{Proto: t.Proto, BindAddress: t.HostIP, Port: t.HostPort, Published: true, ContainerPort: t.ContainerPort, BehindNAT: slices.Contains(live.Network.NAT, t.HostIP)}
+		attachContainer(&s, t.container)
+		sockets = append(sockets, s)
+	}
+	for _, s := range sockets {
+		if s.Container == "" && core.ContainerProcess(s.Process) && !IsLoopbackBind(s.BindAddress) {
+			live.Unread = append(live.Unread, UnreadItem{Section: "container ports", What: fmt.Sprintf("%d/%s", s.Port, s.Proto), Reason: "the containers behind them are not visible"})
 		}
 	}
 	return sockets
 }
 
-// containerFrontProcess reports whether a process holds a published port on behalf of a container.
-func containerFrontProcess(process string) bool {
-	switch process {
-	case "", "docker-proxy", "conmon", "rootlessport", "rootlesskit", "netavark", "dockerd":
-		return true
-	}
-	return false
+// containersUnread reports whether a container engine could not be asked for its containers.
+func (l *liveSections) containersUnread() bool {
+	return !l.ContainersRead || slices.ContainsFunc(l.Unread, func(u UnreadItem) bool { return u.Section == "containers" })
 }
 
 // containerIDFromUnit returns the container ID in a cgroup name such as docker-<id>.scope.
@@ -645,30 +793,20 @@ func containerIDFromUnit(unit string) string {
 	return ""
 }
 
+// attachContainer adds the container behind a socket, the service it runs, and whether that asks for a login.
 func attachContainer(s *SocketEntry, c ContainerRuntimeEntry) {
 	s.Container = c.Name
-	if svc := serviceForImage(c.Image); svc != "" {
-		s.Service = svc
+	identifyService(s, c.Image)
+	svc, ok := core.ServiceForImage(c.Image)
+	if !ok {
+		return
 	}
-	switch s.Service {
-	case "redis":
-		s.HasAuthInfo = true
-		for _, f := range c.Flags {
-			if f == "--requirepass" {
-				s.AuthEnabled = true
-			}
-		}
-		for _, e := range c.EnvNames {
-			if e == "REDIS_PASSWORD" || e == "VALKEY_PASSWORD" {
-				s.AuthEnabled = true
-			}
-		}
-	case "postgresql":
-		for _, e := range c.Settings {
-			if strings.EqualFold(e, "POSTGRES_HOST_AUTH_METHOD=trust") {
-				s.HasAuthInfo, s.AuthEnabled = true, false
-			}
-		}
+	if asks, known := svc.LoginFrom(slices.Concat(c.Flags, c.EnvNames, c.Settings)); known {
+		s.HasAuthInfo, s.AuthEnabled = true, asks
+	} else if svc.Login == core.LoginOff && (svc.Kind == core.ServiceDatabase || svc.Kind == core.ServiceStore) && !c.OwnConfig {
+		// These read a login from their options, their environment and their configuration file, and this container
+		// has none of the three.
+		s.HasAuthInfo, s.AuthEnabled = true, svc.AsksLogin(core.ImageVersion(c.Image))
 	}
 }
 
@@ -690,15 +828,72 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 		SSHD:     parseSSHD(sections["sshd"]),
 		Tunnels:  ParseTunnels(sections["tunnels"]),
 		Firewall: hostfw.Parse(sections["firewall"]),
+		Loaded:   parseLoaded(sections["loaded"]),
+		Updates:  parsePackageUpdates(sections["updates"]),
+		Kernel:   parseKeyValueLines(sections["META"])["kernel"],
 	}
 	live.parseAccounts(sections["accounts"], today)
 	live.Containers, live.ContainersRead = parseContainers(sections["containers"])
+	live.Swarm = parseSwarm(sections["containers"])
 	live.Sockets, live.SocketsRead = parseListeningSockets(sections["listening_sockets"])
 	live.Firewall.SetInterfaces(live.Network.Interfaces, live.Network.Uplinks)
-	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts"} {
+	live.AppFiles, _ = credfile.ParseRecords(sections[credfile.AppSectionName])
+	programs, seen := sections["programs"]
+	live.Programs, live.ProgramsRead = parsePrograms(programs), seen && len(parseUnread("programs", programs)) == 0
+	live.WebServers = website.Parse(sections["websites"])
+	for _, name := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "loaded"} {
 		live.Unread = append(live.Unread, parseUnread(name, sections[name])...)
 	}
+	live.Unread = append(live.Unread, live.unreadAppFiles(sections)...)
 	return live
+}
+
+// natAddresses returns the private addresses of the host to which its provider translates public ones, as cloud servers
+// have them. A client with a public address shows one, and so does a login to an address that no interface has.
+func (l *liveSections) natAddresses(target core.TargetConfig) []string {
+	n := l.Network
+	listens := func(port int) bool {
+		return slices.ContainsFunc(l.Sockets, func(s SocketEntry) bool { return s.Proto == "tcp" && s.Port == port })
+	}
+	if n.Login != "" && !listens(cmp.Or(target.SSHPort, 22)) {
+		return nil // the login came through a port of its own, and the others are closed
+	}
+	isPublic := func(address string) bool {
+		a, err := netip.ParseAddr(address)
+		return err == nil && a.IsGlobalUnicast() && !a.IsPrivate() && !IsTailscaleIP(address)
+	}
+	var out []string
+	add := func(address string) {
+		if a, err := netip.ParseAddr(address); err == nil && a.IsPrivate() {
+			out = append(out, address)
+		}
+	}
+	for port, clients := range n.Clients {
+		for _, c := range clients {
+			if isPublic(c.Peer) && listens(port) {
+				add(c.Local)
+			}
+		}
+	}
+	if !isPublic(target.Host) && !isPublic(target.PublicIP) {
+		return out
+	}
+	if n.Login != "" {
+		add(n.Login)
+		return out
+	}
+	for _, i := range n.Interfaces {
+		if !slices.Contains(n.Uplinks, i.Name) {
+			continue
+		}
+		for _, p := range i.Prefixes {
+			if p.Addr().Is4() {
+				add(p.Addr().String())
+				return out
+			}
+		}
+	}
+	return out
 }
 
 // firewallUnread reports whether the packet filter of a host that has one could not be read.
@@ -762,8 +957,15 @@ func socketFirewall(s *SocketEntry, fw *hostfw.Ruleset, uplinks []string) {
 	}
 }
 
-// enrich links the sockets with packages, tunnels, units, containers and the firewall.
+// enrich links the sockets with packages, tunnels, units, containers and the firewall, and the packages with the
+// services that run them and with newer versions.
 func (l *liveSections) enrich(packages []PackageEntry, tunnels []TunnelEntry, ipToIface map[string]string) ([]SocketEntry, []PackageEntry) {
+	for i := range packages {
+		p := &packages[i]
+		p.Services = l.Loaded[p.Name]
+		p.Offered = l.Updates.Offered[p.Name]
+		p.Held = p.Held || p.Manager == "rpm" && l.Updates.locks(*p)
+	}
 	return EnrichSocketsAndPackages(linkLiveSockets(l.Sockets, l), packages, tunnels, l.Firewall, l.Network.Uplinks, ipToIface)
 }
 
@@ -823,6 +1025,8 @@ func readRecordedSections(files *hostFiles) map[string]string {
 	for section, names := range map[string][]string{
 		"listening_sockets": {"listening_sockets.txt"},
 		"services":          {"services.txt"},
+		"loaded":            {"loaded.txt"},
+		"updates":           {"updates.txt"},
 		"firewall":          {"ufw_status.txt", "iptables.txt", "firewall.txt"},
 		"network":           {"network.txt"},
 		"sshd":              {"sshd.txt"},

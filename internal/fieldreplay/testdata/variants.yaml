@@ -151,3 +151,47 @@
   expect: {signals: [artex_framework_ua, artex_autonomous_probe], min_severity: HIGH}
   steps:
     - {log: access, ip: 198.51.100.81, every: 20s, statuses: [200, 404, 404], ua: "artex/1.0", paths: [/, /admin, /administrator]}
+
+- id: two-secret-files
+  title: Two files with secrets, the first requests that the log of the site has
+  expect: {signals: [secret_files_taken], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.100, sizes: [733, 291], paths: [/.env, /.git/config]}
+
+- id: secret-file-and-one-more-name
+  title: The settings of a site that knows which pages it has, and one more name
+  expect: {signals: [secret_files_taken], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.101, sizes: [1911], paths: [/]}
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 146], paths: [/, /old-page, /jobs]}
+    - {log: access, ip: 198.51.100.101, every: 2s, statuses: [200, 404], sizes: [733, 146], paths: [/.env, /.aws/credentials]}
+
+- id: secret-file-next-to-the-page-for-every-name
+  title: A site that shows its start page for every name, except for the settings that are really there
+  expect: {signals: [secret_files_taken], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.102, every: 2s, sizes: [5432, 733, 5432], ua: Go-http-client/1.1, paths: [/.git/config, /.env, /.aws/credentials]}
+
+- id: whole-address-in-the-request-line
+  title: Two files with secrets, asked for with the whole address in the request line
+  expect: {signals: [secret_files_taken], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.103, sizes: [733, 291], ua: curl/8.5.0, paths: ["http://app.example.test/.env", "http://app.example.test/.git/config"]}
+
+- id: gateway-settings-then-its-admin-routes
+  title: The settings of an AI gateway, then its admin routes with the key from them
+  expect: {signals: [secret_files_taken], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.104, every: 2s, sizes: [1480, 3361, 11], ua: python-requests/2.32.3, paths: [/config.yaml, /model/info, /key/list]}
+
+- id: gateway-code-tests
+  title: Code sent again and again to the route of an AI gateway that tries out a guardrail
+  expect: {signals: [gateway_test_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.105, every: 2s, repeat: 12, method: POST, sizes: [190], paths: [/guardrails/test_custom_code]}
+
+- id: gateway-connection-tests
+  title: Connections tested through an AI gateway faster than its console does
+  expect: {signals: [gateway_test_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.106, every: 400ms, repeat: 12, method: POST, sizes: [310], paths: [/health/test_connection]}

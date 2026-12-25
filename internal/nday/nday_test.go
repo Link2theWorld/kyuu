@@ -267,7 +267,7 @@ func TestNday_GoldenManifestParityAndNegativeAssertions(t *testing.T) {
 		if err := core.ValidateEvidence(got.Evidence); err != nil {
 			t.Errorf("[%s] ValidateEvidence failed: %v", want.GoldenID, err)
 		}
-		if got.Remediation.TemplateID == "" || len(got.Remediation.Commands) == 0 {
+		if got.Remediation.TemplateID == "" || got.Remediation.Params["fixed_version"] != got.Vuln.FixedVersion {
 			t.Errorf("[%s] missing RemediationPlan: %+v", want.GoldenID, got.Remediation)
 		}
 		if len(got.ShortID()) != 8 {
@@ -283,20 +283,20 @@ func TestNday_GoldenManifestParityAndNegativeAssertions(t *testing.T) {
 	}
 
 	// Directly confirm InspectPackage marks neg-02 and neg-03 as DistroBackported=true, while older revisions trigger!
-	activeSSH, suppressedSSH := db.InspectPackage("Debian:12", "openssh-server", "openssh", "1:9.2p1-2+deb12u3")
+	activeSSH, suppressedSSH := db.InspectPackage(nday.Package{Ecosystem: "Debian:12", Name: "openssh-server", Source: "openssh", Version: "1:9.2p1-2+deb12u3"})
 	if len(activeSSH) != 0 || len(suppressedSSH) != 1 || !suppressedSSH[0].DistroBackported || suppressedSSH[0].CVE != "CVE-2024-6387" {
 		t.Fatalf("expected CVE-2024-6387 to be suppressed by Debian:12 backport, got active=%+v suppressed=%+v", activeSSH, suppressedSSH)
 	}
-	unpatchedSSH := db.MatchPackage("Debian:12", "openssh-server", "openssh", "1:9.2p1-2+deb12u2")
+	unpatchedSSH := db.MatchPackage(nday.Package{Ecosystem: "Debian:12", Name: "openssh-server", Source: "openssh", Version: "1:9.2p1-2+deb12u2"})
 	if len(unpatchedSSH) != 1 || unpatchedSSH[0].CVE != "CVE-2024-6387" {
 		t.Fatalf("expected unpatched 1:9.2p1-2+deb12u2 to trigger CVE-2024-6387, got %+v", unpatchedSSH)
 	}
 
-	activeNginx, suppressedNginx := db.InspectPackage("Debian:12", "nginx", "nginx", "1.22.1-9+deb12u1")
+	activeNginx, suppressedNginx := db.InspectPackage(nday.Package{Ecosystem: "Debian:12", Name: "nginx", Source: "nginx", Version: "1.22.1-9+deb12u1"})
 	if len(activeNginx) != 0 || len(suppressedNginx) != 1 || !suppressedNginx[0].DistroBackported || suppressedNginx[0].CVE != "CVE-2023-44487" {
 		t.Fatalf("expected CVE-2023-44487 to be suppressed by Debian:12 backport, got active=%+v suppressed=%+v", activeNginx, suppressedNginx)
 	}
-	unpatchedNginx := db.MatchPackage("Debian:12", "nginx", "nginx", "1.22.1-9")
+	unpatchedNginx := db.MatchPackage(nday.Package{Ecosystem: "Debian:12", Name: "nginx", Source: "nginx", Version: "1.22.1-9"})
 	if len(unpatchedNginx) != 1 || unpatchedNginx[0].CVE != "CVE-2023-44487" || !unpatchedNginx[0].KEV {
 		t.Fatalf("expected unpatched nginx 1.22.1-9 to trigger KEV CVE-2023-44487, got %+v", unpatchedNginx)
 	}
@@ -513,7 +513,7 @@ func TestIntelDB_IncrementalHTTPSyncWithETag(t *testing.T) {
 	if err := db.SyncHTTP(context.Background(), nday.SyncOptions{OSVURL: srv.URL}); err != nil {
 		t.Fatalf("first SyncHTTP: %v", err)
 	}
-	matches := db.MatchPackage("PyPI", "demo_pkg", "", "1.4.0")
+	matches := db.MatchPackage(nday.Package{Ecosystem: "PyPI", Name: "demo_pkg", Version: "1.4.0"})
 	if len(matches) != 1 || matches[0].CVE != "CVE-2024-99999" {
 		t.Fatalf("expected synced PyPI vulnerability match, got %+v", matches)
 	}
@@ -527,7 +527,7 @@ func TestIntelDB_IncrementalHTTPSyncWithETag(t *testing.T) {
 	}
 }
 
-func TestCrossModule_All14GoldenFindingsParity(t *testing.T) {
+func TestCrossModule_AllGoldenFindingsParity(t *testing.T) {
 	root := repoRoot(t)
 	manifest := loadGoldenManifest(t)
 	refTime, err := time.Parse(time.RFC3339, manifest.ReferenceTime)
@@ -617,7 +617,7 @@ func TestCrossModule_All14GoldenFindingsParity(t *testing.T) {
 	}
 
 	zt := zerotrust.EvaluateZeroTrust(eval, ranked)
-	if zt.Summary() != "55/100 · 3/6" {
-		t.Errorf("ZeroTrustScore.Summary() = %q, want %q", zt.Summary(), "55/100 · 3/6")
+	if zt.Summary() != "47/100 · 3/6" {
+		t.Errorf("ZeroTrustScore.Summary() = %q, want %q", zt.Summary(), "47/100 · 3/6")
 	}
 }

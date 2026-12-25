@@ -14,6 +14,10 @@ func ForNotice(rule string, evidence map[string]any) core.RemediationPlan {
 	missing, _ := evidence["missing_percent"].(int)
 	var steps []core.PlanNote
 	switch rule {
+	case core.RuleLiveSecretServed:
+		steps = append(steps,
+			note("live_look_at_file", "file", fmt.Sprint(evidence["site"], evidence["file"])),
+			note("live_hide_file"), note("live_replace_all"))
 	case core.RuleLiveGatewayChange:
 		if client != "" {
 			steps = append(steps, note("live_own_change", "client", client))

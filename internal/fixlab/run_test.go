@@ -23,18 +23,23 @@ type setup struct {
 	// skip says why the setup does not exist on a system, by system ID or by its recipe: "apt", "dnf".
 	skip    map[string]string
 	private bool // the host has a second interface in a private network
+	cloud   bool // the host has only a private address, to which its provider translates the public one
 
 	// base changes the system before kyuu is connected to it, and make sets up the problem afterwards.
 	base func(h *host)
 	make func(h *host)
-	// The finding that kyuu must report, by rule and by a part of the asset ID.
+	// The finding that kyuu must report, by the start of its rule and by a part of the asset ID.
 	rule  string
 	asset string
 	// variant is the way the plan must fix the host. withheld is the code of the note that it must give in place of
-	// commands, and resolve does what the note asks for, after which the plan has to have them.
+	// commands, and resolve does what the note asks for, after which the plan has to have them, or the problem is
+	// gone when settles is set.
 	variant  string
 	withheld string
 	resolve  func(h *host, n core.PlanNote)
+	// steps does what the notes say in place of commands. It ends the problem.
+	steps   func(h *host, plan core.RemediationPlan)
+	settles bool
 
 	// closes names the machines that lose a port, and the port: "stranger 22". Whatever else could be reached
 	// before the fix can be reached after it, and nothing more.
@@ -45,12 +50,15 @@ type setup struct {
 	works func(h *host) error
 	// before does what the notes of the plan ask for before the commands.
 	before func(h *host, plan core.RemediationPlan)
-	// after does what the notes ask for once the commands have run.
-	after func(h *host, plan core.RemediationPlan)
+	// after does what the notes ask for once the commands have run, and undone what they ask for after the undo.
+	after  func(h *host, plan core.RemediationPlan)
+	undone func(h *host, plan core.RemediationPlan)
 	// leaves lists what the undo does not bring back, as patterns of snapshot lines.
 	leaves []string
 	// patient waits until the timer of the automatic undo runs out, in place of starting the undo by hand.
 	patient bool
+	// drops marks commands that cut off the login in which they are typed. The administrator logs in again.
+	drops bool
 }
 
 var setups []setup
@@ -154,10 +162,27 @@ func (r *run) try(l *lab, sys System) {
 		r.result.Withheld = r.withheld
 		if r.resolve == nil {
 			r.result.Detail = plan.Before[i].Text
+			if r.steps != nil {
+				r.result.Variant = byHand
+				r.at("do what the notes say")
+				r.steps(r.h, plan)
+				r.expect(false)
+				r.sameReach(r.closes)
+				r.gone(first)
+				r.at("restart the host")
+				r.restart()
+				r.expect(false)
+			}
 			return
 		}
 		r.at("do what the note says")
 		r.resolve(r.h, plan.Before[i])
+		if r.settles {
+			r.result.Detail = plan.Before[i].Text
+			r.expect(false)
+			r.gone(first)
+			return
+		}
 		first, ours = r.find()
 		plan = ours.Remediation
 	}
@@ -180,22 +205,12 @@ func (r *run) try(l *lab, sys System) {
 	r.at("run the commands")
 	r.typeAll(plan.Commands)
 	r.typeAll(plan.Confirm)
-	r.expect(false)
-	r.sameReach(r.closes)
 	if r.setup.after != nil {
 		r.setup.after(r.h, plan)
 	}
-
-	r.at("audit again")
-	second := r.h.audit()
-	if j := slices.IndexFunc(second, r.isOurs); j >= 0 {
-		r.fatalf("the problem is still reported: %+v", second[j])
-	}
-	for _, f := range second {
-		if !slices.ContainsFunc(first, func(g core.Finding) bool { return g.RuleID == f.RuleID && g.Asset.ID == f.Asset.ID }) {
-			r.fatalf("a new problem is reported: %s", list([]core.Finding{f}))
-		}
-	}
+	r.expect(false)
+	r.sameReach(r.closes)
+	r.gone(first)
 
 	r.at("restart the host")
 	r.restart()
@@ -211,6 +226,9 @@ func (r *run) try(l *lab, sys System) {
 	if len(plan.Undo) > 0 {
 		r.at("undo")
 		r.typeAll(plan.Undo)
+		if r.undone != nil {
+			r.undone(r.h, plan)
+		}
 		r.restored(start)
 	}
 	if len(plan.Confirm) > 0 {
@@ -225,6 +243,21 @@ func (r *run) try(l *lab, sys System) {
 		r.restart()
 		r.h.wait("the undo", time.Minute, func() error { _, err := r.h.tryRoot("! ls /etc/systemd/system/kyuu-undo-*"); return err })
 		r.restored(start)
+	}
+}
+
+// gone checks that the next audit reports neither the problem nor a new one.
+func (r *run) gone(first []core.Finding) {
+	r.Helper()
+	r.at("audit again")
+	second := r.h.audit()
+	if j := slices.IndexFunc(second, r.isOurs); j >= 0 {
+		r.fatalf("the problem is still reported: %+v", second[j])
+	}
+	for _, f := range second {
+		if !slices.ContainsFunc(first, func(g core.Finding) bool { return g.RuleID == f.RuleID && g.Asset.ID == f.Asset.ID }) {
+			r.fatalf("a new problem is reported: %s", list([]core.Finding{f}))
+		}
 	}
 }
 
@@ -251,6 +284,10 @@ func (r *run) timeUp(plan core.RemediationPlan) {
 		return
 	}
 	r.h.root(fmt.Sprintf("systemctl daemon-reload; systemctl start %s.service; systemctl stop %s", strings.TrimSuffix(timer, ".timer"), timer))
+	if r.drops {
+		r.h.rejoin()
+		r.h.wait("the administrator to log in again", time.Minute, r.h.canLogin)
+	}
 }
 
 func (r *run) restored(start []string) {
@@ -266,7 +303,15 @@ func (r *run) restored(start []string) {
 func (r *run) typeAll(commands []string) {
 	r.Helper()
 	for _, c := range commands {
-		out, status := r.h.terminal().typeCommand(c)
+		t := r.h.terminal()
+		t.mayClose = r.drops
+		out, status := t.typeCommand(c)
+		if status == "" {
+			r.h.hangUp()
+			r.h.wait("the administrator to log in again", time.Minute, r.h.canLogin)
+			r.h.wait("the commands to end", time.Minute, func() error { _, err := r.h.tryRoot("! pgrep -f 'up -d'"); return err })
+			continue
+		}
 		if status != "0" {
 			r.fatalf("exit status %s of\n%s\n%s", status, c, out)
 		}
@@ -341,7 +386,7 @@ func (r *run) sameReach(closed []string) {
 func oldVersion() bool { return os.Getenv("FIXLAB_KYUU") != "" }
 
 func (r *run) isOurs(f core.Finding) bool {
-	return f.RuleID == r.rule && strings.Contains(f.Asset.ID, r.asset)
+	return strings.HasPrefix(f.RuleID, r.rule) && strings.Contains(f.Asset.ID, r.asset)
 }
 
 func list(findings []core.Finding) string {

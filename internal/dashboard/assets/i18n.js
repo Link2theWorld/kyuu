@@ -182,6 +182,7 @@ const T = {
   'u:packages': ['软件包', 'Software packages', '소프트웨어 패키지', 'ソフトウェアパッケージ'],
   'u:proxy': ['反向代理设置', 'Reverse proxy settings', '리버스 프록시 설정', 'リバースプロキシの設定'],
   'u:dependencies': ['项目依赖', 'Project dependencies', '프로젝트 의존성', 'プロジェクトの依存関係'],
+  'u:files': ['文件里的密码和密钥', 'Passwords and keys in files', '파일 속 비밀번호와 키', 'ファイル内のパスワードと鍵'],
   'u:repo_paths': ['代码目录', 'Code directories', '코드 디렉터리', 'コードのディレクトリ'],
   'u:services': ['服务、容器和远程登录设置', 'Services, containers and remote login settings', '서비스, 컨테이너, 원격 로그인 설정', 'サービス、コンテナ、リモートログインの設定'],
   'u:inside': ['服务器内部', 'Inside the server', '서버 내부', 'サーバーの内部'],
@@ -207,6 +208,10 @@ const T = {
   'p:winrm': ['远程管理', 'Remote management', '원격 관리', 'リモート管理'],
   'p:mail': ['邮件', 'Mail', '메일', 'メール'],
   'p:dns': ['域名解析', 'DNS', 'DNS', 'DNS'],
+  'p:bt': ['宝塔', 'BT (aaPanel)', 'BT (aaPanel)', 'BT (aaPanel)'],
+  'p:qinglong': ['青龙', 'QingLong', 'QingLong', 'QingLong'],
+  'p:safeline': ['雷池', 'SafeLine', 'SafeLine', 'SafeLine'],
+  'p:xunlei': ['迅雷', 'Xunlei', 'Xunlei', 'Xunlei'],
 
   // Blocking
   modeLimit: ['在 kyuu.yaml 里开启', 'Enable in kyuu.yaml', 'kyuu.yaml에서 켜기', 'kyuu.yaml で有効化'],

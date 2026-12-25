@@ -11,6 +11,8 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/agents"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/forensics"
+	"github.com/Link2theWorld/kyuu/internal/secrets"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
@@ -19,6 +21,10 @@ var sectionRules = map[string][]string{
 	"packages":     {"nday."},
 	"dependencies": {"nday."},
 	"sudoers":      {"identity.", "cloud."},
+	// Names ports whose container no audit has seen.
+	"container ports": nil,
+	// unknownFile decides about the files themselves.
+	core.AppFilesPart: {secrets.RuleSecretInGit, secrets.RuleSecretOnWebsite},
 }
 
 // missedSince reports whether the host has a part that KYUU could read when it saw f last, that it cannot read
@@ -28,13 +34,41 @@ func missedSince(gaps []store.Gap, f core.Finding, seen time.Time) bool {
 		return false // from outside
 	}
 	return slices.ContainsFunc(gaps, func(g store.Gap) bool {
-		if !seen.IsZero() && !g.Since.After(seen) {
+		if !seen.IsZero() && !g.Since.After(seen) || (core.UnreadPart{Part: g.Part}).Private() {
 			return false
 		}
 		section, _, _ := strings.Cut(g.Part, ":")
 		rules, known := sectionRules[section]
 		return !known || slices.ContainsFunc(rules, func(prefix string) bool { return strings.HasPrefix(f.RuleID, prefix) })
 	})
+}
+
+// appFileRules are the rules about a .env or Compose file and who gets to read it.
+var appFileRules = []string{
+	secrets.RuleStaticEnvToken, secrets.RulePlaintextComposeCredential, secrets.RuleSecretInGit, secrets.RuleSecretOnWebsite,
+}
+
+// unknownFile reports whether facts do not tell if f, a problem of a .env or Compose file, is fixed: the search did not
+// get to the file, or the file is closed now and may still hold what a repository should not get.
+func unknownFile(facts []core.Fact, f core.Finding) bool {
+	if !slices.Contains(appFileRules, f.RuleID) {
+		return false
+	}
+	var file map[string]any
+	partly := false
+	for _, fact := range facts {
+		if fact.TargetID != f.Asset.Host {
+			continue
+		}
+		partly = partly || core.FilesUncollected(fact)
+		if fact.Kind == credfile.FactKindAppFile && fact.Data["path"] == f.Evidence["path"] {
+			file = fact.Data
+		}
+	}
+	if file == nil {
+		return partly
+	}
+	return f.RuleID == secrets.RuleSecretInGit && file["opened"] == false && file["repo_path"] != nil
 }
 
 // storeMissionFindings stores what a mission found. A problem that an earlier mission found and this one did not is
@@ -84,7 +118,7 @@ func storeMissionFindings(ctx context.Context, st *store.Store, rules *V4RuleAud
 			if f.Module == forensics.ModuleName {
 				return !snapshot || missedSince(snapshotGaps[host], f, seen)
 			}
-			return !ran[normalizeRuleModuleName(f.Module)] || missedSince(gaps[host], f, seen)
+			return !ran[normalizeRuleModuleName(f.Module)] || missedSince(gaps[host], f, seen) || unknownFile(eval.Facts, f)
 		},
 	})
 	return err

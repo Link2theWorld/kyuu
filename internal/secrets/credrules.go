@@ -55,8 +55,11 @@ type credFileRec struct {
 	worldAccessible bool
 	truncated       bool
 	scanMode        string
-	parents         []credDirRec
-	entries         []credEntryRec
+	// The group of the file, the accounts that work with it, and a group that has all of them.
+	group, sharedGroup string
+	usedBy             []string
+	parents            []credDirRec
+	entries            []credEntryRec
 }
 
 func (r credFileRec) inline() []credEntryRec {
@@ -152,6 +155,8 @@ func parseCredFileFact(f core.Fact) (credFileRec, bool) {
 	rec.groupReadable, _ = boolVal(f.Data, "group_readable")
 	rec.worldAccessible, _ = boolVal(f.Data, "world_accessible")
 	rec.truncated, _ = boolVal(f.Data, "truncated")
+	rec.group, rec.sharedGroup = strVal(f.Data, "group_name"), strVal(f.Data, "shared_group_name")
+	rec.usedBy = strSlice(f.Data, "used_by")
 	for _, m := range mapSlice(f.Data["parent_dirs"]) {
 		rec.parents = append(rec.parents, credDirRec{
 			path: strVal(m, "path"),
@@ -241,15 +246,10 @@ func credClassLabel(class string) string {
 
 func credFileTitle(rec credFileRec, ex *credExposure) string {
 	label := credClassLabel(rec.class)
-	switch {
-	case ex != nil:
+	if ex != nil {
 		return fmt.Sprintf("%s readable by %s · %s", upperFirst(label), ex.service, rec.path)
-	case rec.worldAccessible:
-		return fmt.Sprintf("World-readable %s · %s", label, rec.path)
-	case rec.class == credfile.ClassSSHPrivateKey || rec.class == credfile.ClassOCIAPIKey:
-		return fmt.Sprintf("Unencrypted %s · %s", label, rec.path)
 	}
-	return fmt.Sprintf("Plaintext %s · %s", label, rec.path)
+	return fmt.Sprintf("World-readable %s · %s", label, rec.path)
 }
 
 func upperFirst(s string) string {
@@ -315,6 +315,12 @@ func credEvidence(rec credFileRec, inline []credEntryRec, ex *credExposure) map[
 	}
 	if rec.truncated {
 		ev["truncated"] = true
+	}
+	if rec.group != "" {
+		ev["group_name"] = rec.group
+	}
+	if len(rec.usedBy) > 0 {
+		ev["used_by"], ev["shared_group_name"] = rec.usedBy, rec.sharedGroup
 	}
 	if ex != nil {
 		ev["exposed_service"] = ex.service
@@ -400,7 +406,9 @@ func evaluateCredentialFiles(eval core.EvalContext) ([]core.Finding, error) {
 			continue
 		}
 		inline := rec.inline()
-		if len(inline) == 0 {
+		// A key in a file that only its owner reads is how these tools work.
+		ex := idx.exposure(rec)
+		if len(inline) == 0 || ex == nil && !rec.worldAccessible {
 			continue
 		}
 		sev, impact := core.RiskMedium, core.ImpactServiceCompromise
@@ -410,12 +418,7 @@ func evaluateCredentialFiles(eval core.EvalContext) ([]core.Finding, error) {
 				break
 			}
 		}
-		ex := idx.exposure(rec)
-		steps := 0
-		if ex != nil || rec.worldAccessible {
-			steps = 1
-		}
-		f := credFinding(RuleCredentialFile, rec, credFileTitle(rec, ex), raiseRisk(sev, steps), impact, credEvidence(rec, inline, ex), ex, eval)
+		f := credFinding(RuleCredentialFile, rec, credFileTitle(rec, ex), raiseRisk(sev, 1), impact, credEvidence(rec, inline, ex), ex, eval)
 		f.EnsureFingerprint(credFingerprintKey(rec, inline))
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
@@ -438,33 +441,22 @@ func evaluateLLMGatewayConfigs(eval core.EvalContext) ([]core.Finding, error) {
 		if len(inline) == 0 {
 			continue
 		}
-		var master, defaultMaster, provider bool
+		defaultMaster := false
 		for _, e := range inline {
-			switch e.secretKind {
-			case credfile.KindLLMGatewayMasterKey:
-				master = true
-				if defaultGatewayMasterKeys[e.fingerprint] {
-					defaultMaster = true
-				}
-			case KindAIAPIKey:
-				provider = true
-			}
+			defaultMaster = defaultMaster || e.secretKind == credfile.KindLLMGatewayMasterKey && defaultGatewayMasterKeys[e.fingerprint]
+		}
+		// The gateway needs the keys in its configuration.
+		if !defaultMaster && !rec.worldAccessible {
+			continue
 		}
 		ex := idx.gatewayService(rec.targetID)
 		if ex == nil {
 			ex = idx.exposure(rec)
 		}
 
-		var title string
-		switch {
-		case defaultMaster:
+		title := fmt.Sprintf("World-readable %s · %s", credClassLabel(rec.class), rec.path)
+		if defaultMaster {
 			title = fmt.Sprintf("LLM gateway uses the default master key · %s", rec.path)
-		case master:
-			title = fmt.Sprintf("LLM gateway master key in plaintext · %s", rec.path)
-		case provider:
-			title = fmt.Sprintf("LLM provider keys in plaintext gateway config · %s", rec.path)
-		default:
-			title = fmt.Sprintf("Plaintext secrets in LLM gateway config · %s", rec.path)
 		}
 		steps := 0
 		if defaultMaster {

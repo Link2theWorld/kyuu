@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ type host struct {
 	v4     string
 	v6     string
 	lan    string // address in the private network, "" without one
+	gate   string // address in the private network of the machine that translates the public one, see translate
 	tunnel string // address in the VPN of the administrator, "" without one
 	rejoin func() // connects the laptop to the tunnel again
 	login  string // address the administrator logs in to
@@ -49,6 +51,7 @@ type host struct {
 	extra  string // facts that the audit gets besides those of the host, as a file for offline_facts
 	cdn    bool   // the host has a site that Cloudflare fetches
 	engine string // docker or podman, when a container of the host may use its ports
+	local  bool   // kyuu runs on the host itself, not on the laptop
 
 	audits int
 	term   *terminal
@@ -81,6 +84,8 @@ func (l *lab) boot(t *testing.T, sys System, s setup) *host {
 	if err := os.Mkdir(filepath.Join(l.dir, h.work), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// fsync and the like succeed at once. Nobody needs the files of a server after it, and all labs share the disk.
+	noSync := "seccomp=" + filepath.Join("testdata", "no-sync.json")
 	// The addresses stay the same when the host restarts, also while other labs start hosts.
 	var at int
 	for {
@@ -88,13 +93,22 @@ func (l *lab) boot(t *testing.T, sys System, s setup) *host {
 		at, release = lockOneOf("address", 200)
 		t.Cleanup(release)
 		h.v4, h.v6 = fmt.Sprintf("203.0.113.%d", 50+at), fmt.Sprintf("2001:db8:113::1:%x", 50+at)
-		_, err := docker(nil, "run", "-d", "--name", h.name, "--hostname", "web", "--network", wanName, "--ip", h.v4, "--ip6", h.v6,
-			"--privileged", "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
-			"-v", "/var/lib/docker", "-v", "/var/lib/containerd", "-v", "/var/lib/containers", image)
+		network := []string{"--network", wanName, "--ip", h.v4, "--ip6", h.v6}
+		var err error
+		if s.cloud {
+			h.lan, h.v6 = fmt.Sprintf("10.77.1.%d", 50+at), ""
+			network = []string{"--network", lanName, "--ip", h.lan}
+			err = h.translate(image)
+		}
+		if err == nil {
+			_, err = docker(nil, slices.Concat([]string{"run", "-d", "--name", h.name, "--hostname", "web"}, network, []string{
+				"--privileged", "--security-opt", noSync, "--cgroupns=private", "--tmpfs", "/run", "--tmpfs", "/run/lock", "--tmpfs", "/tmp",
+				"-v", "/var/lib/docker", "-v", "/var/lib/containerd", "-v", "/var/lib/containers", image})...)
+		}
 		if err == nil {
 			break
 		}
-		_, _ = docker(nil, "rm", "-fv", h.name)
+		h.remove()
 		if !strings.Contains(err.Error(), "Address already in use") { // by a server that FIXLAB_KEEP left behind
 			t.Fatal(err)
 		}
@@ -105,7 +119,7 @@ func (l *lab) boot(t *testing.T, sys System, s setup) *host {
 			t.Logf("kept %s (administrator: %s, stranger: %s)", h.name, l.admin, l.outer)
 			return
 		}
-		_, _ = docker(nil, "rm", "-fv", h.name)
+		h.remove()
 	})
 	if s.private {
 		h.lan = fmt.Sprintf("10.77.1.%d", 50+at)
@@ -153,8 +167,34 @@ func (h *host) booted() {
 		}
 		return nil
 	})
+	if h.gate != "" {
+		h.root("ip route replace default via " + h.gate)
+		return
+	}
 	h.root(fmt.Sprintf("ip route replace default via %s; ip -6 route replace default via %s", h.lab.via4, h.lab.via6))
 }
+
+// translate starts the machine of a provider that has the public address of the host and passes everything on to the
+// private one.
+func (h *host) translate(image string) error {
+	name := h.name + "-gate"
+	if _, err := docker(nil, "run", "-d", "--name", name, "--network", wanName, "--ip", h.v4, "--cap-add", "NET_ADMIN",
+		"--sysctl", "net.ipv4.ip_forward=1", image, "sleep", "infinity"); err != nil {
+		return err
+	}
+	if _, err := docker(nil, "network", "connect", lanName, name); err != nil {
+		return err
+	}
+	h.gate, _ = addresses(name, lanName)
+	_, err := docker(nil, "exec", name, "sh", "-ec", fmt.Sprintf(`ip route replace default via %[1]s
+		nft 'table ip cloud {
+			chain in { type nat hook prerouting priority -100; ip daddr %[2]s dnat to %[3]s; }
+			chain out { type nat hook postrouting priority 100; ip saddr %[3]s oifname eth0 snat to %[2]s; }
+		}' `, h.lab.via4, h.v4, h.lan))
+	return err
+}
+
+func (h *host) remove() { _, _ = docker(nil, "rm", "-fv", h.name, h.name+"-gate") }
 
 // restart boots the host again. Rules and services that are not set up to survive a boot are gone.
 func (h *host) restart() {
@@ -259,8 +299,8 @@ const (
 // the ports in use it tries one that is not.
 func (h *host) reach() map[string]string {
 	h.t.Helper()
-	// 127.0.0.11 is the name server of Docker, on a port that changes.
-	ports := strings.Fields(h.root(`{ ss -Hltn | awk '$4 !~ /^127\.0\.0\.11:/ { sub(/.*:/, "", $4); print $4 }'; echo 9999; } | sort -un`))
+	// The name server of Docker on 127.0.0.11 and containerd on 127.0.0.1 take another high port with every start.
+	ports := strings.Fields(h.root(`{ ss -Hltn | awk '{ port = $4; sub(/.*:/, "", port) } $4 !~ /^127\./ || port + 0 < 32768 { print port }'; echo 9999; } | sort -un`))
 	script := func(addr string) string {
 		return fmt.Sprintf(`
 			for p in %s; do
@@ -350,7 +390,8 @@ type terminal struct {
 	stop  context.CancelFunc
 	ended chan struct{}
 
-	answers map[*regexp.Regexp]string // to questions besides those in questions
+	answers  map[*regexp.Regexp]string // to questions besides those in questions
+	mayClose bool                      // the commands can cut the connection
 
 	mu  sync.Mutex
 	out strings.Builder
@@ -381,6 +422,14 @@ func (h *host) terminal() *terminal {
 		h.t.Cleanup(h.hangUp)
 	}
 	return h.term
+}
+
+// typeOnHost types a command into the administrator's login on the host.
+func (h *host) typeOnHost(command string) {
+	h.t.Helper()
+	if out, status := h.terminal().typeCommand(command); status != "0" {
+		h.t.Fatalf("exit status %s of\n%s\n%s", status, command, out)
+	}
 }
 
 // typeOnLaptop types a command into a terminal on the administrator's computer.
@@ -459,6 +508,9 @@ func (t *terminal) wait(from int, typed string) string {
 		}
 		select {
 		case <-t.ended:
+			if t.mayClose {
+				return out
+			}
 			t.h.t.Fatalf("the terminal closed after %q:\n%s", typed, out)
 		default:
 		}
@@ -471,7 +523,7 @@ func (t *terminal) wait(from int, typed string) string {
 
 var reStatus = regexp.MustCompile(`status:(\d+)`)
 
-// typeCommand types a command and returns what it prints and its exit status.
+// typeCommand types a command and returns what it prints and its exit status, which is "" when the connection is cut.
 func (t *terminal) typeCommand(command string) (string, string) {
 	t.h.t.Helper()
 	from := len(t.text())
@@ -480,6 +532,9 @@ func (t *terminal) typeCommand(command string) (string, string) {
 	from = len(t.text())
 	_, _ = io.WriteString(t.in, "echo status:$?\n")
 	m := reStatus.FindStringSubmatch(t.wait(from, command))
+	if m == nil && t.mayClose {
+		return out, ""
+	}
 	if m == nil {
 		t.h.t.Fatalf("no exit status of %q", command)
 	}
@@ -496,16 +551,31 @@ type report struct {
 func (h *host) audit() []core.Finding {
 	h.t.Helper()
 	h.audits++
+	run, dir, target := h.tryLaptop, "/lab/", fmt.Sprintf("--host web=kyuu-ro@%s:22 --ssh-key /lab/ro --known-hosts known_hosts", h.login)
+	if h.local {
+		run, dir, target = h.tryRoot, "/var/lib/lab/", "--local-root /"
+	}
 	if h.audits == 1 {
-		h.laptop(fmt.Sprintf(`cd /lab/%s && export KYUU_PASSPHRASE=%s
-			/lab/kyuu init --non-interactive --host web=kyuu-ro@%s:22 --ssh-key /lab/ro --known-hosts known_hosts`, h.work, vaultPassphrase, h.login))
+		if h.local {
+			h.root("mkdir " + dir)
+			for _, f := range []string{"kyuu", h.work} {
+				h.docker("cp", "-q", filepath.Join(h.lab.dir, f), h.name+":"+dir)
+			}
+		}
+		if _, err := run(fmt.Sprintf(`cd %s%s && export KYUU_PASSPHRASE=%s
+			../kyuu init --non-interactive %s`, dir, h.work, vaultPassphrase, target)); err != nil {
+			h.t.Fatal(err)
+		}
 		if h.extra != "" {
 			h.laptop(fmt.Sprintf("cd /lab/%s && printf 'offline_facts:\n  paths: [facts.json]\n' >> kyuu.yaml && cat > facts.json <<'EOF'\n%s\nEOF", h.work, h.extra))
 		}
 	}
 	name := fmt.Sprintf("audit-%d", h.audits)
-	_, err := h.tryLaptop(fmt.Sprintf(`cd /lab/%s && export KYUU_PASSPHRASE=%s
-		/lab/kyuu audit --no-llm --json > %s.json 2> %s.err`, h.work, vaultPassphrase, name, name))
+	_, err := run(fmt.Sprintf(`cd %s%s && export KYUU_PASSPHRASE=%s
+		../kyuu audit --no-llm --json > %s.json 2> %s.err`, dir, h.work, vaultPassphrase, name, name))
+	if h.local {
+		h.docker("cp", "-q", h.name+":"+dir+h.work+"/.", filepath.Join(h.lab.dir, h.work))
+	}
 	base := filepath.Join(h.lab.dir, h.work, name)
 	msg, _ := os.ReadFile(base + ".err")
 	if err != nil {
@@ -536,7 +606,7 @@ func (h *host) facts() []core.Fact {
 		h.t.Fatal(err)
 	}
 	defer db.Close()
-	facts, err := db.ListFacts(context.Background(), "web", "")
+	facts, err := db.ListFacts(context.Background(), "", "")
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -547,7 +617,7 @@ func (h *host) facts() []core.Fact {
 
 const snapshotScript = `
 cd /
-find etc root home opt srv usr/local -xdev \( -path root/.cache -o -path etc/mtab -o -path etc/resolv.conf -o -path etc/hosts \
+find etc root home opt srv usr/local $(ls -d data www var/www 2>/dev/null) -xdev \( -path root/.cache -o -path www/wwwlogs -o -path etc/mtab -o -path etc/resolv.conf -o -path etc/hosts \
 	-o -path etc/hostname -o -path etc/ld.so.cache -o -name .pwd.lock -o -name '.bash_history' -o -name .sudo_as_admin_successful -o -path 'etc/*-' \
 	-o -path etc/ufw/user.rules -o -path etc/ufw/user6.rules -o -path etc/firewalld/zones \) -prune -o \( -type f -o -type l -o -type d \) -print |
 	sort | while IFS= read -r f; do
@@ -564,7 +634,9 @@ systemctl list-units --no-legend --plain --all 'kyuu-*' | awk '{ print "running"
 if command -v ufw >/dev/null; then ufw status | sed '/^$/d; s/^/ufw /' | sort; ufw show added 2>/dev/null | sed 's/^/ufw-rule /' | sort; fi
 if systemctl is-active -q firewalld; then for p in "" --permanent; do firewall-cmd $p --list-all-zones |
 	awk -v p="firewalld $p" '/^[^ \t]/ { zone = $1; next } /^  [a-z-]+: ./ { for (i = 2; i <= NF; i++) print p, zone, $1, $i; next } { print p, zone, $0 }' | sort; done; fi
-if command -v nft >/dev/null; then nft -s list ruleset 2>/dev/null | grep -v -e '^# ' -e '127\.0\.0\.11' | sed 's/^/nft /' | sort; fi
+# Docker hands out the addresses of its containers anew after a restart.
+if command -v nft >/dev/null; then nft -s list ruleset 2>/dev/null | grep -v -e '^# ' -e '127\.0\.0\.11' |
+	sed -E 's/172\.(1[6-9]|2[0-9]|3[01])\.[0-9]+\.[0-9]+/container/g; s/^/nft /' | sort; fi
 if docker ps >/dev/null 2>&1; then docker ps -a --format 'container {{.Names}} {{.Image}} {{.Ports}} {{.State}}' | sort; fi
 `
 

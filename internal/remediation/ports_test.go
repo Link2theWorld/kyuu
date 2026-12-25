@@ -96,6 +96,29 @@ func TestClosePort(t *testing.T) {
 			},
 			variant: "nft", want: []string{"apt-get install -y -q nftables &&", "| tee /etc/systemd/system/kyuu-close-6379-tcp.service"}, absent: []string{"sudo"},
 		},
+		"several ports": {
+			facts:   sshHost("ubuntu", "ufw", nil, socketFact(6379, map[string]any{"published": true}), socketFact(16379, map[string]any{"firewall_specs": []string{"ufw allow 16379"}})),
+			change:  func(f *core.Finding) { f.Evidence["ports"] = []string{"6379/tcp", "16379/tcp"} },
+			variant: "nft", want: []string{"Description=KYUU: close port 6379/tcp, 16379/tcp", "tcp dport { 6379, 16379 } drop", "enable --quiet kyuu-close-6379-tcp &&"}, absent: []string{"ufw"},
+		},
+		"several ports with ufw rules of their own": {
+			facts: sshHost("ubuntu", "ufw", nil, networkFact("eth1 10.0.0.5/24"),
+				socketFact(6379, map[string]any{"firewall_specs": []string{"ufw allow 6379/tcp"}}), socketFact(16379, map[string]any{"firewall_specs": []string{"ufw allow 16379"}})),
+			change:  func(f *core.Finding) { f.Evidence["ports"] = []any{"6379/tcp", "16379/tcp"} },
+			variant: "ufw", want: []string{"from 10.0.0.0/24 to any port 6379 proto tcp &&", "ufw delete allow 6379/tcp &&", "from 10.0.0.0/24 to any port 16379 proto tcp &&", "ufw delete allow 16379"},
+			undo: []string{"ufw allow 16379 &&", "ufw delete allow from 10.0.0.0/24 to any port 16379", "ufw allow 6379/tcp &&", "ufw delete allow from 10.0.0.0/24 to any port 6379"},
+		},
+		"one ufw rule for TCP and UDP": {
+			facts: sshHost("ubuntu", "ufw", nil, socketFact(11211, map[string]any{"firewall_specs": []string{"ufw allow 11211"}}),
+				socketFact(11211, map[string]any{"proto": "udp", "firewall_specs": []string{"ufw allow 11211"}})),
+			change:  func(f *core.Finding) { f.Evidence["ports"] = []string{"11211/tcp", "11211/udp"} },
+			variant: "ufw", want: []string{"sudo ufw delete allow 11211"}, absent: []string{"&&"}, undo: []string{"sudo ufw allow 11211"},
+		},
+		"over TCP and UDP": {
+			facts:   sshHost("debian", "", nil, socketFact(11211, nil), socketFact(11211, map[string]any{"proto": "udp"})),
+			change:  func(f *core.Finding) { f.Evidence["ports"] = []string{"11211/tcp", "11211/udp"} },
+			variant: "nft", want: []string{"tcp dport 11211 drop; udp dport 11211 drop", "enable --quiet kyuu-close-11211-tcp &&"},
+		},
 		"origin behind Cloudflare": {
 			facts:   ufw("ufw allow 6379/tcp"),
 			change:  func(f *core.Finding) { f.RuleID = "network.nonstandard_origin_api_exposed" },
@@ -170,6 +193,12 @@ func TestClosePortNotes(t *testing.T) {
 			hostFact("host.meta", "web", map[string]any{"os_id": "alpine", "os_version": "3"}),
 			hostFact("host.services", "web", map[string]any{"init": "openrc"}), socketFact(6379, nil),
 		}, func(*core.Finding) {}, "need_systemd"},
+		"the only way in": {[]core.Fact{
+			hostFact("host.meta", "web", map[string]any{"os_id": "debian", "os_version": "12"}),
+			hostFact("host.services", "web", map[string]any{"init": "systemd"}), socketFact(8888, nil),
+		}, func(f *core.Finding) {
+			f.Evidence = map[string]any{"service": "bt-panel", "port": 8888, "proto": "tcp"}
+		}, "need_ssh"},
 		"port of sshd": {base, func(f *core.Finding) { f.Evidence["port"] = 22 }, "ssh_port"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -181,4 +210,20 @@ func TestClosePortNotes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The owner of a panel may have no other way in, so the change undoes itself unless it is confirmed.
+func TestClosePanel(t *testing.T) {
+	f := redisFinding()
+	f.RuleID, f.Evidence = "zt02.public_management_panel", map[string]any{"service": "bt-panel", "port": 23456, "proto": "tcp"}
+	facts := sshHost("ubuntu", "ufw", []string{"ufw allow OpenSSH"}, networkFact("eth0 203.0.113.10/24"), socketFact(23456, map[string]any{"process": "BT-Panel", "firewall_specs": []string{"ufw allow 23456/tcp"}}))
+	plan := remediation.AttachRemediations(nil, []core.Finding{f}, facts)[0].Remediation
+	if noteCodes(plan) != "only_over_ssh,local_address" || plan.Before[0].Args["command"] != "ssh -L 23456:127.0.0.1:23456 <user>@203.0.113.10" || len(plan.After) != 0 {
+		t.Errorf("before = %+v, after = %+v", plan.Before, plan.After)
+	}
+	if len(plan.Commands) != 1 || len(plan.Confirm) != 1 {
+		t.Fatalf("plan = %+v", plan)
+	}
+	inOrder(t, plan.Commands[0], []string{"ExecStart=-/usr/bin/env ufw allow 23456/tcp", "systemd-run --quiet --on-active=", "ufw delete allow 23456/tcp"})
+	inOrder(t, plan.Confirm[0], []string{"systemctl stop kyuu-undo-close-23456.timer"})
 }

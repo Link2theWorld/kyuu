@@ -773,16 +773,9 @@ func evaluateExposedMgmtServices(eval core.EvalContext) ([]core.Finding, error) 
 		ports := intSliceVal(f.Data, "ports")
 		nodePorts := intSliceVal(f.Data, "node_ports")
 
-		label, isDBOrAPI, isMgmt := classifyK8sMgmtService(name, ports)
-		if !isMgmt {
+		svc, label, ok := k8sMgmtService(name, ports)
+		if !ok {
 			continue
-		}
-
-		severity := core.RiskHigh
-		impact := core.ImpactServiceCompromise
-		if isDBOrAPI {
-			severity = core.RiskCritical
-			impact = core.ImpactDataExposure
 		}
 
 		plan := core.RemediationPlan{
@@ -802,8 +795,8 @@ func evaluateExposedMgmtServices(eval core.EvalContext) ([]core.Finding, error) 
 			RuleID:   RuleK8sExposedMgmtService,
 			Module:   ModuleK8sZeroTrust,
 			Title:    fmt.Sprintf("K8s %s exposes %s · %s/%s", svcType, label, ns, name),
-			Severity: severity,
-			Impact:   impact,
+			Severity: svc.Risk(svc.AsksLogin(""), false),
+			Impact:   svc.EffectiveImpact(),
 			Asset: core.Asset{
 				Type:     "k8s_service",
 				ID:       assetID,
@@ -841,50 +834,17 @@ func evaluateExposedMgmtServices(eval core.EvalContext) ([]core.Finding, error) 
 	return findings, nil
 }
 
-func classifyK8sMgmtService(svcName string, ports []int) (label string, isDBOrAPI bool, matched bool) {
-	lower := strings.ToLower(svcName)
+// k8sMgmtService names the service behind a Kubernetes service that strangers have no business with, by a port or by
+// what the service is called.
+func k8sMgmtService(name string, ports []int) (svc core.Service, label string, ok bool) {
 	for _, p := range ports {
-		switch p {
-		case 6379:
-			return "Redis (6379)", true, true
-		case 5432:
-			return "PostgreSQL (5432)", true, true
-		case 3306:
-			return "MySQL (3306)", true, true
-		case 27017:
-			return "MongoDB (27017)", true, true
-		case 6443:
-			return "Kubernetes API (6443)", true, true
-		case 2375, 2376:
-			return "Docker API", true, true
-		case 22:
-			return "SSH (22)", false, true
-		case 9000, 9443:
-			if strings.Contains(lower, "portainer") {
-				return "Portainer", false, true
-			}
+		if svc, _, ok = core.FindService(core.Listener{Proto: "tcp", Port: p}); ok && (svc.Kind == core.ServiceSSH || svc.ForOwner("tcp", p, p)) {
+			return svc, fmt.Sprintf("%s (%d)", svc.Display, p), true
 		}
 	}
-	switch {
-	case strings.Contains(lower, "redis"):
-		return "Redis", true, true
-	case strings.Contains(lower, "postgres"):
-		return "PostgreSQL", true, true
-	case strings.Contains(lower, "mysql") || strings.Contains(lower, "mariadb"):
-		return "MySQL", true, true
-	case strings.Contains(lower, "mongo"):
-		return "MongoDB", true, true
-	case strings.Contains(lower, "grafana"):
-		return "Grafana", false, true
-	case strings.Contains(lower, "portainer"):
-		return "Portainer", false, true
-	case strings.Contains(lower, "kubernetes-dashboard") || strings.Contains(lower, "k8s-dashboard"):
-		return "Kubernetes Dashboard", false, true
-	case strings.Contains(lower, "argocd-server") || strings.Contains(lower, "rancher"):
-		return svcName, false, true
-	default:
-		return "", false, false
-	}
+	svc, ok = core.ServiceInName(name)
+	// docker in a name says how something was built.
+	return svc, svc.Display, ok && svc.Kind != core.ServiceWeb && svc.Kind != core.ServiceSSH && svc.Slug != "docker-api"
 }
 
 func sortFindings(findings []core.Finding) {

@@ -1056,8 +1056,15 @@ env e6785e85fabe1caaffbdec854b073cb97194f054d22a935aebae44c54a00ef1f REDIS_VERSI
 env df76098fdf9ce83d185155d3f93d3226d797cf31199509db51973b6fe3a236de PATH
 env df76098fdf9ce83d185155d3f93d3226d797cf31199509db51973b6fe3a236de REDIS_VERSION
 arg df76098fdf9ce83d185155d3f93d3226d797cf31199509db51973b6fe3a236de --protected-mode
-compose|/opt/app/compose.yml|9|db|- "6390:6379"
-compose|/opt/app/compose.yml|10|db|privileged: true
+compose|/opt/app/compose.yml|1||services:
+compose|/opt/app/compose.yml|2|db|  db:
+compose|/opt/app/compose.yml|3|db|    image: redis:7-alpine
+compose|/opt/app/compose.yml|5|db|    environment:
+compose|/opt/app/compose.yml|6|db|      ENABLE_SIGNUP:
+compose|/opt/app/compose.yml|7|db|      POSTGRES_PASSWORD:
+compose|/opt/app/compose.yml|8|db|    ports:
+compose|/opt/app/compose.yml|9|db|      - "6390:6379"
+compose|/opt/app/compose.yml|10|db|    privileged: true
 ===KYUU_SECTION:accounts===
 root:locked:
 daemon:locked:

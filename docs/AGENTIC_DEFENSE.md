@@ -98,6 +98,8 @@ Access logs, SSH logs and decoys are read for these behaviours, taken from publi
 | OAuth callback with forged code or state | `forged_oauth_callback` |
 | Double-slash, dot-segment or encoded spelling of a refused path | `path_normalization_probe` |
 | Source map or runtime config first, then the API routes they name | `client_bundle_recon_chain` |
+| A file with passwords downloaded, and another kind of such file asked for | `secret_files_taken` |
+| Eight tests of filter code or ten model connection tests on an AI gateway within a minute | `gateway_test_burst` |
 | Out-of-band callback domain in a request | `oob_callback_in_request` |
 | Header names of offensive tools | `offensive_tool_header` |
 | Successful web sign-in after a long run of failures | `auth_success_after_failures` |
@@ -117,12 +119,14 @@ On the access log of a site, these do not count as guesses:
 - Dead links that a crawler returns to, and visits to several sites of one server.
 - Errors 502 to 504, which say that the site is down.
 - Wrong passwords, until ten within five minutes or twenty within two hours, and only while they outnumber the sign-ins that work.
+- Error 401 on the known routes of a console or program whose sign-in or key ran out.
 - Text in a search field that mentions an attack, up to the third.
 
 About the logs and what they show:
 
 - For full coverage, log `$request_uri` rather than `$uri`. JSON logs can also include `http_x_artx_key` and `http_x_implant_token`.
 - Behind a proxy or a CDN, log the address of the visitor. Otherwise all visitors count as one source.
+- Do not name the log of the tarpit here. It answers `/.env` with a made-up file, which would look like one of yours.
 - Not covered: sign-in pages other than WordPress that answer 200 to a failed attempt, HTTP Basic, and OAuth token endpoints.
 - A block of a network waits for a person in every mode. After a message with a link, the customers of one mobile provider can look like `one_shot_sources`.
 - SSH events name the account and method of an accepted login. Account names from failed attempts are not stored.
@@ -142,13 +146,14 @@ Some lines need a person who knows the site. With `--access-log`, KYUU lists the
 
 | In the access log | Rule |
 |---|---|
+| Somebody downloads a file that holds passwords or keys, such as `/.env`, `/.git/config` or `/backup.sql`. Decoys of KYUU, files behind a password and sites that show a page for every name do not count | `live.secret_served` |
 | Somebody adds or changes keys, models, settings or tools of an AI gateway: LiteLLM, One API, New API, Open WebUI, Ollama or vLLM | `live.gateway_change` |
 | One client registers five or more accounts within two hours | `live.sign_ups` |
 | Forty or more addresses of different providers come once each within an hour, only to register or claim something | `live.crowd_claims` |
 | The same to try a password or two | `live.crowd_sign_ins` |
 | A minute with at least 3,000 requests, and five times as many as any minute of the day before | `live.traffic_surge` |
 
-- KYUU sends at most one message in six hours about the same problem. It is over when the log shows nothing about it for 24 hours.
+- KYUU sends at most one message in six hours about the same problem. It is over when the log shows nothing about it for 24 hours, or for 7 days if somebody downloaded a file with passwords.
 - Addresses in `auto_defense.ignore_cidrs` and `enforcement.allow_cidrs` cause no message. Whoever signed in over SSH with a key may change the gateway.
 - The first 15 minutes of a log only show how busy the site usually is.
 - `kyuu wake` prints them for a log that it reads.

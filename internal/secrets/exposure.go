@@ -334,7 +334,7 @@ func mountCovers(mounts []string, p string) bool {
 // which is not exported: loopback is local, tunnel/private addresses are internal, a firewall
 // block without external verification is local, otherwise public (verified when observed).
 func credSocketReachability(eval core.EvalContext, f core.Fact, extEnabled, externallyOpen bool) core.Reachability {
-	addr := strings.Trim(strings.TrimSpace(strVal(f.Data, "bind_address")), "[]")
+	addr := strings.Trim(core.SocketAddress(f.Data), "[]")
 	if addr == "" {
 		addr = "0.0.0.0"
 	}

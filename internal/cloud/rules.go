@@ -3,9 +3,12 @@ package cloud
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -38,28 +41,19 @@ const (
 	StaleIAMKeyCriticalDays = 180
 )
 
-type mgmtPortSpec struct {
-	Port     int
-	Service  string
-	Category string // "database", "control_plane", "remote_admin", "panel"
-}
-
-var monitoredMgmtPorts = []mgmtPortSpec{
-	{Port: 22, Service: "SSH", Category: "remote_admin"},
-	{Port: 2375, Service: "Docker API", Category: "control_plane"},
-	{Port: 2376, Service: "Docker TLS API", Category: "control_plane"},
-	{Port: 3000, Service: "Grafana", Category: "panel"},
-	{Port: 3306, Service: "MySQL", Category: "database"},
-	{Port: 3389, Service: "RDP", Category: "remote_admin"},
-	{Port: 5432, Service: "PostgreSQL", Category: "database"},
-	{Port: 6379, Service: "Redis", Category: "database"},
-	{Port: 6443, Service: "Kubernetes API", Category: "control_plane"},
-	{Port: 8000, Service: "Coolify Panel", Category: "panel"},
-	{Port: 9000, Service: "Portainer", Category: "panel"},
-	{Port: 9443, Service: "Portainer TLS", Category: "panel"},
-	{Port: 10250, Service: "Kubelet API", Category: "control_plane"},
-	{Port: 27017, Service: "MongoDB", Category: "database"},
-}
+// mgmtPorts are the ports that speak for a service strangers have no business with, or for a remote login. The firewall
+// of a provider does not tell what listens behind a port, so ports that many programs use are left out.
+var mgmtPorts = sync.OnceValue(func() map[int]core.Service {
+	ports := map[int]core.Service{}
+	for _, s := range core.Services {
+		for _, p := range s.Ports {
+			if svc, _, ok := core.FindService(core.Listener{Proto: "tcp", Port: p}); ok && (svc.Kind == core.ServiceSSH || svc.ForOwner("tcp", p, p)) {
+				ports[p] = svc
+			}
+		}
+	}
+	return ports
+})
 
 // CloudRules returns the deterministic Multi-Cloud IAM and Security Group audit rules.
 func CloudRules() []core.Rule {
@@ -586,11 +580,11 @@ func evaluateUnrestrictedCloudMgmtPorts(eval core.EvalContext) ([]core.Finding, 
 			hasCrit = true
 		}
 
-		for _, mp := range monitoredMgmtPorts {
-			if mp.Port >= fromPort && mp.Port <= toPort {
-				matchedPorts = append(matchedPorts, mp.Port)
-				matchedServices = append(matchedServices, fmt.Sprintf("%s (%d)", mp.Service, mp.Port))
-				if mp.Category == "database" || mp.Category == "control_plane" {
+		for _, p := range slices.Sorted(maps.Keys(mgmtPorts())) {
+			if svc := mgmtPorts()[p]; p >= fromPort && p <= toPort {
+				matchedPorts = append(matchedPorts, p)
+				matchedServices = append(matchedServices, fmt.Sprintf("%s (%d)", svc.Display, p))
+				if svc.Kind != core.ServiceSSH && svc.Risk(svc.AsksLogin(""), false) == core.RiskCritical {
 					hasCrit = true
 				}
 			}
@@ -856,6 +850,9 @@ func formatPortListSummary(ports []int, allPorts bool) string {
 	}
 	if allPorts {
 		return "all ports incl. " + strings.Join(strs, ",")
+	}
+	if len(strs) > 6 {
+		return fmt.Sprintf("TCP %s and %d more", strings.Join(strs[:5], ","), len(strs)-5)
 	}
 	return "TCP " + strings.Join(strs, ",")
 }

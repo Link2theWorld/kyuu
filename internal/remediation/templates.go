@@ -18,6 +18,9 @@ const (
 	TemplateZT06ContainerLeastPrivilege = "ZT-06/container-least-privilege"
 	TemplateZT01ComposeSecretRotate     = "ZT-01/compose-secret-rotate"
 	TemplateZT01EnvTokenRotate          = "ZT-01/env-token-rotate"
+	TemplateZT01SecretOnWebsite         = "ZT-01/secret-on-website"
+	TemplateZT01DefaultPassword         = "ZT-01/default-password"
+	TemplateZT01SecretInCode            = "ZT-01/secret-in-code"
 	TemplateID01RemoveOrphanSSHKey      = "ID-01/remove-orphan-ssh-key"
 	TemplateID02RevokeNopasswdSudo      = "ID-02/revoke-nopasswd-sudo"
 	TemplateID03DisableLegacyAccount    = "ID-03/disable-legacy-account"
@@ -56,16 +59,11 @@ var (
 	winNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.-]{0,63}$`)
 )
 
-// AI service settings parameters: a container name, environment variable names and an absolute compose path.
 var (
 	containerNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-	envKeyParam        = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 	composePathParam   = regexp.MustCompile(`^/[A-Za-z0-9_./-]{1,240}$`)
 	safeURLPathParam   = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{1,64}$`)
 )
-
-// windowsTokenCommand prints a random 32-byte hex token in Windows PowerShell 5.1.
-const windowsTokenCommand = `$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') })`
 
 func isWindowsParams(params map[string]string) bool {
 	return strings.EqualFold(strings.TrimSpace(params["platform"]), core.PlatformWindows)
@@ -91,15 +89,18 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateZT02ClosePort, render: renderClosePort},
 		hostTemplate{id: TemplateZT02SSHRestrictTailscale, render: renderSSHTunnelOnly},
 		hostTemplate{id: TemplateZT02SSHKeysOnly, render: renderSSHKeysOnly},
-		dynamicTemplate{id: TemplateZT02AIServiceSettings, render: renderAIServiceSettings},
-		dynamicTemplate{id: TemplateZT06ContainerLeastPrivilege, render: renderContainerLeastPrivilege},
-		dynamicTemplate{id: TemplateZT01ComposeSecretRotate, render: renderComposeSecret},
-		dynamicTemplate{id: TemplateZT01EnvTokenRotate, render: renderEnvToken},
+		hostTemplate{id: TemplateZT02AIServiceSettings, render: renderAIServiceSettings},
+		hostTemplate{id: TemplateZT06ContainerLeastPrivilege, render: renderContainerLeastPrivilege},
+		hostTemplate{id: TemplateZT01ComposeSecretRotate, render: renderComposeSecret},
+		hostTemplate{id: TemplateZT01EnvTokenRotate, render: renderEnvToken},
+		hostTemplate{id: TemplateZT01SecretOnWebsite, render: renderHideFromWebsite},
+		hostTemplate{id: TemplateZT01DefaultPassword, render: renderDefaultPassword},
+		dynamicTemplate{id: TemplateZT01SecretInCode, render: renderSecretInCode},
 		hostTemplate{id: TemplateID01RemoveOrphanSSHKey, render: renderRemoveSSHKey},
 		hostTemplate{id: TemplateID02RevokeNopasswdSudo, render: renderAskForPassword},
 		hostTemplate{id: TemplateID03DisableLegacyAccount, render: renderDisableAccount},
-		dynamicTemplate{id: TemplateNDAY01UpgradePackage, render: renderUpgradePackage},
-		dynamicTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
+		hostTemplate{id: TemplateNDAY01UpgradePackage, render: renderUpgradePackage},
+		hostTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
 		dynamicTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
 		dynamicTemplate{id: TemplateProxyUniformErrorEnvelope, render: renderUniformErrors},
 		dynamicTemplate{id: TemplateWAFAntiOCRAuthChallenge, render: renderAuthChallenge},
@@ -149,10 +150,24 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 		return TemplateZT02SSHKeysOnly
 	case "zt06.container_privileged_and_docker_sock":
 		return TemplateZT06ContainerLeastPrivilege
-	case "secrets.plaintext_compose_credential", "secrets.hardcoded_repo_secret":
+	case "secrets.plaintext_compose_credential":
 		return TemplateZT01ComposeSecretRotate
-	case "secrets.static_env_token":
+	case "secrets.static_env_token", "secrets.credential_file", "secrets.llm_gateway_key":
 		return TemplateZT01EnvTokenRotate
+	case "secrets.in_git":
+		switch {
+		case f.Evidence["in_repository"] == true:
+			return TemplateZT01SecretInCode
+		case f.Evidence["file_class"] == "compose_file":
+			return TemplateZT01ComposeSecretRotate
+		}
+		return TemplateZT01EnvTokenRotate
+	case "secrets.on_website":
+		return TemplateZT01SecretOnWebsite
+	case "secrets.default_password":
+		return TemplateZT01DefaultPassword
+	case "secrets.hardcoded_repo_secret", "ci.plaintext_secret":
+		return TemplateZT01SecretInCode
 	case "identity.orphan_ssh_key_privileged", "identity.orphan_ssh_key":
 		return TemplateID01RemoveOrphanSSHKey
 	case "identity.nopasswd_sudo_legacy_account":
@@ -366,25 +381,19 @@ func FormatExplanation(f core.Finding) string {
 		} else if f.HistoryDays != nil && *f.HistoryDays < 90 {
 			parts = append(parts, fmt.Sprintf("Last login: unknown · history %d d.", *f.HistoryDays))
 		}
-	case "secrets.plaintext_compose_credential", "secrets.hardcoded_repo_secret":
-		keyName := stringFromEvidence(f.Evidence, "key_name")
-		path := stringFromEvidence(f.Evidence, "path")
-		if path == "" {
-			path = f.Asset.Location
-		}
-		parts = append(parts, fmt.Sprintf("Static credential %s is stored in plaintext at %s.", keyName, path))
-	case "secrets.static_env_token":
-		keys := sliceFromEvidence(f.Evidence, "keys")
-		path := stringFromEvidence(f.Evidence, "path")
-		if path == "" {
-			path = f.Asset.Location
-		}
-		if len(keys) > 0 {
-			parts = append(parts, fmt.Sprintf("Long-lived static tokens (%s) are configured in %s without rotation metadata.", strings.Join(keys, ", "), path))
-		} else {
-			parts = append(parts, fmt.Sprintf("Long-lived static token is configured in %s without rotation metadata.", path))
-		}
-	case "zt02.public_database":
+	case "secrets.plaintext_compose_credential", "secrets.static_env_token":
+		parts = append(parts, fmt.Sprintf("Every account of %s can read %s, which holds %s.",
+			hostOrTarget(f), stringFromEvidence(f.Evidence, "path"), strings.Join(secretNames(f), ", ")))
+	case "secrets.in_git":
+		parts = append(parts, fmt.Sprintf("%s is part of a git repository. Every copy of the repository holds %s.",
+			stringFromEvidence(f.Evidence, "path"), strings.Join(secretNames(f), ", ")))
+	case "secrets.on_website":
+		parts = append(parts, fmt.Sprintf("A website hands out %s at %s.", stringFromEvidence(f.Evidence, "path"), f.Reachability.Detail))
+	case "secrets.default_password":
+		parts = append(parts, fmt.Sprintf("Container %s on %s uses a published default for %s.", f.Asset.Name, hostOrTarget(f), strings.Join(secretNames(f), ", ")))
+	case "secrets.hardcoded_repo_secret":
+		parts = append(parts, fmt.Sprintf("%s holds %s in plain text.", stringFromEvidence(f.Evidence, "path"), strings.Join(secretNames(f), ", ")))
+	case "zt02.public_database", "zt02.public_management_panel":
 		svc := f.Asset.Name
 		if svc == "" {
 			svc = "Database"
@@ -402,8 +411,6 @@ func FormatExplanation(f core.Finding) string {
 			who = strings.Join(names, ", ")
 		}
 		parts = append(parts, fmt.Sprintf("SSH on %s is reachable from the public internet (%s) and lets anyone in who guesses the password of %s.", hostOrTarget(f), f.Reachability.Level, who))
-	case "zt02.public_management_panel":
-		parts = append(parts, fmt.Sprintf("Management panel %s on %s is exposed to the public internet (%s).", f.Asset.Name, hostOrTarget(f), f.Reachability.Level))
 	case "l0.tls_ip_cert_leak", "proxy.missing_ssl_reject_handshake":
 		parts = append(parts, fmt.Sprintf("TLS endpoint on %s responds to bare-IP handshakes without SNI and exposes production certificate hostnames.", hostOrTarget(f)))
 	case "l0.error_fingerprint_diff", "proxy.missing_error_interception":

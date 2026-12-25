@@ -111,6 +111,38 @@ func TestAuditKeepsAProblemItCanNoLongerSee(t *testing.T) {
 	want("readable again, and fixed", false, false)
 }
 
+// A new port of a container that no engine lists says nothing about the problems found before.
+func TestAuditFixesAProblemNextToAnUnseenContainer(t *testing.T) {
+	const rule = "zt02.public_database"
+	dir := t.TempDir()
+	for _, sub := range []string{"etc", "network"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "etc", "os-release"), []byte("ID=rocky\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-1", Type: core.TargetTypeLocal, LocalRoot: dir})
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	for _, round := range []struct {
+		listens string
+		active  bool
+	}{
+		{`0.0.0.0:6379 0.0.0.0:* users:(("redis-server",pid=70,fd=6))`, true},
+		{`0.0.0.0:8080 0.0.0.0:* users:(("rootlessport",pid=71,fd=6))`, false},
+	} {
+		text := "Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process\ntcp LISTEN 0 511 " + round.listens + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "network", "listening_sockets.txt"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		auditOnce(t, cfgPath)
+		if s := statusOf(t, &cfg, "web-1", rule); s.IsActive() != round.active || s == "" {
+			t.Errorf("%s: the open database is %q", round.listens, s)
+		}
+	}
+}
+
 // A server outside kyuu.yaml that a mission checked is not part of the audits.
 func TestAuditLeavesServersItDoesNotCover(t *testing.T) {
 	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-02"))
@@ -210,6 +242,121 @@ func TestAuditLeavesWhatItDoesNotLookFor(t *testing.T) {
 		step.run()
 		if s := statusOf(t, &cfg, "web-1", rule); s.IsActive() != step.active || s == "" {
 			t.Errorf("after %s the running program is %q", step.name, s)
+		}
+	}
+}
+
+// Closing a file ends the problem that everybody could read it. What a file holds that is closed is not known.
+func TestAuditOfFilesItDoesNotOpen(t *testing.T) {
+	const shared, inGit, port = "secrets.static_env_token", "secrets.in_git", "zt02.public_database"
+	const search = "===KYUU_SECTION:app_files===\n"
+	file := func(mode string, more ...string) string {
+		return search + "dir|/srv|0755|0|0|64|1\nfile|/srv/shop/.env|dotenv|-|" + mode + "|1000|1000|40|1\n" + strings.Join(append(more, "end|/srv/shop/.env\n"), "\n")
+	}
+	const entry, closed, git = "entry|/srv/shop/.env|2|inline|other|DB_PASSWORD|-", "closed|/srv/shop/.env", "git|/srv/shop/.env|/srv/shop|differs"
+	type step struct {
+		name, files string
+		open        bool // the port of the database
+		active      []string
+	}
+	for _, steps := range [][]step{
+		{
+			{"found", file("0644", entry), true, []string{shared, port}},
+			{"closed, as the port", file("0640", closed), false, nil},
+		},
+		{
+			{"in a repository", file("0644", git, entry), true, []string{shared, inGit, port}},
+			{"closed", file("0640", git, closed), true, []string{inGit, port}},
+			{"taken out of the repository", file("0640", closed), true, []string{port}},
+		},
+		{
+			{"found before the search stops", file("0644", entry), true, []string{shared, port}},
+			{"not reached", search + "unread|.env and Compose files|the search stopped after 20 seconds\n", false, []string{shared}},
+			{"again not reached", search + "unread|.env and Compose files|the search stopped after 20 seconds\n", false, []string{shared}},
+			{"gone", search, false, nil},
+		},
+	} {
+		host := linuxFixtureHost(t, "web-1")
+		output := filepath.Join(host.FixturePath, "collector_output.txt")
+		raw, err := os.ReadFile(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfgPath, cfg := newPartialAuditConfig(t, host)
+		savePartialAuditConfig(t, cfgPath, &cfg)
+		for i, s := range steps {
+			text := strings.Replace(string(raw), "===KYUU_END===", s.files+"===KYUU_END===", 1)
+			if !s.open {
+				text = strings.Replace(text, "0.0.0.0:6379", "127.0.0.1:6379", 1)
+			}
+			if err := os.WriteFile(output, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			auditOnce(t, cfgPath)
+			for _, rule := range []string{shared, inGit, port} {
+				if got := statusOf(t, &cfg, "web-1", rule); got.IsActive() != slices.Contains(s.active, rule) {
+					t.Errorf("%s: %s is %q", s.name, rule, got)
+				} else if i == 0 && got == core.StatusFixed {
+					t.Errorf("%s: %s is fixed in the first audit", s.name, rule)
+				}
+			}
+		}
+	}
+}
+
+// A problem in a directory of kyuu.yaml is not fixed because KYUU may no longer read the file. The audit names it.
+func TestAuditOfARepositoryItMayNotRead(t *testing.T) {
+	if os.Geteuid() <= 0 {
+		t.Skip("needs an account that a mode keeps out")
+	}
+	host := linuxFixtureHost(t, "web-1")
+	repo := t.TempDir()
+	host.RepoPaths = []string{repo}
+	compose, dir := filepath.Join(repo, "compose.yaml"), filepath.Join(repo, "config")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	settings := filepath.Join(dir, "settings.yaml")
+	if err := os.WriteFile(settings, []byte("port: 8080\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath, cfg := newPartialAuditConfig(t, host)
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	for _, step := range []struct {
+		name, password string
+		closed         map[string]os.FileMode
+		unread         string
+		active         bool
+	}{
+		{"found", "Hx7Kq2mR9vTz", nil, "", true},
+		{"closed to KYUU", "Hx7Kq2mR9vTz", map[string]os.FileMode{compose: 0, dir: 0}, compose + ", " + dir, true},
+		{"a directory that only shows its names", "Hx7Kq2mR9vTz", map[string]os.FileMode{dir: 0o444}, settings, true},
+		{"moved to .env", "${DB_PASSWORD}", nil, "", false},
+	} {
+		_ = os.Remove(compose)
+		if err := os.WriteFile(compose, []byte("services:\n  db:\n    environment:\n      POSTGRES_PASSWORD: "+step.password+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for path, mode := range step.closed {
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var want []core.UnreadPart
+		if step.unread != "" {
+			want = []core.UnreadPart{{TargetID: "web-1", Part: "repo_paths: permission denied on the KYUU host (" + step.unread + ")"}}
+		}
+		auditOnce(t, cfgPath)
+		if got := statusOf(t, &cfg, "web-1", "secrets.in_git"); got.IsActive() != step.active {
+			t.Errorf("%s: the problem is %q", step.name, got)
+		}
+		got := slices.DeleteFunc(storedCoverage(t, &cfg).Unread, func(u core.UnreadPart) bool { return !strings.HasPrefix(u.Part, "repo_paths") })
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: not read %+v, want %+v", step.name, got, want)
 		}
 	}
 }

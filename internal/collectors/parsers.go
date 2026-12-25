@@ -1,15 +1,16 @@
 package collectors
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,6 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/hostfw"
-	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 // IsExternalViewEnabled reports whether any optional external reachability verification mode
@@ -65,10 +65,7 @@ func CanonicalEcosystem(osID, osVersion string) string {
 		return "Rocky Linux"
 	case "rhel", "centos", "almalinux":
 		major := strings.SplitN(ver, ".", 2)[0]
-		title := strings.ToUpper(id[:1]) + id[1:]
-		if id == "rhel" {
-			title = "Red Hat"
-		}
+		title := map[string]string{"rhel": "Red Hat", "centos": "CentOS", "almalinux": "AlmaLinux"}[id]
 		if major != "" && major != "unknown" {
 			return title + ":" + major
 		}
@@ -247,9 +244,15 @@ func ParseSudoersSection(content, defaultFile string) []SudoerEntry {
 		curFile = "/etc/sudoers"
 	}
 	var out []SudoerEntry
-	for _, rawLine := range strings.Split(strings.ReplaceAll(content, "\\\n", " "), "\n") {
-		line := strings.TrimSpace(rawLine)
+	start := "" // of a rule that goes on in the next line
+	for _, rawLine := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(start + " " + rawLine)
+		start = ""
 		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if rule, more := strings.CutSuffix(line, "\\"); more {
+			start = rule
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
@@ -287,8 +290,9 @@ func parseSudoerRule(file, line string, free bool) []SudoerEntry {
 		asRoot = (slices.Contains(list, "ALL") || slices.Contains(list, "root")) && !slices.Contains(list, "!root")
 		what = strings.TrimSpace(rest)
 	}
+	what, _, _ = strings.Cut(what, "#")
 	commands := map[bool][]string{}
-	for _, c := range strings.Split(what, ",") {
+	for _, c := range strings.Split(strings.ReplaceAll(what, `\,`, "_"), ",") {
 		c = strings.TrimSpace(c)
 		for tag := sudoTag.FindString(c); tag != ""; tag = sudoTag.FindString(c) {
 			// A tag counts for the commands after it too.
@@ -297,7 +301,7 @@ func parseSudoerRule(file, line string, free bool) []SudoerEntry {
 			}
 			c = strings.TrimSpace(c[len(tag):])
 		}
-		if c != "" {
+		if c = sudoCommand(c); c != "" {
 			commands[free] = append(commands[free], c)
 		}
 	}
@@ -310,6 +314,32 @@ func parseSudoerRule(file, line string, free bool) []SudoerEntry {
 		}
 	}
 	return out
+}
+
+var (
+	sudoOptionRe  = regexp.MustCompile(`^--[a-z][a-z-]*`)
+	sudoServiceRe = regexp.MustCompile(`/(systemctl|service|journalctl)$`)
+	sudoUnitRe    = regexp.MustCompile(`^[A-Za-z0-9_.@*-]+$`)
+)
+
+// sudoCommand returns a command of a sudo rule. An argument can be a password: only names of options are kept, and the
+// arguments of programs that start services. sudo_rule in the collector script does the same.
+func sudoCommand(cmd string) string {
+	var out []string
+	for i, w := range strings.Fields(cmd) {
+		if i > 0 && w != "*" && w != `""` {
+			option := sudoOptionRe.FindString(w)
+			if option != "" {
+				w = option
+			} else if !sudoServiceRe.MatchString(out[0]) || !sudoUnitRe.MatchString(w) {
+				w = "..."
+			}
+		}
+		if w != "..." || out[len(out)-1] != w {
+			out = append(out, w)
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // SudoRights tells whether sudo lets an account run every command as root, and the rule that spares it the password
@@ -663,9 +693,16 @@ func parseFlexibleTimestamp(raw string) (time.Time, bool) {
 type PackageEntry struct {
 	Name          string
 	Source        string
+	SourceVersion string // "" when it is Version
 	Version       string
 	Ecosystem     string
 	Manager       string
+	Module        string // module stream of an rpm, "nginx:1.24"
+	ThirdParty    bool   // an rpm that somebody else than the distribution built
+	vendor        string
+	Held          bool   // the administrator excluded it from updates
+	Offered       string // newer source version that the package sources of the host have
+	Services      []string
 	Running       bool
 	ListeningPort int
 }
@@ -673,8 +710,8 @@ type PackageEntry struct {
 // ParseDpkgStatus parses /var/lib/dpkg/status for installed packages.
 func ParseDpkgStatus(content, ecosystem string) []PackageEntry {
 	var out []PackageEntry
-	var pkg, ver, src string
-	installed := false
+	var pkg, ver, src, srcVer string
+	installed, held := false, false
 
 	flush := func() {
 		if installed && pkg != "" && ver != "" {
@@ -682,15 +719,17 @@ func ParseDpkgStatus(content, ecosystem string) []PackageEntry {
 				src = pkg
 			}
 			out = append(out, PackageEntry{
-				Name:      pkg,
-				Source:    src,
-				Version:   ver,
-				Ecosystem: ecosystem,
-				Manager:   "dpkg",
+				Name:          pkg,
+				Source:        src,
+				SourceVersion: srcVer,
+				Version:       ver,
+				Ecosystem:     ecosystem,
+				Manager:       "dpkg",
+				Held:          held,
 			})
 		}
-		pkg, ver, src = "", "", ""
-		installed = false
+		pkg, ver, src, srcVer = "", "", "", ""
+		installed, held = false, false
 	}
 
 	for _, rawLine := range strings.Split(content, "\n") {
@@ -713,10 +752,10 @@ func ParseDpkgStatus(content, ecosystem string) []PackageEntry {
 		case "Status":
 			fields := strings.Fields(v)
 			installed = len(fields) > 0 && fields[len(fields)-1] == "installed"
+			held = len(fields) > 0 && fields[0] == "hold"
 		case "Source":
-			if v != "" {
-				src = strings.Fields(v)[0]
-			}
+			src, srcVer, _ = strings.Cut(v, " ")
+			srcVer = strings.Trim(srcVer, "()")
 		case "Version":
 			ver = v
 		}
@@ -803,31 +842,62 @@ func ParsePackagesSection(content, fallbackEcosystem string) []PackageEntry {
 			continue
 		}
 
+		// name, version, architecture, source, then the source version and "hold" (dpkg) or the module and the vendor (rpm)
 		parts := strings.Split(line, "\t")
 		if len(parts) < 2 {
 			continue
 		}
-		name := strings.TrimSpace(parts[0])
-		ver := strings.TrimSpace(parts[1])
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
+		column := func(i int) string {
+			if i < len(parts) && parts[i] != "(none)" {
+				return parts[i]
+			}
+			return ""
+		}
+		p := PackageEntry{Name: parts[0], Version: parts[1], Ecosystem: ecosystem, Manager: manager}
 		if manager == "rpm" {
-			ver = strings.TrimPrefix(ver, "0:")
-			ver = strings.TrimPrefix(ver, "(none):")
+			p.Version = strings.TrimPrefix(strings.TrimPrefix(p.Version, "0:"), "(none):")
+			p.Source, p.SourceVersion = splitSourceRPM(column(3))
+			if module := strings.SplitN(column(4), ":", 3); len(module) > 1 {
+				p.Module = module[0] + ":" + module[1]
+			}
+			p.vendor = column(5)
+		} else {
+			p.Source, _, _ = strings.Cut(column(3), " ")
+			p.SourceVersion = column(4)
+			p.Held = column(5) == "hold"
 		}
-		src := name
-		if len(parts) >= 4 && strings.TrimSpace(parts[3]) != "" {
-			src = strings.Fields(strings.TrimSpace(parts[3]))[0]
+		if p.Source == "" {
+			p.Source = p.Name
 		}
-		if name != "" && ver != "" {
-			out = append(out, PackageEntry{
-				Name:      name,
-				Source:    src,
-				Version:   ver,
-				Ecosystem: ecosystem,
-				Manager:   manager,
-			})
+		if p.Name != "" && p.Version != "" {
+			out = append(out, p)
+		}
+	}
+	// The C library is always the one of the distribution.
+	if i := slices.IndexFunc(out, func(p PackageEntry) bool { return p.Name == "glibc" }); i >= 0 {
+		for j := range out {
+			out[j].ThirdParty = out[j].vendor != "" && out[j].vendor != out[i].vendor
 		}
 	}
 	return out
+}
+
+// splitSourceRPM returns the name and the version of the package that a source rpm holds, such as openssh and
+// 8.7p1-38.el9 for openssh-8.7p1-38.el9.src.rpm.
+func splitSourceRPM(file string) (name, version string) {
+	file = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(file, ".rpm"), ".src"), ".nosrc")
+	release := strings.LastIndexByte(file, '-')
+	if release < 0 {
+		return "", ""
+	}
+	v := strings.LastIndexByte(file[:release], '-')
+	if v < 0 {
+		return "", ""
+	}
+	return file[:v], file[v+1:]
 }
 
 // SocketEntry represents a parsed listening TCP/UDP socket.
@@ -851,9 +921,17 @@ type SocketEntry struct {
 	SocketUnit string // systemd socket unit that listens for it
 	Exe        string
 	ConfigPath string
+	Program    string // script, archive or class that a runtime such as Java runs
 	Container  string // container the port belongs to
 	Published  bool   // the container engine forwards the port to the container
 	Clients    []ClientConn
+	// ServiceGuess is true when only the number of the port speaks for Service.
+	ServiceGuess bool
+	// ContainerPort is the port inside the container when the port is published.
+	ContainerPort int
+
+	// BehindNAT is true when the internet reaches BindAddress, a private one, under a public one.
+	BehindNAT bool
 
 	FirewallRule    string   // rule that accepts or refuses an internet address
 	FirewallCertain bool     // false when a match KYUU does not model decides
@@ -1005,8 +1083,11 @@ func parseSSSocketLine(line string) (SocketEntry, bool) {
 		Process:     proc,
 		PID:         pid,
 	}
-	if strings.Contains(strings.ToLower(cmdHint), "jenkins") {
-		entry.Service = "jenkins"
+	for _, word := range strings.Fields(cmdHint) {
+		if _, ok := core.ServiceNamed(path.Base(word)); ok {
+			entry.Program = path.Base(word)
+			break
+		}
 	}
 	inferSocketServiceAndTunnel(&entry)
 	return entry, true
@@ -1121,31 +1202,26 @@ func normalizeTunnelKind(raw string) string {
 	}
 }
 
-func inferSocketServiceAndTunnel(s *SocketEntry) {
-	if s.Service == "" {
-		switch s.Process {
-		case "sshd":
-			s.Service = "ssh"
-		case "redis-server":
-			s.Service = "redis"
-		case "grafana-server":
-			s.Service = "grafana"
-		case "postgres":
-			s.Service = "postgresql"
-		case "nginx":
-			s.Service = "nginx"
-		case "caddy":
-			s.Service = "caddy"
-		case "traefik":
-			s.Service = "traefik"
-		case "coolify":
-			s.Service = "coolify-panel"
-		default:
-			if svc, ok := core.AIServiceForProcess(s.Process, s.Port); ok {
-				s.Service = svc.Slug
-			}
-		}
+// identifyService names the service behind a socket from what is known about its program so far. image is the image of
+// its container, or "".
+func identifyService(s *SocketEntry, image string) {
+	if s.Service != "" && !s.ServiceGuess && image == "" {
+		return
 	}
+	l := core.Listener{
+		Process: s.Process, Unit: s.Unit, Exe: s.Exe, Program: s.Program, Package: s.Package,
+		Image: image, Proto: s.Proto, Port: cmp.Or(s.ContainerPort, s.Port),
+	}
+	if s.Published {
+		l.Process = "" // the one of the container engine
+	}
+	if svc, guess, ok := core.FindService(l); ok || s.ServiceGuess {
+		s.Service, s.ServiceGuess = svc.Slug, guess
+	}
+}
+
+func inferSocketServiceAndTunnel(s *SocketEntry) {
+	identifyService(s, "")
 	if s.Tunnel == "" {
 		if strings.HasPrefix(s.Interface, "tailscale") || IsTailscaleIP(s.BindAddress) {
 			s.Tunnel = "tailscale"
@@ -1289,92 +1365,6 @@ func ParseInterfaces(content string) map[string]string {
 	return ipToIface
 }
 
-// EnvSecretMeta represents a secret metadata line from ===KYUU_SECTION:env_metadata===.
-type EnvSecretMeta struct {
-	Location   string
-	Line       int
-	KeyName    string
-	SecretKind string
-	Scope      string
-	SHA256     string
-}
-
-// ParseEnvMetadataSection parses redacted `path:line:KEY:sha256=HEX` lines from kyuu-readonly-collect.sh.
-func ParseEnvMetadataSection(content string) []EnvSecretMeta {
-	var out []EnvSecretMeta
-	for _, rawLine := range strings.Split(content, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") || strings.EqualFold(line, "none") {
-			continue
-		}
-		// Format: /path/.env:6:JWT_SIGNING_SECRET:sha256=b451...
-		shaIdx := strings.LastIndex(line, ":sha256=")
-		if shaIdx <= 0 {
-			continue
-		}
-		digest := strings.TrimSpace(line[shaIdx+len(":sha256="):])
-		prefix := line[:shaIdx]
-		lastColon := strings.LastIndex(prefix, ":")
-		if lastColon <= 0 {
-			continue
-		}
-		keyName := strings.TrimSpace(prefix[lastColon+1:])
-		pathAndLine := prefix[:lastColon]
-		lineColon := strings.LastIndex(pathAndLine, ":")
-		if lineColon <= 0 {
-			continue
-		}
-		loc := strings.TrimSpace(pathAndLine[:lineColon])
-		lineNo, err := strconv.Atoi(strings.TrimSpace(pathAndLine[lineColon+1:]))
-		if err != nil || loc == "" || keyName == "" || digest == "" {
-			continue
-		}
-		kind, isSecret := classifyEnvKeySecretKind(keyName)
-		if !isSecret {
-			continue
-		}
-		scope := "host"
-		if !strings.HasSuffix(filepath.Base(loc), ".env") && !strings.Contains(filepath.Base(loc), ".env.") {
-			scope = "repo"
-		}
-		out = append(out, EnvSecretMeta{
-			Location:   loc,
-			Line:       lineNo,
-			KeyName:    keyName,
-			SecretKind: kind,
-			Scope:      scope,
-			SHA256:     digest,
-		})
-	}
-	return out
-}
-
-func classifyEnvKeySecretKind(keyName string) (string, bool) {
-	upper := strings.ToUpper(strings.TrimSpace(keyName))
-	if credfile.IsKnownLLMKeyName(upper) {
-		return "ai_api_key", true
-	}
-	switch {
-	case strings.Contains(upper, "JWT") && (strings.Contains(upper, "SECRET") || strings.Contains(upper, "KEY") || strings.Contains(upper, "TOKEN")):
-		return "long_lived_jwt_secret", true
-	case strings.Contains(upper, "TOKEN") || strings.Contains(upper, "API_KEY") || strings.Contains(upper, "APIKEY"):
-		return "long_lived_api_token", true
-	case strings.Contains(upper, "ACCESS_KEY") || strings.Contains(upper, "SECRET_KEY"):
-		return "cloud_access_key", true
-	case strings.Contains(upper, "PASSWORD") || strings.Contains(upper, "PASSWD") || strings.HasSuffix(upper, "_PASS"):
-		return "database_password", true
-	case strings.HasSuffix(upper, "_URL") || strings.HasSuffix(upper, "_URI") || strings.HasSuffix(upper, "_DSN"):
-		if strings.Contains(upper, "DB") || strings.Contains(upper, "DATABASE") || strings.Contains(upper, "REDIS") || strings.Contains(upper, "POSTGRES") || strings.Contains(upper, "MONGO") {
-			return "database_connection_url", true
-		}
-		return "", false
-	case strings.Contains(upper, "SECRET") || strings.Contains(upper, "PRIVATE_KEY"):
-		return "static_secret", true
-	default:
-		return "", false
-	}
-}
-
 // EnrichSocketsAndPackages links sockets with installed packages, tunnels, and firewall policy.
 func EnrichSocketsAndPackages(sockets []SocketEntry, packages []PackageEntry, tunnels []TunnelEntry, fw *hostfw.Ruleset, uplinks []string, ipToIface map[string]string) ([]SocketEntry, []PackageEntry) {
 	pkgsByName := make(map[string]int, len(packages))
@@ -1430,45 +1420,38 @@ func EnrichSocketsAndPackages(sockets []SocketEntry, packages []PackageEntry, tu
 	return sockets, packages
 }
 
+// matchPackageNameForSocket returns the installed package that a listening program comes from, or "".
 func matchPackageNameForSocket(s SocketEntry, packages []PackageEntry) string {
-	candidates := []string{s.Service, s.Process}
-	switch s.Process {
-	case "sshd":
-		candidates = append(candidates, "openssh-server", "openssh")
-	case "redis-server":
-		candidates = append(candidates, "redis-server", "redis")
-	case "grafana-server":
-		candidates = append(candidates, "grafana")
-	case "postgres":
-		candidates = append(candidates, "postgresql-15", "postgresql-16", "postgresql-14", "postgresql")
-	case "nginx":
-		candidates = append(candidates, "nginx")
-	case "java":
-		if s.Service != "" {
-			candidates = append([]string{s.Service}, candidates...)
+	sorted := slices.SortedFunc(slices.Values(packages), func(a, b PackageEntry) int { return strings.Compare(a.Name, b.Name) })
+	find := func(match func(p PackageEntry) bool) string {
+		if i := slices.IndexFunc(sorted, match); i >= 0 {
+			return sorted[i].Name
+		}
+		return ""
+	}
+	programs := []string{s.Process, s.Service}
+	if s.ServiceGuess {
+		programs = programs[:1]
+	}
+	programs = slices.DeleteFunc(programs, func(n string) bool { return n == "" })
+	for _, n := range programs {
+		if name := find(func(p PackageEntry) bool { return p.Name == n }); name != "" {
+			return name
 		}
 	}
-	pkgNames := make(map[string]string, len(packages)*2)
-	var sortedPkgs []string
-	for _, p := range packages {
-		pkgNames[p.Name] = p.Name
-		sortedPkgs = append(sortedPkgs, p.Name)
-		if p.Source != "" && pkgNames[p.Source] == "" {
-			pkgNames[p.Source] = p.Name
+	for _, n := range programs {
+		if name := find(func(p PackageEntry) bool { return p.Source == n }); name != "" {
+			return name
 		}
 	}
-	sort.Strings(sortedPkgs)
-	for _, c := range candidates {
-		if c == "" {
-			continue
+	if svc, ok := core.ServiceNamed(s.Service); ok && !s.ServiceGuess {
+		if name := find(func(p PackageEntry) bool { got, _ := core.ServiceNamed(p.Name); return got.Slug == svc.Slug }); name != "" {
+			return name
 		}
-		if exact, ok := pkgNames[c]; ok {
-			return exact
-		}
-		for _, pn := range sortedPkgs {
-			if strings.HasPrefix(pn, c+"-") {
-				return pn
-			}
+	}
+	for _, n := range programs {
+		if name := find(func(p PackageEntry) bool { return strings.HasPrefix(p.Name, n+"-") }); name != "" {
+			return name
 		}
 	}
 	return ""

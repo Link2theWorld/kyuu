@@ -23,7 +23,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
-func TestBackwardCompatibilityV01GoldenSetExact55And3Of6(t *testing.T) {
+func TestBackwardCompatibilityV01GoldenSetExact47And3Of6(t *testing.T) {
 	fixturesRoot := filepath.Join("..", "..", "demo", "fixtures")
 	refNow := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
@@ -83,15 +83,15 @@ func TestBackwardCompatibilityV01GoldenSetExact55And3Of6(t *testing.T) {
 	}
 	remediation.AttachRemediations(reg, findings, nil)
 
-	if len(findings) != 8 {
-		t.Fatalf("v0.1 3-host golden set findings len = %d, want exact 8: %+v", len(findings), findings)
+	if len(findings) != 9 {
+		t.Fatalf("v0.1 3-host golden set findings len = %d, want exact 9: %+v", len(findings), findings)
 	}
 
 	zt := ztv2.EvaluateAllLaws(context.Background(), eval, findings)
-	if zt.Summary() != "55/100 · 3/6" {
-		t.Fatalf("EvaluateAllLaws on v0.1 golden set = %q, want exact \"55/100 · 3/6\" (laws=%+v)", zt.Summary(), zt.Laws)
+	if zt.Summary() != "47/100 · 3/6" {
+		t.Fatalf("EvaluateAllLaws on v0.1 golden set = %q, want exact \"47/100 · 3/6\" (laws=%+v)", zt.Summary(), zt.Laws)
 	}
-	if zt.Score != 55 || zt.AssessedCount != 3 || zt.TotalLaws != 6 {
+	if zt.Score != 47 || zt.AssessedCount != 3 || zt.TotalLaws != 6 {
 		t.Fatalf("unexpected ZeroTrustScore fields: %+v", zt)
 	}
 
@@ -100,7 +100,7 @@ func TestBackwardCompatibilityV01GoldenSetExact55And3Of6(t *testing.T) {
 		score  int
 	}{
 		core.LawZT01: {status: core.ZTPartial, score: 65},
-		core.LawZT02: {status: core.ZTPartial, score: 50},
+		core.LawZT02: {status: core.ZTPartial, score: 25},
 		core.LawZT03: {status: core.ZTNotAssessed, score: 0},
 		core.LawZT04: {status: core.ZTNotAssessed, score: 0},
 		core.LawZT05: {status: core.ZTNotAssessed, score: 0},

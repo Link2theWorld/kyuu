@@ -77,13 +77,12 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 		ecosystem = packages[0].Ecosystem
 	}
 	live := parseLiveSections(sections, daysSinceEpoch(collectedAt))
-	live.Network.Address = target.Host
+	live.Network.Address, live.Network.NAT = target.Host, live.natAddresses(target)
 	live.addLogins(&lastlog)
 	_, hasSocketSection := sections["listening_sockets"]
 	var sockets []SocketEntry
 	sockets, packages = live.enrich(packages, live.Tunnels, nil)
 	proxyRoutes := ParseProxyConfigsSection(sections["proxy_configs"])
-	envSecrets := ParseEnvMetadataSection(sections["env_metadata"])
 
 	var histDaysPtr *int
 	if lastlog.HasHistoryDays {
@@ -162,13 +161,11 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 	for i, route := range proxyRoutes {
 		facts = append(facts, buildProxyRouteFact(cid, targetID, i, route, collectedAt))
 	}
-	for _, sec := range envSecrets {
-		facts = append(facts, buildSecretMetadataFact(
-			cid, targetID, sec.Location, sec.Line, sec.KeyName, sec.SecretKind, sec.Scope, sec.SHA256, 0, collectedAt,
-		))
-	}
 	// Credential file metadata computed on the host (key names and fingerprints only).
-	facts = append(facts, credfile.ParseSection(cid, targetID, sections[credfile.SectionName], collectedAt)...)
+	credFiles, scanMode := credfile.ParseRecords(sections[credfile.SectionName])
+	live.addReaders(credFiles, passwdEntries, groupInfo)
+	facts = append(facts, credfile.BuildFacts(cid, targetID, scanMode, credFiles, collectedAt)...)
+	facts = append(facts, live.appFileFacts(cid, targetID, passwdEntries, groupInfo, collectedAt)...)
 
 	return facts, nil
 }

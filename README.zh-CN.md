@@ -27,7 +27,7 @@
 
 **面向独立开发者、站长、Homelab 玩家与没有专职安全工程师的小团队：只读检查，把攻击者真正碰得到的问题排在前面，并给出修复命令。**
 
-KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能封锁暴露的 AI 服务端口、带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
+KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、宝塔 / 1Panel / Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能封锁暴露的 AI 服务端口、带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
 
 无需 Elasticsearch、无需 Kafka、无需 Neo4j、无需在目标机常驻 Agent。单二进制 + 内置 SQLite，常驻内存低于 150 MB。
 
@@ -303,6 +303,7 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 
 - **直接抵挡**：`kyuu serve` 把发现与诱饵事件转成可回滚的封锁动作：收紧公网可达的自建 AI 服务端口、阻断连往带外回连服务的出站流量、封锁使用内部诱饵的已验证地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥。主机防火墙动作经由运维在每台目标机上安装的 `kyuu-enforce` 写入身份执行；启用 Cloudflare WAF 后，诱饵来源地址也会在边缘被封锁；Open WebUI 与 LiteLLM 动作使用 `enforcement.ai_apps` 中的管理员密钥。确定性分类器逐条决定执行、等待审批或拒绝；防锁死保护不封锁 SSH 端口、KYUU 主机、目标地址与 `allow_cidrs`；防火墙规则默认 24 小时后过期；每个动作执行前先写入审计账本，某一步失败时回滚已执行的步骤。直接抵挡不会先封存证据，`--auto-contain` 会。
 - **自建 AI 服务**：`ZT-02` 覆盖暴露的 LLM 网关、聊天界面、模型服务与 MCP Inspector，并从容器环境读取 Open WebUI、LiteLLM 与 MCP Inspector 的部分设置（如 `ENABLE_SIGNUP`、`WEBUI_AUTH`、`DANGEROUSLY_OMIT_AUTH`）。
+- **应用的密码文件**：检查 `.env` 与 Compose 文件，不论应用部署在哪个目录。只有属主和用到它的程序能读的文件不报告。报告的是：服务器上每个账号都能读的文件、被 git 仓库收录且仓库在别处有副本的文件、nginx、Apache 或 Caddy 会交给访客的文件，以及用说明书里的默认密码运行的容器。采集脚本只输出键名、属主与权限，不输出值；其他账号读不到的文件，只有 git 仓库里有相同版本时才会打开。
 - **凭证文件**：检查 Claude Code、Codex、MCP 客户端与云 CLI 的凭证文件，以及 LiteLLM 网关 `config.yaml` 中的明文或默认主密钥；键名、文件权限、属主、存在时长与指纹在主机上计算。较早上线的主机需要重新运行 `kyuu-target-init.sh` 安装新版采集脚本。
 - **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
 - **带外出站**：在连接、DNS 与代理日志中识别 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；除非显式豁免，生成的出站白名单不放行这些服务。

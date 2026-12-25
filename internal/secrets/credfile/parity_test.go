@@ -315,6 +315,33 @@ func TestScriptParity_EdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// What stands before "=" or ":" can hold a value as well.
+	write(t, root, "home/weird/.aws/credentials", strings.Join([]string{
+		"[default]",
+		"sk-" + fake("name-key") + ":",
+		"  a_token: " + fake("below-key"),
+		strings.Repeat("a1", 12) + ":",
+		"  b_token: " + fake("below-digest"),
+		"https://user:" + fake("userinfo") + "@example.com/?c_token=" + fake("query"),
+		"https://user:" + fake("half") + "_token=abcdefgh@example.com/",
+		"curl -u admin:" + fake("argument") + " -H \"X-Api-Key: " + fake("header") + "\"",
+		"mysql -p" + fake("glued") + " --admin-token=" + fake("option"),
+		"export D_TOKEN=" + fake("export"),
+		"run '" + fake("word") + "' my_token = abcdefgh",
+		fake("wrapped") + "+/abcd==",
+		fake("padded") + "=",
+		"  e_token = " + fake("after"),
+		"  [\"" + fake("list") + "\", x]",
+		"[\"" + fake("listed") + "\"]",
+		"f_token = " + fake("last"),
+		"",
+	}, "\n"), 0o600)
+	write(t, root, "home/weird/.git-credentials", strings.Join([]string{
+		"https://u6:x@" + fake("slash") + "/y@git.example.com",
+		fake("before") + " https://u7:abcdefgh@git.example.com",
+		"",
+	}, "\n"), 0o600)
+
 	// Gateway configs: home subdirectories, /etc/litellm, /app, /opt/* and a decoy.
 	write(t, root, "home/u1/litellm/config.yaml", "model_list:\n  - model_name: m\n    litellm_params:\n      api_key: sk-"+fake("gw1")+"\ngeneral_settings:\n  master_key: sk-"+fake("master")+"\n", 0o600)
 	write(t, root, "etc/litellm/config.yml", "router_settings:\n  redis_password: "+fake("redis")+"\n", 0o600)
@@ -352,7 +379,9 @@ func TestScriptParity_EdgeCases(t *testing.T) {
 	for _, tag := range []string{"primary", "esc", "pg", "bearer", "tok", "deep", "uni", "emoji", "list0", "list1",
 		"unterminated", "esc-eof", "after-nl", "aws", "quoted", "single", "colons", "kube", "block", "ap", "rt", "idt",
 		"long", "qk", "dq", "git1", "git2", "git3", "git5", "oci", "outside", "spaced", "weird", "az", "azr", "gw1",
-		"master", "redis", "db", "decoy", "indented", "k3s", "escaped", "escaped-k8s", "escaped-gw", "alias"} {
+		"master", "redis", "db", "decoy", "indented", "k3s", "escaped", "escaped-k8s", "escaped-gw", "alias",
+		"name-key", "below-key", "below-digest", "userinfo", "query", "half", "argument", "header", "glued", "option", "export",
+		"word", "wrapped", "padded", "after", "list", "listed", "last", "slash", "before"} {
 		secrets = append(secrets, fake(tag))
 	}
 	assertParity(t, root, secrets)

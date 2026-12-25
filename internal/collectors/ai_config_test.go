@@ -21,7 +21,6 @@ services:
     image: ghcr.io/berriai/litellm:main-stable
     env_file: .env
     environment:
-      STORE_MODEL_IN_DB: true
       LITELLM_MASTER_KEY: kyuu_synth_master
   app:
     image: node:20-alpine
@@ -42,7 +41,7 @@ services:
 	if w := byName["webui"]; !w.AIEnvComplete || w.AIConfig["ENABLE_SIGNUP"] != "true" || w.AIConfig["DEFAULT_USER_ROLE"] != "user" {
 		t.Fatalf("webui = %+v", w)
 	}
-	if g := byName["gateway"]; g.AIEnvComplete || g.AIConfig["STORE_MODEL_IN_DB"] != "true" {
+	if g := byName["gateway"]; g.AIEnvComplete || g.AIConfig["MASTER_KEY"] != "set" {
 		t.Fatalf("gateway with env_file must be incomplete: %+v", g)
 	}
 	if a := byName["app"]; a.AIConfig != nil {
@@ -64,8 +63,8 @@ func TestManifestParsersCoverAIServicePackages(t *testing.T) {
 	}
 
 	npm := collectors.ParsePackageJSON("/srv/mcp/package.json", `{
-	  "dependencies": {"express": "^4.21.2"},
-	  "devDependencies": {"@modelcontextprotocol/inspector": "^0.14.0", "typescript": "^5.6.0"}
+	  "dependencies": {"express": "4.21.2"},
+	  "devDependencies": {"@modelcontextprotocol/inspector": "0.14.0", "typescript": "5.6.0"}
 	}`)
 	got := map[string]string{}
 	for _, d := range npm {

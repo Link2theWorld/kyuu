@@ -2,6 +2,7 @@ package target
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -117,13 +118,13 @@ func (f HTTPDoerFunc) Do(req *http.Request) (*http.Response, error) {
 // L0Collector performs zero-credential external blue-team surface reconnaissance on
 // KindDomain, KindURL, KindIP, KindCIDR, and the host portion of KindSSH.
 type L0Collector struct {
-	DNS               DNSResolver
-	TLS               TLSDialer
-	TCP               TCPProber
-	HTTP              HTTPDoer
-	Ports             []int
-	OpTimeout         time.Duration
-	Concurrency       int
+	DNS                  DNSResolver
+	TLS                  TLSDialer
+	TCP                  TCPProber
+	HTTP                 HTTPDoer
+	Ports                []int
+	OpTimeout            time.Duration
+	Concurrency          int
 	EnableCTDiscovery    bool
 	VersionProbe         bool // GET the version endpoints of recognized self-hosted AI services
 	DisableAIReconProbes bool // disable bounded AI recon surface probes (bare-IP TLS leak, metadata, 404 diff)
@@ -132,7 +133,7 @@ type L0Collector struct {
 	// ConfiguredTargets lists the user's other targets. A bundle on another host is fetched only when that
 	// host is one of them; otherwise it is recorded and never requested.
 	ConfiguredTargets []core.TargetConfig
-	CTBaseURL            string
+	CTBaseURL         string
 	CTSubdomainFunc   func(ctx context.Context, domain string) ([]string, error)
 	Now               func() time.Time
 }
@@ -378,7 +379,7 @@ type portObservation struct {
 	httpPowered string
 	httpStatus  int
 	cdnHeaders  map[string]string
-	ai          *core.AIService
+	ai          *core.Service
 	aiVersion   string
 }
 
@@ -440,10 +441,10 @@ func (c *L0Collector) collectHostPortsAndTLS(
 			}
 
 			obs := portObservation{
-				port:   p,
-				open:   true,
+				port:     p,
+				open:     true,
 				answered: true,
-				banner: core.SanitizeUntrustedText(strings.TrimSpace(res.Banner), 200),
+				banner:   core.SanitizeUntrustedText(strings.TrimSpace(res.Banner), 200),
 			}
 
 			// For HTTP/HTTPS candidate ports, perform a passive redirect-disabled HEAD request to read Server/CDN headers.
@@ -532,23 +533,24 @@ func (c *L0Collector) collectHostPortsAndTLS(
 			}
 		}
 
-		serviceSlug, processHint, product, version := classifyServiceAndBanner(obs.port, obs.banner, obs.httpServer, obs.httpPowered)
-		if obs.ai != nil {
-			serviceSlug, processHint, product, version = obs.ai.Slug, obs.ai.Slug, obs.ai.Package, obs.aiVersion
-		}
+		svc, guess, label, version := obs.service()
+		process := cmp.Or(svc.Slug, label)
 
 		// Emit canonical host.socket fact compatible with zerotrust (ZT-02) and nday reachability rules.
-		sockKey := fmt.Sprintf("tcp:%s:%d:%s", bindAddr, obs.port, processHint)
+		sockKey := fmt.Sprintf("tcp:%s:%d:%s", bindAddr, obs.port, process)
 		sockData := map[string]any{
 			"proto":             "tcp",
 			"bind_address":      bindAddr,
 			"interface":         "",
 			"port":              obs.port,
-			"process":           processHint,
-			"service":           serviceSlug,
-			"package":           product,
+			"process":           process,
+			"service":           label,
+			"package":           svc.Package,
 			"version":           version,
 			"external_verified": !isPrivateTarget,
+		}
+		if guess {
+			sockData["service_guess"] = true
 		}
 		facts = append(facts, stampCollectedAt(core.NewFact(c.ID(), targetID, FactListeningSocket, sockKey, sockData), now))
 
@@ -560,12 +562,12 @@ func (c *L0Collector) collectHostPortsAndTLS(
 				"ip":           primaryIP,
 				"port":         obs.port,
 				"proto":        "tcp",
-				"service":      serviceSlug,
+				"service":      label,
 				"banner":       obs.banner,
 				"http_server":  obs.httpServer,
 				"x_powered_by": obs.httpPowered,
 				"http_status":  obs.httpStatus,
-				"product":      product,
+				"product":      process,
 				"version":      version,
 				"passive_only": true,
 			}
@@ -1246,75 +1248,43 @@ func (c *L0Collector) buildCDNExposureFact(
 	return stampCollectedAt(core.NewFact(c.ID(), targetID, FactCDNExposure, host, data), now)
 }
 
-var semverExtractRe = regexp.MustCompile(`([0-9]+\.[0-9]+(?:\.[0-9]+(?:[a-zA-Z0-9._+-]*)?)?)`)
+var (
+	reSSHBanner     = regexp.MustCompile(`(?i)^SSH-[0-9.]+-(?:OpenSSH[_/-])?(.*)`)
+	semverExtractRe = regexp.MustCompile(`([0-9]+\.[0-9]+(?:\.[0-9]+(?:[a-zA-Z0-9._+-]*)?)?)`)
+)
 
-func classifyServiceAndBanner(port int, banner, httpServer, httpPowered string) (service, process, product, version string) {
-	combined := strings.ToLower(banner + " " + httpServer + " " + httpPowered)
-
-	switch {
-	case strings.HasPrefix(strings.ToLower(banner), "ssh-") || port == 22:
-		service, process, product = "ssh", "sshd", "openssh-server"
-		if m := regexp.MustCompile(`(?i)OpenSSH[_/-]([0-9][0-9A-Za-z._-]*)`).FindStringSubmatch(banner); len(m) == 2 {
-			version = m[1]
-		}
-	case strings.Contains(combined, "grafana"):
-		service, process, product = "grafana", "grafana-server", "grafana"
-	case strings.Contains(combined, "portainer"):
-		service, process, product = "portainer", "portainer", "portainer"
-	case strings.Contains(combined, "coolify"):
-		service, process, product = "coolify", "coolify", "coolify"
-	case strings.Contains(combined, "dokploy"):
-		service, process, product = "dokploy", "dokploy", "dokploy"
-	case port == 2375:
-		service, process, product = "docker-api", "dockerd", "docker"
-	case port == 2379:
-		service, process, product = "etcd", "etcd", "etcd"
-	case port == 3306 || strings.Contains(combined, "mariadb") || strings.Contains(combined, "mysql"):
-		service, process, product = "mysql", "mysqld", "mysql-server"
-		if strings.Contains(combined, "mariadb") {
-			product = "mariadb-server"
-		}
-	case port == 5432 || strings.Contains(combined, "postgresql"):
-		service, process, product = "postgresql", "postgres", "postgresql"
-	case port == 6379 || strings.Contains(combined, "redis"):
-		service, process, product = "redis", "redis-server", "redis-server"
-	case port == 27017 || strings.Contains(combined, "mongodb"):
-		service, process, product = "mongodb", "mongod", "mongodb"
-	case port == 9200 || strings.Contains(combined, "elasticsearch"):
-		service, process, product = "elasticsearch", "elasticsearch", "elasticsearch"
-	case strings.Contains(combined, "nginx"):
-		service, process, product = httpServiceForPort(port), "nginx", "nginx"
-	case strings.Contains(combined, "caddy"):
-		service, process, product = httpServiceForPort(port), "caddy", "caddy"
-	case strings.Contains(combined, "traefik"):
-		service, process, product = httpServiceForPort(port), "traefik", "traefik"
-	case strings.Contains(combined, "apache"):
-		service, process, product = httpServiceForPort(port), "apache2", "apache2"
+// service names the service on the port by what it answered, or else, as a guess, by the number of the port. label is
+// the service, or what is certain without its name: a website, an open port.
+func (o portObservation) service() (svc core.Service, guess bool, label, version string) {
+	src := cmp.Or(o.httpServer, o.banner)
+	switch m := reSSHBanner.FindStringSubmatch(o.banner); {
+	case o.ai != nil:
+		return *o.ai, false, o.ai.Slug, o.aiVersion
+	case m != nil:
+		svc, _ = core.ServiceNamed("ssh")
+		src = m[1]
 	default:
-		switch port {
-		case 80:
-			service, process = "http", "http"
-		case 443:
-			service, process = "https", "https"
-		case 3000, 8080, 9000:
-			service, process = "http-alt", "http-alt"
-		case 8443:
-			service, process = "https-alt", "https-alt"
-		default:
-			service, process = "tcp-unknown", "unknown"
+		for _, answer := range []string{o.httpServer, o.httpPowered, o.banner} {
+			if found, ok := core.ServiceInName(answer); ok {
+				svc = found
+				break
+			}
+		}
+		if svc.Slug == "" {
+			svc, guess, _ = core.FindService(core.Listener{Proto: "tcp", Port: o.port})
 		}
 	}
-
-	if version == "" {
-		src := httpServer
-		if src == "" {
-			src = banner
-		}
-		if m := semverExtractRe.FindStringSubmatch(src); len(m) == 2 {
-			version = core.SanitizeUntrustedText(m[1], 48)
+	label = svc.Slug
+	if label == "" || svc.Kind == core.ServiceWeb {
+		label = "tcp-unknown"
+		if o.httpStatus > 0 || o.port == 80 || o.port == 443 {
+			label = httpServiceForPort(o.port)
 		}
 	}
-	return service, process, product, version
+	if m := semverExtractRe.FindStringSubmatch(src); m != nil {
+		version = core.SanitizeUntrustedText(m[1], 48)
+	}
+	return svc, guess, label, version
 }
 
 func httpServiceForPort(port int) string {
@@ -1522,7 +1492,7 @@ func (p defaultTCPProber) ProbeTCP(ctx context.Context, host string, port int) (
 			return TCPProbeResult{}, ctx.Err()
 		}
 		if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(err.Error(), "refused") {
-		return TCPProbeResult{Open: false}, nil
+			return TCPProbeResult{Open: false}, nil
 		}
 		return TCPProbeResult{}, err
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -21,34 +22,48 @@ import (
 )
 
 const (
-	liveFor        = 24 * time.Hour // how long a live finding stays after the last line about it
-	tellAgainAfter = 6 * time.Hour  // the least time between two notifications about the same one
+	tellAgainAfter = 6 * time.Hour // the least time between two notifications about the same live finding
 
 	saveLiveEvery   = time.Minute
 	expireLiveEvery = time.Hour
 
-	// maxLiveClients is how many networks have a live finding of their own, for each rule and server. The others share
-	// one. A person can look at three, and accept those that are fine.
+	// maxLiveClients and maxLiveFiles are how many networks and files have a live finding of their own, for each rule and
+	// server. The others share one. A person can look at three networks, and accept those that are fine. Every file has
+	// to be looked at.
 	maxLiveClients = 3
-	severalClients = "several"
-	// maxLiveNews bounds the networks that wait for the next round of the board.
+	maxLiveFiles   = 12
+	others         = "several"
+	// maxLiveNews bounds the networks and files that wait for the next round of the board.
 	maxLiveNews = 1024
 )
+
+// liveFor returns how long a live finding stays after the last line about it. Who got a file with passwords can use them
+// for as long as they are not replaced.
+func liveFor(rule string) time.Duration {
+	if rule == core.RuleLiveSecretServed {
+		return 7 * 24 * time.Hour
+	}
+	return 24 * time.Hour
+}
 
 // liveKey tells the live findings apart.
 type liveKey struct {
 	rule, place string // place is the server, or the site as long as its server is not known
-	client      string // the network of the client, or severalClients; empty for a finding about all visitors
+	about       string // the network of a client, a file, or others; empty for a finding about all visitors
 }
 
-func (k liveKey) fingerprint() string { return core.ComputeFingerprint(k.rule, k.place, k.client) }
+func (k liveKey) fingerprint() string { return core.ComputeFingerprint(k.rule, k.place, k.about) }
 
 // noticeSite returns the name under which a notice looks for its server.
 func noticeSite(n anomaly.Notice) string { return firstNonEmpty(n.TargetID, n.LogHost, n.Hostname) }
 
-// noticeClient returns the client of the key. People get another address of the same network every now and then.
-func noticeClient(n anomaly.Notice) string {
-	if n.Rule != core.RuleLiveSignUps && n.Rule != core.RuleLiveGatewayChange {
+// noticeAbout returns what the key of a notice is about. People get another address of the same network every now and then.
+func noticeAbout(n anomaly.Notice) string {
+	switch n.Rule {
+	case core.RuleLiveSecretServed:
+		return strings.ToLower(fmt.Sprint(n.Evidence["file"]))
+	case core.RuleLiveSignUps, core.RuleLiveGatewayChange:
+	default:
 		return ""
 	}
 	network, err := core.ParseAddrOrPrefix(n.Client)
@@ -84,13 +99,14 @@ func (p *liveProblem) finding() core.Finding {
 	evidence := maps.Clone(p.last.Evidence)
 	evidence["times"] = p.times
 	evidence["site"] = firstNonEmpty(p.last.LogHost, p.last.Hostname)
-	if p.client == severalClients {
-		evidence["several_clients"] = true
-	} else if p.last.Client != "" {
+	if p.about == others {
+		evidence["several"] = true
+	}
+	if p.last.Client != "" && (p.about != others || p.rule == core.RuleLiveSecretServed) {
 		evidence["client"] = p.last.Client
 	}
 	severity := core.RiskMedium
-	if p.rule == core.RuleLiveGatewayChange {
+	if p.rule == core.RuleLiveGatewayChange || p.rule == core.RuleLiveSecretServed {
 		severity = core.RiskHigh
 	}
 	return core.Finding{
@@ -108,14 +124,16 @@ func (p *liveProblem) finding() core.Finding {
 
 func (p *liveProblem) title() string {
 	ev, who := p.last.Evidence, p.last.Client
-	if p.client == severalClients {
+	if p.about == others {
 		who = "Several networks"
 	}
 	switch p.rule {
+	case core.RuleLiveSecretServed:
+		return fmt.Sprintf("%s downloaded %v", firstNonEmpty(p.last.Client, "Somebody"), ev["file"])
 	case core.RuleLiveGatewayChange:
 		return fmt.Sprintf("%s changed the AI gateway: %v", who, ev["request"])
 	case core.RuleLiveSignUps:
-		if p.client == severalClients {
+		if p.about == others {
 			return who + " registered account after account"
 		}
 		return fmt.Sprintf("%s registered %v accounts within two hours", who, ev["count"])
@@ -136,9 +154,9 @@ func (ps liveProblems) at(key liveKey, stored []core.Finding) *liveProblem {
 		return p
 	}
 	p, known, fingerprint := &liveProblem{liveKey: key}, false, key.fingerprint()
-	apart := make(map[string]bool) // the other findings about one network each that nobody accepted
+	apart := make(map[string]bool) // the other findings about one network or file each that nobody accepted
 	for k := range ps {
-		if k.rule == key.rule && k.place == key.place && k.client != severalClients {
+		if k.rule == key.rule && k.place == key.place && k.about != others {
 			apart[k.fingerprint()] = true
 		}
 	}
@@ -146,7 +164,7 @@ func (ps liveProblems) at(key liveKey, stored []core.Finding) *liveProblem {
 		if f.RuleID != key.rule || f.Asset.Host != key.place {
 			continue
 		}
-		several, _ := f.Evidence["several_clients"].(bool)
+		several, _ := f.Evidence["several"].(bool)
 		switch {
 		case f.Fingerprint == fingerprint:
 			times, _ := f.Evidence["times"].(float64)
@@ -157,22 +175,26 @@ func (ps liveProblems) at(key liveKey, stored []core.Finding) *liveProblem {
 			apart[f.Fingerprint] = true
 		}
 	}
-	if !known && key.client != "" && key.client != severalClients && len(apart) >= maxLiveClients {
-		key.client = severalClients
+	most := maxLiveClients
+	if key.rule == core.RuleLiveSecretServed {
+		most = maxLiveFiles
+	}
+	if !known && key.about != "" && key.about != others && len(apart) >= most {
+		key.about = others
 		return ps.at(key, stored)
 	}
 	ps[key] = p
 	return p
 }
 
-// expireLive marks the live findings as over that nothing in the logs confirmed for a day.
+// expireLive marks the live findings as over that nothing in the logs confirmed for a while.
 func expireLive(ctx context.Context, st *store.Store, now time.Time) error {
 	_, err := st.UpsertRunFindings(ctx, nil, watchRun(now))
 	return err
 }
 
 func watchRun(now time.Time) store.Run {
-	return store.Run{Kind: store.RunWatch, Time: now, Keep: func(_ core.Finding, seen time.Time) bool { return now.Sub(seen) < liveFor }}
+	return store.Run{Kind: store.RunWatch, Time: now, Keep: func(f core.Finding, seen time.Time) bool { return now.Sub(seen) < liveFor(f.RuleID) }}
 }
 
 // noticeFindings returns the findings about the notices of logs that are read once.
@@ -184,7 +206,7 @@ func noticeFindings(notices []anomaly.Notice, server func(anomaly.Notice) string
 		if _, ok := servers[site]; !ok {
 			servers[site] = server(n)
 		}
-		problems.at(liveKey{n.Rule, servers[site], noticeClient(n)}, nil).add(n, 1)
+		problems.at(liveKey{n.Rule, servers[site], noticeAbout(n)}, nil).add(n, 1)
 	}
 	out := make([]core.Finding, 0, len(problems))
 	for _, p := range problems {
@@ -208,6 +230,34 @@ func (own ownAddresses) cause(n anomaly.Notice) bool {
 	client, err := core.ParseAddrOrPrefix(n.Client)
 	return err == nil && (collectors.IsTailscaleIP(client.Addr().String()) ||
 		slices.ContainsFunc(own, func(p netip.Prefix) bool { return p.Overlaps(client) }))
+}
+
+// decoyPaths returns where KYUU answers itself on the sites.
+func decoyPaths(ctx context.Context, st *store.Store) ([]string, error) {
+	decoys, err := st.ListTraps(ctx, core.TrapTierExternal, true)
+	var paths []string
+	for _, d := range decoys {
+		if routes := d.Metadata["routes"]; routes != "" {
+			paths = append(paths, strings.Split(routes, ",")...)
+		}
+	}
+	return paths, err
+}
+
+// storedDecoyPaths returns the decoyPaths of a config, before anything else opens its store.
+func storedDecoyPaths(ctx context.Context, cfg *core.Config) ([]string, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	if _, err := os.Stat(cfg.Storage.DBPath); err != nil {
+		return nil, nil
+	}
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = st.Close() }()
+	return decoyPaths(ctx, st)
 }
 
 // errNobodyToTell says that no notification channel is set up.
@@ -237,17 +287,17 @@ type liveBoard struct {
 
 // add takes a notice. It does not keep the reader of the log waiting.
 func (b *liveBoard) add(n anomaly.Notice) {
-	if b.own.cause(n) || b.now().Sub(n.At) > liveFor {
+	if b.own.cause(n) || b.now().Sub(n.At) > liveFor(n.Rule) {
 		return
 	}
-	key := liveKey{n.Rule, noticeSite(n), noticeClient(n)}
+	key := liveKey{n.Rule, noticeSite(n), noticeAbout(n)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.news == nil {
 		b.news = make(liveProblems)
 	}
-	if b.news[key] == nil && key.client != "" && len(b.news) >= maxLiveNews {
-		key.client = severalClients
+	if b.news[key] == nil && key.about != "" && len(b.news) >= maxLiveNews {
+		key.about = others
 	}
 	if b.news[key] == nil {
 		b.news[key] = &liveProblem{liveKey: key}
@@ -320,7 +370,7 @@ func (b *liveBoard) round(ctx context.Context, last bool) {
 		return
 	}
 	b.cleaned = now
-	maps.DeleteFunc(b.problems, func(_ liveKey, p *liveProblem) bool { return !p.changed && now.Sub(p.saved) >= liveFor })
+	maps.DeleteFunc(b.problems, func(key liveKey, p *liveProblem) bool { return !p.changed && now.Sub(p.saved) >= liveFor(key.rule) })
 	for _, f := range saved {
 		p := due[f.Fingerprint]
 		p.changed, p.saved = false, now
@@ -341,12 +391,12 @@ func (b *liveBoard) round(ctx context.Context, last bool) {
 // assign adds the news to the problems of the servers that they are about.
 func (b *liveBoard) assign(ctx context.Context, news liveProblems) {
 	inOrder := slices.SortedFunc(maps.Values(news), func(x, y *liveProblem) int {
-		return cmp.Or(x.last.At.Compare(y.last.At), strings.Compare(x.client, y.client))
+		return cmp.Or(x.last.At.Compare(y.last.At), strings.Compare(x.about, y.about))
 	})
 	var stored []core.Finding
 	read := false
 	for _, n := range inOrder {
-		key := liveKey{n.rule, b.server(ctx, n.last), n.client}
+		key := liveKey{n.rule, b.server(ctx, n.last), n.about}
 		if b.problems[key] == nil && !read {
 			read = true
 			all, err := b.st.ListFindings(ctx, store.FindingFilter{})

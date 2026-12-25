@@ -170,7 +170,7 @@ func EvaluateGate(ctx context.Context, opts GateOptions) (*GateResult, error) {
 		if opts.IncludeTestFiles || !isGoTestFilename(relPath) {
 			fileFindings = append(fileFindings, evaluateFileSecrets(relPath, raw, now)...)
 		}
-		deps, err := parseFileDependencies(relPath, raw)
+		deps, err := parseFileDependencies(absRoot, relPath, raw)
 		if err != nil {
 			notRead(relPath, "dependencies: "+err.Error())
 		}
@@ -379,23 +379,20 @@ func evaluateFileSecrets(relPath string, raw []byte, now time.Time) []core.Findi
 			},
 			Reachability: core.Reachability{Level: core.ReachUnknown},
 			Explanation:  fmt.Sprintf("Plaintext %s detected in %s line %d", strings.ReplaceAll(h.SecretKind, "_", " "), relPath, h.Line),
-			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT01EnvTokenRotate,
-				Commands: []string{
-					fmt.Sprintf("Remove plaintext %s from %s and rotate the exposed credential", h.KeyName, relPath),
-				},
-			},
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
+			Status:       core.StatusNew,
+			FirstSeenAt:  now,
+			LastSeenAt:   now,
 		}
 		f.SetEvidence(map[string]any{
+			"path":            relPath,
 			"file":            relPath,
 			"line":            h.Line,
 			"secret_kind":     h.SecretKind,
+			"key_name":        h.KeyName,
 			"secret_key_name": h.KeyName,
 			"secret_sha256":   h.ValueSHA256,
 		})
+		f.Remediation = remediation.Plan(nil, f)
 		f.EnsureFingerprint(fmt.Sprintf("%s:%d:%s:%s", relPath, h.Line, h.KeyName, h.ValueSHA256))
 		out = append(out, f)
 	}
@@ -433,7 +430,7 @@ func isFalsePositiveCISecretHit(relPath string, lines []string, h secrets.Secret
 		return true
 	}
 	for _, pfx := range []string{"kind", "rule", "template", "fact", "err", "mutation", "action"} {
-		if strings.HasPrefix(rawKey, strings.ToUpper(pfx[:1])+pfx[1:]) || strings.HasPrefix(lowerKey, pfx+"_") {
+		if rest, ok := strings.CutPrefix(lowerKey, pfx); ok && rest != "" && (rest[0] == '_' || rawKey[len(pfx)] != rest[0]) {
 			return true
 		}
 	}
@@ -549,24 +546,15 @@ func severityForSecretKind(kind string) core.RiskLevel {
 }
 
 // parseFileDependencies lists the packages of a dependency manifest, and nothing for other files.
-func parseFileDependencies(relPath string, raw []byte) ([]collectors.DependencyEntry, error) {
+func parseFileDependencies(root, relPath string, raw []byte) ([]collectors.DependencyEntry, error) {
 	base := strings.ToLower(filepath.Base(relPath))
-	content := string(raw)
 	switch {
-	case base == "go.mod":
-		return collectors.ParseGoMod(relPath, content), nil
-	case base == "package.json":
-		if !json.Valid(raw) {
-			return nil, errors.New("not valid JSON")
-		}
-		return collectors.ParsePackageJSON(relPath, content), nil
-	case base == "requirements.txt" || (strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt")):
-		return collectors.ParseRequirementsTxt(relPath, content), nil
+	case base == "package.json" && !json.Valid(raw):
+		return nil, errors.New("not valid JSON")
 	case isDockerfileName(base):
-		return collectors.ParseDockerfile(relPath, content), nil
-	default:
-		return nil, nil
+		return collectors.ParseDockerfile(relPath, string(raw)), nil
 	}
+	return collectors.InstalledDependencies(root, filepath.Join(root, filepath.FromSlash(relPath)), relPath, string(raw)), nil
 }
 
 func evaluateDependencies(relPath string, raw []byte, deps []collectors.DependencyEntry, intelDB *nday.IntelDB, now time.Time) []core.Finding {
@@ -577,64 +565,65 @@ func evaluateDependencies(relPath string, raw []byte, deps []collectors.Dependen
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 
 	for _, dep := range deps {
-		vulns := intelDB.MatchPackage(dep.Ecosystem, dep.Package, "", dep.Version)
-		if len(vulns) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
-			vulns = intelDB.MatchPackage(dep.Ecosystem, filepath.Base(dep.Package), "", dep.Version)
+		pkg := nday.Package{Ecosystem: dep.Ecosystem, Name: dep.Package, Version: dep.Version}
+		vi, ids := intelDB.DependencyHoles(pkg)
+		if len(ids) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
+			pkg.Name = filepath.Base(dep.Package)
+			vi, ids = intelDB.DependencyHoles(pkg)
 		}
-		for _, v := range vulns {
-			vi := v
-			sev := severityForVuln(vi)
-			cveLabel := firstNonEmptyStr(vi.CVE, vi.ID)
-			lineNo := findLineContaining(lines, dep.Package)
-			title := ui.TruncateTitle(fmt.Sprintf("%s %s · %s", dep.Package, dep.Version, cveLabel), 72)
-
-			var cmds []string
-			if vi.FixedVersion != "" {
-				cmds = []string{upgradeCommandForEcosystem(dep.Ecosystem, dep.Package, vi.FixedVersion, relPath)}
-			}
-			f := core.Finding{
-				RuleID:   RuleCIVulnerableDependency,
-				Module:   ModuleID,
-				Title:    title,
-				Severity: sev,
-				Impact:   vi.Impact,
-				Asset: core.Asset{
-					Type:     "dependency",
-					ID:       fmt.Sprintf("repo:%s:%s", relPath, dep.Package),
-					Name:     dep.Package,
-					Location: relPath,
-					Scope:    core.AssetScopeRepo,
-				},
-				Reachability: core.Reachability{Level: core.ReachUnknown},
-				Vuln:         &vi,
-				Explanation:  fmt.Sprintf("Dependency %s %s in %s matches %s", dep.Package, dep.Version, relPath, cveLabel),
-				Remediation: core.RemediationPlan{
-					TemplateID: remediation.TemplateNDAY02UpgradeDependency,
-					Commands:   cmds,
-				},
-				Status:      core.StatusNew,
-				FirstSeenAt: now,
-				LastSeenAt:  now,
-			}
-			f.SetEvidence(map[string]any{
-				"manifest_path":     relPath,
-				"line":              lineNo,
-				"ecosystem":         dep.Ecosystem,
-				"package":           dep.Package,
-				"installed_version": dep.Version,
-				"fixed_version":     vi.FixedVersion,
-				"cve":               cveLabel,
-				"kev":               vi.KEV,
-			})
-			f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%s", relPath, dep.Package, dep.Version, cveLabel))
-			out = append(out, f)
+		if len(ids) == 0 {
+			continue
 		}
+		cveLabel := firstNonEmptyStr(vi.CVE, vi.ID)
+		others := ""
+		if len(ids) > 1 {
+			others = fmt.Sprintf(" +%d", len(ids)-1)
+		}
+		f := core.Finding{
+			RuleID:   RuleCIVulnerableDependency,
+			Module:   ModuleID,
+			Title:    ui.TruncateTitle(fmt.Sprintf("%s %s · %s%s", dep.Package, dep.Version, cveLabel, others), 72),
+			Severity: severityForVuln(vi),
+			Impact:   vi.Impact,
+			Asset: core.Asset{
+				Type:     "dependency",
+				ID:       fmt.Sprintf("repo:%s:%s", relPath, dep.Package),
+				Name:     dep.Package,
+				Location: relPath,
+				Scope:    core.AssetScopeRepo,
+			},
+			Reachability: core.Reachability{Level: core.ReachUnknown},
+			Vuln:         &vi,
+			Explanation:  fmt.Sprintf("Dependency %s %s in %s matches %s", dep.Package, dep.Version, relPath, strings.Join(ids, ", ")),
+			Status:       core.StatusNew,
+			FirstSeenAt:  now,
+			LastSeenAt:   now,
+		}
+		ev := dep.Installation()
+		maps.Copy(ev, map[string]any{
+			"manifest_path":     relPath,
+			"line":              findLineContaining(lines, dep.Package),
+			"ecosystem":         dep.Ecosystem,
+			"package":           dep.Package,
+			"installed_version": dep.Version,
+			"fixed_version":     vi.FixedVersion,
+			"cve":               cveLabel,
+			"osv_id":            vi.ID,
+			"holes":             ids,
+			"kev":               vi.KEV,
+		})
+		f.SetEvidence(ev)
+		if dep.Ecosystem != "Docker" {
+			f.Remediation = remediation.InRepository(f)
+		}
+		f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%s", relPath, dep.Package, dep.Version, cveLabel))
+		out = append(out, f)
 	}
 	return out
 }
 
 func severityForVuln(v core.VulnIntel) core.RiskLevel {
-	if v.KEV || v.CVSS >= 9.0 {
+	if v.KEV || v.CVSS >= 9.0 || nday.IsMalicious(v) {
 		return core.RiskCritical
 	}
 	if v.CVSS >= 7.0 || v.Impact == core.ImpactRootOrEscape || v.Impact == core.ImpactDataExposure {
@@ -644,23 +633,6 @@ func severityForVuln(v core.VulnIntel) core.RiskLevel {
 		return core.RiskMedium
 	}
 	return core.RiskLow
-}
-
-func upgradeCommandForEcosystem(eco, pkg, fixedVer, manifestPath string) string {
-	switch strings.ToLower(strings.TrimSpace(eco)) {
-	case "go":
-		v := fixedVer
-		if !strings.HasPrefix(v, "v") {
-			v = "v" + v
-		}
-		return fmt.Sprintf("go get %s@%s && go mod tidy", pkg, v)
-	case "npm":
-		return fmt.Sprintf("npm install %s@%s", pkg, fixedVer)
-	case "pypi":
-		return fmt.Sprintf("pip install '%s>=%s'", pkg, fixedVer)
-	default:
-		return fmt.Sprintf("Update %s to %s in %s", pkg, fixedVer, manifestPath)
-	}
 }
 
 // evaluateFileContainers checks a Compose file, Dockerfile, or Kubernetes manifest. With an error it
@@ -706,7 +678,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 				core.RiskCritical,
 				relPath, e.Name, line,
 				map[string]any{"file": relPath, "line": line, "service": e.Name, "privileged": true},
-				[]string{fmt.Sprintf("Set privileged: false on service %s in %s", e.Name, relPath)},
+				fmt.Sprintf("Set privileged: false on service %s in %s", e.Name, relPath),
 				now,
 			))
 		}
@@ -721,7 +693,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 				core.RiskCritical,
 				relPath, e.Name, line,
 				map[string]any{"file": relPath, "line": line, "service": e.Name, "docker_sock_mounted": true},
-				[]string{fmt.Sprintf("Replace direct docker.sock mount on %s with a read-only docker-socket-proxy", e.Name)},
+				fmt.Sprintf("Replace direct docker.sock mount on %s with a read-only docker-socket-proxy", e.Name),
 				now,
 			))
 		}
@@ -742,7 +714,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 				core.RiskHigh,
 				relPath, e.Name, line,
 				map[string]any{"file": relPath, "line": line, "service": e.Name, "mounts": nonSockMounts},
-				[]string{fmt.Sprintf("Remove sensitive host bind mounts (%s) from %s", strings.Join(nonSockMounts, ", "), e.Name)},
+				fmt.Sprintf("Remove sensitive host bind mounts (%s) from %s", strings.Join(nonSockMounts, ", "), e.Name),
 				now,
 			))
 		}
@@ -757,7 +729,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 				core.RiskHigh,
 				relPath, e.Name, line,
 				map[string]any{"file": relPath, "line": line, "service": e.Name, "capabilities": e.DangerousCaps},
-				[]string{fmt.Sprintf("Drop %s from cap_add on service %s", strings.Join(e.DangerousCaps, ", "), e.Name)},
+				fmt.Sprintf("Drop %s from cap_add on service %s", strings.Join(e.DangerousCaps, ", "), e.Name),
 				now,
 			))
 		}
@@ -768,7 +740,7 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 				core.RiskHigh,
 				relPath, e.Name, svcLine,
 				map[string]any{"file": relPath, "line": svcLine, "service": e.Name, "user": e.User},
-				[]string{fmt.Sprintf("Set non-root user (e.g. user: \"65532:65532\") on service %s in %s", e.Name, relPath)},
+				fmt.Sprintf("Set non-root user (e.g. user: \"65532:65532\") on service %s in %s", e.Name, relPath),
 				now,
 			))
 		}
@@ -843,7 +815,7 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 				core.RiskHigh,
 				relPath, "final-stage", finalStage.fromLine,
 				map[string]any{"file": relPath, "line": finalStage.fromLine, "base_image": finalStage.baseImage},
-				[]string{fmt.Sprintf("Add USER 65532:65532 to the final runtime stage in %s", relPath)},
+				fmt.Sprintf("Add USER 65532:65532 to the final runtime stage in %s", relPath),
 				now,
 			),
 		}
@@ -858,7 +830,7 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 				core.RiskHigh,
 				relPath, "final-stage", finalStage.userLine,
 				map[string]any{"file": relPath, "line": finalStage.userLine, "user": effectiveUser},
-				[]string{fmt.Sprintf("Replace USER %s with a non-root UID (e.g. USER 65532:65532) in %s", effectiveUser, relPath)},
+				fmt.Sprintf("Replace USER %s with a non-root UID (e.g. USER 65532:65532) in %s", effectiveUser, relPath),
 				now,
 			),
 		}
@@ -978,7 +950,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 					"host_pid":     podSpec.HostPID,
 					"host_ipc":     podSpec.HostIPC,
 				},
-				[]string{fmt.Sprintf("Disable hostNetwork/hostPID/hostIPC on %s in %s", workloadName, relPath)},
+				fmt.Sprintf("Disable hostNetwork/hostPID/hostIPC on %s in %s", workloadName, relPath),
 				now,
 			))
 		}
@@ -998,7 +970,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 				core.RiskCritical,
 				relPath, workloadName, line,
 				map[string]any{"file": relPath, "line": line, "workload": workloadName, "docker_sock_mounted": true},
-				[]string{fmt.Sprintf("Remove hostPath docker.sock volume from %s in %s", workloadName, relPath)},
+				fmt.Sprintf("Remove hostPath docker.sock volume from %s in %s", workloadName, relPath),
 				now,
 			))
 		}
@@ -1016,7 +988,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 				core.RiskHigh,
 				relPath, workloadName, line,
 				map[string]any{"file": relPath, "line": line, "workload": workloadName, "mounts": otherMounts},
-				[]string{fmt.Sprintf("Remove sensitive hostPath mounts (%s) from %s", strings.Join(otherMounts, ", "), workloadName)},
+				fmt.Sprintf("Remove sensitive hostPath mounts (%s) from %s", strings.Join(otherMounts, ", "), workloadName),
 				now,
 			))
 		}
@@ -1037,7 +1009,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 					core.RiskCritical,
 					relPath, workloadName+":"+cName, pLine,
 					map[string]any{"file": relPath, "line": pLine, "workload": workloadName, "container": cName, "privileged": true},
-					[]string{fmt.Sprintf("Set securityContext.privileged: false on container %s in %s", cName, relPath)},
+					fmt.Sprintf("Set securityContext.privileged: false on container %s in %s", cName, relPath),
 					now,
 				))
 			}
@@ -1051,7 +1023,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 						core.RiskHigh,
 						relPath, workloadName+":"+cName, cLine,
 						map[string]any{"file": relPath, "line": cLine, "workload": workloadName, "container": cName, "capabilities": caps},
-						[]string{fmt.Sprintf("Drop %s from capabilities.add on container %s", strings.Join(caps, ", "), cName)},
+						fmt.Sprintf("Drop %s from capabilities.add on container %s", strings.Join(caps, ", "), cName),
 						now,
 					))
 				}
@@ -1064,7 +1036,7 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 					core.RiskHigh,
 					relPath, workloadName+":"+cName, cLine,
 					map[string]any{"file": relPath, "line": cLine, "workload": workloadName, "container": cName},
-					[]string{fmt.Sprintf("Set securityContext.runAsNonRoot: true and runAsUser: 65532 on %s in %s", cName, relPath)},
+					fmt.Sprintf("Set securityContext.runAsNonRoot: true and runAsUser: 65532 on %s in %s", cName, relPath),
 					now,
 				))
 			}
@@ -1103,7 +1075,7 @@ func k8sContainerRunsAsRoot(podSC *k8sPodSecCtx, ctrSC *k8sContainerSecCtx, imag
 	return collectors.IsContainerRunningAsRoot("", image, false)
 }
 
-func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, component string, line int, ev map[string]any, cmds []string, now time.Time) core.Finding {
+func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, component string, line int, ev map[string]any, fix string, now time.Time) core.Finding {
 	if line <= 0 {
 		line = 1
 	}
@@ -1123,7 +1095,7 @@ func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, comp
 		Reachability: core.Reachability{Level: core.ReachUnknown},
 		Remediation: core.RemediationPlan{
 			TemplateID: remediation.TemplateZT06ContainerLeastPrivilege,
-			Commands:   cmds,
+			Before:     []core.PlanNote{{Text: fix}}, // the author of the file makes the change
 		},
 		Status:      core.StatusNew,
 		FirstSeenAt: now,

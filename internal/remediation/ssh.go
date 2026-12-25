@@ -93,9 +93,10 @@ func renderSSHTunnelOnly(h *Host, _ core.Finding, params map[string]string) core
 	if via, err := netip.ParseAddr(h.Login); err == nil && !slices.ContainsFunc(tunnel.networks(), func(p netip.Prefix) bool { return p.Contains(via) }) {
 		plan.After = []core.PlanNote{note("kyuu_over_tunnel", "old", cmp.Or(h.Address, h.Login), "new", addr.String())}
 	}
-	keep := h.insiders("tcp", port)
+	ports := []hostPort{{"tcp", port}}
+	keep := h.insiders(ports...)
 	keep.sessions = true
-	c := h.closePort("tcp", port, keep)
+	c := h.closePorts(ports, keep)
 	plan.Variant = c.variant
 	h.applyGuarded(&plan, "ssh-tunnel-"+strconv.Itoa(port), c.change, c.undo)
 	return plan

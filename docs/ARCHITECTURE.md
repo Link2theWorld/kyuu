@@ -133,7 +133,7 @@ Because a blue-team tool aggregates credentials across every monitored host and 
 ### Restricted host onboarding (`scripts/kyuu-target-init.sh`)
 
 - **SSH forced command:** OpenSSH has no native read-only key flag. `kyuu-target-init.sh` creates an unprivileged `kyuu-ro` user (excluded from `sudo`, `wheel`, and `docker`), installs `/usr/local/bin/kyuu-readonly-collect.sh` owned by `root:root` (`0755`), and writes `~kyuu-ro/.ssh/authorized_keys` (`0600`) with `command="/usr/local/bin/kyuu-readonly-collect.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty`. Any SSH session authenticated with that key executes only the fixed root-owned snapshot script.
-- **Minimal sudoers allowlist:** `/etc/sudoers.d/kyuu-ro` (`0440`, checked with `visudo -cf`) permits one command as root: `kyuu-readonly-collect.sh --read-protected`, the root-owned collector that prints the listening processes, packet filter, effective sshd settings, containers, sudoers, other accounts' keys, and which accounts have a password, log in, and run programs or cron jobs. It writes nothing and prints no secret value.
+- **Minimal sudoers allowlist:** `/etc/sudoers.d/kyuu-ro` (`0440`, checked with `visudo -cf`) permits one command as root: `kyuu-readonly-collect.sh --read-protected`, the root-owned collector that prints the listening processes, the packages whose code each service runs, packet filter, effective sshd settings, containers, sudoers, other accounts' keys, and which accounts have a password, log in, and run programs or cron jobs. It writes nothing and prints no secret value.
 - **Read-only Docker Socket Proxy:** Mounting `/var/run/docker.sock:ro` inside a container does not block `POST` requests to the Unix socket and remains equivalent to full host `root`. KYUU deploys `tecnativa/docker-socket-proxy` bound strictly to loopback (`127.0.0.1:2375:2375`) with `POST=0`, `EXEC=0`, `SECRETS=0`, `AUTH=0`, `--read-only`, `--cap-drop ALL`, and `no-new-privileges:true`. Both `Config.Validate()` and `DockerProxyCollector` reject direct `unix:///var/run/docker.sock` endpoints.
 
 ### Windows hosts (v0.5)
@@ -327,7 +327,7 @@ Module 4 tracks six concrete Zero Trust laws (`ZT-01` through `ZT-06`). Each law
 
 | Law ID | Law name | Fact sources | Assessment version |
 |---|---|---|---|
-| `ZT-01` | Static passwords and long-lived keys | `secret.metadata`; `cloud.iam_access_key` (age over 90 days), `cloud.iam_federation` (STS / OIDC) | v0.1 (partial) -> v0.3 (full) |
+| `ZT-01` | Static passwords and long-lived keys | `secret.app_file`, `secret.credential_file`, `secret.metadata`; `cloud.iam_access_key` (age over 90 days), `cloud.iam_federation` (STS / OIDC) | v0.1 (partial) -> v0.3 (full) |
 | `ZT-02` | Public management plane exposure | `host.socket`, `host.tunnel`, `host.proxy_route`; `cloudflare.dns_record`; `cloud.firewall_rule`; `k8s.service` | v0.1 (full), extended in v0.2 and v0.3 |
 | `ZT-03` | Privileged account MFA coverage | `org.member` admin 2FA (v0.2); `cloud.iam_user`, `idp.user` privileged MFA (v0.3) | v0.2 (partial) -> v0.3 (full) |
 | `ZT-04` | East-west default trust | `zt04.eastwest_probe` from the opt-in TCP-handshake collector | v0.2 |
@@ -352,15 +352,15 @@ Summary = "<Score>/100 · <AssessedCount>/6"   (or "N/A · 0/6" when AssessedCou
 
 Across the 3-host golden set (`host-01`, `host-02`, `host-03`):
 
-- **`ZT-01` (`partial`, `65/100`):** Starts at `100`; deducts `20` for `HIGH` plaintext PostgreSQL password in `compose.yml` and `15` for `MEDIUM` long-lived static tokens in `.env` (`100 - 20 - 15 = 65`).
-- **`ZT-02` (`partial`, `50/100`):** Starts at `100`; deducts `35` for `CRITICAL` public unauthenticated Redis (`0.0.0.0:6379` on `host-02`) and `15` for `MEDIUM` public SSH (`0.0.0.0:22` on `host-01`), while Tailscale-bound Grafana (`100.64.0.2:3000`) and Cloudflare-tunneled Coolify (`127.0.0.1:8000`) are isolated (`100 - 35 - 15 = 50`).
+- **`ZT-01` (`partial`, `65/100`):** Starts at `100`; deducts `20` for the `HIGH` `compose.yml` and `15` for the `MEDIUM` `.env` with secrets that every account can read (`100 - 20 - 15 = 65`).
+- **`ZT-02` (`partial`, `25/100`):** Starts at `100`; deducts `35` for `CRITICAL` public unauthenticated Redis (`0.0.0.0:6379` on `host-02`), `25` for `HIGH` public Jenkins (`0.0.0.0:8080` on `host-02`) and `15` for `MEDIUM` public SSH (`0.0.0.0:22` on `host-01`), while Tailscale-bound Grafana (`100.64.0.2:3000`) and Cloudflare-tunneled Coolify (`127.0.0.1:8000`) are isolated (`100 - 35 - 25 - 15 = 25`).
 - **`ZT-03`, `ZT-04`, `ZT-05` (`not_assessed`):** Excluded from the denominator; summary set to `Not assessed`.
-- **`ZT-06` (`partial`, `50/100`):** 2 of 4 inspected containers on `host-03` meet the least-privilege baseline while `acme-worker` and `acme-ops-agent` violate `privileged: true` / `docker.sock` (`round(2 / 4 * 100) = 50`).
+- **`ZT-06` (`partial`, `50/100`):** 2 of 4 inspected containers on `host-03` cannot take over the host, while `acme-worker` and `acme-ops-agent` can through `privileged: true` and `docker.sock` (`round(2 / 4 * 100) = 50`).
 
 Result across the 3 assessed laws:
 
 ```text
-round((65 + 50 + 50) / 3) = round(165 / 3) = 55   ->   55/100 · 3/6
+round((65 + 25 + 50) / 3) = round(140 / 3) = 47   ->   47/100 · 3/6
 ```
 
 The team scenario (`kyuu demo --team`) supplies Org, cloud IAM, IdP, east-west, static auth, and Kubernetes facts, so all six laws are assessed and the summary reads `<score>/100 · 6/6`.

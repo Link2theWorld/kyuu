@@ -152,7 +152,7 @@ func RegisterAll(reg *core.Registry) error {
 //   - ZT-06: Host Docker containers + K3s/Kubernetes runtime least privilege.
 //
 // Backward Compatibility: Given ONLY the v0.1 3-host golden set facts & findings, EvaluateAllLaws yields
-// the exact "55/100 · 3/6" (ZT-01=65, ZT-02=50, ZT-06=50; ZT-03..05 "Not assessed").
+// the exact "47/100 · 3/6" (ZT-01=65, ZT-02=25, ZT-06=50; ZT-03..05 "Not assessed").
 func EvaluateAllLaws(ctx context.Context, eval core.EvalContext, findings []core.Finding) core.ZeroTrustScore {
 	laws := core.DefaultZeroTrustLaws()
 	for i := range laws {
@@ -361,14 +361,14 @@ func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.Zero
 
 	if len(zt01Findings) == 0 {
 		score := 100
-		summary := "No static credentials detected on hosts or repositories (partial scope)"
+		summary := "No exposed passwords or keys found on hosts or in repositories (partial scope)"
 		switch {
 		case hasCloudIAMFacts:
 			summary = "No static secrets detected; cloud IAM keys <= 90 d with STS/OIDC enabled"
 		case hasADFacts && !hasHostOrRepoFacts:
 			summary = "No Active Directory static credential or Kerberos weaknesses detected"
 		case hasADFacts && hasHostOrRepoFacts:
-			summary = "No static credentials detected on hosts, repositories, or Active Directory (partial scope)"
+			summary = "No exposed passwords or keys found on hosts, in repositories or in Active Directory (partial scope)"
 		}
 		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT01,
@@ -609,10 +609,10 @@ func classifyCloudflareMgmtHost(hostname, explicitSvc string, port int) (label s
 		}
 	}
 	if ai, ok := core.AIServiceForHostname(hostname); ok {
-		return ai.Display, ai.Critical, true
+		return ai.Display, ai.Severity == core.RiskCritical, true
 	}
 	if ai, ok := core.AIServiceForProcess("", port); ok {
-		return ai.Display, ai.Critical, true
+		return ai.Display, ai.Severity == core.RiskCritical, true
 	}
 	for _, sub := range []string{"ssh.", "bastion.", "portainer.", "coolify.", "dokploy.", "grafana."} {
 		if strings.HasPrefix(hostname, sub) || strings.Contains(comb, strings.TrimSuffix(sub, ".")) {

@@ -17,7 +17,10 @@ import (
 // The commands LocalCollector runs on the live root. localRunner starts no other argv.
 var (
 	lastlogCommand = []string{"lastlog"}
-	rpmCommand     = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n"}
+	rpmCommand     = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\t%{VENDOR}\n"}
+	// rpm of Red Hat 7 does not know modules.
+	rpmCommandOld  = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n"}
+	rpmDirsCommand = []string{"rpm", "-qa", "--qf", "[%{DIRNAMES}\n]"}
 	// liveCommand prints the sections of the running system.
 	liveCommand = []string{"sh", "-c", scripts.ReadonlyCollect, "kyuu-readonly-collect.sh", "--live"}
 )
@@ -40,7 +43,7 @@ var systemRunner = localRunner{
 
 func (r localRunner) run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	argv := append([]string{name}, args...)
-	allowed := [][]string{lastlogCommand, rpmCommand, liveCommand}
+	allowed := [][]string{lastlogCommand, rpmCommand, rpmCommandOld, rpmDirsCommand, liveCommand}
 	if !slices.ContainsFunc(allowed, func(a []string) bool { return slices.Equal(a, argv) }) {
 		return nil, fmt.Errorf("collectors: local command %.80q is not allowed", argv)
 	}

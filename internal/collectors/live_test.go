@@ -1,12 +1,16 @@
 package collectors_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -104,8 +108,9 @@ func TestLiveHostFacts(t *testing.T) {
 	if db["compose_service"] != "db" || db["compose_dir"] != "/opt/app" || db["privileged"] != true || db["running_as_root"] != false {
 		t.Errorf("app-db-1: %v", db)
 	}
-	if got := fmt.Sprint(db["compose_lines"]); got != `[/opt/app/compose.yml:9:- "6390:6379" /opt/app/compose.yml:10:privileged: true]` {
-		t.Errorf("compose lines: %s", got)
+	if lines := db["compose_lines"].([]string); len(lines) != 9 || lines[0] != "/opt/app/compose.yml:1:services:" ||
+		lines[8] != "/opt/app/compose.yml:10:    privileged: true" {
+		t.Errorf("compose lines: %q", lines)
 	}
 	if len(containers) != 3 || len(factsOf(ubuntu, core.FactKindContainerInventory)) != 1 {
 		t.Errorf("containers: %v", containers)
@@ -119,6 +124,105 @@ func TestLiveHostFacts(t *testing.T) {
 	users := factsOf(ubuntu, collectors.FactHostUser)
 	if ops := users["ops"]; ops["has_password"] != false || ops["nopasswd"] != true {
 		t.Errorf("ops: %v", ops)
+	}
+}
+
+// What a fix has to leave to a container, and the variables it would lose.
+func TestLiveContainerRights(t *testing.T) {
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"}, `===KYUU_META===
+host=h
+collector=2
+===KYUU_SECTION:containers===
+engine=docker running=2
+{"Engine":"docker","Id":"a1","Name":"/gw","Config":{"User":"","Image":"docker.litellm.ai/berriai/litellm:main-stable"},"HostConfig":{"Privileged":true,"NetworkMode":"gw_default","CapAdd":["CAP_SYS_ADMIN"]},"Mounts":[{"Type":"bind","Source":"/etc","Destination":"/host/etc","RW":false},{"Type":"bind","Source":"/root","Destination":"/r","RW":true}]}
+{"Engine":"docker","Id":"b2","Name":"/own","Config":{"User":"","Image":"example.com/own-litellm:1"}}
+litellm b2 none
+service b2 own.service /etc/containers/systemd/own.container
+uid a1 0
+uses a1 /dev/ttyUSB0
+uses a1 net:wg0
+litellm a1 none
+env a1 OPENAI_API_KEY
+env a1 AZURE_API_KEY=
+label a1 com.docker.compose.project=gw
+label a1 com.docker.compose.service=gw
+label a1 com.docker.compose.project.working_dir=/srv/gw
+label a1 com.docker.compose.project.config_files=/srv/gw/compose.yml
+label a1 com.docker.compose.project.environment_file=prod.env
+compose|/srv/gw/compose.yml|1||services:
+compose|/srv/gw/compose.yml|2|db|  db:
+compose|/srv/gw/compose.yml|9|gw|  gw:
+unset|/srv/gw/compose.yml|gw|OPENAI_API_KEY|OPENAI_API_KEY
+unset|/srv/gw/compose.yml|gw|AZURE_API_KEY|AZURE_API_KEY
+unset|/srv/gw/compose.yml|gw|TAG|
+unset|/srv/gw/compose.yml|db|PORT|
+unset|/srv/gw/compose.yml||SUFFIX|
+===KYUU_END===
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := factsOf(facts, collectors.FactContainerRuntime)["gw"]
+	for key, want := range map[string]string{
+		"uses":                  "[/dev/ttyUSB0 net:wg0]",
+		"sensitive_host_mounts": "[/etc /root]",
+		"read_only_mounts":      "[/etc]",
+		"compose_env_files":     "[prod.env]",
+		"compose_lines":         "[/srv/gw/compose.yml:1:services: /srv/gw/compose.yml:9:  gw:]",
+		// AZURE_API_KEY is empty in the container too, and PORT belongs to another service.
+		"compose_unset": "[OPENAI_API_KEY TAG SUFFIX]",
+		"ai_config":     "map[MASTER_KEY:none]",
+	} {
+		if got := fmt.Sprint(gw[key]); got != want {
+			t.Errorf("%s: got %s, want %s", key, got, want)
+		}
+	}
+	if own := factsOf(facts, collectors.FactContainerRuntime)["own"]; own["service_unit"] != "own.service" || own["service_file"] != "/etc/containers/systemd/own.container" {
+		t.Errorf("own: %v", own)
+	}
+}
+
+// Podman puts a format into {{range .}}, and knows the field by the name ID that is Id in its JSON. Docker takes both.
+func TestContainerFormatsWorkInPodman(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "kyuu-readonly-collect.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var container struct {
+		ID, Name string
+		Args     []string
+		Config   struct {
+			User, Image string
+			Env         []string
+			Labels      map[string]string
+		}
+		HostConfig struct {
+			Privileged, AutoRemove bool
+			NetworkMode, CapAdd    string
+			RestartPolicy          struct{ Name string }
+		}
+		Mounts          []string
+		NetworkSettings struct{ Ports []string }
+	}
+	container.ID, container.Args = "a1", []string{"--port"}
+	container.Config.Env, container.Config.Labels = []string{"TZ=UTC"}, map[string]string{"app": "shop"}
+	var out strings.Builder
+	for _, format := range regexp.MustCompile(`(?m)^    ct_(?:main|more)='(.*)'$`).FindAllSubmatch(script, -1) {
+		inspect, err := template.New("inspect").Funcs(template.FuncMap{"json": func(v any) (string, error) {
+			raw, err := json.Marshal(v)
+			return string(raw), err
+		}}).Parse("{{range .}}" + string(format[1]) + "{{end}}")
+		if err == nil {
+			err = inspect.Execute(&out, []any{container})
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	for _, want := range []string{`"Id":"a1"`, "env a1 TZ=UTC\n", "label a1 app=shop\n", "arg a1 --port\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in\n%s", want, out.String())
+		}
 	}
 }
 
@@ -162,6 +266,26 @@ unread|sshd -T|needs root
 	}
 }
 
+// The database keeps a fact whose hash stays the same, so the hash has to cover all of it.
+func TestHashOfHostMetaCoversTheRunningSystem(t *testing.T) {
+	hash := func(sshd string) string {
+		facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "h"},
+			"===KYUU_META===\nhost=h\nos_id=ubuntu\nos_version=24.04\ncollector=2\n===KYUU_SECTION:sshd===\n"+sshd+"\n===KYUU_END===\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range facts {
+			if f.Kind == collectors.FactHostMeta {
+				return f.ContentHash
+			}
+		}
+		return ""
+	}
+	if broken, repaired := hash("unread|sshd -T|/etc/ssh/sshd_config: line 3: Bad configuration option: X"), hash("port 22"); broken == repaired {
+		t.Error("a part that could not be read leaves the hash as it is")
+	}
+}
+
 // A host without an init system that the collector knows differs from one whose services were not read.
 func TestServicesOfAHostWithoutAnInitSystem(t *testing.T) {
 	for section, want := range map[string]int{
@@ -179,17 +303,167 @@ func TestServicesOfAHostWithoutAnInitSystem(t *testing.T) {
 // The script installed by an earlier release does not print every section.
 func TestOldCollectorOnTheHost(t *testing.T) {
 	old := "===KYUU_META===\nhost=h\nos_id=ubuntu\nos_version=24.04\n===KYUU_SECTION:passwd===\nroot:x:0:0:root:/root:/bin/bash\n===KYUU_END===\n"
+	services := strings.Replace(old, "host=h\n", "host=h\ncollector=2\n", 1)
 	for name, tc := range map[string]struct {
 		raw  string
 		want int
 	}{
-		"older script":   {old, 1},
-		"current script": {strings.Replace(old, "host=h\n", "host=h\ncollector=2\n", 1), 0},
+		"before services":          {old, 2},
+		"before application files": {services, 1},
+		"current script":           {strings.Replace(services, "===KYUU_END===", "===KYUU_SECTION:app_files===\n===KYUU_END===", 1), 0},
 	} {
 		facts, err := collectors.ParseSSHOutput("ssh", core.TargetConfig{ID: "h"}, tc.raw)
 		if got := core.UnreadParts(facts); err != nil || len(got) != tc.want {
 			t.Errorf("%s: %v %v", name, got, err)
 		}
+	}
+}
+
+// Cloud providers translate the public address of a server to the private one of its first interface, so that a service
+// on the private address is on the internet.
+func TestTranslatedPublicAddress(t *testing.T) {
+	private := "[ip -o addr show]\n1: lo    inet 127.0.0.1/8 scope host lo\n2: eth0    inet 10.0.0.5/24 brd 10.0.0.255 scope global eth0\n3: eth1    inet 10.9.0.5/24 brd 10.9.0.255 scope global eth1\n" +
+		"[ip route show default]\ndefault via 10.0.0.1 dev eth0\n"
+	public := strings.Replace(private, "inet 10.0.0.5/24 brd 10.0.0.255", "inet 203.0.113.10/24 brd 203.0.113.255", 1)
+	for name, tc := range map[string]struct {
+		target  core.TargetConfig
+		network string
+		want    []string // the addresses strangers reach under another one
+	}{
+		"logged in to an address the host does not have": {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n", []string{"10.0.0.5"}},
+		"logged in to a name from a public address":      {core.TargetConfig{Host: "vm.example.com"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", []string{"10.0.0.5"}},
+		"audited on the server by somebody logged in":    {core.TargetConfig{}, private + "[established]\n10.0.0.5:22 198.51.100.7\n", []string{"10.0.0.5"}},
+		"audited on the server, public address known":    {core.TargetConfig{PublicIP: "203.0.113.10"}, private, []string{"10.0.0.5"}},
+		"two interfaces with a public address each":      {core.TargetConfig{Host: "203.0.113.10"}, private + "[login]\n10.0.0.5\n[established]\n10.9.0.5:5432 198.51.100.8\n", []string{"10.0.0.5", "10.9.0.5"}},
+
+		"logged in from the private network":                {core.TargetConfig{Host: "10.0.0.5"}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 10.0.0.9\n", nil},
+		"audited on the server, nothing known":              {core.TargetConfig{}, private, nil},
+		"the host connects to others itself":                {core.TargetConfig{}, private + "[established]\n10.0.0.5:40022 198.51.100.7\n", nil},
+		"only the port for the login is forwarded":          {core.TargetConfig{Host: "203.0.113.10", SSHPort: 20122}, private + "[login]\n10.0.0.5\n[established]\n10.0.0.5:22 198.51.100.7\n", nil},
+		"the interface has the public address":              {core.TargetConfig{Host: "203.0.113.10", PublicIP: "203.0.113.10"}, public + "[login]\n203.0.113.10\n[established]\n203.0.113.10:22 198.51.100.7\n", nil},
+		"through a tunnel to a host with a private address": {core.TargetConfig{Host: "100.64.0.5"}, private + "[login]\n100.64.0.5\n[established]\n100.64.0.5:22 100.64.0.9\n", nil},
+	} {
+		tc.target.ID = "h"
+		raw := `===KYUU_META===
+host=h
+collector=2
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      511          0.0.0.0:22        0.0.0.0:*     users:(("sshd",pid=10,fd=3))
+tcp   LISTEN 0      511         10.0.0.5:6379      0.0.0.0:*     users:(("redis-server",pid=70,fd=6))
+tcp   LISTEN 0      511         10.9.0.5:5432      0.0.0.0:*     users:(("postgres",pid=71,fd=6))
+===KYUU_SECTION:network===
+` + tc.network + "===KYUU_END===\n"
+		facts, err := collectors.ParseCollectorOutput("ssh", tc.target, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range factsOf(facts, collectors.FactHostSocket) {
+			bind := s["bind_address"].(string)
+			want := slices.Contains(tc.want, bind)
+			if got := s["behind_nat"] == true; got != want {
+				t.Errorf("%s: %s:%v behind_nat = %v, want %v", name, bind, s["port"], got, want)
+			}
+			if got := core.SocketAddress(s); want && got != "0.0.0.0" || !want && got != bind {
+				t.Errorf("%s: strangers find %s:%v at %s", name, bind, s["port"], got)
+			}
+		}
+	}
+}
+
+// The script prints values only of the variables it knows, so it has to know those whose value the services depend on.
+func TestScriptPrintsSettingsOfServices(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), "scripts", "kyuu-readonly-collect.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, ok := strings.Cut(string(script), `split("ENABLE_SIGNUP `)
+	if !ok {
+		t.Fatal("the list of variables is not in the script")
+	}
+	list, _, _ = strings.Cut(list, `"`)
+	printed := append(strings.Fields(list), "NEO4J_AUTH")
+	for _, s := range core.Services {
+		for _, setting := range slices.Concat(s.LoginSettings, s.OpenSettings) {
+			name, _, valued := strings.Cut(setting, "=")
+			if valued && !strings.HasPrefix(name, "-") && !slices.Contains(printed, name) {
+				t.Errorf("%s: the script does not print the value of %s", s.Slug, name)
+			}
+		}
+	}
+}
+
+// Every member of a swarm answers on the published ports of all its services. Older versions of Docker hold the ports
+// themselves, newer ones through docker-proxy, and no container shows them.
+func TestPortsOfASwarm(t *testing.T) {
+	for _, process := range []string{"dockerd", "docker-proxy"} {
+		facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, `===KYUU_META===
+host=web-01
+collector=2
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      4096               *:2377            *:*     users:(("dockerd",pid=65,fd=25))
+tcp   LISTEN 0      4096               *:7946            *:*     users:(("dockerd",pid=65,fd=30))
+tcp   LISTEN 0      4096               *:8080            *:*     users:(("`+process+`",pid=65,fd=42))
+tcp   LISTEN 0      4096               *:3307            *:*     users:(("`+process+`",pid=65,fd=43))
+tcp   LISTEN 0      4096               *:9200            *:*     users:(("`+process+`",pid=65,fd=44))
+===KYUU_SECTION:containers===
+engine=docker running=1
+swarm shop example/shop:1 *:8080->3000/tcp, *:8443-8444->443-444/tcp
+
+swarm db mysql:8 *:3307->3306/tcp
+{"Engine":"docker","Id":"bb2ee64d80a1","Name":"/shop.1.kvvxd31hqx41d9v7kq0fbfp1v","Config":{"Image":"example/shop:1@sha256:25a0"},"HostConfig":{"NetworkMode":"default"},"Mounts":[],"NetworkSettings":{"Ports":{"3000/tcp":null}}}
+===KYUU_END===
+`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[any]string{}
+		for _, s := range factsOf(facts, collectors.FactHostSocket) {
+			got[s["port"]] = fmt.Sprint(s["process"], " ", s["service"], " ", s["service_guess"], " ", s["container"], " ", s["container_port"], " ", s["published"])
+		}
+		want := map[any]string{
+			2377: "dockerd docker-api <nil> <nil> <nil> <nil>",
+			7946: "dockerd docker-api <nil> <nil> <nil> <nil>",
+			8080: "docker-proxy  <nil> shop.1.kvvxd31hqx41d9v7kq0fbfp1v 3000 true",
+			8443: "  <nil> shop.1.kvvxd31hqx41d9v7kq0fbfp1v 443 true", // Docker without docker-proxy forwards in the kernel
+			8444: "  <nil> shop.1.kvvxd31hqx41d9v7kq0fbfp1v 444 true",
+			3307: "docker-proxy mysql <nil> db 3306 true",
+			9200: "docker-proxy elasticsearch true <nil> <nil> true",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s:\n got %v\nwant %v", process, got, want)
+		}
+	}
+}
+
+// A port that a container engine holds for a container nobody could list is named. Podman shows the containers of a user
+// to that user alone.
+func TestPortsOfUnseenContainers(t *testing.T) {
+	facts, err := collectors.ParseCollectorOutput("ssh", core.TargetConfig{ID: "web-01"}, `===KYUU_META===
+host=web-01
+collector=2
+===KYUU_SECTION:listening_sockets===
+Netid State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+tcp   LISTEN 0      4096               *:8080            *:*     users:(("rootlessport",pid=65,fd=42))
+tcp   LISTEN 0      4096         0.0.0.0:3000      0.0.0.0:*     users:(("docker-proxy",pid=66,fd=4))
+tcp   LISTEN 0      4096            [::]:3000         [::]:*     users:(("docker-proxy",pid=67,fd=4))
+udp   UNCONN 0      0            0.0.0.0:5353      0.0.0.0:*     users:(("pasta.avx2",pid=68,fd=4))
+tcp   LISTEN 0      4096       127.0.0.1:5000      0.0.0.0:*     users:(("docker-proxy",pid=69,fd=4))
+tcp   LISTEN 0      4096         0.0.0.0:9000      0.0.0.0:*     users:(("docker-proxy",pid=70,fd=4))
+tcp   LISTEN 0      4096         0.0.0.0:2049      0.0.0.0:*
+===KYUU_SECTION:containers===
+engine=docker running=1
+{"Engine":"docker","Id":"bb2ee64d80a1","Name":"/files","Config":{"Image":"minio/minio"},"HostConfig":{"NetworkMode":"bridge"},"Mounts":[],"NetworkSettings":{"Ports":{"9000/tcp":[{"HostIp":"0.0.0.0","HostPort":"9000"}]}}}
+engine=podman running=0
+===KYUU_END===
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []core.UnreadPart{{TargetID: "web-01", Part: "container ports: the containers behind them are not visible (8080/tcp, 3000/tcp, 5353/udp)"}}
+	if got := core.UnreadParts(facts); !reflect.DeepEqual(got, want) {
+		t.Errorf("unread %q, want %q", got, want)
 	}
 }
 

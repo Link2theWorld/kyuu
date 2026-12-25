@@ -7,11 +7,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 // CommandRunner executes fixed read-only local diagnostic commands when inspecting live "/" without snapshot files.
@@ -105,6 +108,7 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		}
 	}
 	live := parseLiveSections(sections, daysSinceEpoch(now))
+	live.Network.NAT = live.natAddresses(target)
 	live.addLogins(&lastlog)
 	var sudoers []SudoerEntry
 	if raw, ok := sections["sudoers"]; ok {
@@ -150,7 +154,10 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 
 	proxyRoutes := scanLocalProxyConfigs(files, target.ProxyConfigPaths)
 	containers := scanLocalContainers(files, target.ComposePaths)
-	deps := scanLocalDependencyManifests(files, target.RepoPaths)
+	deps := scanLocalDependencyManifests(ctx, files, target.RepoPaths, c.CommandRunner)
+	if root == "/" {
+		DescribeInstallations(root, deps, passwdEntries)
+	}
 	live.Unread = append(live.Unread, files.unread...)
 
 	var histPtr *int
@@ -167,6 +174,9 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	// A snapshot root may leave the file out; on the live root the sockets always belong to the result.
 	if !live.SocketsRead && (root == "/" || sections["listening_sockets"] != "") {
 		meta.Data[core.HostMetaSocketsUncollected] = true
+	}
+	if _, read := sections[credfile.AppSectionName]; !read && root == "/" {
+		meta.Data[core.HostMetaFilesUncollected] = true
 	}
 	liveFacts := buildLiveFacts(c.ID(), targetID, &live, &meta, now)
 	facts = append(facts, meta)
@@ -230,6 +240,12 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		running = append(running, buildContainerRuntimeFact(c.ID(), targetID, cnt, now))
 	}
 	facts = mergeContainerFacts(facts, running)
+	facts = append(facts, live.appFileFacts(c.ID(), targetID, passwdEntries, groupInfo, now)...)
+	if root == "/" && runtime.GOOS == "linux" {
+		credFiles := credfile.Discover(ctx, root).Files
+		live.addReaders(credFiles, passwdEntries, groupInfo)
+		facts = append(facts, credfile.BuildFacts(c.ID(), targetID, "local", credFiles, now)...)
+	}
 	if live.ContainersRead {
 		facts = append(facts, buildContainerInventoryFact(c.ID(), targetID, "collector", len(live.Containers), now))
 	}
@@ -354,8 +370,11 @@ func readLocalPackages(ctx context.Context, files *hostFiles, ecosystem string, 
 	if rpmRaw, err := files.read("packages", filepath.Join(files.root, "var", "lib", "rpm", "packages.txt")); err == nil && rpmRaw != "" {
 		return ParsePackagesSection("manager=rpm\n"+rpmRaw, ecosystem)
 	}
-	if files.root == "/" && runner != nil {
-		if out, err := runner(ctx, rpmCommand[0], rpmCommand[1:]...); err == nil && len(out) > 0 {
+	if files.root != "/" || runner == nil {
+		return nil
+	}
+	for _, argv := range [][]string{rpmCommand, rpmCommandOld} {
+		if out, err := runner(ctx, argv[0], argv[1:]...); err == nil && len(out) > 0 {
 			return ParsePackagesSection("manager=rpm\n"+string(out), ecosystem)
 		}
 	}
@@ -377,11 +396,9 @@ func enrichSocketsWithLocalServiceConfigs(files *hostFiles, sockets []SocketEntr
 		}
 	}
 	for i := range sockets {
-		if sockets[i].Process == "redis-server" || sockets[i].Service == "redis" || sockets[i].Port == 6379 {
-			if !sockets[i].HasAuthInfo {
-				sockets[i].HasAuthInfo = true
-				sockets[i].AuthEnabled = hasRequirePass
-			}
+		if sockets[i].Service == "redis" && !sockets[i].HasAuthInfo {
+			sockets[i].HasAuthInfo = true
+			sockets[i].AuthEnabled = hasRequirePass
 		}
 	}
 	return sockets
@@ -511,7 +528,9 @@ func discoverComposeFiles(files *hostFiles, extra []string) []string {
 	return found
 }
 
-func scanLocalDependencyManifests(files *hostFiles, repoPaths []string) []DependencyEntry {
+// scanLocalDependencyManifests finds the programs that bring packages of their own along. The runner is nil when the
+// files are not those of the running system.
+func scanLocalDependencyManifests(ctx context.Context, files *hostFiles, repoPaths []string, runner CommandRunner) []DependencyEntry {
 	var searchRoots []string
 	for _, rp := range repoPaths {
 		_, realPath := resolveVirtualAndRealPath(files.root, rp)
@@ -522,7 +541,6 @@ func scanLocalDependencyManifests(files *hostFiles, repoPaths []string) []Depend
 	}
 
 	var manifests []string
-	seenReal := make(map[string]bool)
 	for _, sr := range searchRoots {
 		_ = filepath.WalkDir(sr, func(path string, d fs.DirEntry, err error) error {
 			files.note("dependencies", path, err)
@@ -530,59 +548,76 @@ func scanLocalDependencyManifests(files *hostFiles, repoPaths []string) []Depend
 				return nil
 			}
 			if d.IsDir() {
-				base := d.Name()
-				if base == "node_modules" || base == ".git" || base == "vendor" {
+				if holdsInstalledPackages(path) {
 					return filepath.SkipDir
 				}
 				return nil
 			}
 			switch d.Name() {
 			case "package.json", "go.mod", "go.mod.txt", "requirements.txt", "Dockerfile":
-				if !seenReal[path] {
-					seenReal[path] = true
-					manifests = append(manifests, path)
-				}
+				manifests = append(manifests, path)
 			}
 			return nil
 		})
 	}
-	sort.Strings(manifests)
+	slices.Sort(manifests)
+	manifests = withoutSystemPackages(ctx, files.root, slices.Compact(manifests), runner)
 
 	// Skip embed-safe mirror `worker-go-manifest/go.mod.txt` if canonical `go.mod` exists.
-	hasCanonicalGoMod := false
-	for _, f := range manifests {
-		if filepath.Base(f) == "go.mod" {
-			hasCanonicalGoMod = true
-			break
-		}
-	}
+	hasCanonicalGoMod := slices.ContainsFunc(manifests, func(f string) bool { return filepath.Base(f) == "go.mod" })
 
 	var out []DependencyEntry
 	for _, realPath := range manifests {
-		base := filepath.Base(realPath)
-		if base == "go.mod.txt" && hasCanonicalGoMod && strings.Contains(realPath, "-manifest") {
-			continue
-		}
-		raw, err := files.read("dependencies", realPath)
-		if err != nil || strings.TrimSpace(raw) == "" {
-			continue
-		}
 		virtPath := virtualManifestPath(files.root, realPath)
-		switch base {
-		case "package.json":
-			out = append(out, ParsePackageJSON(virtPath, raw)...)
-		case "go.mod", "go.mod.txt":
-			if strings.HasSuffix(virtPath, ".txt") {
-				virtPath = strings.TrimSuffix(virtPath, ".txt")
+		if filepath.Base(realPath) == "go.mod.txt" {
+			if hasCanonicalGoMod && strings.Contains(realPath, "-manifest") {
+				continue
 			}
-			out = append(out, ParseGoMod(virtPath, raw)...)
-		case "requirements.txt":
-			out = append(out, ParseRequirementsTxt(virtPath, raw)...)
-		case "Dockerfile":
-			out = append(out, ParseDockerfile(virtPath, raw)...)
+			virtPath = strings.TrimSuffix(virtPath, ".txt")
+		}
+		if raw, err := files.read("dependencies", realPath); err == nil {
+			out = append(out, InstalledDependencies(files.root, realPath, virtPath, raw)...)
 		}
 	}
 	return out
+}
+
+// holdsInstalledPackages reports whether a package manager filled the directory. The manifests in it are those of
+// other people's programs.
+func holdsInstalledPackages(dir string) bool {
+	switch filepath.Base(dir) {
+	case "node_modules", ".git", "vendor", "site-packages", "dist-packages":
+		return true
+	case "mod":
+		return filepath.Base(filepath.Dir(dir)) == "pkg" // of Go
+	}
+	return exists(filepath.Join(dir, "pyvenv.cfg")) || exists(filepath.Join(dir, "conda-meta"))
+}
+
+// withoutSystemPackages leaves out the files that came with a package of the system, which updates them too.
+func withoutSystemPackages(ctx context.Context, root string, files []string, runner CommandRunner) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	packaged := map[string]bool{}
+	lists, _ := filepath.Glob(filepath.Join(root, "var", "lib", "dpkg", "info", "*.list"))
+	for _, list := range lists {
+		raw, _ := os.ReadFile(list)
+		for line := range strings.Lines(string(raw)) {
+			packaged[filepath.Join(root, strings.TrimSuffix(line, "\n"))] = true
+		}
+	}
+	if len(lists) == 0 && root == "/" && runner != nil {
+		// rpm names the directories of its files. The two that everybody shares say nothing.
+		if out, err := runner(ctx, rpmDirsCommand[0], rpmDirsCommand[1:]...); err == nil {
+			dirs := strings.Split(string(out), "\n")
+			for _, f := range files {
+				dir := filepath.Dir(f) + "/"
+				packaged[f] = dir != "/opt/" && dir != "/srv/" && slices.Contains(dirs, dir)
+			}
+		}
+	}
+	return slices.DeleteFunc(files, func(f string) bool { return packaged[f] })
 }
 
 func virtualManifestPath(root, realPath string) string {

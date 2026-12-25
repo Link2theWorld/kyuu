@@ -131,7 +131,8 @@ func TestAudit_CredentialFiles_NoLLMParity_NoSecretValues(t *testing.T) {
 	for _, f := range noLLM.Findings {
 		byRule[f.RuleID]++
 	}
-	if byRule[secrets.RuleCredentialFile] != 13 || byRule[secrets.RuleLLMGatewayKey] != 1 {
+	// Only their owners read the other twelve.
+	if byRule[secrets.RuleCredentialFile] != 1 || byRule[secrets.RuleLLMGatewayKey] != 1 {
 		t.Fatalf("credential findings by rule = %v", byRule)
 	}
 	if len(withLLM.Findings) != len(noLLM.Findings) {

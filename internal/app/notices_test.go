@@ -184,6 +184,60 @@ func TestLiveFindingsOfManyNetworks(t *testing.T) {
 	b.want("told", b.told, "198.51.100.7 changed the AI gateway: POST /key/generate")
 }
 
+func served(client, file string) anomaly.Notice {
+	return anomaly.Notice{Rule: core.RuleLiveSecretServed, Client: client, Evidence: map[string]any{"file": file}}
+}
+
+// The owner has to look at every file that strangers got. Who else got it changes nothing about that.
+func TestLiveFindingsAboutFiles(t *testing.T) {
+	b := newBoardOfTest(t, openStoreOfTest(t), boardStart)
+	b.after(0, served("203.0.113.7", "/.env"), served("203.0.113.7", "/.git/config"))
+	b.after(time.Minute, served("198.51.100.4", "/.ENV"), served("", "/.git/config"))
+	b.want("two files", b.open(), "notified 198.51.100.4 downloaded /.ENV", "notified Somebody downloaded /.git/config")
+	slices.Sort(b.told)
+	b.want("told", b.told, "203.0.113.7 downloaded /.env", "203.0.113.7 downloaded /.git/config")
+
+	all, err := b.st.ListFindings(context.Background(), store.FindingFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range all {
+		var steps []string
+		for _, n := range f.Remediation.Before {
+			steps = append(steps, n.Code)
+		}
+		if f.Severity != core.RiskHigh || f.Evidence["times"] != 2.0 || len(f.Remediation.Commands) > 0 ||
+			!slices.Equal(steps, []string{"live_look_at_file", "live_hide_file", "live_replace_all"}) {
+			t.Errorf("%+v", f)
+		}
+	}
+
+	for i := range 2 * maxLiveFiles {
+		b.after(time.Minute, served("203.0.113.7", fmt.Sprintf("/backup-%02d.sql", i)))
+	}
+	open := b.open()
+	if want := fmt.Sprintf("notified 203.0.113.7 downloaded /backup-%02d.sql", 2*maxLiveFiles-1); len(open) != maxLiveFiles+1 || !slices.Contains(open, want) {
+		t.Errorf("%d findings: %q", len(open), open)
+	}
+}
+
+// Passwords that somebody took are good until they are replaced.
+func TestLiveFindingsAboutFilesStay(t *testing.T) {
+	b := newBoardOfTest(t, openStoreOfTest(t), boardStart)
+	b.after(0, served("203.0.113.7", "/.env"), newKey("203.0.113.7"))
+	b.after(24 * time.Hour)
+	b.want("after a day", b.open(), "notified 203.0.113.7 downloaded /.env")
+	b.after(5 * 24 * time.Hour)
+	b.want("after six days", b.open(), "notified 203.0.113.7 downloaded /.env")
+	b.after(24 * time.Hour)
+	b.want("after a week", b.open())
+	old := served("203.0.113.7", "/backup.sql")
+	old.At = b.clock.Add(-6 * 24 * time.Hour)
+	b.add(old)
+	b.after(time.Minute)
+	b.want("one of last week", b.open(), "notified 203.0.113.7 downloaded /backup.sql")
+}
+
 func TestLiveFindingsEnd(t *testing.T) {
 	b := newBoardOfTest(t, openStoreOfTest(t), boardStart)
 	b.after(0, newKey("203.0.113.7"), surge(4000))
@@ -278,7 +332,7 @@ func TestLiveFindingsLeaveTheOwnerOut(t *testing.T) {
 // People decide what happens next, not KYUU.
 func TestLiveFindingsCauseNoAction(t *testing.T) {
 	var all []core.Finding
-	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge} {
+	for _, rule := range []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge, core.RuleLiveSecretServed} {
 		p := liveProblem{liveKey: liveKey{rule, "web-01", ""}}
 		p.add(anomaly.Notice{Rule: rule, At: boardStart, Client: "203.0.113.7", Hostname: "app.example.test", Evidence: map[string]any{"client_percent": 90}}, 1)
 		f := p.finding()
@@ -436,15 +490,59 @@ func TestServeTellsWhatTheLogsShow(t *testing.T) {
 	})
 }
 
-func TestNoticeClient(t *testing.T) {
+// The files that KYUU puts on a site to see who opens them are not the owner's passwords.
+func TestWakeLeavesOwnDecoysOut(t *testing.T) {
+	cfgPath, cfg := twoServers(t)
+	access := filepath.Join(t.TempDir(), "access.log")
+	const lines = `203.0.113.9 - - [20/Apr/2026:15:01:00 +0000] "GET /old-page HTTP/1.1" 404 146 "-" "Mozilla/5.0" host=www.example.test
+203.0.113.9 - - [20/Apr/2026:15:02:00 +0000] "GET /jobs HTTP/1.1" 404 146 "-" "Mozilla/5.0" host=www.example.test
+198.51.100.7 - - [20/Apr/2026:15:03:00 +0000] "GET /.env HTTP/1.1" 200 733 "-" "Mozilla/5.0" host=www.example.test
+`
+	if err := os.WriteFile(access, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notices := func() []string {
+		t.Helper()
+		opts := WakeOptions{FromAccessLogs: []string{access}, ExplicitConfig: true}
+		opts.HotDeployOptions.Host = &recordingHostChannel{}
+		res, err := RunWake(context.Background(), partialAuditGlobals(cfgPath, &bytes.Buffer{}), opts)
+		if res == nil {
+			if !strings.Contains(err.Error(), "no actionable anomaly events") {
+				t.Fatal(err)
+			}
+			return nil
+		}
+		var titles []string
+		for _, f := range res.Notices {
+			titles = append(titles, f.Title)
+		}
+		return titles
+	}
+	if got := notices(); !slices.Equal(got, []string{"198.51.100.7 downloaded /.env"}) {
+		t.Errorf("without decoys: %q", got)
+	}
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = st.SaveTrap(context.Background(), core.IssuedTrap{ID: "bait", TokenID: "bait", Tier: core.TrapTierExternal, Active: true, Metadata: map[string]string{"routes": "/backup.sql,/.env"}})
+	if err := errors.Join(err, st.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if got := notices(); len(got) > 0 {
+		t.Errorf("with a decoy: %q", got)
+	}
+}
+
+func TestNoticeAbout(t *testing.T) {
 	got := map[string]string{}
 	for _, client := range []string{"203.0.113.7", "2001:db8:1:2::/64", "2001:db8:1:2::3", "", "unix:"} {
-		got[client] = noticeClient(anomaly.Notice{Rule: core.RuleLiveSignUps, Client: client})
+		got[client] = noticeAbout(anomaly.Notice{Rule: core.RuleLiveSignUps, Client: client})
 	}
 	if want := map[string]string{"203.0.113.7": "203.0.113.0/24", "2001:db8:1:2::/64": "2001:db8:1::/48", "2001:db8:1:2::3": "2001:db8:1::/48", "": "", "unix:": "unix:"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("%v, want %v", got, want)
 	}
-	if got := noticeClient(anomaly.Notice{Rule: core.RuleLiveTrafficSurge, Client: "203.0.113.7"}); got != "" {
+	if got := noticeAbout(anomaly.Notice{Rule: core.RuleLiveTrafficSurge, Client: "203.0.113.7"}); got != "" {
 		t.Errorf("a surge is about %q", got)
 	}
 }

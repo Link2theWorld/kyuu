@@ -46,8 +46,11 @@ func missedConfig(t *testing.T) dashboard.Config {
 			"firewall: needs root (nft list ruleset)",
 			"firewall: permission denied (/etc/ufw)",
 			"services, containers and sshd settings: the collector installed on the host is older, run kyuu-target-init.sh again",
+			"passwords and keys in files: closed to other accounts (/srv/api/.env)",
+			"passwords and keys in files: the search stopped after 20 seconds (.env and Compose files)",
 			"repo_paths: not found on the KYUU host (/srv/ap)",
 			"compose_paths: not found on the KYUU host (/srv/ap/compose.yaml)",
+			"container ports: the containers behind them are not visible (8080/tcp)",
 			"proxy_config_paths: not found on the KYUU host (/srv/ap/Caddyfile)",
 		}}),
 		hostFacts("web-2", nil), hostFacts("old-1", nil),
@@ -132,7 +135,7 @@ func TestHomeNamesWhatTheLastAuditMissed(t *testing.T) {
 	if want := []state{
 		{"db-1", "ports", 0, []string{}, false},
 		{"new-1", "no_results", 0, []string{}, false},
-		{"web-1", "", 1, []string{"firewall", "services", "repo_paths", "containers", "proxy"}, true},
+		{"web-1", "", 1, []string{"firewall", "services", "files", "repo_paths", "containers", "proxy"}, true},
 		{"web-2", "login", 0, []string{}, false},
 		{"web-3", "unreachable", 0, []string{}, false},
 	}; !reflect.DeepEqual(got, want) {
@@ -292,7 +295,7 @@ func getOverview(t *testing.T, cfg dashboard.Config) (overview dashboard.Overvie
 
 func TestOverviewCountsOnlyTheServersThatWereRead(t *testing.T) {
 	overview := getOverview(t, missedConfig(t))
-	if overview.HostsScanned != 2 || !strings.Contains(overview.Header, "2 hosts") || len(overview.FailedSources) != 6 || len(overview.Unread) != 6 {
+	if overview.HostsScanned != 2 || !strings.Contains(overview.Header, "2 hosts") || len(overview.FailedSources) != 6 || len(overview.Unread) != 9 {
 		t.Errorf("%q, %d hosts, failed %+v, unread %+v", overview.Header, overview.HostsScanned, overview.FailedSources, overview.Unread)
 	}
 }
@@ -347,7 +350,7 @@ func TestReasonsOfAMissHaveCopy(t *testing.T) {
 	} {
 		hasCopy("k:" + kind)
 	}
-	for _, part := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "packages", "proxy", "dependencies", "repo_paths", "services", "inside", "other"} {
+	for _, part := range []string{"sudoers", "firewall", "sshd", "containers", "accounts", "packages", "proxy", "dependencies", "files", "repo_paths", "services", "inside", "other"} {
 		hasCopy("u:" + part)
 	}
 }

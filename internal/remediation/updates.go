@@ -2,108 +2,354 @@ package remediation
 
 import (
 	"fmt"
-	"path/filepath"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// renderUpgradePackage installs the fixed version of a system package.
-func renderUpgradePackage(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-	pkg := paramOrDefault(params, "package", "package")
-	fixed := params["fixed_version"]
-	manager := strings.ToLower(paramOrDefault(params, "manager", "dpkg"))
-	copied := map[string]string{
-		"package": pkg,
-		"manager": manager,
+// renderUpgradePackage installs the fixed version of a program of the system. The packages that were built with it come
+// along, and what still runs the old version starts again.
+func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) core.RemediationPlan {
+	fixed, pkg := params["fixed_version"], params["package"]
+	pkgs := sliceFromEvidence(f.Evidence, "packages")
+	plan := core.RemediationPlan{Params: map[string]string{"package": pkg, "fixed_version": fixed}}
+	if n := h.whyNoUpdate(f, pkg, pkgs, fixed); n.Code != "" {
+		plan.Before = []core.PlanNote{n}
+		return plan
 	}
-	if fixed != "" {
-		copied["fixed_version"] = fixed
+
+	services, later := []string{}, []string{}
+	for _, unit := range sliceFromEvidence(f.Evidence, "services") {
+		switch {
+		case !unitParam.MatchString(unit):
+		case keepsRunning.MatchString(unit) && !slices.Contains(pkgs, containerEngines[unit]):
+			later = append(later, strings.TrimSuffix(unit, ".service"))
+		default:
+			services = append(services, unit)
+		}
 	}
-	var cmd string
-	switch manager {
-	case "apk", "alpine":
-		cmd = fmt.Sprintf("sudo apk update && sudo apk add --upgrade %s", pkg)
-	case "rpm", "dnf", "yum", "rocky":
-		cmd = fmt.Sprintf("sudo dnf upgrade -y %s", pkg)
-	default:
-		cmd = fmt.Sprintf("sudo apt-get update && sudo apt-get install --only-upgrade -y %s", pkg)
+	_, servicesKnown := f.Evidence["services"]
+	kernel := f.Evidence["kernel"] == true
+	// Every program has loaded the C library, the first process too.
+	wholeSystem := kernel || slices.ContainsFunc(pkgs, func(p string) bool { return p == "libc6" || p == "glibc" })
+	if wholeSystem {
+		services = nil
 	}
-	note := fmt.Sprintf("Upgrade %s using system package manager and restart affected service.", pkg)
-	if fixed != "" {
-		note = fmt.Sprintf("Upgrade %s to %s or later and restart affected service.", pkg, fixed)
+
+	var change []step
+	// The update restarts its services, also with settings that were changed since they started.
+	if slices.Contains(pkgs, "openssh-server") || slices.Contains(services, h.sshUnit()+".service") {
+		change = append(change, run("sshd -t"))
 	}
-	return core.RemediationPlan{
-		TemplateID: TemplateNDAY01UpgradePackage,
-		Params:     copied,
-		Commands:   []string{cmd},
-		Notes:      note,
-	}, nil
+	if slices.Contains(services, "nginx.service") {
+		change = append(change, run("nginx -t -q"))
+	}
+	switch h.Family() {
+	case "debian":
+		plan.Variant = "apt"
+		change = append(change, aptUpgrade(pkg, pkgs, fixed, kernel)...)
+	case "rhel":
+		plan.Variant = "dnf"
+		change = append(change, dnfUpgrade(pkgs, sliceFromEvidence(f.Evidence, "versioned_apart"), fixed))
+	}
+	if kernel {
+		plan.Variant += "-kernel"
+	}
+	plan.Before = []core.PlanNote{note("no_undo")}
+	if slices.Contains(services, "docker.service") {
+		change = append(change, run("systemctl daemon-reload")) // the package leaves it to the administrator
+	}
+	if len(services) > 0 {
+		change = append(change, run("systemctl try-restart %s", strings.Join(services, " ")))
+	}
+	if containers := h.dockerContainers(); slices.Contains(services, "docker.service") && len(containers) > 0 {
+		plan.Variant += "-containers"
+		plan.Before = append(plan.Before, note("containers_stop", "containers", strings.Join(containers, ", ")))
+		start := h.command([]step{run("docker start %s", strings.Join(containers, " "))})
+		plan.After = append(plan.After, note("containers_start", "command", start))
+		services = slices.DeleteFunc(services, func(s string) bool { return s == "docker.service" })
+	}
+	if len(services) > 0 {
+		names := strings.ReplaceAll(strings.Join(services, ", "), ".service", "")
+		plan.Before = append(plan.Before, note("services_restart", "services", names))
+	}
+	switch {
+	case wholeSystem || !servicesKnown:
+		plan.After = append(plan.After, note("restart_server"))
+	case len(later) > 0:
+		plan.After = append(plan.After, note("restart_for", "services", strings.Join(later, ", ")))
+	}
+	if slices.Contains(pkgs, "openssh-server") {
+		plan.After = append(plan.After, note("second_login", "login", h.sshCommand()))
+	}
+	h.apply(&plan, change, nil)
+	return plan
 }
 
-// renderUpgradeDependency installs the fixed version of a dependency of a repository.
-func renderUpgradeDependency(_ core.Finding, params map[string]string) (core.RemediationPlan, error) {
-	pkg := paramOrDefault(params, "package", "dependency")
-	fixed := params["fixed_version"]
-	ecosystem := strings.ToLower(paramOrDefault(params, "ecosystem", "npm"))
-	manifestPath := paramOrDefault(params, "manifest_path", "package.json")
-	manifestDir := filepath.Dir(manifestPath)
-	if manifestDir == "" || manifestDir == "." {
-		manifestDir = "."
-	}
-	targetVer := "latest"
-	if fixed != "" {
-		targetVer = fixed
-		if ecosystem == "go" && !strings.HasPrefix(targetVer, "v") {
-			targetVer = "v" + targetVer
+// dockerContainers returns the containers that stop when Docker does.
+func (h *Host) dockerContainers() []string {
+	var out []string
+	for _, c := range h.Containers {
+		if c.Engine != "podman" && containerNameParam.MatchString(c.Name) {
+			out = append(out, c.Name)
 		}
 	}
-	copied := map[string]string{
-		"package":       pkg,
-		"ecosystem":     ecosystem,
-		"manifest_path": manifestPath,
+	return out
+}
+
+// whyNoUpdate returns the note for a package that no command of this host can update, or an empty one.
+func (h *Host) whyNoUpdate(f core.Finding, pkg string, pkgs []string, fixed string) core.PlanNote {
+	str := func(key string) string { return sanitizeParam(stringFromEvidence(f.Evidence, key)) }
+	switch held := sliceFromEvidence(f.Evidence, "held"); {
+	case fixed == "":
+		return note("no_fix_yet", "package", pkg, "port", str("port"))
+	case str("manager") == "container_image":
+		name := str("container")
+		return note("image_update", "name", name, "package", pkg, "fixed", fixed)
+	case str("waits_for_restart") != "":
+		return note("kernel_waits", "version", str("waits_for_restart"))
+	case h.Family() != "debian" && h.Family() != "rhel" || str("manager") != "dpkg" && str("manager") != "rpm" ||
+		len(pkgs) == 0 || slices.ContainsFunc(pkgs, func(p string) bool { return !packageParam.MatchString(p) }) || !versionParam.MatchString(fixed):
+		return note("update_by_hand", "package", pkg, "fixed", fixed)
+	case len(held) > 0 && h.Family() == "debian":
+		return note("held_apt", "packages", strings.Join(held, ", "), "command", h.command([]step{run("apt-mark unhold %s", strings.Join(held, " "))}))
+	case len(held) > 0:
+		return note("held_dnf", "packages", strings.Join(held, ", "))
+	case str("newest_offered") != "":
+		return note("not_offered", "package", pkg, "fixed", fixed, "offered", str("newest_offered"))
+	case h.SSHDError != "" && slices.Contains(pkgs, "openssh-server"):
+		return note("sshd_broken", "error", sanitizeParam(h.SSHDError))
 	}
-	if fixed != "" {
-		copied["fixed_version"] = fixed
+	return core.PlanNote{}
+}
+
+var (
+	packageParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_-]*$`)
+	versionParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+~^:_-]*$`)
+	unitParam    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.@-]*\.service$`)
+	// keepsRunning matches the services that go on until the server restarts. Without them it loses its network, its
+	// containers, or the logins that are open.
+	keepsRunning = regexp.MustCompile(`^(systemd-|dbus|polkit|getty@|serial-getty@|display-manager|gdm|lightdm|sddm|network|NetworkManager|ModemManager|` +
+		`wpa_supplicant|dhc|tailscaled|wg-|openvpn|strongswan|ipsec|zerotier|cloudflared|firewalld|ufw|nftables|docker|containerd|crio|podman|lxc|libvirt|virt|k3s|kubelet|rc-local)`)
+	// containerEngines are the packages whose own update restarts such a service all the same. The docker command of the
+	// new version does not speak with an old Docker.
+	containerEngines = map[string]string{"docker.service": "docker.io", "containerd.service": "containerd"}
+)
+
+// aptUpgrade installs the newest version of the packages, and fails when it is older than the fixed one. A source that
+// does not answer must not stop it, and nor must a question: changed settings stay as they are.
+func aptUpgrade(pkg string, pkgs []string, fixed string, kernel bool) []step {
+	// Advisories count the version of the source package. An image of a kernel has it in its own version.
+	have := `dpkg-query -W -f "\${source:Version}\n" ` + pkg + ` | head -n 1`
+	if kernel {
+		have = `dpkg-query -W -f "\${Version}\n" "linux-image-[0-9]*" | sort -V | tail -n 1`
+	}
+	return []step{
+		run("sh -c 'apt-get update || true'"),
+		// needrestart would ask, or restart more than this plan names. Without --mark-auto, apt of Debian 12 takes the
+		// packages for ones that somebody chose, and keeps them for good.
+		run("env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y --only-upgrade --mark-auto"+
+			" -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=300 %s", strings.Join(pkgs, " ")),
+		run(`sh -c 'v=$(%s); dpkg --compare-versions "$v" ge %[2]s || { echo "%[3]s $v < %[2]s"; exit 1; }'`, have, fixed, pkg),
+	}
+}
+
+// dnfUpgrade installs the newest version of the packages. dnf fails when it has none that is new enough. Packages with
+// a version of their own follow the others.
+func dnfUpgrade(pkgs, versionedApart []string, fixed string) step {
+	var specs []string
+	for _, p := range pkgs {
+		if slices.Contains(versionedApart, p) {
+			specs = append(specs, p)
+		} else {
+			specs = append(specs, shellQuote(p+" >= "+fixed))
+		}
+	}
+	return run("dnf upgrade -y --setopt='*.skip_if_unavailable=1' %s", strings.Join(specs, " "))
+}
+
+// renderUpgradeDependency installs the fixed version of a package that a program brings along, the way it was installed:
+// with the package manager of the program, as the account that owns it.
+func renderUpgradeDependency(h *Host, f core.Finding, _ map[string]string) core.RemediationPlan {
+	d := dependency(f.Evidence)
+	uid, known := toInt(f.Evidence["owner_uid"])
+	owner := slices.IndexFunc(h.Accounts, func(a HostAccount) bool { return known && a.UID == uid && accountParam.MatchString(a.Name) })
+	installed, fixed, dir := d.str("installed_version"), d.str("fixed_version"), path.Dir(d.str("manifest_path"))
+	change, back := d.install(fixed), d.install(installed)
+	if owner < 0 || back == "" || !d.is("installed") && d.str("tool") != "go" || d.str("tool_path") == "" && d.str("tool") != "pip" {
+		change = ""
+	}
+	plan := d.plan(change)
+	if len(plan.Commands) == 0 {
+		return plan
 	}
 
-	var cmds []string
-	switch ecosystem {
-	case "go", "golang":
-		if manifestDir != "." {
-			cmds = []string{
-				fmt.Sprintf("cd %s && go get %s@%s && go mod tidy", manifestDir, pkg, targetVer),
-			}
-		} else {
-			cmds = []string{
-				fmt.Sprintf("go get %s@%s && go mod tidy", pkg, targetVer),
-			}
-		}
-	case "pypi", "pip", "python":
-		if fixed != "" {
-			cmds = []string{fmt.Sprintf("pip install --upgrade '%s>=%s'", pkg, fixed)}
-		} else {
-			cmds = []string{fmt.Sprintf("pip install --upgrade '%s'", pkg)}
-		}
+	plan.Before = append(plan.Before, note("undo_dependency", "package", d.str("package"), "installed", installed, "manifest", d.str("manifest_path")))
+	if d.str("tool") == "pip" {
+		plan.Before = append(plan.Before, note("pip_conflict", "manifest", d.str("manifest_path")))
+	}
+	enter := "cd " + dir + " && "
+	if !d.is("own_home") {
+		enter += "export HOME=$(mktemp -d) && " // package managers keep files there
+	}
+	name := h.Accounts[owner].Name
+	h.apply(&plan, []step{runAs(name, enter+change)}, []step{runAs(name, enter+back)})
+	if d.is("builds") {
+		plan.After = append(plan.After, note("rebuild_app", "dir", dir))
+	}
+	services := slices.DeleteFunc(sliceFromEvidence(f.Evidence, "services"), func(s string) bool { return !unitParam.MatchString(s) })
+	if len(services) > 0 {
+		restart := h.command([]step{run("systemctl try-restart %s", strings.Join(services, " "))})
+		plan.After = append(plan.After, note("restart_app_services", "dir", dir, "command", restart))
+	} else {
+		plan.After = append(plan.After, note("restart_app", "dir", dir))
+	}
+	plan.After = append(plan.After, note("source_too", "dir", dir))
+	return plan
+}
+
+// InRepository returns the fix for a dependency of a repository, for the computer where the program is developed.
+func InRepository(f core.Finding) core.RemediationPlan {
+	d := dependency(maps.Clone(f.Evidence))
+	delete(d, "without_dev") // a server leaves them out, a developer does not
+	command := d.install(d.str("fixed_version"))
+	if dir := path.Dir(d.str("manifest_path")); d.str("tool") == "pip" {
+		command = "" // the environment of the developer is not in the repository
+	} else if command != "" && dir != "." {
+		command = "cd " + dir + " && " + command
+	}
+	plan := d.plan(command)
+	plan.TemplateID = TemplateNDAY02UpgradeDependency
+	return plan
+}
+
+// dependency is the evidence of a finding about a package that a program brings along.
+type dependency map[string]any
+
+func (d dependency) str(key string) string { return sanitizeParam(stringFromEvidence(d, key)) }
+func (d dependency) is(key string) bool    { return d[key] == true }
+
+// plan returns the plan with the command that installs the fixed version, or with the reason why there is none.
+func (d dependency) plan(change string) core.RemediationPlan {
+	pkg, installed, fixed, manifest := d.str("package"), d.str("installed_version"), d.str("fixed_version"), d.str("manifest_path")
+	plan := core.RemediationPlan{Params: map[string]string{"package": pkg, "fixed_version": fixed, "manifest_path": manifest}}
+	switch id := d.str("osv_id"); {
+	case strings.HasPrefix(id, "MAL-"):
+		plan.Before = []core.PlanNote{note("malicious_package", "package", pkg, "installed", installed, "manifest", manifest)}
+	case fixed == "":
+		plan.Before = []core.PlanNote{note("no_fixed_dependency", "package", pkg, "manifest", manifest)}
+	case change == "" || !pathParam.MatchString(path.Dir(manifest)):
+		plan.Before = []core.PlanNote{note("dependency_by_hand", "package", pkg, "fixed", fixed, "manifest", manifest)}
 	default:
-		if manifestDir != "." {
-			cmds = []string{
-				fmt.Sprintf("cd %s && npm install %s@%s", manifestDir, pkg, targetVer),
-			}
-		} else {
-			cmds = []string{
-				fmt.Sprintf("npm install %s@%s", pkg, targetVer),
-			}
+		plan.Variant, plan.Commands = d.str("tool"), []string{change}
+		if newMajor(installed, fixed, d.str("tool") != "go" && d.str("tool") != "pip") {
+			plan.Before = []core.PlanNote{note("major_change", "package", pkg, "installed", installed, "fixed", fixed)}
 		}
 	}
-	note := fmt.Sprintf("Update %s in %s and rebuild the application artifact.", pkg, manifestPath)
-	if fixed != "" {
-		note = fmt.Sprintf("Update %s to %s or later in %s and rebuild the application artifact.", pkg, fixed, manifestPath)
+	return plan
+}
+
+var (
+	accountParam    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	pathParam       = regexp.MustCompile(`^[A-Za-z0-9._/@+-]+$`)
+	dependencyParam = regexp.MustCompile(`^@?[A-Za-z0-9][A-Za-z0-9._/~-]*$`)
+	// requirementParam matches a line of requirements.txt up to its version.
+	requirementParam = regexp.MustCompile(`^[A-Za-z0-9._-]+ *(\[[A-Za-z0-9., _-]*\])? *===? *$`)
+)
+
+// install returns the command that replaces the dependency by another version of it, for the directory of the manifest.
+// It returns "" when that takes more than a command.
+func (d dependency) install(version string) string {
+	pkg, spec, pinned, tool := d.str("package"), d.str("spec"), d.str("pinned"), d.str("tool")
+	switch {
+	case !versionParam.MatchString(version), !dependencyParam.MatchString(pkg), d.is("replaced"), d.is("generated"), d.is("workspace"):
+		return ""
+	case pinned != "" && pinned != d.str("installed_version"): // the manifest may be ahead
+		return ""
 	}
-	return core.RemediationPlan{
-		TemplateID: TemplateNDAY02UpgradeDependency,
-		Params:     copied,
-		Commands:   cmds,
-		Notes:      note,
-	}, nil
+	env := ""
+	if dir := path.Dir(d.str("tool_path")); dir != "." && dir != "/usr/bin" && pathParam.MatchString(dir) {
+		env = "PATH=" + dir + ":$PATH "
+	}
+	// The manifest goes on to allow what it allowed: one version, its patches, or everything before the next major one.
+	form := "^"
+	if pinned != "" {
+		form = ""
+	} else if strings.HasPrefix(spec, "~") {
+		form = "~"
+	}
+	switch tool {
+	case "npm", "pnpm":
+		options := map[string]string{"": " --save-exact", "~": " --save-prefix=~", "^": " --save-prefix=^"}[form] +
+			map[string]string{"devDependencies": " --save-dev", "optionalDependencies": " --save-optional"}[d.str("section")]
+		if tool == "pnpm" {
+			if d.is("without_dev") {
+				options += " --prod"
+			}
+			return env + "pnpm add" + options + " " + pkg + "@" + version
+		}
+		if d.is("without_dev") {
+			env += "NODE_ENV=production " // npm before version 7 does not know --omit
+		}
+		if d.str("lock_file") == "" {
+			options += " --no-package-lock"
+		}
+		return env + "npm install --no-audit --no-fund" + options + " " + pkg + "@" + version
+	case "yarn":
+		if d.is("without_dev") {
+			env += "NODE_ENV=production "
+		}
+		switch {
+		case form == "~":
+			return env + "yarn upgrade --tilde " + pkg + "@" + version
+		case form == "^" && version == d.str("fixed_version"):
+			return env + "yarn upgrade " + pkg + "@^" + version // yarn ignores --caret beside a version
+		}
+		return env + "yarn upgrade --exact " + pkg + "@" + version
+	case "go":
+		command := env + "go get " + pkg + "@v" + strings.TrimPrefix(version, "v")
+		if d.is("vendored") {
+			command += " && " + env + "go mod vendor"
+		}
+		return command
+	case "pip":
+		return d.pipInstall(version)
+	}
+	return ""
+}
+
+// pipInstall installs what requirements.txt asks for, with another version of the dependency. pip compares the needs of
+// all packages in the file. When they exclude each other, it stops and nothing has changed.
+func (d dependency) pipInstall(version string) string {
+	venv := path.Base(d.str("venv_path"))
+	var major, minor int
+	_, _ = fmt.Sscanf(d.str("tool_version"), "%d.%d", &major, &minor)
+	if !pathParam.MatchString(venv) || venv == "." || major < 20 || major == 20 && minor < 3 {
+		return "" // before 20.3, pip installs what does not fit together
+	}
+	pip := venv + "/bin/pip install --disable-pip-version-check -r requirements."
+	from, to := d.str("pinned"), version
+	if from == "" {
+		return pip + "txt '" + d.str("package") + "==" + version + "'"
+	}
+	line := strings.TrimSuffix(d.str("spec"), from)
+	if !requirementParam.MatchString(line) || !versionParam.MatchString(from) {
+		return ""
+	}
+	if version == from {
+		from = d.str("fixed_version")
+	}
+	return fmt.Sprintf(`sed -E "s/^( *%s)%s([^0-9A-Za-z.]|\$)/\1%s\2/" requirements.txt > requirements.new && { %snew && cp requirements.new requirements.txt; s=$?; rm requirements.new; exit $s; }`,
+		regexp.QuoteMeta(line), regexp.QuoteMeta(from), to, pip)
+}
+
+// newMajor reports whether the numbers of two versions announce changes that a program has to follow. Below 1.0 the
+// second number does so where the package manager counts it as the first.
+func newMajor(from, to string, zeroCounts bool) bool {
+	a, b := strings.Split(strings.TrimPrefix(from, "v"), "."), strings.Split(strings.TrimPrefix(to, "v"), ".")
+	return a[0] != b[0] || zeroCounts && a[0] == "0" && len(a) > 1 && len(b) > 1 && a[1] != b[1]
 }

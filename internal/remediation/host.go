@@ -3,6 +3,7 @@ package remediation
 import (
 	"cmp"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ type Host struct {
 	Init       string // systemd, openrc, other, or "" when not read
 	Firewall   HostFirewall
 	SSHD       *HostSSHD // nil when not read
+	SSHDError  string    // what sshd says about settings that it does not accept
 	Tunnels    []HostTunnel
 	Networks   []HostNetwork
 	Sockets    []HostSocket
@@ -30,6 +32,8 @@ type Host struct {
 	Paths   []string // files and directories the collector looks for and found
 	Tools   []string // programs it looks for and found, or nil when not read
 	Windows bool
+	// ProgramsRead is true when the audit saw which accounts run programs, and what they work with.
+	ProgramsRead bool
 	// OldCollector is true when the collector on the host is too old to print Init, Tools and SSHD.
 	OldCollector bool
 	// SudoersDir is true when a file zz-kyuu-<user> in /etc/sudoers.d overrules every other rule of sudo.
@@ -145,6 +149,7 @@ type HostKey struct {
 // HostContainer is a container of the host.
 type HostContainer struct {
 	Name           string
+	ID             string
 	Engine         string // docker, podman
 	Image          string
 	ComposeProject string
@@ -152,19 +157,35 @@ type HostContainer struct {
 	ComposeDir     string
 	ComposeFiles   []string
 	ComposeLines   []ComposeLine
-	PaaS           string // coolify, dokploy: the platform that writes the Compose file
+	EnvFiles       []string // files named with --env-file
+	Unset          []string // variables of the Compose files that came from the shell that started it
+	PaaS           string   // coolify, dokploy: the platform that writes the Compose file
+	Unit           string   // the systemd unit that makes a container of Podman
+	UnitFile       string
 	NetworkMode    string
+	Root           bool // its main process runs as root
 	Privileged     bool
-	EnvNames       []string
-	Settings       []string
+	AutoRemove     bool // started with --rm
+	Caps           []string
+	Mounts         []string // files and directories of the host that it sees
+	ReadOnly       []string // those of Mounts that it cannot write to
+	// Uses are the devices its programs have open, "net:" with an interface they made, and "containers" when they
+	// run some.
+	Uses     []string
+	EnvNames []string
+	Settings []string
 }
 
-// ComposeLine is a line of a Compose file that sets a port, a privilege or a mount of a container.
+// ComposeLine is a line of a Compose file that says something about a container, with its indentation and without
+// comments and values of variables.
 type ComposeLine struct {
 	File string
 	Line int
 	Text string
 }
+
+// reSSHDError matches what the audit notes when sshd names a line of its settings in place of printing them.
+var reSSHDError = regexp.MustCompile(`^sshd: (/.*) \(sshd -T\)$`)
 
 // Hosts builds the hosts that facts describe, by target ID. Hosts seen only from the outside are left out.
 func Hosts(facts []core.Fact) map[string]*Host {
@@ -187,10 +208,16 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			h.OS, h.Version = strings.ToLower(factStr(f, "os_id")), factStr(f, "os_version")
 			h.Address = cmp.Or(h.Address, factStr(f, "public_ip"))
 			h.Windows = strings.EqualFold(factStr(f, "platform"), core.PlatformWindows) || h.OS == core.PlatformWindows
+			for _, unread := range factList(f, core.HostMetaUnread) {
+				if m := reSSHDError.FindStringSubmatch(unread); m != nil {
+					h.SSHDError = m[1]
+				}
+			}
 			h.OldCollector = f.Collector == "ssh" && !h.Windows && factStr(f, "collector_version") == ""
 		case "host.services":
 			h := at(f)
 			h.Init, h.Tools, h.Paths = cmp.Or(factStr(f, "init"), "other"), factList(f, "tools"), factList(f, "paths")
+			h.ProgramsRead = factBool(f, "programs_read")
 			h.SudoersDir = factBool(f, "sudoers_dir")
 		case "host.network":
 			h := at(f)
@@ -207,7 +234,7 @@ func Hosts(facts []core.Fact) map[string]*Host {
 		case "host.socket":
 			at(f).Sockets = append(at(f).Sockets, socketFromFact(f))
 		case "container.runtime":
-			at(f).Containers = append(at(f).Containers, containerFromFact(f))
+			at(f).Containers = append(at(f).Containers, ContainerFromFact(f))
 		case "host.user":
 			at(f).Accounts = append(at(f).Accounts, accountFromFact(f))
 		}
@@ -401,12 +428,24 @@ func socketFromFact(f core.Fact) HostSocket {
 	return s
 }
 
-func containerFromFact(f core.Fact) HostContainer {
+// ContainerFromFact reads a container from the fact that describes it.
+func ContainerFromFact(f core.Fact) HostContainer {
 	c := HostContainer{
-		Name: factStr(f, "name"), Engine: factStr(f, "engine"), Image: factStr(f, "image"),
+		Name: strings.TrimPrefix(factStr(f, "name"), "/"), ID: factStr(f, "container_id"), Engine: factStr(f, "engine"), Image: factStr(f, "image"),
 		ComposeProject: factStr(f, "compose_project"), ComposeService: factStr(f, "compose_service"), ComposeDir: factStr(f, "compose_dir"),
-		ComposeFiles: factList(f, "compose_files"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"),
-		Privileged: factBool(f, "privileged"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
+		ComposeFiles: factList(f, "compose_files"), EnvFiles: factList(f, "compose_env_files"), Unset: factList(f, "compose_unset"),
+		Unit: factStr(f, "service_unit"), UnitFile: factStr(f, "service_file"), PaaS: factStr(f, "paas_platform"), NetworkMode: factStr(f, "network_mode"), Privileged: factBool(f, "privileged"), AutoRemove: factBool(f, "auto_remove"),
+		Caps: factList(f, "dangerous_caps"), Mounts: factList(f, "sensitive_host_mounts"), ReadOnly: factList(f, "read_only_mounts"),
+		Uses: factList(f, "uses"), EnvNames: factList(f, "env_names"), Settings: factList(f, "settings"),
+	}
+	if root, known := f.Data["running_as_root"].(bool); known {
+		c.Root = root
+	} else {
+		user, _, _ := strings.Cut(factStr(f, "user"), ":")
+		c.Root = user == "" || user == "0" || user == "root"
+	}
+	if factBool(f, "docker_sock_mounted") && !slices.ContainsFunc(c.Mounts, engineSocket.MatchString) {
+		c.Mounts = append(slices.Clone(c.Mounts), "/var/run/docker.sock")
 	}
 	for _, l := range factList(f, "compose_lines") {
 		// file:line:content, where the content may hold colons.

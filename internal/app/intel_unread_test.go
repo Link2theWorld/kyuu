@@ -18,7 +18,7 @@ import (
 
 const sudoAdvisory = `{"vulnerabilities": [{"id": "TEST-0003", "aliases": ["CVE-2099-0003"],
 	"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
-	"affected": [{"package": {"ecosystem": "generic", "name": "sudo"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}]}]}]}`
+	"affected": [{"package": {"ecosystem": "generic", "name": "sudo"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "9"}]}]}]}]}`
 
 // writeSyncedOSV stores content as the OSV feed synced for cfg.
 func writeSyncedOSV(t *testing.T, cfg *core.Config, content string) {

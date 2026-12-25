@@ -41,7 +41,7 @@ Six design red lines:
 
 ## 3. Self-Hosted AI Infrastructure & Agentic Defense (ARTEX & Derivatives)
 
-- **AI stack exposure & auth audit (`ZT-02`):** Audits Ollama, Open WebUI, LiteLLM, vLLM, and MCP Inspector (including `ENABLE_SIGNUP`, `DEFAULT_USER_ROLE`, `WEBUI_AUTH`, `STORE_MODEL_IN_DB`, `DANGEROUSLY_OMIT_AUTH`), plus AI/cloud CLI credential files (`secrets.credential_file`: Claude Code, Codex, MCP configs, kubeconfig, cloud CLIs) and LiteLLM gateway keys (`secrets.llm_gateway_key`).
+- **AI stack exposure & auth audit (`ZT-02`):** Audits Ollama, Open WebUI, LiteLLM, vLLM, and MCP Inspector (including `ENABLE_SIGNUP`, `DEFAULT_USER_ROLE`, `WEBUI_AUTH`, `LITELLM_MASTER_KEY`, `DANGEROUSLY_OMIT_AUTH`), plus AI/cloud CLI credential files (`secrets.credential_file`: Claude Code, Codex, MCP configs, kubeconfig, cloud CLIs) and LiteLLM gateway keys (`secrets.llm_gateway_key`).
 - **Two-tier canary traps:** Internal decoys (`trap.fake_env`, `trap.fake_ops_doc`, `trap.aws_canary`, plus Postgres/SMTP protocol listener and opt-in `traps.inference_decoy`) fire immediate `INTRUSION` alerts only on active use; external reverse-proxy decoy routes aggregate into daily `RECON` digests with optional `per_source_values` and `decoy_depth`.
 - **Isolated AI tarpit (`kyuu tarpit`):** Runs exclusively inside an isolated read-only non-root DMZ container with zero outbound network access and a hard daily LLM token cap (`20000` default), feeding fake admin panels, endless pagination, and MFA loops while detecting `crawler_ua_rotation`, `distributed_replay`, and `ai_api_discovery`.
 - **Out-of-band exfiltration blocking:** Flags and blocks OOB capture endpoints (`webhook.site`, `*.trycloudflare.com`, `oast.fun`).

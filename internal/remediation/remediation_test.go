@@ -25,92 +25,11 @@ func TestRegisterAll(t *testing.T) {
 	}
 }
 
-func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
+func TestUntrustedPackageName(t *testing.T) {
 	reg := core.NewRegistry()
 	if err := remediation.RegisterAll(reg); err != nil {
 		t.Fatalf("RegisterAll: %v", err)
 	}
-
-	cases := []struct {
-		name         string
-		finding      core.Finding
-		wantTemplate string
-		wantSubstr   string
-	}{
-		{
-			name: "privileged_container",
-			finding: core.Finding{
-				RuleID:   "zt06.container_privileged_and_docker_sock",
-				Asset:    core.Asset{Type: "compose", Location: "/data/coolify/applications/acme-saas/compose.yml", Host: "host-03"},
-				Evidence: map[string]any{"privileged_containers": []string{"acme-worker"}, "docker_sock_containers": []string{"acme-ops-agent"}},
-			},
-			wantTemplate: remediation.TemplateZT06ContainerLeastPrivilege,
-			wantSubstr:   "privileged: false",
-		},
-		{
-			name: "compose_secret",
-			finding: core.Finding{
-				RuleID:   "secrets.plaintext_compose_credential",
-				Asset:    core.Asset{Location: "/data/coolify/applications/acme-saas/compose.yml:26", Host: "host-03"},
-				Evidence: map[string]any{"path": "/data/coolify/applications/acme-saas/compose.yml", "key_name": "POSTGRES_PASSWORD"},
-			},
-			wantTemplate: remediation.TemplateZT01ComposeSecretRotate,
-			wantSubstr:   "${POSTGRES_PASSWORD}",
-		},
-		{
-			name: "env_token",
-			finding: core.Finding{
-				RuleID:   "secrets.static_env_token",
-				Asset:    core.Asset{Location: "/data/coolify/applications/acme-saas/.env", Host: "host-03"},
-				Evidence: map[string]any{"path": "/data/coolify/applications/acme-saas/.env", "keys": []string{"JWT_SIGNING_SECRET", "INTERNAL_ADMIN_API_TOKEN"}},
-			},
-			wantTemplate: remediation.TemplateZT01EnvTokenRotate,
-			wantSubstr:   "chmod 600 /data/coolify/applications/acme-saas/.env",
-		},
-		{
-			name: "nday_package_dpkg",
-			finding: core.Finding{
-				RuleID: "nday.kev_reachable",
-				Asset:  core.Asset{ID: "host-02:pkg:jenkins", Host: "host-02", Scope: core.AssetScopeHost},
-				Vuln:   &core.VulnIntel{Package: "jenkins", InstalledVersion: "2.441", FixedVersion: "2.442", CVE: "CVE-2024-23897", KEV: true, Ecosystem: "Debian:12"},
-			},
-			wantTemplate: remediation.TemplateNDAY01UpgradePackage,
-			wantSubstr:   "apt-get install --only-upgrade -y jenkins",
-		},
-		{
-			name: "nday_dependency_go",
-			finding: core.Finding{
-				RuleID: "nday.vuln_dependency",
-				Asset:  core.Asset{ID: "host-03:repo:/srv/apps/worker-go/go.mod", Location: "/srv/apps/worker-go/go.mod", Host: "host-03", Scope: core.AssetScopeRepo},
-				Vuln:   &core.VulnIntel{Package: "golang.org/x/net", InstalledVersion: "v0.17.0", FixedVersion: "v0.23.0", CVE: "CVE-2023-45288", Ecosystem: "Go"},
-			},
-			wantTemplate: remediation.TemplateNDAY02UpgradeDependency,
-			wantSubstr:   "go get golang.org/x/net@v0.23.0",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			out := remediation.AttachRemediations(reg, []core.Finding{tc.finding}, nil)[0]
-			if out.Remediation.TemplateID != tc.wantTemplate {
-				t.Fatalf("TemplateID = %q, want %q", out.Remediation.TemplateID, tc.wantTemplate)
-			}
-			joined := strings.Join(out.Remediation.Commands, "\n")
-			if !strings.Contains(joined, tc.wantSubstr) {
-				t.Errorf("commands %q missing %q", joined, tc.wantSubstr)
-			}
-			// copywriting checks: zero "!", zero "100%", zero "guaranteed".
-			if strings.Contains(out.Explanation, "!") || strings.Contains(out.Remediation.Notes, "!") {
-				t.Errorf("violation: exclamation mark found in %q / %q", out.Explanation, out.Remediation.Notes)
-			}
-			lowerExp := strings.ToLower(out.Explanation + " " + out.Remediation.Notes)
-			if strings.Contains(lowerExp, "100%") || strings.Contains(lowerExp, "guaranteed") {
-				t.Errorf("violation: forbidden marketing word in %q", lowerExp)
-			}
-		})
-	}
-
-	// Injection safety check on untrusted parameters.
 	malicious := core.Finding{
 		RuleID: "nday.vuln_package",
 		Asset:  core.Asset{Type: "package", Host: "host-01"},
@@ -121,54 +40,6 @@ func TestAllTemplatesAndUntrustedParamSanitization(t *testing.T) {
 		if strings.ContainsAny(cmd, ";|`") || strings.Contains(cmd, "$(") {
 			t.Fatalf("shell metacharacter escaped sanitization in command: %q", cmd)
 		}
-	}
-}
-
-func TestAIServiceSettingsTemplate(t *testing.T) {
-	reg := core.NewRegistry()
-	if err := remediation.RegisterAll(reg); err != nil {
-		t.Fatal(err)
-	}
-	tpl, ok := reg.RemediationTemplate(remediation.TemplateZT02AIServiceSettings)
-	if !ok {
-		t.Fatal("ai service settings template not registered")
-	}
-	f := core.Finding{RuleID: "zt02.ai_service_config", Asset: core.Asset{Type: "container", Name: "open-webui"}}
-
-	plan, err := tpl.Render(f, map[string]string{
-		"fix":          "Set ENABLE_SIGNUP=false or DEFAULT_USER_ROLE=pending.",
-		"container":    "open-webui",
-		"compose_path": "/srv/ai/compose.yml",
-		"keys":         "ENABLE_SIGNUP,DEFAULT_USER_ROLE",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantCmds := []string{
-		"docker compose -f /srv/ai/compose.yml up -d",
-		"docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' open-webui | grep -E '^(ENABLE_SIGNUP|DEFAULT_USER_ROLE)='",
-	}
-	if strings.Join(plan.Commands, "\n") != strings.Join(wantCmds, "\n") {
-		t.Fatalf("commands = %q", plan.Commands)
-	}
-	if plan.Notes != "Set ENABLE_SIGNUP=false or DEFAULT_USER_ROLE=pending. Edit the service in compose.yml and recreate it." {
-		t.Fatalf("notes = %q", plan.Notes)
-	}
-
-	// Untrusted names and paths are left out of commands rather than quoted.
-	plan, err = tpl.Render(f, map[string]string{
-		"container":    "webui $(id)",
-		"compose_path": "../../etc/compose.yml",
-		"keys":         "ENABLE_SIGNUP,lower,BAD KEY",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(plan.Commands) != 0 {
-		t.Fatalf("commands rendered from unsafe parameters: %q", plan.Commands)
-	}
-	if plan.Notes != "Change the reported settings in the container environment. Recreate the container with the new settings." {
-		t.Fatalf("notes = %q", plan.Notes)
 	}
 }
 

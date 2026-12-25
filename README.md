@@ -27,7 +27,7 @@
 
 **Read-only checks that put the problems attackers can reach first, with the commands that fix them.** Built for solo developers, site owners, homelab operators, and lean engineering teams without a dedicated security engineer.
 
-KYUU inspects Linux and Windows servers, VPS instances, Docker hosts, Coolify/Dokploy/Portainer stacks, self-hosted AI services, Kubernetes clusters, cloud accounts, identity providers, and Active Directory over **read-only SSH and read-only APIs**. It ranks the N-day vulnerabilities that are actually reachable, finds orphan SSH keys and offboarded users, scores pragmatic Zero Trust across 6 concrete laws, drafts outbound egress allowlists, plants two-tier canary traps, traps automated scanners in an isolated AI tarpit, and seals Ed25519-signed DFIR evidence bundles. With a separate write identity, it blocks exposed AI service ports, out-of-band egress, and addresses that use internal decoys, and disables backdoored Open WebUI tools and LiteLLM keys; every action can be rolled back.
+KYUU inspects Linux and Windows servers, VPS instances, Docker hosts, Coolify/Dokploy/Portainer stacks, 1Panel and BT Panel servers, self-hosted AI services, Kubernetes clusters, cloud accounts, identity providers, and Active Directory over **read-only SSH and read-only APIs**. It ranks the N-day vulnerabilities that are actually reachable, finds orphan SSH keys and offboarded users, scores pragmatic Zero Trust across 6 concrete laws, drafts outbound egress allowlists, plants two-tier canary traps, traps automated scanners in an isolated AI tarpit, and seals Ed25519-signed DFIR evidence bundles. With a separate write identity, it blocks exposed AI service ports, out-of-band egress, and addresses that use internal decoys, and disables backdoored Open WebUI tools and LiteLLM keys; every action can be rolled back.
 
 No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go binary + embedded SQLite (`<150 MB` daemon RAM).
 
@@ -124,14 +124,14 @@ docker build -t kyuu:v0.7.1 .
 
 ```text
  KYUU · 3 hosts · 2026-12-08
- Zero trust 55/100 · 3/6  ▓▓▓ ▓▓▓ /// /// /// ▓▓▓
+ Zero trust 47/100 · 3/6  ▓▓▓ ▓▓▓ /// /// /// ▓▓▓
 
  ● CRITICAL  Jenkins 2.441 on 0.0.0.0:8080 · CVE-2024-23897    host-02    cdd284b2
  ● HIGH      Orphan SSH key · deploy_old                       host-01    bcff90f1
+ ● HIGH      Jenkins 8080 open to the internet                 host-02    ee945636
  ● CRITICAL  Redis 6379 open to the internet                   host-02    6c6ffcf2
  ○ MEDIUM    SSH 22 open to the internet · host-01             host-01    5677d96d
- ○ MEDIUM    golang.org/x/net v0.17.0 · CVE-2023-45288         host-03    ced2a411
- +9
+ +10
 
   INTRUSION   Decoy used · host-01
 
@@ -295,15 +295,16 @@ flowchart LR
 ## Core capabilities
 
 ### 1. Reachable N-day exposure
-- Offline OSV (with Debian, Ubuntu, and Alpine distro backport awareness), CISA KEV, and FIRST EPSS matching using `dpkg`, `apk`, `rpm`, and SemVer comparators.
+- Offline OSV (with the advisories of Debian, Ubuntu, Red Hat, Rocky Linux, AlmaLinux, and Alpine), CISA KEV, and FIRST EPSS matching using `dpkg`, `apk`, `rpm`, and SemVer comparators.
 - Deterministic reachability ladder across socket binds, Docker port maps, host firewalls, reverse-proxy routes, Tailscale/WireGuard/Cloudflare Tunnels, Cloudflare proxy state, and cloud security groups.
 - Top-5 push cap (with every CISA KEV + publicly reachable finding always pushed) plus Caddy/Nginx/Cloudflare WAF virtual-patch drafts (`kyuu audit --mitigation-draft <id>`).
 - `kyuu intel sync` refreshes the bundled intelligence into `.kyuu/intel`: the CISA KEV catalog, OSV advisories for self-hosted AI packages (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector), and FIRST EPSS scores for CVEs already known locally. `--inventory` adds the packages found by local scans to the OSV query and sends that package list to the OSV API. Audit summaries show `Intel <n> d old` once intelligence is older than 7 days; `kyuu intel status` shows each feed.
 - Versions of self-hosted AI services come from container image tags (`ghcr.io/berriai/litellm:main-v1.55.3`) and, at L0, from the LiteLLM version header or the opt-in `--enable-version-probe` requests.
 
 ### 2. Shadow accounts, credentials & identity cross-audit
-- Audits host accounts, `sudoers`, `docker`-group membership, login history, orphan SSH keys, and static credential metadata (type, path, SHA-256 fingerprint, age — never the value).
-- Credential files of AI tools and cloud CLIs (`secrets.credential_file`): Claude Code, Codex, MCP client configs (Cursor, VS Code, Claude Desktop, Windsurf), gcloud, AWS, Azure, OCI, kubeconfig (including k3s), `~/.git-credentials`, and unencrypted SSH keys. LiteLLM-style gateway `config.yaml` files are checked for a plaintext or default master key and provider keys (`secrets.llm_gateway_key`); `os.environ/...` counts as a reference. Key names, file mode, owner, age, and a fingerprint are computed on the host. A file that is world-readable or readable by an internet-facing AI service ranks higher. Hosts onboarded earlier need `kyuu-target-init.sh` re-run to install the updated collector.
+- Audits host accounts, `sudoers`, `docker`-group membership, login history, and orphan SSH keys.
+- Passwords and keys in `.env` and Compose files, wherever applications are deployed. A file that only its owner and the programs that need it can read is not reported. Reported are files that every account can read (`secrets.static_env_token`, `secrets.plaintext_compose_credential`), that a git repository with a copy elsewhere tracks (`secrets.in_git`), or that nginx, Apache or Caddy hands to visitors (`secrets.on_website`), and containers that run with a password from a manual (`secrets.default_password`). The collector prints key names, owner, and mode, never a value. It opens a file that is closed to other accounts only when a git repository has the same version of it.
+- Credential files of AI tools and cloud CLIs (`secrets.credential_file`): Claude Code, Codex, MCP client configs (Cursor, VS Code, Claude Desktop, Windsurf), gcloud, AWS, Azure, OCI, kubeconfig (including k3s), `~/.git-credentials`, and unencrypted SSH keys. LiteLLM-style gateway `config.yaml` files are checked for a plaintext or default master key and provider keys (`secrets.llm_gateway_key`); `os.environ/...` counts as a reference. Key names, file mode, owner, age, and a fingerprint are computed on the host. A file is reported when every account or an internet-facing AI service can read it. Hosts onboarded earlier need `kyuu-target-init.sh` re-run to install the updated collector.
 - A key counts as orphaned only against a trust baseline (`--github-user`, `--trusted-key`, or Org import). Without one, keys are reported once per host as unverified. Removal commands match the key itself, never its comment.
 - Cross-correlates GitHub Org, GitLab Group, Google Workspace, Microsoft Entra ID, and Okta offboarding against host SSH keys and cloud IAM keys into one path (`identity.offboarded_user_active_credential`).
 - Sign-in logs (off by default, `cloud.idps[].sign_in_logs`): password spraying, sign-ins after a spray, service principal misuse, and credentials added to applications in Entra ID and Okta. Needs an extra read permission; Entra ID also needs a P1 license.
@@ -326,11 +327,11 @@ Scores are computed strictly over assessed laws and always displayed with covera
 | `ZT-03` | Privileged account MFA | GitHub/GitLab Org admins, cloud consoles, and Workspace / Entra ID / Okta privileged MFA |
 | `ZT-04` | East-west default trust | Opt-in zero-byte TCP handshake from edge/test node to internal databases and APIs (off by default) |
 | `ZT-05` | Session & endpoint authentication | Static inspection of reverse-proxy and Ingress routes for auth/rate-limit middleware (zero requests sent) |
-| `ZT-06` | Container & runtime least privilege | Root containers, privileged pods, `docker.sock` mounts, sensitive host mounts, and dangerous capabilities |
+| `ZT-06` | Container & runtime least privilege | Containers that can take over their host: `privileged`, `docker.sock`, writable system directories, dangerous capabilities; privileged and root pods in Kubernetes |
 
 On Windows hosts, ZT-02 also covers RDP, WinRM, and SMB reachable from the internet and firewall profiles that are off; ZT-05 covers RDP without Network Level Authentication and SMBv1; ZT-06 covers Defender real-time protection that is off and services or scheduled tasks that run user-writable programs. A Windows host that did not collect every section a law reads is left out of that law, and its summary says how many hosts were partially collected.
 
-ZT-02 also reads a few settings of self-hosted AI services from container environments: Open WebUI `ENABLE_SIGNUP`, `DEFAULT_USER_ROLE` and `WEBUI_AUTH`, LiteLLM `STORE_MODEL_IN_DB` and admin UI SSO, and MCP Inspector `DANGEROUSLY_OMIT_AUTH`. Only the normalized setting is stored, never the value of any other variable. MCP Inspector and Ollama listeners reachable from a private network are reported as well, since neither has auth of its own by default.
+ZT-02 also reads whether a self-hosted AI service in a container asks who is there: Open WebUI with its login off or with sign-up open at every start, LiteLLM without a master key or with the example key `sk-1234`, and MCP Inspector with `DANGEROUSLY_OMIT_AUTH`. Each setting is stored as a fixed word, never as its value. MCP Inspector and Ollama listeners reachable from a private network are reported as well: Ollama has no login, and MCP Inspector gives its token to everybody who opens its page.
 
 `kyuu defend` also reads the scripts a site serves to browsers (ZT-05): public source maps, keys in bundles, runtime config files, debug error pages, and API paths named in the code. Up to 36 GET requests per target; scripts on hosts that are not configured targets are listed and not requested.
 
@@ -741,7 +742,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 <details>
 <summary><strong>Supported infrastructure, cloud, IdP, LLM, and notification integrations</strong></summary>
 
-- **Infrastructure & Cloud (read-only):** Linux (Debian/Ubuntu/Alpine/RHEL), Windows Server 2019+ and Windows 10/11 (OpenSSH, PowerShell 5.1), Docker, Coolify, Dokploy, Portainer, self-hosted AI services (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector), K3s / Kubernetes (`PartialObjectMetadataList` for Secrets — values never read), Cloudflare (DNS/WAF exposure), AWS, GCP, Hetzner, DigitalOcean, Vultr.
+- **Infrastructure & Cloud (read-only):** Linux (Debian/Ubuntu/Alpine/RHEL), Windows Server 2019+ and Windows 10/11 (OpenSSH, PowerShell 5.1), Docker, Coolify, Dokploy, Portainer, 1Panel, BT Panel, self-hosted AI services (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector), K3s / Kubernetes (`PartialObjectMetadataList` for Secrets — values never read), Cloudflare (DNS/WAF exposure), AWS, GCP, Hetzner, DigitalOcean, Vultr.
 - **Identity & Orgs (read-only):** GitHub Org, GitLab Group, Google Workspace, Microsoft Entra ID, Okta, Active Directory (LDAP).
 - **Write paths (opt-in):** Cloudflare WAF (expiring Managed Challenge through `kyuu approve`, `block` rules from direct blocking), `iptables` on Linux targets through the `kyuu-enforce` identity, and the Open WebUI and LiteLLM admin APIs (`enforcement.ai_apps`).
 - **Notifications & Ticketing:** ntfy, Telegram, Email (SMTP / Resend), Discord, Slack (Webhook + Socket Mode), Generic HMAC Webhook, Microsoft Teams Workflows (Adaptive Cards v1.4), PagerDuty (intrusion-only paging), Linear (auto-sync & auto-close), GitHub Issues, GitLab Issues, Jira Cloud, CrowdSec signal sharing.

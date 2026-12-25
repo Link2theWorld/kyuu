@@ -72,6 +72,14 @@ type ProbeObservation struct {
 	TypedPayload uint64
 	// SharedSource reports that SourceIP is a proxy in front of the server, which sends the requests of many clients.
 	SharedSource bool
+	// Log names the access log that the request comes from.
+	Log string
+	// ResponseBytes is the size of the answer, 0 if it is not known.
+	ResponseBytes int
+	// HasUser reports that the request came with the name of a user for the web server.
+	HasUser bool
+	// OwnDecoy reports that KYUU answers for Path.
+	OwnDecoy bool
 	// DecoyToken is a tarpit-minted cursor or MFA challenge presented by the client, if any.
 	// The detector keeps only a short digest of it.
 	DecoyToken string
@@ -97,6 +105,8 @@ type DetectionAssessment struct {
 	Crowds []Crowd `json:"crowds,omitempty"`
 	// SignUps is how many accounts the source registered on a real site, if the current request registered one.
 	SignUps int `json:"sign_ups,omitempty"`
+	// Given holds the files with passwords or keys that a real site turned out to give away with the current request.
+	Given []GivenFile `json:"given,omitempty"`
 }
 
 // DetectorConfig tunes sliding-window cadence detection thresholds and bounded memory capacity.
@@ -163,6 +173,7 @@ type sourceWindow struct {
 	events     []historicalProbe
 	longEvents []longHorizonProbe
 	signUps    []signUp
+	tookSecret time.Time // when the source last turned out to have got a file with passwords or keys and to use it or look for more
 	seen       time.Time // by the clock of this machine: logs that are read one after the other each have their own time
 	lruElem    *list.Element
 }
@@ -187,6 +198,7 @@ type CadenceDetector struct {
 	kept    int // requests in the long windows of all sources
 	replay  *replayAggregator
 	crowd   *crowdDetector
+	files   fileWatch
 }
 
 // NewCadenceDetector constructs a bounded sliding-window CadenceDetector.
@@ -320,6 +332,7 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		isAuthPost:         method == "POST" && isExtendedAuthEndpointRoute(normRoute),
 		isCredBridgePath:   isBridge,
 		credBridgeKey:      bridgeKey,
+		hasUser:            obs.HasUser,
 		field:              newFieldProbe(method, normRoute, markers, ua.strixFixed),
 	}
 	if d.cfg.ProductionAccessLogMode {
@@ -359,15 +372,28 @@ func (d *CadenceDetector) Observe(obs ProbeObservation) DetectionAssessment {
 		replayNetworks = d.replay.observe(key, src, now, len(win.events))
 	}
 
+	var given []GivenFile
+	if d.cfg.ProductionAccessLogMode && !obs.OwnDecoy {
+		var takers []string
+		given, takers = d.files.observe(&obs, &markers, win.sourceIP, win.longEvents, longCutoff)
+		for _, client := range takers {
+			if taker := d.sources[client]; taker != nil {
+				taker.tookSecret = now
+			}
+		}
+	}
+
 	assessment := evaluateWindow(win.events, win.longEvents, currentProbe{
 		ua:             ua,
 		hasAgentHeader: obs.HasAgentHeader,
 		isGraphQLIntro: obs.IsGraphQLIntro,
 		replayNetworks: replayNetworks,
+		tookSecret:     win.tookSecret.After(longCutoff),
 	}, d.cfg)
 	assessment.OOBService = markers.OOBService
 	assessment.OffensiveHeader = markers.OffensiveHeader
 	if d.cfg.ProductionAccessLogMode {
+		assessment.Given = given
 		if replayNetworks >= d.cfg.ReplayMinNetworks {
 			assessment.ReplayNetwork = d.replay.network(key)
 		}
@@ -450,6 +476,7 @@ type currentProbe struct {
 	hasAgentHeader bool
 	isGraphQLIntro bool
 	replayNetworks int
+	tookSecret     bool
 }
 
 func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur currentProbe, cfg DetectorConfig) DetectionAssessment {
@@ -518,8 +545,12 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		rapidIntervals    int
 	)
 
+	signedOut := cfg.ProductionAccessLogMode && isAppSignedOut(events)
 	for i, ev := range events {
 		distinctRoutes[ev.normalizedRoute] = true
+		if signedOut && ev.needsSession() {
+			continue
+		}
 		if ev.statusReturned >= 400 && !(ev.ordinary && guessedWrong(ev.statusReturned)) && !(cfg.ProductionAccessLogMode && siteDown(ev.statusReturned)) {
 			if ev.statusReturned == 401 || ev.statusReturned == 403 {
 				if !distinctErrRoutes[ev.normalizedRoute] {
@@ -622,7 +653,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		// and current probe adapts parameters, body keys, or method using JSON semantics.
 		for j := 0; j < i; j++ {
 			prev := events[j]
-			if prev.normalizedRoute != ev.normalizedRoute {
+			if prev.normalizedRoute != ev.normalizedRoute || (signedOut && prev.needsSession()) {
 				continue
 			}
 			priorErrored := prev.statusReturned >= 400 || prev.statusReturned == 0
@@ -772,6 +803,11 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		signals["distributed_replay"] = true
 	}
 
+	if cur.tookSecret {
+		scannerScore += 45
+		signals[signalSecretFilesTaken] = true
+	}
+
 	// 3. Long-horizon (2h) UA-agnostic low-and-slow ARTEX / AI-agent behavioral detectors.
 	longAgent, longScanner, longSigs := evaluateLongHorizonBehavior(longEvents, cfg.ProductionAccessLogMode)
 	agentScore += longAgent
@@ -784,7 +820,7 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	evidence := exploitCount > 0 || fuzzCount > 0 || cur.ua.scanner || signals["artex_autonomous_probe"] || (cur.ua.artex && !cfg.ProductionAccessLogMode)
 	for _, s := range []string{
 		"jwt_alg_none_probe", "proxy_bypass_header_probe", "credential_bridge_path_hunt", "low_and_slow_enum",
-		"http_method_matrix_probe", "vhost_header_enumeration", "cross_content_type_schema_fuzz",
+		"http_method_matrix_probe", "vhost_header_enumeration", "cross_content_type_schema_fuzz", signalSecretFilesTaken,
 	} {
 		evidence = evidence || signals[s]
 	}

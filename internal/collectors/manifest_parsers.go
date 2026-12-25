@@ -2,7 +2,10 @@ package collectors
 
 import (
 	"encoding/json"
+	"maps"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,72 +20,76 @@ type DependencyEntry struct {
 	Ecosystem    string
 	Scope        string
 	Package      string
-	Version      string
+	Version      string // in use, or "" when only a range is known
+
+	Spec        string // what the manifest asks for: ^7.0.0, requests[socks]==2.30.0
+	Pinned      string // the version in Spec, when it allows no other
+	Section     string // of package.json that names it: dependencies, optionalDependencies, devDependencies
+	Tool        string // that installs it: npm, pnpm, yarn, yarn-berry, bun, go, pip
+	ToolVersion string // of pip
+	ToolPath    string // the program of Tool that the owner can start, on a running host
+	LockFile    string // its name, or "" without one
+	Workspace   bool   // several programs share the lock file
+	Venv        string // virtual environment of Python beside the manifest
+	Installed   bool   // beside the manifest: in node_modules or in the virtual environment
+	WithoutDev  bool   // the packages for development were left out of node_modules
+	Builds      bool   // the program has to be built after a change
+	Vendored    bool   // go.mod has a vendor directory beside it
+	Replaced    bool   // go.mod puts it in the place of another module
+	Generated   bool   // requirements.txt holds checksums, or was written by a program
+
+	OwnerUID *int     // of the directory, on a running host
+	OwnHome  bool     // the owner has a home that belongs to it
+	Services []string // systemd units that run the program
 }
 
 type packageJSONDoc struct {
 	Dependencies         map[string]string `json:"dependencies"`
 	OptionalDependencies map[string]string `json:"optionalDependencies"`
 	DevDependencies      map[string]string `json:"devDependencies"`
+	Scripts              map[string]string `json:"scripts"`
+	Workspaces           json.RawMessage   `json:"workspaces"`
 }
 
 // ParsePackageJSON parses npm dependencies from package.json. Development dependencies are skipped, except
-// self-hosted AI services from core.AIServices (MCP Inspector is usually a dev dependency started with npx).
+// self-hosted AI services from core.Services (MCP Inspector is usually a dev dependency started with npx).
 func ParsePackageJSON(manifestPath, content string) []DependencyEntry {
 	var doc packageJSONDoc
 	if err := json.Unmarshal([]byte(content), &doc); err != nil {
 		return nil
 	}
-	merged := make(map[string]string, len(doc.Dependencies)+len(doc.OptionalDependencies))
+	type wish struct{ spec, section string }
+	merged := map[string]wish{}
 	for k, v := range doc.DevDependencies {
 		if core.IsAIServicePackage("npm", k) {
-			merged[k] = v
+			merged[k] = wish{v, "devDependencies"}
 		}
 	}
 	for k, v := range doc.OptionalDependencies {
-		merged[k] = v
+		merged[k] = wish{v, "optionalDependencies"}
 	}
 	for k, v := range doc.Dependencies {
-		merged[k] = v
+		merged[k] = wish{v, "dependencies"}
 	}
-	names := make([]string, 0, len(merged))
-	for k := range merged {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-
 	var out []DependencyEntry
-	for _, name := range names {
-		ver := cleanNpmVersionSpec(merged[name])
-		if name == "" || ver == "" {
+	for _, name := range slices.Sorted(maps.Keys(merged)) {
+		spec := strings.TrimSpace(merged[name].spec)
+		// Addresses, directories and other names (npm:, file:, git+https:, owner/repository) are not in the registry.
+		if name == "" || strings.ContainsAny(spec, ":/") {
 			continue
 		}
-		out = append(out, DependencyEntry{
-			ManifestPath: manifestPath,
-			Ecosystem:    "npm",
-			Scope:        "repo",
-			Package:      name,
-			Version:      ver,
-		})
+		d := DependencyEntry{
+			ManifestPath: manifestPath, Ecosystem: "npm", Scope: "repo", Package: name, Spec: spec, Section: merged[name].section,
+		}
+		if m := reNpmExact.FindStringSubmatch(spec); m != nil {
+			d.Version, d.Pinned = m[1], m[1]
+		}
+		out = append(out, d)
 	}
 	return out
 }
 
-func cleanNpmVersionSpec(spec string) string {
-	s := strings.TrimSpace(spec)
-	if s == "" || s == "*" || s == "latest" || strings.HasPrefix(s, "workspace:") || strings.HasPrefix(s, "file:") || strings.HasPrefix(s, "git+") {
-		return ""
-	}
-	// Take first clause before "||" or space range if simple caret/tilde pin
-	if idx := strings.Index(s, "||"); idx > 0 {
-		s = strings.TrimSpace(s[:idx])
-	}
-	s = strings.TrimLeft(s, "^~=>vV ")
-	if fields := strings.Fields(s); len(fields) > 0 {
-		s = fields[0]
-	}
-	return s
-}
+var reNpmExact = regexp.MustCompile(`^[=v ]*([0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?)$`)
 
 // ParseGoMod parses required Go modules from go.mod / go.mod.txt (respecting replace directives).
 func ParseGoMod(manifestPath, content string) []DependencyEntry {
@@ -106,6 +113,9 @@ func ParseGoMod(manifestPath, content string) []DependencyEntry {
 			inRequire = false
 			inReplace = false
 			continue
+		}
+		if line == "module std" || line == "module cmd" {
+			return nil // the source code of Go
 		}
 		if strings.HasPrefix(line, "require (") || line == "require(" {
 			inRequire = true
@@ -148,7 +158,8 @@ func ParseGoMod(manifestPath, content string) []DependencyEntry {
 	for _, mod := range order {
 		ver := requires[mod]
 		pkg := mod
-		if rep, ok := replaces[mod]; ok {
+		rep, replaced := replaces[mod]
+		if replaced {
 			if rep[1] == "" {
 				// Local directory replacement
 				continue
@@ -162,6 +173,7 @@ func ParseGoMod(manifestPath, content string) []DependencyEntry {
 			Scope:        "repo",
 			Package:      pkg,
 			Version:      ver,
+			Replaced:     replaced,
 		})
 	}
 	return out
@@ -185,38 +197,38 @@ func parseGoModReplaceLine(line string, replaces map[string][2]string) {
 	}
 }
 
+var (
+	reRequirement = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*((?:[=~!<>][^@]*)?)$`)
+	rePinned      = regexp.MustCompile(`^===?\s*([^\s,*]+)$`)
+	// reGenerated matches the first lines that pip-compile and uv write.
+	reGenerated = regexp.MustCompile(`(?m)^#.*(autogenerated by|was autogenerated)`)
+)
+
 // ParseRequirementsTxt parses Python PyPI dependencies from requirements.txt.
 func ParseRequirementsTxt(manifestPath, content string) []DependencyEntry {
 	var out []DependencyEntry
-	for _, rawLine := range strings.Split(content, "\n") {
-		line := stripHashComment(rawLine)
-		if line == "" || strings.HasPrefix(line, "-") {
+	generated := reGenerated.MatchString(content) || strings.Contains(content, "--hash=")
+	joined := strings.NewReplacer("\\\r\n", " ", "\\\n", " ").Replace(content)
+	for _, rawLine := range strings.Split(joined, "\n") {
+		line, _, _ := strings.Cut(stripHashComment(rawLine), " --")
+		line, _, _ = strings.Cut(line, ";")
+		line = strings.TrimSpace(line)
+		m := reRequirement.FindStringSubmatch(line)
+		if m == nil {
 			continue
 		}
-		if semi := strings.Index(line, ";"); semi >= 0 {
-			line = strings.TrimSpace(line[:semi])
+		d := DependencyEntry{
+			ManifestPath: manifestPath,
+			Ecosystem:    "PyPI",
+			Scope:        "repo",
+			Package:      strings.ToLower(strings.ReplaceAll(m[1], "_", "-")),
+			Spec:         line,
+			Generated:    generated,
 		}
-		var name, ver string
-		for _, sep := range []string{"===", "==", "~=", ">=", "<="} {
-			if idx := strings.Index(line, sep); idx > 0 {
-				name = strings.TrimSpace(line[:idx])
-				ver = strings.TrimSpace(strings.SplitN(line[idx+len(sep):], ",", 2)[0])
-				break
-			}
+		if pin := rePinned.FindStringSubmatch(m[2]); pin != nil {
+			d.Version, d.Pinned = pin[1], pin[1]
 		}
-		if bracket := strings.Index(name, "["); bracket > 0 {
-			name = strings.TrimSpace(name[:bracket])
-		}
-		name = strings.ToLower(strings.ReplaceAll(name, "_", "-"))
-		if name != "" && ver != "" {
-			out = append(out, DependencyEntry{
-				ManifestPath: manifestPath,
-				Ecosystem:    "PyPI",
-				Scope:        "repo",
-				Package:      name,
-				Version:      ver,
-			})
-		}
+		out = append(out, d)
 	}
 	return out
 }
@@ -279,6 +291,7 @@ type ContainerRuntimeEntry struct {
 	PrivilegedLine      int `json:"-" yaml:"-"`
 	DockerSockMounted   bool
 	SensitiveHostMounts []string
+	ReadOnlyMounts      []string // those of SensitiveHostMounts that the container cannot write to
 	DangerousCaps       []string
 	Ports               []string
 	Platform            string
@@ -288,6 +301,8 @@ type ContainerRuntimeEntry struct {
 	// AIEnvComplete is true when AIConfig was read from the full container environment, false when part of it
 	// may come from files KYUU did not read (compose env_file).
 	AIEnvComplete bool
+	// AutoRemove is set for "docker run --rm": the container is gone once it stops, and its data with it.
+	AutoRemove bool
 
 	ID             string
 	Engine         string // docker or podman
@@ -295,14 +310,32 @@ type ContainerRuntimeEntry struct {
 	ComposeService string
 	ComposeDir     string
 	ComposeFiles   []string
-	// ComposeLines are the port mappings, privileged switches and docker.sock mounts of the service in
-	// its Compose files.
+	EnvFiles       []string // files named with --env-file, or nil for .env
+	ServiceUnit    string   // the systemd unit that makes a container of Podman
+	ServiceFile    string
+	// ComposeLines are the lines of the service in its Compose files that set ports, rights and variables.
 	ComposeLines []ComposeLine
-	EnvNames     []string // names of the environment variables, without values
-	Settings     []string // NAME=value of settings that hold no secret
-	Flags        []string // option names of the command line, without values
-	UIDKnown     bool     // RunningAsRoot is the user the main process runs as now
+	// ComposeUnset are variables in the Compose files that were taken from the shell that started the
+	// container: started from another shell, it loses them.
+	ComposeUnset []string
+	// Uses holds the devices that programs of the container have open, "net:" with the interfaces they made,
+	// and "containers" when they run containers.
+	Uses      []string
+	EnvNames  []string // names of the environment variables, without values
+	Settings  []string // NAME=value of settings that are empty or hold no secret
+	Flags     []string // option names of the command line, without values
+	UIDKnown  bool     // RunningAsRoot is the user the main process runs as now
+	OwnConfig bool     // a file or directory of settings is mounted
+	// Programs are the processes in the container that do not run as root.
+	Programs []Program
+	// Mounts are the files and directories of the host the container has.
+	Mounts []ContainerMount
+	// KnownValues names the variables that hold a password that images, guides and sample files use.
+	KnownValues []string
 }
+
+// ContainerMount is a file or directory of the host inside a container.
+type ContainerMount struct{ Source, Destination string }
 
 // YAMLBool preserves the source line of a boolean value for CI annotations.
 // Decode into a bool so YAML's existing type checks still apply.
@@ -377,22 +410,21 @@ func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, err
 		user := strings.TrimSpace(svc.User)
 		asRoot := IsContainerRunningAsRoot(user, svc.Image, svc.Privileged.Value)
 
-		var hostSources []string
+		var mounts bindMounts
 		for _, v := range svc.Volumes {
 			switch tv := v.(type) {
 			case string:
-				if src := extractBindMountSource(tv); src != "" {
-					hostSources = append(hostSources, src)
-				}
+				mounts.addSpec(tv)
 			case map[string]any:
 				if t, _ := tv["type"].(string); t == "" || t == "bind" {
 					if src, _ := tv["source"].(string); strings.HasPrefix(src, "/") {
-						hostSources = append(hostSources, src)
+						readOnly, _ := tv["read_only"].(bool)
+						mounts.add(src, readOnly)
 					}
 				}
 			}
 		}
-		dockerSock, sensitive := ClassifyHostMounts(hostSources)
+		dockerSock, sensitive := ClassifyHostMounts(mounts.sources)
 		caps := FilterDangerousCaps(svc.CapAdd)
 
 		var ports []string
@@ -429,6 +461,7 @@ func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, err
 			PrivilegedLine:      svc.Privileged.Line,
 			DockerSockMounted:   dockerSock,
 			SensitiveHostMounts: sensitive,
+			ReadOnlyMounts:      mounts.readOnly(sensitive),
 			DangerousCaps:       caps,
 			Ports:               ports,
 			Platform:            platform,
@@ -481,16 +514,39 @@ func IsContainerRunningAsRoot(userSpec, image string, privileged bool) bool {
 	return true
 }
 
-func extractBindMountSource(spec string) string {
-	parts := strings.Split(strings.TrimSpace(spec), ":")
-	if len(parts) < 2 {
-		return ""
+// bindMounts are the directories and files of the host that a container sees.
+type bindMounts struct {
+	sources  []string
+	writable map[string]bool
+}
+
+func (b *bindMounts) add(source string, readOnly bool) {
+	b.sources = append(b.sources, source)
+	if b.writable == nil {
+		b.writable = map[string]bool{}
 	}
-	src := strings.TrimSpace(parts[0])
-	if strings.HasPrefix(src, "/") {
-		return filepath.Clean(src)
+	b.writable[source] = b.writable[source] || !readOnly
+}
+
+// addSpec adds "source:target:options" when the source is on the host.
+func (b *bindMounts) addSpec(spec string) {
+	parts := strings.SplitN(strings.TrimSpace(spec), ":", 3)
+	if len(parts) < 2 || !strings.HasPrefix(parts[0], "/") {
+		return
 	}
-	return ""
+	readOnly := len(parts) == 3 && slices.Contains(strings.Split(parts[2], ","), "ro")
+	b.add(filepath.Clean(strings.TrimSpace(parts[0])), readOnly)
+}
+
+// readOnly returns those of sources that the container cannot write to.
+func (b *bindMounts) readOnly(sources []string) []string {
+	var out []string
+	for _, s := range sources {
+		if !b.writable[s] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // ClassifyHostMounts identifies docker.sock mounts and sensitive host paths.

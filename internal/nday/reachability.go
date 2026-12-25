@@ -35,7 +35,7 @@ func IsExternalViewPermitted(cfg *core.Config) bool {
 // reverse proxy routes, and optional external view facts.
 func ClassifySocketReachability(targetID string, socketFact core.Fact, eval core.EvalContext) core.Reachability {
 	d := socketFact.Data
-	bindAddr := strings.TrimSpace(strVal(d["bind_address"]))
+	bindAddr := core.SocketAddress(d)
 	iface := strings.TrimSpace(strVal(d["interface"]))
 	port := intVal(d["port"])
 	process := strings.TrimSpace(strVal(d["process"]))
@@ -294,6 +294,10 @@ func socketMatchesPackage(sf core.Fact, pkgName, pkgSource string, pkgListenPort
 	if pkgListenPort > 0 && sPort == pkgListenPort {
 		return true
 	}
+	pkg, known := core.ServiceNamed(pkgName)
+	if !known {
+		pkg, known = core.ServiceNamed(pkgSource)
+	}
 	for _, token := range []string{sSvc, sProc} {
 		if token == "" {
 			continue
@@ -301,16 +305,7 @@ func socketMatchesPackage(sf core.Fact, pkgName, pkgSource string, pkgListenPort
 		if strings.EqualFold(token, pkgName) || (pkgSource != "" && strings.EqualFold(token, pkgSource)) {
 			return true
 		}
-		if token == "sshd" && (pkgName == "openssh-server" || pkgSource == "openssh") {
-			return true
-		}
-		if token == "postgres" && strings.HasPrefix(pkgName, "postgresql") {
-			return true
-		}
-		if token == "redis-server" && strings.HasPrefix(pkgName, "redis") {
-			return true
-		}
-		if token == "grafana-server" && pkgName == "grafana" {
+		if svc, ok := core.ServiceNamed(token); ok && known && svc.Slug == pkg.Slug {
 			return true
 		}
 	}

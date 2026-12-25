@@ -2,9 +2,10 @@
   {
     "Id": "c301acmeweb00000000000000000000000000000000000000000000000000001",
     "Name": "/acme-web",
-    "Image": "node:20-alpine",
+    "Image": "sha256:25f35284d40ecf53703eace20ca3d7a8291bd9daa03a891bf71a4963a0932447",
     "State": { "Status": "running", "Running": true },
     "Config": {
+      "Image": "node:20-alpine",
       "User": "1000:1000",
       "Labels": {
         "coolify.managed": "true",
@@ -29,9 +30,10 @@
   {
     "Id": "c302acmepg000000000000000000000000000000000000000000000000000002",
     "Name": "/acme-postgres",
-    "Image": "postgres:15.5-alpine",
+    "Image": "sha256:b2aa01895870788f610a4b3cfb7d8492ad71b1b94fd86466a4dbace07feaceeb",
     "State": { "Status": "running", "Running": true },
     "Config": {
+      "Image": "postgres:15.5-alpine",
       "User": "70:70",
       "Labels": {
         "coolify.managed": "true"
@@ -53,9 +55,10 @@
   {
     "Id": "c303acmeworker00000000000000000000000000000000000000000000000003",
     "Name": "/acme-worker",
-    "Image": "golang:1.22-alpine",
+    "Image": "sha256:4eb607b9efd29f7ecd2d5a5214592b2c012d8194e6e9b89cfe15e65e9226a745",
     "State": { "Status": "running", "Running": true },
     "Config": {
+      "Image": "golang:1.22-alpine",
       "User": "0:0",
       "Labels": {
         "coolify.managed": "true",
@@ -76,9 +79,10 @@
   {
     "Id": "c304acmeopsagent000000000000000000000000000000000000000000000004",
     "Name": "/acme-ops-agent",
-    "Image": "alpine:3.20",
+    "Image": "sha256:d3dfed77bb64d7d29a735783a2a90e9a1979dacbe1b8dead996d9ebc78544336",
     "State": { "Status": "running", "Running": true },
     "Config": {
+      "Image": "alpine:3.20",
       "User": "0:0",
       "Labels": {
         "coolify.managed": "true",

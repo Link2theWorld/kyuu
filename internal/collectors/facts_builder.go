@@ -2,6 +2,8 @@ package collectors
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -140,6 +142,19 @@ func buildPackageFact(collector, targetID string, p PackageEntry, collectedAt ti
 		"running":        p.Running,
 		"listening_port": portVal,
 	}
+	for k, v := range map[string]string{"source_version": p.SourceVersion, "module": p.Module, "offered": p.Offered} {
+		if v != "" {
+			data[k] = v
+		}
+	}
+	for k, v := range map[string]bool{"held": p.Held, "third_party": p.ThirdParty} {
+		if v {
+			data[k] = true
+		}
+	}
+	if len(p.Services) > 0 {
+		data["services"] = p.Services
+	}
 	return stampFact(core.NewFact(collector, targetID, FactHostPackage, key, data), collectedAt)
 }
 
@@ -174,6 +189,15 @@ func buildSocketFact(collector, targetID string, s SocketEntry, collectedAt time
 	}
 	if s.Published {
 		data["published"] = true
+		if s.ContainerPort > 0 {
+			data["container_port"] = s.ContainerPort
+		}
+	}
+	if s.ServiceGuess {
+		data["service_guess"] = true
+	}
+	if s.BehindNAT {
+		data[core.SocketBehindNAT] = true
 	}
 	if s.PrivateClosed {
 		data["private_closed"] = true
@@ -262,6 +286,9 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	if c.NetworkMode != "" {
 		data["network_mode"] = c.NetworkMode
 	}
+	if c.AutoRemove {
+		data["auto_remove"] = true
+	}
 	if c.AIConfig != nil {
 		cfg := make(map[string]any, len(c.AIConfig))
 		for k, v := range c.AIConfig {
@@ -272,13 +299,22 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	}
 	for k, v := range map[string]string{
 		"engine": c.Engine, "container_id": c.ID, "compose_project": c.ComposeProject, "compose_service": c.ComposeService, "compose_dir": c.ComposeDir,
+		"service_unit": c.ServiceUnit, "service_file": c.ServiceFile,
 	} {
 		if v != "" {
 			data[k] = v
 		}
 	}
-	if len(c.ComposeFiles) > 0 {
-		data["compose_files"] = c.ComposeFiles
+	for k, v := range map[string][]string{
+		"read_only_mounts": c.ReadOnlyMounts, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
+		"compose_unset": c.ComposeUnset, "uses": c.Uses, "env_names": c.EnvNames, "settings": c.Settings, "flags": c.Flags,
+	} {
+		if len(v) > 0 {
+			data[k] = v
+		}
+	}
+	if len(c.KnownValues) > 0 {
+		data["known_value_names"] = c.KnownValues
 	}
 	if len(c.ComposeLines) > 0 {
 		lines := make([]string, 0, len(c.ComposeLines))
@@ -286,15 +322,6 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 			lines = append(lines, fmt.Sprintf("%s:%d:%s", l.File, l.Line, l.Text))
 		}
 		data["compose_lines"] = lines
-	}
-	if len(c.EnvNames) > 0 {
-		data["env_names"] = c.EnvNames
-	}
-	if len(c.Settings) > 0 {
-		data["settings"] = c.Settings
-	}
-	if len(c.Flags) > 0 {
-		data["flags"] = c.Flags
 	}
 	return stampFact(core.NewFact(collector, targetID, FactContainerRuntime, c.Name, data), collectedAt)
 }
@@ -312,6 +339,7 @@ func buildRepoDependencyFact(collector, targetID string, d DependencyEntry, coll
 		"package":       d.Package,
 		"version":       d.Version,
 	}
+	maps.Copy(data, d.Installation())
 	return stampFact(core.NewFact(collector, targetID, FactRepoDependency, key, data), collectedAt)
 }
 
@@ -349,7 +377,7 @@ func buildExternalExposureFact(collector, targetID, publicIP, source string, ope
 }
 
 // buildLiveFacts turns the sections of the running system other than sockets, containers and tunnels
-// into facts, and marks on meta what could not be read.
+// into facts, and marks on meta how much is known about the packages and what could not be read.
 func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.Fact, collectedAt time.Time) []core.Fact {
 	stamp := func(kind string, data map[string]any) core.Fact {
 		return stampFact(core.NewFact(collector, targetID, kind, targetID, data), collectedAt)
@@ -378,13 +406,28 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 		if len(live.Services.Tools) > 0 {
 			data["tools"] = live.Services.Tools
 		}
+		if live.ProgramsRead {
+			data["programs_read"] = true
+		}
 		if live.SudoersDir {
 			data["sudoers_dir"] = true
 		}
 		out = append(out, stamp(FactHostServices, data))
 	}
+	if live.Kernel != "" {
+		meta.Data["kernel"] = live.Kernel
+	}
+	if live.Loaded != nil {
+		meta.Data["package_services_read"] = true
+	}
+	if !live.Updates.Lists.IsZero() {
+		meta.Data["package_lists_at"] = live.Updates.Lists.Format(time.RFC3339)
+	}
 	if len(live.Unread) > 0 {
 		meta.Data[core.HostMetaUnread] = summarizeUnread(live.Unread)
+		if slices.ContainsFunc(live.Unread, func(u UnreadItem) bool { return u.What == allAppFiles }) {
+			meta.Data[core.HostMetaFilesUncollected] = true
+		}
 	}
 	meta.ContentHash = core.ComputeContentHash(meta.Kind, meta.Key, meta.Data)
 	return out

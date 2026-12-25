@@ -10,7 +10,8 @@ import (
 
 var errNotRegular = errors.New("credfile: not a regular file")
 
-func ownerOf(info os.FileInfo) (int, int) {
+// OwnerOf returns the user and the group a file belongs to, or -1 where the system has none.
+func OwnerOf(info os.FileInfo) (int, int) {
 	if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
 		return int(st.Uid), int(st.Gid)
 	}

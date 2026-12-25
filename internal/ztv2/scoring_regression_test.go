@@ -72,7 +72,7 @@ func TestCleanPartialScopesAndActiveDirectoryMonotonicity(t *testing.T) {
 	}, nil, now)
 	hostZT := ztv2.EvaluateAllLaws(context.Background(), hostEval, nil)
 	l1 := ztLaw(t, hostZT, core.LawZT01)
-	if l1.Status != core.ZTPass || l1.ResolvedScore() != 100 || l1.Summary != "No static credentials detected on hosts or repositories (partial scope)" {
+	if l1.Status != core.ZTPass || l1.ResolvedScore() != 100 || l1.Summary != "No exposed passwords or keys found on hosts or in repositories (partial scope)" {
 		t.Fatalf("clean host-only ZT-01 = %+v", l1)
 	}
 

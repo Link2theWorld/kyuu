@@ -161,7 +161,11 @@ func (s *Store) Coverage(ctx context.Context) (core.Coverage, error) {
 	if err != nil {
 		return cov, err
 	}
-	meta, _ = cov.Read(meta, nil)
+	unread, err := s.ListFacts(ctx, "", core.FactKindUnread)
+	if err != nil {
+		return cov, err
+	}
+	meta, _ = cov.Read(append(meta, unread...), nil)
 	for _, f := range core.UnansweredHosts(meta) {
 		cov.FailedSources = append(cov.FailedSources, f)
 		cov.Stale = append(cov.Stale, f.ID)

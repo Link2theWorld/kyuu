@@ -93,17 +93,17 @@ func TestGoldenHost03SecretsAndZeroPlaintextGuarantee(t *testing.T) {
 	if !ok {
 		t.Fatal("missing golden-04 secrets.plaintext_compose_credential")
 	}
-	if g04.Asset.ID != "host-03:repo:/data/coolify/applications/acme-saas/compose.yml:26" {
-		t.Errorf("golden-04 Asset.ID = %q", g04.Asset.ID)
+	if g04.Asset.ID != "host-03:repo:/data/coolify/applications/acme-saas/compose.yml" || g04.Asset.Location != "/data/coolify/applications/acme-saas/compose.yml:11" {
+		t.Errorf("golden-04 Asset = %+v", g04.Asset)
 	}
 	if g04.Asset.Scope != core.AssetScopeRepo {
 		t.Errorf("golden-04 Asset.Scope = %q, want repo", g04.Asset.Scope)
 	}
-	if g04.Title != "Plaintext DB password · compose.yml" {
+	if g04.Title != "Secrets every account can read · compose.yml" {
 		t.Errorf("golden-04 Title = %q", g04.Title)
 	}
-	if g04.Evidence["value_sha256"] != "8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d" {
-		t.Errorf("golden-04 value_sha256 = %v", g04.Evidence["value_sha256"])
+	if lines := fmt.Sprint(g04.Evidence["lines"]); lines != "[11 26 40]" {
+		t.Errorf("golden-04 lines = %s", lines)
 	}
 
 	// Verify golden-08-env-longlived-tokens.
@@ -117,12 +117,11 @@ func TestGoldenHost03SecretsAndZeroPlaintextGuarantee(t *testing.T) {
 	if g08.Asset.Scope != core.AssetScopeHost {
 		t.Errorf("golden-08 Asset.Scope = %q, want host (non-SARIF)", g08.Asset.Scope)
 	}
-	if g08.Title != "Long-lived static tokens · .env" {
+	if g08.Title != "Secrets every account can read · .env" {
 		t.Errorf("golden-08 Title = %q", g08.Title)
 	}
-	gotKeys, _ := g08.Evidence["keys"].([]string)
-	if len(gotKeys) != 2 || gotKeys[0] != "JWT_SIGNING_SECRET" || gotKeys[1] != "INTERNAL_ADMIN_API_TOKEN" {
-		t.Errorf("golden-08 keys = %v, want [JWT_SIGNING_SECRET INTERNAL_ADMIN_API_TOKEN]", g08.Evidence["keys"])
+	if keys, _ := g08.Evidence["keys"].([]string); !slices.Equal(keys, []string{"POSTGRES_PASSWORD", "DATABASE_URL", "JWT_SIGNING_SECRET", "INTERNAL_ADMIN_API_TOKEN"}) {
+		t.Errorf("golden-08 keys = %v", g08.Evidence["keys"])
 	}
 }
 
@@ -244,6 +243,36 @@ func TestStockSystemTextIsNotACredential(t *testing.T) {
 	// Outside nsswitch.conf the same key holds a password.
 	if hits := secrets.ScanContent("/etc/app.conf", core.AssetScopeHost, []byte("passwd: sss files systemd\n"), 0); len(hits) != 1 {
 		t.Errorf("passwd outside nsswitch.conf: %d hits, want 1", len(hits))
+	}
+}
+
+// A form, a message or a translation about a password holds none.
+func TestTextAboutPasswords(t *testing.T) {
+	stripe := "sk_live_" + "51NabcDEFGHIJKLMNOPQRSTUV"
+	for name, c := range map[string]struct {
+		location, line string
+		reported       bool
+	}{
+		"label":                      {"src/login.json", `"password": "Enter your password",`, false},
+		"message":                    {"src/errors.ts", `passwordTooShort: "Use at least 8 characters",`, false},
+		"Chinese":                    {"src/app.js", `password: "请输入密码",`, false},
+		"mask":                       {"src/app.js", `passwordPlaceholder: "••••••••",`, false},
+		"mask of stars":              {"docs/setup.md", `password: ********`, false},
+		"sample":                     {"config/sample.yml", `api_key: your_api_key_here`, false},
+		"sample of x":                {"config/sample.yml", `api_key: xxxxxxxxxxxx`, false},
+		"translation":                {"src/locales/de.json", `"password": "Passwort",`, false},
+		"translation of an iOS app":  {"app/de.lproj/Localizable.strings", `"password" = "Passwort";`, false},
+		"translation for next-intl":  {"messages/de.json", `"password": "Passwort",`, false},
+		"key in a translation":       {"src/locales/de.json", `"stripe": "` + stripe + `",`, true},
+		"label in Python":            {"src/app.py", `password = forms.CharField(label="Your password")`, false},
+		"password":                   {"src/config.json", `"password": "Rk7vQp2mZx",`, true},
+		"password with spaces":       {"src/mail.yml", `mail_password: "abcd efgh ijkl mnop"`, true},
+		"password in another place":  {"messages/config.json", `"password": "Rk7vQp2mZx",`, true},
+		"password in capital places": {"config/db.json", `"DB_PASSWORD_PROD": "Rk7vQp2mZx",`, true},
+	} {
+		if hits := secrets.ScanContent(c.location, core.AssetScopeRepo, []byte(c.line+"\n"), 0); (len(hits) > 0) != c.reported {
+			t.Errorf("%s: %d hits, reported should be %v", name, len(hits), c.reported)
+		}
 	}
 }
 
@@ -380,7 +409,8 @@ func TestPythonSourceReportsLiteralsOnly(t *testing.T) {
 	}
 }
 
-func TestInstalledSSHHostKeys(t *testing.T) {
+// A private key that only its owner and at most its group can read is where it belongs.
+func TestPrivateKeysOfAHost(t *testing.T) {
 	root := t.TempDir()
 	key := "-----BEGIN OPENSSH PRIVATE " + "KEY-----\nc3ludGhldGljLWtleS1tYXRlcmlhbC1mb3ItdGVzdHM=\n-----END OPENSSH PRIVATE " + "KEY-----\n"
 	for file, mode := range map[string]os.FileMode{
@@ -413,8 +443,43 @@ func TestInstalledSSHHostKeys(t *testing.T) {
 		}
 	}
 	sort.Strings(got)
-	want := []string{"/etc/ssh/deploy_key", "/etc/ssh/ssh_host_ecdsa_key", "/srv/backup/ssh_host_ed25519_key", "/srv/etc/ssh/ssh_host_ed25519_key"}
+	want := []string{"/etc/ssh/ssh_host_ecdsa_key"}
 	if !slices.Equal(got, want) {
 		t.Errorf("reported keys = %v, want %v", got, want)
+	}
+}
+
+// Packages from a registry have sample passwords in their tests and texts. An update of one puts other files there.
+func TestPackagesFromARegistryAreNotScanned(t *testing.T) {
+	root := t.TempDir()
+	for _, file := range []string{
+		"root/go/pkg/mod/cache/download/golang.org/x/net/@v/v0.23.0.mod",
+		"root/go/pkg/mod/golang.org/x/net@v0.23.0/internal/socks/dial_test.go",
+		"srv/api/.venv/lib/python3.11/site-packages/requests/auth.py",
+		"usr/local/lib/python3.11/dist-packages/requests/auth.py",
+		"srv/web/node_modules/pg/index.js",
+		"srv/api/pkg/mod/config.go",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("db_password: \"Rk7vQp2mZx\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	facts, err := secrets.NewScannerCollector().Collect(context.Background(), core.TargetConfig{ID: "local", Type: core.TargetTypeLocal, LocalRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range facts {
+		if f.Kind == secrets.FactKindSecretMetadata {
+			got = append(got, fmt.Sprint(f.Data["location"]))
+		}
+	}
+	sort.Strings(got)
+	if want := []string{"/srv/api/pkg/mod/config.go"}; !slices.Equal(got, want) {
+		t.Errorf("reported files = %v, want %v", got, want)
 	}
 }

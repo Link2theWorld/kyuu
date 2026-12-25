@@ -19,21 +19,27 @@ var fixes = []fix{
 	{template: remediation.TemplateZT02ClosePort, title: "Close a port to the internet"},
 	{template: remediation.TemplateZT02SSHRestrictTailscale, title: "Close SSH to the internet behind a private tunnel"},
 	{template: remediation.TemplateZT02SSHKeysOnly, title: "Log in with keys only"},
-	{template: remediation.TemplateZT02AIServiceSettings, title: "Settings of AI services", untried: later},
-	{template: remediation.TemplateZT06ContainerLeastPrivilege, title: "Take privileges from a container", untried: later},
+	{template: remediation.TemplateZT02AIServiceSettings, title: "Settings of AI services"},
+	{template: remediation.TemplateZT06ContainerLeastPrivilege, title: "Take privileges from a container"},
 	{template: remediation.TemplateID01RemoveOrphanSSHKey, title: "Remove an unknown SSH key"},
 	{template: remediation.TemplateID02RevokeNopasswdSudo, title: "Ask for a password at sudo"},
 	{template: remediation.TemplateID03DisableLegacyAccount, title: "Lock an account nobody uses"},
-	{template: remediation.TemplateNDAY01UpgradePackage, title: "Upgrade a package", untried: later},
-	{template: remediation.TemplateNDAY02UpgradeDependency, title: "Upgrade a dependency", untried: later},
-	{template: remediation.TemplateZT01ComposeSecretRotate, title: "Take a secret out of a Compose file", untried: later},
-	{template: remediation.TemplateZT01EnvTokenRotate, title: "Protect the secrets in an .env file", untried: later},
+	{template: remediation.TemplateNDAY01UpgradePackage, title: "Upgrade a package"},
+	{template: remediation.TemplateNDAY02UpgradeDependency, title: "Upgrade a dependency"},
+	{template: remediation.TemplateZT01ComposeSecretRotate, title: "Protect the passwords in a Compose file"},
+	{template: remediation.TemplateZT01EnvTokenRotate, title: "Protect the secrets in an .env file"},
+	{template: remediation.TemplateZT01SecretOnWebsite, title: "Hide a file with secrets from visitors of a website"},
+	{template: remediation.TemplateZT01DefaultPassword, title: "Change a default password"},
+	{template: remediation.TemplateZT01SecretInCode, title: "Take a secret out of code", untried: "it is a change in the code of a program"},
 	{template: remediation.TemplateProxyRejectBareIPTLS, title: "Answer no TLS on the bare address", untried: later},
 	{template: remediation.TemplateProxyUniformErrorEnvelope, title: "Say less in error pages", untried: later},
 	{template: remediation.TemplateWAFAntiOCRAuthChallenge, title: "Challenge at Cloudflare", untried: later},
 }
 
 const later = "the lab does not cover it yet"
+
+// byHand is the variant of a plan without commands whose notes end the problem.
+const byHand = "by hand"
 
 // Table renders the results for docs/FIXES.md.
 func Table(results []Result) string {
@@ -93,6 +99,8 @@ func (r Result) cell(reasons *[]string) string {
 		return "n/a" + footnote(r.Detail)
 	case r.Status == Fail:
 		return "✗" + footnote("Failed at: "+r.Step)
+	case r.Variant == byHand:
+		return "✓ " + byHand + footnote(r.Detail)
 	case len(r.Commands) == 0:
 		return "no commands" + footnote(r.Detail)
 	}

@@ -550,7 +550,7 @@ func BuildAssetGraphFromInput(in GraphInput) AssetGraph {
 			proc := strings.TrimSpace(strVal(f.Data, "process"))
 			svc := strings.TrimSpace(strVal(f.Data, "service"))
 			fwAllowed, hasFW := boolVal(f.Data, "firewall_allowed")
-			exposure := classifySocketExposure(bind, fwAllowed, hasFW)
+			exposure := classifySocketExposure(core.SocketAddress(f.Data), fwAllowed, hasFW)
 
 			kind := NodePortService
 			label := fmt.Sprintf("%s:%d", proto, port)
