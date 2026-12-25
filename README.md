@@ -359,7 +359,7 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 
 ### 7. Abuse reports
 
-`kyuu abuse` finds attackers in your logs, asks the address registries where their networks take reports, and writes a letter to each with the log lines. You read them, change them, and send them, from your own mailbox or straight from the server on port 25. Nothing leaves before you agree. Setup in [docs/ABUSE_REPORTS.md](docs/ABUSE_REPORTS.md).
+`kyuu abuse` finds attackers in your logs, asks the address registries where their networks take reports, and writes a letter to each with the log lines. You read them, change them, and send them, in the terminal or on the Protection page of the console, from your own mailbox or straight from the server on port 25. Nothing leaves before you agree. Setup in [docs/ABUSE_REPORTS.md](docs/ABUSE_REPORTS.md).
 
 ---
 
