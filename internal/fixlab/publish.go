@@ -34,7 +34,6 @@ var fixes = []fix{
 	{template: remediation.TemplateZT01SecretInCode, title: "Take a secret out of code", untried: "it is a change in the code of a program"},
 	{template: remediation.TemplateProxyRejectBareIPTLS, title: "Show nobody a certificate who names no website"},
 	{template: remediation.TemplateProxyHideVersion, title: "Keep the version of the web server out of its answers"},
-	{template: remediation.TemplateWAFAntiOCRAuthChallenge, title: "Challenge at Cloudflare", untried: "it is a setting at Cloudflare"},
 }
 
 // byHand is the variant of a plan without commands whose notes end the problem.

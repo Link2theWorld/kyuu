@@ -29,7 +29,6 @@ const (
 	TemplateNDAY02UpgradeDependency     = "NDAY-02/upgrade-dependency"
 	TemplateProxyRejectBareIPTLS        = "PROXY-01/nginx-ssl-reject-handshake"
 	TemplateProxyHideVersion            = "PROXY-02/hide-version"
-	TemplateWAFAntiOCRAuthChallenge     = "WAF-01/anti-ocr-auth-challenge"
 )
 
 type dynamicTemplate struct {
@@ -63,7 +62,6 @@ var (
 var (
 	containerNameParam = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 	composePathParam   = regexp.MustCompile(`^/[A-Za-z0-9_./-]{1,240}$`)
-	safeURLPathParam   = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{1,64}$`)
 )
 
 func isWindowsParams(params map[string]string) bool {
@@ -105,7 +103,6 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
 		hostTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
 		hostTemplate{id: TemplateProxyHideVersion, render: renderHideVersion},
-		dynamicTemplate{id: TemplateWAFAntiOCRAuthChallenge, render: renderAuthChallenge},
 	}
 }
 
@@ -187,8 +184,6 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 		return TemplateProxyRejectBareIPTLS
 	case "proxy.version_shown":
 		return TemplateProxyHideVersion
-	case "l0.ai_recon_metadata_leak", "anomaly.captcha_ocr_burst", "anomaly.cross_content_type_schema_fuzz":
-		return TemplateWAFAntiOCRAuthChallenge
 	default:
 		if f.Vuln != nil {
 			if f.Asset.Scope == core.AssetScopeRepo {
@@ -420,8 +415,6 @@ func FormatExplanation(f core.Finding) string {
 		parts = append(parts, fmt.Sprintf("TLS endpoint on %s responds to bare-IP handshakes without SNI and exposes production certificate hostnames.", hostOrTarget(f)))
 	case "proxy.version_shown":
 		parts = append(parts, fmt.Sprintf("%s on %s sends its version with every answer.", f.Asset.Name, hostOrTarget(f)))
-	case "l0.ai_recon_metadata_leak", "anomaly.captcha_ocr_burst", "anomaly.cross_content_type_schema_fuzz":
-		parts = append(parts, fmt.Sprintf("Endpoint on %s exposes recon metadata or experiences automated auth/CAPTCHA probing.", hostOrTarget(f)))
 	case "network.nonstandard_origin_api_exposed":
 		port := paramOrDefault(DefaultParamsForFinding(f), "port", "8443")
 		parts = append(parts, fmt.Sprintf("Non-standard origin port %s on %s is directly reachable from the public internet, bypassing CDN WAF controls.", port, hostOrTarget(f)))
