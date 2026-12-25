@@ -42,6 +42,7 @@ A plan without commands has to give the reason that the setup expects. Once a pe
 - One command line, joined by `Host.command`, that stops at the first step that fails. No editor, no question except the password of `sudo`.
 - `Undo` restores what was there. What it cannot restore is named in a note.
 - Values from the host go through `shellQuote` or a strict pattern.
+- Any account of the host can choose names of processes, files and directories. A command for root runs no program, follows no link and trusts no file that another account can replace.
 - Notes are sentences in `internal/remediation/notes.go`, with translations in `internal/dashboard/assets/notes.js`. They state facts and actions.
 - A rule reports what the fix can end. When the problem is gone, so is the finding.
 
