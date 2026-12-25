@@ -173,8 +173,10 @@ type FileRecord struct {
 	// SharedGroup a group that all of these are in.
 	Group, SharedGroup string
 	UsedBy             []string
-	Parents            []DirInfo
-	Entries            []Entry
+	// NoUserFound is set when no program, container or website was found that uses the file.
+	NoUserFound bool
+	Parents     []DirInfo
+	Entries     []Entry
 }
 
 // Fingerprint returns the truncated SHA-256 fingerprint used for credential values.

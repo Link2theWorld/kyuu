@@ -164,7 +164,7 @@ func evaluateSharedFiles(eval core.EvalContext, class string) []core.Finding {
 			rule, severity, source = RulePlaintextComposeCredential, core.RiskHigh, "compose_config"
 		}
 		f := a.finding(eval, rule, "Secrets every account can read", severity, core.Reachability{Level: core.ReachLocalOnly, Sources: []string{source}})
-		a.add(&f, "mode", "group_name", "group_readable", "used_by", "shared_group_name", "platform_path", "platform_mode", "platform_used_by")
+		a.add(&f, "mode", "group_name", "group_readable", "used_by", "shared_group_name", "no_user_found", "platform_path", "platform_mode", "platform_used_by")
 		out = append(out, a.done(f))
 	}
 	return out

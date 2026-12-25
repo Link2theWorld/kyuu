@@ -652,6 +652,52 @@ emit_credential_files() {
 # <<< kyuu credential_files v1
 
 # >>> application files, programs and websites
+NL='
+'
+real_path() {
+    # $1 root directory of a program, $2 path as the program sees it: puts the path without links into rp_path, and
+    # the directories on the way and the file into rp_via, a line for each.
+    rp_path=""; rp_via=""; rp_rest="$2"; rp_links=0
+    while [ -n "$rp_rest" ]; do
+        rp_part="${rp_rest%%/*}"
+        case "$rp_rest" in */*) rp_rest="${rp_rest#*/}" ;; *) rp_rest="" ;; esac
+        case "$rp_part" in
+            ""|.) continue ;;
+            ..) rp_path="${rp_path%/*}"; continue ;;
+        esac
+        if [ -L "$1$rp_path/$rp_part" ]; then
+            rp_links=$((rp_links + 1))
+            if [ "$rp_links" -gt 40 ]; then return 1; fi
+            rp_to=$(readlink "$1$rp_path/$rp_part" 2>/dev/null) || return 1
+            case "$rp_to" in /*) rp_path="" ;; esac
+            rp_rest="$rp_to/$rp_rest"
+            continue
+        fi
+        rp_path="$rp_path/$rp_part"
+        rp_via="$rp_via$1$rp_path$NL"
+    done
+    [ -n "$rp_path" ] && [ -e "$1$rp_path" ]
+}
+
+RP_KNOWN="|"
+only_root() {
+    # After real_path: puts the owner of the file into rp_uid, and root into rp_by when only root can change the file
+    # and what leads to it.
+    rp_uid=""; rp_by=root
+    while [ -n "$rp_via" ]; do
+        rp_at="${rp_via%%"$NL"*}"; rp_via="${rp_via#*"$NL"}"
+        case "$RP_KNOWN" in *"|$rp_at|"*) rp_uid=0; continue ;; esac
+        rp_stat=$(cred_stat "$rp_at") || rp_stat="|"
+        rp_uid="${rp_stat#*|}"; rp_uid="${rp_uid%%|*}"
+        case "${rp_stat%%|*}|$rp_uid" in
+            *[2367]?"|"*|*[2367]"|"*) rp_by=- ;;
+            *"|0") RP_KNOWN="$RP_KNOWN$rp_at|" ;;
+            *) rp_by=- ;;
+        esac
+    done
+    [ "$rp_by" = root ]
+}
+
 app_shared() {
     # $1 mode and owner of a file, $2 the "dir" lines of its directories: whether every account may read the file.
     case "${1%%|*}" in *[4567]) ;; *) return 1 ;; esac
@@ -702,7 +748,8 @@ app_git() {
 }
 
 # emit_app_files ROOT CONTAINERS: the .env and Compose files of applications, wherever they were deployed to: owner,
-# mode and the names of the keys. A file that not every account may read is listed and not opened.
+# mode and the names of the keys. A file that not every account may read is listed and not opened. A "link" line has
+# another name of a file, or of a directory that a container has, and where it is.
 emit_app_files() {
     _ap_r="$1"
     if [ -z "$_ap_r" ] && [ ! -d /proc/1 ]; then echo "unread|.env and Compose files|read on Linux only"; return 0; fi
@@ -740,17 +787,27 @@ emit_app_files() {
         if $_ap_run find "$@" -xdev -maxdepth 8 \
             \( -type d \( -name node_modules -o -name vendor -o -name .git -o -name .cache -o -name .npm -o -name .cargo \
                 -o -name .rustup -o -name .venv -o -name venv -o -name site-packages -o -name __pycache__ \) -prune \) -o \
-            \( -type f \( -name .env -o -name '.env~' -o -name '.env.*' -o -name '*.env' -o -name 'compose.yml' -o -name 'compose.yaml' \
+            \( \( -type f -o -type l \) \( -name .env -o -name '.env~' -o -name '.env.*' -o -name '*.env' -o -name 'compose.yml' -o -name 'compose.yaml' \
                 -o -name 'compose.*.yml' -o -name 'compose.*.yaml' -o -name 'docker-compose*.yml' -o -name 'docker-compose*.yaml' \) -print \) 2>/dev/null; then :; else
             case "$?" in 124|143) echo "!stopped" ;; esac
         fi
         if [ -n "$_ap_x" ]; then printf '%s\n' "$_ap_x"; fi
-    } | sort -u | {
+    } | head -n 2000 | while IFS= read -r _ap_f; do
+        # A tool that deploys releases keeps the file in one place, with a link in every release.
+        if real_path "$_ap_r" "${_ap_f#"$_ap_r"}" && [ -f "$_ap_r$rp_path" ] && [ "$_ap_f" != "$_ap_r$rp_path" ]; then
+            printf 'link|%s|%s\n' "${_ap_f#"$_ap_r"}" "$rp_path"
+            _ap_f="$_ap_r$rp_path"
+        fi
+        printf '%s\n' "$_ap_f"
+    done | sort -u | {
         _ap_n=0
         while IFS= read -r _ap_f; do
+            case "$_ap_f" in
+                '!stopped') echo "unread|.env and Compose files|the search stopped after 20 seconds"; continue ;;
+                "link|"*) printf '%s\n' "$_ap_f"; continue ;;
+            esac
             _ap_p="${_ap_f#"$_ap_r"}"
             case "${_ap_p##*/}" in
-                '!stopped') echo "unread|.env and Compose files|the search stopped after 20 seconds"; continue ;;
                 *example*|*sample*|*template*|*.dist*|*.tmpl*|*.tpl*) continue ;;
                 *.yml|*.yaml) _ap_c=compose_file ;;
                 *) _ap_c=dotenv ;;
@@ -764,6 +821,9 @@ emit_app_files() {
             cred_file "$_ap_f" "$_ap_p" "$_ap_c" app - "$_ap_r$_ap_t" "$_ap_t"
         done
     }
+    printf '%s\n' "$2" | grep -o '"Source":"/[^"]*"' | cut -d'"' -f4 | sort -u | head -n 500 | while IFS= read -r _ap_f; do
+        if real_path "" "$_ap_f" && [ "$rp_path" != "$_ap_f" ]; then printf 'link|%s|%s\n' "$_ap_f" "$rp_path"; fi
+    done
     return 0
 }
 
@@ -834,7 +894,10 @@ program_paths() {
             /etc/dokploy/*|/etc/litellm/*) ;;
             /bin/*|/dev/*|/etc/*|/lib*|/proc/*|/run/*|/sbin/*|/sys/*|/usr/bin/*|/usr/lib*|/usr/sbin/*) continue ;;
         esac
-        if [ -e "$pp_p" ]; then printf 'program|%s|%s\n' "$1" "$pp_p"; fi
+        if real_path "" "$pp_p"; then
+            printf 'program|%s|%s\n' "$1" "$pp_p"
+            if [ "$rp_path" != "$pp_p" ]; then printf 'program|%s|%s\n' "$1" "$rp_path"; fi
+        fi
     done
 }
 
@@ -1036,39 +1099,6 @@ END {
 }
 '
 
-RP_KNOWN="|"
-real_path() {
-    # $1 root directory of a program, $2 path as the program sees it: puts the path without links into rp_path, the
-    # owner of what is there into rp_uid, and root into rp_by when only root can change it and what leads to it.
-    rp_path=""; rp_uid=""; rp_by=root; rp_rest="$2"; rp_links=0
-    while [ -n "$rp_rest" ]; do
-        rp_part="${rp_rest%%/*}"
-        case "$rp_rest" in */*) rp_rest="${rp_rest#*/}" ;; *) rp_rest="" ;; esac
-        case "$rp_part" in
-            ""|.) continue ;;
-            ..) rp_path="${rp_path%/*}"; continue ;;
-        esac
-        if [ -L "$1$rp_path/$rp_part" ]; then
-            rp_links=$((rp_links + 1))
-            if [ "$rp_links" -gt 40 ]; then return 1; fi
-            rp_to=$(readlink "$1$rp_path/$rp_part" 2>/dev/null) || return 1
-            case "$rp_to" in /*) rp_path="" ;; esac
-            rp_rest="$rp_to/$rp_rest"
-            continue
-        fi
-        rp_path="$rp_path/$rp_part"
-        case "$RP_KNOWN" in *"|$1$rp_path|"*) rp_uid=0; continue ;; esac
-        rp_stat=$(cred_stat "$1$rp_path") || return 1
-        rp_uid="${rp_stat#*|}"; rp_uid="${rp_uid%%|*}"
-        case "${rp_stat%%|*}|$rp_uid" in
-            *[2367]?"|"*|*[2367]"|"*) rp_by=- ;;
-            *"|0") RP_KNOWN="$RP_KNOWN$1$rp_path|" ;;
-            *) rp_by=- ;;
-        esac
-    done
-    [ -n "$rp_path" ]
-}
-
 web_files() {
     # $1 awk program, $2 root directory of the web server, $3 main file, $4 directory of relative includes, which is
     # that of the file itself without one: the main file and every file it includes.
@@ -1081,11 +1111,12 @@ web_files() {
         for wf_f in $wf_todo; do
             case "$wf_seen" in *"|$wf_f|"*) continue ;; esac
             if ! real_path "$2" "$wf_f" || [ ! -f "$2$rp_path" ] || [ ! -r "$2$rp_path" ]; then continue; fi
-            wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1)); wf_at="$rp_path|$rp_uid|$rp_by"
+            wf_seen="$wf_seen$wf_f|"; wf_n=$((wf_n + 1))
             wf_out=$(head -c "$CRED_MAX" "$2$rp_path" 2>/dev/null | awk -v SQ="'" "$1" 2>/dev/null) ||
                 echo "unread|the settings of $ws_name in $wf_f|its blocks do not match"
             wf_dir="${4:-${wf_f%/*}}"
-            printf 'conf|%s|%s\n%s\n' "$wf_f" "$wf_at" "$wf_out"
+            only_root || :
+            printf 'conf|%s|%s|%s|%s\n%s\n' "$wf_f" "$rp_path" "$rp_uid" "$rp_by" "$wf_out"
             for wf_i in $(printf '%s\n' "$wf_out" | awk -F'\t' '$2 ~ /^(root|alias|documentroot)$/ { print $NF }'); do
                 if real_path "$2" "$wf_i" && [ "$rp_path" != "${wf_i%/}" ]; then printf 'link|%s|%s\n' "${wf_i%/}" "$rp_path"; fi
             done
@@ -1164,15 +1195,15 @@ emit_websites() {
             case "$ws_exe$ws_conf" in *"|"*|*[[:cntrl:]]*) echo "unread|the settings of $ws_name|a path with unusual characters"; continue ;; esac
             # Root can run the program when nobody else can change it, nor chose the settings that it was started with.
             ws_by=-
-            if real_path "$ws_pre" "$ws_exe" && [ "$rp_by" = root ]; then
-                if [ "${ws_who#*|}" = 0 ] || { real_path "$ws_pre" "$ws_conf" && [ "$rp_by" = root ]; }; then ws_by=root; fi
+            if real_path "$ws_pre" "$ws_exe" && only_root; then
+                if [ "${ws_who#*|}" = 0 ] || { real_path "$ws_pre" "$ws_conf" && only_root; }; then ws_by=root; fi
             fi
             printf 'server|%s|%s|%s|%s|%s\n' "$ws_kind" "$ws_exe" "$ws_conf" "$ws_id" "$ws_by"
             web_files "$ws_awk" "$ws_pre" "$ws_conf" "$ws_dir"
         done
     done
     if [ -n "$ws_apache" ]; then
-        printf '%s\n' "$1" | awk -F'|' '$1 == "file" { sub(/\/[^\/]*$/, "", $2); print $2 }' | while IFS= read -r ws_d; do
+        printf '%s\n' "$1" | awk -F'|' '$1 == "file" || $1 == "link" { sub(/\/[^\/]*$/, "", $2); print $2 }' | while IFS= read -r ws_d; do
             while [ -n "$ws_d" ]; do printf '%s\n' "$ws_d/.htaccess"; ws_d="${ws_d%/*}"; done
         done | sort -u | while IFS= read -r ws_f; do
             if [ -f "$ws_f" ] && [ -r "$ws_f" ]; then

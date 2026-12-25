@@ -142,3 +142,46 @@ func TestApplicationFilesOfAHost(t *testing.T) {
 		}
 	}
 }
+
+// Tools that deploy an application keep its .env file in one place, with a link to it in every release.
+func TestLinksToApplicationFiles(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"etc/x", "etc/api", "srv/shop/shared", "srv/shop/releases/1", "srv/shop/releases/2", "opt/api", "opt/old"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"srv/shop/shared/.env", "etc/api/production"} {
+		if err := os.WriteFile(filepath.Join(root, file), []byte("DB_PASSWORD=kq8v2m1p9x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for from, to := range map[string]string{
+		"srv/shop/releases/1/.env": "../../shared/.env", "srv/shop/releases/2/.env": "/srv/shop/shared/.env", "srv/shop/current": "releases/2",
+		"opt/api/.env": "/etc/api/production", "opt/old/.env": "gone", "opt/old/loop.env": "loop.env", "opt/old/disk.env": "/dev/null",
+	} {
+		if err := os.Symlink(to, filepath.Join(root, from)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := exec.Command("/bin/sh", "../../scripts/kyuu-readonly-collect.sh", "--fixture-root", root).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(out), "===KYUU_SECTION:app_files===\n")
+	section, _, _ = strings.Cut(section, "===")
+	var got []string
+	for _, line := range strings.Split(section, "\n") {
+		if f := strings.Split(line, "|"); f[0] == "link" || f[0] == "file" || f[0] == "entry" {
+			got = append(got, strings.Join(f[:3], " "))
+		}
+	}
+	slices.Sort(got)
+	want := []string{
+		"entry /etc/api/production 1", "entry /srv/shop/shared/.env 1", "file /etc/api/production dotenv", "file /srv/shop/shared/.env dotenv",
+		"link /opt/api/.env /etc/api/production", "link /srv/shop/releases/1/.env /srv/shop/shared/.env", "link /srv/shop/releases/2/.env /srv/shop/shared/.env",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("lines\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

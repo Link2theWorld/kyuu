@@ -50,6 +50,8 @@ func init() {
 		make: func(h *host) { shop(h, "/opt/shop", "root", "root") }, attack: guestReads("/opt/shop/.env"), works: shopAnswers})
 	env(setup{name: "php", about: ".env with mode 644, nginx and PHP-FPM without idle workers", asset: ":file:/var/www/shop/.env", variant: "group",
 		make: func(h *host) { phpShop(h, "/var/www/shop/public") }, attack: guestReads("/var/www/shop/.env"), works: phpAnswers})
+	env(setup{name: "releases", about: ".env with mode 644, a link to it in every release of a PHP application", asset: ":file:" + sharedEnv, variant: "group",
+		make: func(h *host) { releases(h, "/public") }, attack: guestReads(sharedEnv), works: phpAnswers})
 	env(setup{name: "php-docker", about: ".env with mode 644, nginx on the host and PHP-FPM in Docker Compose", asset: ":file:/srv/shop/.env", variant: "group",
 		make: phpInDocker, attack: guestReads("/srv/shop/.env"), works: phpAnswers})
 	env(setup{name: "two-accounts", about: ".env with mode 644, a service and a cron job with an account each", asset: ":file:/srv/shop/.env",
@@ -113,6 +115,8 @@ func init() {
 	site := func(s setup) { add(remediation.TemplateZT01SecretOnWebsite, "secrets.on_website", s) }
 	site(setup{name: "nginx", about: "nginx and PHP-FPM, root directory with .env", asset: ":file:/var/www/shop/.env", variant: "nginx",
 		make: func(h *host) { phpShop(h, "/var/www/shop") }, attack: strangerDownloads(".env"), works: phpAnswers})
+	site(setup{name: "releases", about: "nginx and PHP-FPM, root directory with a link to .env", asset: ":file:" + sharedEnv, variant: "nginx",
+		make: func(h *host) { releases(h, "") }, attack: strangerDownloads(".env"), works: phpAnswers})
 	site(setup{name: "baota", about: "nginx of 宝塔 (stand-in), .env in /www/wwwroot", asset: ":file:/www/wwwroot/shop.example.com/.env", variant: "nginx",
 		make: baota, attack: strangerDownloads(".env"), works: pageOpens})
 	site(setup{name: "1panel", about: "OpenResty of 1Panel (stand-in), .env in the site directory", asset: ":file:/opt/1panel/www/sites/shop.example.com/index/.env", variant: "nginx_container",
@@ -263,6 +267,20 @@ server {
 EOF
 		sed -i "s|SOCKET|$(ls /run/php/php*-fpm.sock /run/php-fpm/www.sock 2>/dev/null | head -n 1)|" /etc/nginx/conf.d/shop.conf
 		systemctl enable -q --now nginx`, root, inUse, phpPage("/var/www/shop/.env", "127.0.0.1")))
+}
+
+const sharedEnv = "/var/www/shop/shared/.env"
+
+// releases puts the application of phpShop where Capistrano and Deployer have it. The website begins in the directory
+// public of the release that runs.
+func releases(h *host, public string) {
+	phpShop(h, "/var/www/shop/current"+public)
+	h.root(`cd /var/www/shop
+		sed -i 's|/var/www/shop/.env|/var/www/shop/current/.env|' current` + public + `/index.php
+		install -d releases/1 shared; mv current releases/2; mv .env shared/
+		for r in 1 2; do ln -s ../../shared/.env releases/$r/.env; done
+		ln -s releases/2 current
+		chown -hR deploy:deploy .`)
 }
 
 // phpPage logs in to Redis with the password in a .env file.

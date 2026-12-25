@@ -28,6 +28,9 @@ func AppFileData(f FileRecord, collectedAt time.Time) map[string]any {
 	if f.EnvFile {
 		data["env_file_used"] = true
 	}
+	if f.NoUserFound && f.Class == ClassDotenv {
+		data["no_user_found"] = true
+	}
 	return data
 }
 

@@ -39,6 +39,7 @@ type liveSections struct {
 	SudoersDir   bool
 	Tunnels      []TunnelEntry
 	AppFiles     []credfile.FileRecord
+	Links        []Link
 	Programs     []Program
 	ProgramsRead bool
 	WebServers   []*website.Server
@@ -580,7 +581,7 @@ func parseContainers(content string) (entries []ContainerRuntimeEntry, read bool
 		c.Programs, c.KnownValues = rec.programs, rec.known
 		for _, m := range rec.doc.Mounts {
 			if m.Type == "bind" {
-				c.Mounts = append(c.Mounts, ContainerMount{m.Source, m.Destination})
+				c.Mounts = append(c.Mounts, ContainerMount{Source: m.Source, Destination: m.Destination})
 			}
 		}
 		for _, e := range rec.env {
@@ -838,6 +839,8 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 	live.Sockets, live.SocketsRead = parseListeningSockets(sections["listening_sockets"])
 	live.Firewall.SetInterfaces(live.Network.Interfaces, live.Network.Uplinks)
 	live.AppFiles, _ = credfile.ParseRecords(sections[credfile.AppSectionName])
+	live.Links = parseLinks(sections[credfile.AppSectionName])
+	live.followMounts()
 	programs, seen := sections["programs"]
 	live.Programs, live.ProgramsRead = parsePrograms(programs), seen && len(parseUnread("programs", programs)) == 0
 	live.WebServers = website.Parse(sections["websites"])

@@ -93,6 +93,9 @@ func (h *Host) closeFile(f core.Finding) core.RemediationPlan {
 	}
 	change, undo := []step{run("chmod %s %s", closed, quoted)}, []step{run("chmod %s %s", stringFromEvidence(ev, "mode"), quoted)}
 	plan.Variant = "mode"
+	if ev["no_user_found"] == true {
+		plan.After = []core.PlanNote{note("no_user_found", "file", file)}
+	}
 	if len(users) > 0 {
 		plan.Variant = "group"
 		change = []step{run("chmod o=,g+r %s", quoted)}
@@ -364,8 +367,8 @@ func renderDefaultPassword(h *Host, f core.Finding, _ map[string]string) core.Re
 
 // renderHideFromWebsite makes a web server refuse a file.
 func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.RemediationPlan {
-	hidden := stringFromEvidence(f.Evidence, "path")
-	plan := core.RemediationPlan{Params: map[string]string{"path": hidden}}
+	file := stringFromEvidence(f.Evidence, "path")
+	plan := core.RemediationPlan{Params: map[string]string{"path": file}}
 	sites := mapsFromEvidence(f.Evidence, "websites")
 	if len(sites) == 0 {
 		return plan
@@ -378,15 +381,16 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 	}
 	str := func(i int, key string) string { return stringFromEvidence(sites[i], key) }
 	plan.After = h.changeSteps(note("was_public", "url", str(0, "url")), f)
-	base := path.Base(hidden)
+	// A link to the file can have another name.
+	base := path.Base(str(0, "url"))
 	if !website.CanHide(base) {
-		plan.Before = []core.PlanNote{note("site_odd_name", "file", hidden, "url", str(0, "url"))}
+		plan.Before = []core.PlanNote{note("site_odd_name", "file", file, "url", str(0, "url"))}
 		return plan
 	}
 	box, conf, server := str(0, "container"), str(0, "main_config_path"), str(0, "server")
 	rule := hidingRule(server, base)
 	sites = slices.DeleteFunc(slices.Clone(sites), func(s map[string]any) bool {
-		return stringFromEvidence(s, "main_config_path") != conf || stringFromEvidence(s, "container") != box
+		return stringFromEvidence(s, "main_config_path") != conf || stringFromEvidence(s, "container") != box || path.Base(stringFromEvidence(s, "url")) != base
 	})
 	var lines []siteLine
 	for i, s := range sites {
@@ -402,26 +406,26 @@ func renderHideFromWebsite(h *Host, f core.Finding, _ map[string]string) core.Re
 			lines = append(lines, siteLine{config, n})
 		}
 	}
-	var file, check, unit string
+	var added, check, unit string
 	name := "kyuu-" + shortHash(rule) + ".conf"
 	switch {
 	case server == "nginx", server == "caddy" && (box != "" || conf == "/etc/caddy/Caddyfile"):
 		h.hideBelow(&plan, sites[0], rule, lines)
 		return plan
 	case box == "" && conf == "/etc/apache2/apache2.conf":
-		file, check, unit = "/etc/apache2/conf-enabled/"+name, "apache2ctl", "apache2"
+		added, check, unit = "/etc/apache2/conf-enabled/"+name, "apache2ctl", "apache2"
 	case box == "" && conf == "/etc/httpd/conf/httpd.conf":
-		file, check, unit = "/etc/httpd/conf.d/"+name, "httpd", "httpd"
+		added, check, unit = "/etc/httpd/conf.d/"+name, "httpd", "httpd"
 	default:
 		plan.Before = []core.PlanNote{note("site_by_hand", "config", conf, "url", str(0, "url"), "rule", rule)}
 		return plan
 	}
 	plan.Variant = "apache"
 	h.apply(&plan, []step{
-		writeFile(file, "# Added by KYUU: visitors do not get files with passwords.\n"+rule+"\n"),
-		run("sh -c '%s -t 2>/dev/null || { rm %s; %s -t; exit 1; }'", check, file, check),
+		writeFile(added, "# Added by KYUU: visitors do not get files with passwords.\n"+rule+"\n"),
+		run("sh -c '%s -t 2>/dev/null || { rm %s; %s -t; exit 1; }'", check, added, check),
 		run("systemctl reload %s", unit),
-	}, []step{run("rm -f %s", file), run("systemctl reload %s", unit)})
+	}, []step{run("rm -f %s", added), run("systemctl reload %s", unit)})
 	return plan
 }
 

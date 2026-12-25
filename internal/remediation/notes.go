@@ -75,6 +75,7 @@ var notes = map[string]string{
 	"readers_unknown":     "The audit did not read which programs use {file}. Set up its login on this host again: run kyuu init --ssh-key-only and do the first two steps it lists. Then run kyuu audit again.",
 	"no_common_group":     "These need {file}, and no group has all of them: {accounts}. Put them into one group and restart their programs, then run kyuu audit again.",
 	"still_read":          "These go on reading {file} through its group: {accounts}",
+	"no_user_found":       "No program of another account was found that uses {file}. If one cannot read it afterwards, undo the change.",
 	"need_compose":        "The commands need docker compose. Install its plugin, then run kyuu audit again.",
 	"other_env_file":      "docker compose reads {file} here, not the .env beside the Compose file. Move these values into that file by hand, and write a reference such as $NAME in their place: {keys}",
 	"env_file_shared":     "Containers that get all of {file} through env_file also get these values at their next start.",

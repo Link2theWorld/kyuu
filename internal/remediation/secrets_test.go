@@ -73,6 +73,10 @@ func TestCloseFile(t *testing.T) {
 		"nobody else needs it": {
 			evidence: env(nil), variant: "mode", change: "sudo chmod o= '/srv/my app/.env'", undo: "sudo chmod 0644 '/srv/my app/.env'",
 		},
+		"nothing was found that uses it": {
+			evidence: env(map[string]any{"no_user_found": true}), variant: "mode", change: "sudo chmod o= '/srv/my app/.env'",
+			undo: "sudo chmod 0644 '/srv/my app/.env'", after: "no_user_found",
+		},
 		"a path that a shell would run": {
 			evidence: env(map[string]any{"path": "/srv/a'; reboot; '/.env"}), variant: "mode",
 			change: `sudo chmod o= '/srv/a'\''; reboot; '\''/.env'`, undo: `sudo chmod 0644 '/srv/a'\''; reboot; '\''/.env'`,
@@ -260,12 +264,13 @@ func site(more map[string]any) map[string]any {
 func TestHideFromWebsite(t *testing.T) {
 	const rule = `'    location ~ /\.env { return 404; } # Added by KYUU'`
 	apache := map[string]any{"server": "apache", "exe": "/usr/sbin/apache2", "main_config_path": "/etc/apache2/apache2.conf", "config_path": "/etc/apache2/sites-enabled/shop.conf"}
-	caddy := map[string]any{"server": "caddy", "exe": "/usr/bin/caddy", "main_config_path": "/etc/caddy/Caddyfile", "config_path": "/etc/caddy/Caddyfile"}
+	caddy := map[string]any{"url": "https://shop.example.com/docker-compose.yml", "server": "caddy", "exe": "/usr/bin/caddy", "main_config_path": "/etc/caddy/Caddyfile", "config_path": "/etc/caddy/Caddyfile"}
 	panel := map[string]any{"container": "openresty", "engine": "docker", "main_config_path": "/usr/local/openresty/nginx/conf/nginx.conf", "config_path": "/opt/1panel/www/conf.d/shop.conf", "exe": "/usr/local/openresty/nginx/sbin/nginx"}
 	for name, tc := range map[string]struct {
 		file, variant, code string
 		sites               []map[string]any
 		want, undo          []string
+		waits               string // is not in the command
 	}{
 		"nginx": {
 			file: "/var/www/shop/.env", variant: "nginx",
@@ -275,7 +280,7 @@ func TestHideFromWebsite(t *testing.T) {
 			undo:  []string{" kyuu '' '' '/usr/sbin/nginx' '/etc/nginx/nginx.conf' " + rule + " '7:/etc/nginx/a.conf'"},
 		},
 		"Compose file": {
-			file: "/var/www/shop/docker-compose.yml", variant: "nginx", sites: []map[string]any{site(nil)},
+			file: "/var/www/shop/docker-compose.yml", variant: "nginx", sites: []map[string]any{site(map[string]any{"url": "https://shop.example.com/docker-compose.yml"})},
 			want: []string{`location ~ /(\.env|docker-compose\.yml$) { return 404; }`},
 		},
 		"nginx in a container": {
@@ -298,11 +303,16 @@ func TestHideFromWebsite(t *testing.T) {
 			sites: []map[string]any{site(map[string]any{"server": "caddy", "exe": "/opt/web/caddy", "main_config_path": "/opt/web/Caddyfile", "config_path": "/opt/web/Caddyfile"})},
 		},
 		"another web server waits": {
-			file: "/var/www/shop/.env", variant: "nginx", sites: []map[string]any{site(nil), site(panel)}, want: []string{" '1:/etc/nginx/sites-enabled/shop'"},
+			file: "/var/www/shop/.env", variant: "nginx", sites: []map[string]any{site(nil), site(panel)}, want: []string{" '1:/etc/nginx/sites-enabled/shop'"}, waits: "/opt/1panel",
 		},
 		"one that the commands cannot change comes first": {
 			file: "/var/www/shop/.env", variant: "nginx", sites: []map[string]any{site(map[string]any{"main_config_path": "/home/eve/nginx.conf", "trusted": false}), site(nil)},
-			want: []string{" '/etc/nginx/nginx.conf' ", " '1:/etc/nginx/sites-enabled/shop'"},
+			want: []string{" '/etc/nginx/nginx.conf' ", " '1:/etc/nginx/sites-enabled/shop'"}, waits: "/home/eve",
+		},
+		"a link with another name": {
+			file: "/etc/shop/settings", variant: "nginx",
+			sites: []map[string]any{site(map[string]any{"url": "https://shop.example.com/prod.env"}), site(map[string]any{"url": "https://shop.example.com/old.env", "line": 9})},
+			want:  []string{`location ~ /(\.env|prod\.env$) { return 404; }`, " '1:/etc/nginx/sites-enabled/shop'"}, waits: "'9:/etc/nginx",
 		},
 		"Apache": {
 			file: "/var/www/shop/.env", variant: "apache", sites: []map[string]any{site(apache)},
@@ -314,9 +324,10 @@ func TestHideFromWebsite(t *testing.T) {
 			sites: []map[string]any{site(map[string]any{"server": "apache", "main_config_path": "/www/server/apache/conf/httpd.conf", "config_path": "/www/server/panel/vhost/apache/shop.conf"})},
 		},
 		"another account can change the program or its settings": {file: "/var/www/shop/.env", code: "site_by_hand", sites: []map[string]any{site(map[string]any{"trusted": false})}},
-		"a name that ends the rule":                              {file: `/var/www/shop/x) { return 404; } location ~ (b.env`, code: "site_odd_name", sites: []map[string]any{site(map[string]any{"fits": false})}},
-		"a rule there does not help":                             {file: "/var/www/shop/.env", code: "site_by_hand", sites: []map[string]any{site(map[string]any{"fits": false})}},
-		"settings in the image":                                  {file: "/srv/shop/.env", code: "site_in_image", sites: []map[string]any{site(map[string]any{"container": "shop-web-1", "config_path": ""})}},
+		"a name that ends the rule": {file: `/var/www/shop/x) { return 404; } location ~ (b.env`, code: "site_odd_name",
+			sites: []map[string]any{site(map[string]any{"url": "https://shop.example.com/x%29%20%7B%20return%20404;%20%7D%20location%20~%20%28b.env", "fits": false})}},
+		"a rule there does not help": {file: "/var/www/shop/.env", code: "site_by_hand", sites: []map[string]any{site(map[string]any{"fits": false})}},
+		"settings in the image":      {file: "/srv/shop/.env", code: "site_in_image", sites: []map[string]any{site(map[string]any{"container": "shop-web-1", "config_path": ""})}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plan := secretPlan(t, secretFinding("secrets.on_website", map[string]any{"path": tc.file, "keys": []string{"DB_PASSWORD"}, "websites": tc.sites}), appServer())
@@ -331,6 +342,9 @@ func TestHideFromWebsite(t *testing.T) {
 			}
 			inOrder(t, plan.Commands[0], tc.want)
 			inOrder(t, plan.Undo[0], tc.undo)
+			if tc.waits != "" && strings.Contains(plan.Commands[0], tc.waits) {
+				t.Errorf("%s in\n%s", tc.waits, plan.Commands[0])
+			}
 		})
 	}
 }

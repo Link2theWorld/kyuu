@@ -335,7 +335,10 @@ type ContainerRuntimeEntry struct {
 }
 
 // ContainerMount is a file or directory of the host inside a container.
-type ContainerMount struct{ Source, Destination string }
+type ContainerMount struct {
+	Source, Destination string
+	Real                string // Source without links, when it has some
+}
 
 // YAMLBool preserves the source line of a boolean value for CI annotations.
 // Decode into a bool so YAML's existing type checks still apply.

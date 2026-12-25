@@ -77,16 +77,32 @@ func container(users ...string) string {
 	return out
 }
 
+// released is an application that a tool deployed: every release has a link to the one .env file, and "current" leads to
+// the release that runs.
+func released(gid, mode string, more ...string) string {
+	return appFiles("/srv/shop/shared", gid, mode, append([]string{
+		"link|/srv/shop/current|/srv/shop/releases/2", "link|/srv/shop/releases/1/.env|/srv/shop/shared/.env", "link|/srv/shop/releases/2/.env|/srv/shop/shared/.env",
+	}, more...)...)
+}
+
+// releasedSite is a website of nginx on the host, in a directory below the release that runs.
+func releasedSite(dir string) string {
+	return "===KYUU_SECTION:websites===\nserver|nginx|/usr/sbin/nginx|/etc/nginx/nginx.conf|-\nconf|/etc/nginx/nginx.conf\n" +
+		"1\thttp\t{\n2\tserver\t{\n3\tserver_name\tshop.example.com\n4\troot\t/srv/shop/current" + dir + "\n5\t}\n6\t}\n" +
+		"link|/srv/shop/current" + dir + "|/srv/shop/releases/2" + dir
+}
+
 // The accounts that work with a file keep it when it is closed to all others.
 func TestWhoNeedsAFile(t *testing.T) {
+	const compose = "file|/srv/api/compose.yml|compose_file|-|0644|1000|1000|40|1"
 	for name, c := range map[string]struct {
 		files, programs string
 		want            string // the accounts, and the group that lets all of them read the file
 	}{
-		"nobody else":             {appFiles("/srv/api", "1000", "0644"), "", "[] "},
+		"nobody at all":           {appFiles("/srv/api", "1000", "0644"), "", "[]  not found"},
 		"a service":               {appFiles("/srv/api", "1000", "0644"), programs("program|node|990|990|/srv/api/server.js"), "[api (node)] api"},
 		"a service of the owner":  {appFiles("/srv/api", "1000", "0644"), programs("program|node|1000|1000|/srv/api"), "[] "},
-		"it works in all of /srv": {appFiles("/srv/api", "1000", "0644"), programs("program|backup|990|990|/srv"), "[] "},
+		"it works in all of /srv": {appFiles("/srv/api", "1000", "0644"), programs("program|backup|990|990|/srv"), "[]  not found"},
 		"it works above the file": {appFiles("/srv/shop/api", "1000", "0644"), programs("program|node|990|990|/srv/shop"), "[api (node)] api"},
 		"in the group already":    {appFiles("/srv/api", "2000", "0644"), programs("program|php-fpm8.2|33|33,2000|/srv/api"), "[www-data (php-fpm8.2)] web"},
 		// www-data reads the file through its group. With another group it could not.
@@ -99,8 +115,13 @@ func TestWhoNeedsAFile(t *testing.T) {
 		"a container":              {appFiles("/srv/api", "1000", "0644"), container("33 33 apache2"), "[www-data (container web)] www-data"},
 		"a container of the owner": {appFiles("/srv/api", "1000", "0644"), container("1000 1000 node"), "[] "},
 		"in the group in there":    {appFiles("/srv/api", "82", "0644"), container("101 101,82 nginx", "82 82 php-fpm"), "[101 (container web) 82 (container web)] 82"},
-		"docker compose": {appFiles("/srv/api", "1000", "0644", "file|/srv/api/compose.yml|compose_file|-|0644|1000|1000|40|1", "end|/srv/api/compose.yml"), "",
+		"docker compose":           {appFiles("/srv/api", "1000", "0644", compose, "end|/srv/api/compose.yml"), "", "[ops (docker compose)] docker"},
+		"a release with a link":    {released("1000", "0644"), programs("program|node|990|990|/srv/shop/releases/2/server.js"), "[api (node)] api"},
+		"PHP of a release":         {released("1000", "0644"), programs("program|php-fpm|33|33|/") + "\n" + releasedSite("/public"), "[www-data (php-fpm)] www-data"},
+		"docker compose in a release": {released("1000", "0644", strings.ReplaceAll(compose, "/srv/api", "/srv/shop/releases/2"), "end|/srv/shop/releases/2/compose.yml"), "",
 			"[ops (docker compose)] docker"},
+		"a container with a link": {released("1000", "0644", "link|/srv/shop/state|/srv/shop/shared"),
+			strings.Replace(container("33 33 apache2"), `"Source":"/srv",`, `"Source":"/srv/shop/state",`, 1), "[www-data (container web)] www-data"},
 	} {
 		for key, d := range factsOf(appHost(t, c.files, c.programs), "secret.app_file") {
 			if !strings.HasSuffix(key, "/.env") {
@@ -108,7 +129,11 @@ func TestWhoNeedsAFile(t *testing.T) {
 			}
 			users, _ := d["used_by"].([]string)
 			group, _ := d["shared_group_name"].(string)
-			if got := fmt.Sprintf("%v %s", users, group); got != c.want {
+			got := fmt.Sprintf("%v %s", users, group)
+			if d["no_user_found"] == true {
+				got += " not found"
+			}
+			if got != c.want {
 				t.Errorf("%s: %q, want %q", name, got, c.want)
 			}
 		}
@@ -164,9 +189,16 @@ func TestWebsitesThatHandOutAFile(t *testing.T) {
 		"closed to the container":       {[]string{appFiles("/srv/shop", "1000", "0640"), box, site("nginx", id, "/www/shop")}, ""},
 		"open to the container":         {[]string{appFiles("/srv/shop", "101", "0640"), box, site("nginx", id, "/www/shop")}, "http://shop.example.com/.env /opt/web/conf/nginx.conf:3 web"},
 		"directory of the host only":    {[]string{appFiles("/srv/shop", "1000", "0644"), box, site("nginx", id, "/srv/shop")}, ""},
+		"a release with a link":         {[]string{released("1000", "0644"), releasedSite("")}, "http://shop.example.com/.env /etc/nginx/nginx.conf:2 <nil>"},
+		"a release that is closed":      {[]string{released("1000", "0640"), releasedSite(""), worker("33")}, ""},
+		"above the website":             {[]string{released("1000", "0644"), releasedSite("/public")}, ""},
 		"container that is not running": {[]string{appFiles("/srv/shop", "1000", "0644"), site("nginx", id, "/www/shop")}, ""},
 	} {
-		sites, _ := factsOf(appHost(t, c.sections...), "secret.app_file")["/srv/shop/.env"]["websites"].([]any)
+		files := factsOf(appHost(t, c.sections...), "secret.app_file")
+		sites, _ := files["/srv/shop/.env"]["websites"].([]any)
+		if file := files["/srv/shop/shared/.env"]; file != nil {
+			sites, _ = file["websites"].([]any)
+		}
 		got := ""
 		for _, s := range sites {
 			s := s.(map[string]any)
