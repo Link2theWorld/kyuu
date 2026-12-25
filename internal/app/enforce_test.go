@@ -27,126 +27,14 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
-// enforceTestIptables records every invocation (tab-separated argv) and answers like a host with INPUT,
-// OUTPUT and DOCKER-USER chains and empty KYUU chains.
-const enforceTestIptables = `#!/bin/sh
-name=${0##*/}
-{
-    printf '%s' "$name"
-    for a in "$@"; do printf '\t%s' "$a"; done
-    printf '\n'
-} >>"$FAKE_LOG"
-verb='' chain='' next=''
-for a in "$@"; do
-    if [ -n "$verb" ] && [ -n "$chain" ] && [ -z "$next" ]; then next=$a; fi
-    if [ -n "$verb" ] && [ -z "$chain" ]; then chain=$a; fi
-    if [ -z "$verb" ]; then
-        case "$a" in -L | -C | -D | -N | -F | -X | -I | -A) verb=$a ;; esac
-    fi
-done
-case "$verb" in
-    -C) exit 1 ;;
-    -D)
-        case "$next" in -j) exit 1 ;; esac
-        ;;
-esac
-exit 0
-`
-
-const enforceTestSSHClient = "192.0.2.250"
-
-type enforceScriptRun struct {
-	Request string
-	Calls   [][]string
-}
-
-// enforceScriptHost is a target.SSHRunner that runs scripts/kyuu-enforce.sh locally with fake iptables,
-// as the forced command of the write identity would on a target.
-type enforceScriptHost struct {
-	shell, script, dir, bin string
-
-	mu   sync.Mutex
-	runs []enforceScriptRun
-}
-
-func newEnforceScriptHost(t *testing.T) *enforceScriptHost {
-	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("kyuu-enforce.sh tests must not run as root")
-	}
-	shell, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("no sh in PATH")
-	}
-	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "kyuu-enforce.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "bin")
-	if err := os.MkdirAll(bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"iptables", "ip6tables"} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(enforceTestIptables), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return &enforceScriptHost{shell: shell, script: script, dir: dir, bin: bin}
-}
-
-func (h *enforceScriptHost) Run(ctx context.Context, req target.SSHExecRequest) (target.SSHExecResult, error) {
-	if req.Command != target.EnforceRemoteCommand || req.User != core.DefaultEnforceSSHUser || req.Host != "192.0.2.10" {
-		return target.SSHExecResult{}, fmt.Errorf("unexpected ssh request %s@%s %q", req.User, req.Host, req.Command)
-	}
-	body, err := io.ReadAll(req.Stdin)
-	if err != nil {
-		return target.SSHExecResult{}, err
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	logPath := filepath.Join(h.dir, fmt.Sprintf("calls-%d.log", len(h.runs)))
-	cmd := exec.CommandContext(ctx, h.shell, h.script)
-	cmd.Env = []string{
-		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-		"FAKE_LOG=" + logPath,
-		"KYUU_ENFORCE_TEST_BIN=" + h.bin,
-		"SSH_CLIENT=" + enforceTestSSHClient + " 50022 22",
-	}
-	cmd.Dir = h.dir
-	cmd.Stdin = bytes.NewReader(body)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	runErr := cmd.Run()
-	exit := 0
-	var ee *exec.ExitError
-	if errors.As(runErr, &ee) {
-		exit = ee.ExitCode()
-	} else if runErr != nil {
-		return target.SSHExecResult{}, runErr
-	}
-	run := enforceScriptRun{Request: string(body)}
-	raw, _ := os.ReadFile(logPath)
-	for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
-		if line != "" {
-			run.Calls = append(run.Calls, strings.Split(line, "\t"))
-		}
-	}
-	h.runs = append(h.runs, run)
-	return target.SSHExecResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: exit}, nil
-}
-
-func (h *enforceScriptHost) snapshot() []enforceScriptRun {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]enforceScriptRun(nil), h.runs...)
-}
-
-// recordingHostChannel answers like kyuu-enforce without running anything.
+// recordingHostChannel answers like kyuu-enforce on servers that keep the rules they get.
 type recordingHostChannel struct {
 	mu        sync.Mutex
 	available map[string]bool
+	onChange  func(change string) // before a server changes
 	reqs      []string
+	rules     map[string]map[string]containment.EnforceRequest // by server and action
+	trials    map[string]bool                                  // actions that were not renewed yet
 }
 
 func (h *recordingHostChannel) Name() string { return "recording_host" }
@@ -154,7 +42,7 @@ func (h *recordingHostChannel) Name() string { return "recording_host" }
 func (h *recordingHostChannel) Available(id string) bool { return h.available[id] }
 
 func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req containment.EnforceRequest) (containment.EnforceReceipt, error) {
-	if _, err := req.Render(); err != nil {
+	if err := req.Validate(); err != nil {
 		return containment.EnforceReceipt{}, err
 	}
 	h.mu.Lock()
@@ -169,10 +57,43 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 	if req.Port != 0 {
 		line += fmt.Sprintf(" %d", req.Port)
 	}
-	h.reqs = append(h.reqs, line)
-	return containment.EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Rules: 1, Families: "4"}, nil
+	endsTrial := req.Op == containment.EnforceRenew && h.trials[req.ID]
+	if h.trials == nil {
+		h.trials = make(map[string]bool)
+	}
+	h.trials[req.ID] = req.Op == containment.EnforceApply
+	if req.Op != containment.EnforceList && req.Op != containment.EnforceLogins && !endsTrial {
+		if h.onChange != nil {
+			h.onChange(line)
+		}
+		h.reqs = append(h.reqs, line)
+	}
+	if h.rules == nil {
+		h.rules = make(map[string]map[string]containment.EnforceRequest)
+	}
+	if h.rules[targetID] == nil || req.Op == containment.EnforceOff {
+		h.rules[targetID] = make(map[string]containment.EnforceRequest)
+	}
+	rules := h.rules[targetID]
+	rc := containment.EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Rules: 1, Backend: "nftables", Families: "4"}
+	switch req.Op {
+	case containment.EnforceApply, containment.EnforceRenew:
+		rules[req.ID] = req
+	case containment.EnforceRollback:
+		delete(rules, req.ID)
+	case containment.EnforceList, containment.EnforceInspect, containment.EnforceLogins:
+		rc.Active = make(map[string]int)
+		for id, r := range rules {
+			rc.Active[id] = 1
+			rc.Actions = append(rc.Actions, containment.HostAction{
+				ID: id, State: containment.RulesInEffect, Rules: 1, Expires: r.Expires.UTC().Format("2006-01-02T15:04:05Z"),
+			})
+		}
+	}
+	return rc, nil
 }
 
+// requests lists the changes the servers were asked for, an action and the end of its trial as one.
 func (h *recordingHostChannel) requests() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -270,16 +191,6 @@ func enforceTestConfig(t *testing.T, dir string, targets ...core.TargetConfig) c
 	return cfg
 }
 
-func ruleAddCommands(calls [][]string) [][]string {
-	var out [][]string
-	for _, c := range calls {
-		if len(c) > 3 && (c[2] == "-A" || c[2] == "-I") && strings.HasPrefix(c[3], "KYUU-") {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 func TestEnforcementSourceRulesMatchDetectors(t *testing.T) {
 	pairs := map[string]string{
 		containment.SourceRuleZT02Panel:     zerotrust.RuleZT02PublicManagementPanel,
@@ -296,20 +207,18 @@ func TestEnforcementSourceRulesMatchDetectors(t *testing.T) {
 	}
 }
 
-// Fixture findings -> candidates -> classifier -> kyuu-enforce.sh over the write channel -> recorded iptables argv.
-func TestEnforcementFixtureFindingsToFirewallCommands(t *testing.T) {
+// Fixture findings -> candidates -> classifier -> requests to the write channel.
+func TestEnforcementFixtureFindingsToRequests(t *testing.T) {
 	ctx := context.Background()
-	host := newEnforceScriptHost(t)
+	host := &recordingHostChannel{available: map[string]bool{"gpu-01": true}}
 	findings := enforceFixtureFindings(t)
 
 	cfg := enforceTestConfig(t, t.TempDir(), core.TargetConfig{
 		ID: "gpu-01", Type: core.TargetTypeSSH, Host: "192.0.2.10", PrivateKeyVaultRef: "gpu01_ro", EnforceKeyVaultRef: "gpu01_enforce",
 	})
 	cfg.Serve.CanaryCallbackURL = "https://kyuu-canary.trycloudflare.com/c"
-	channel := target.NewEnforceSSHChannel(cfg.Targets, nil)
-	channel.Runner = host
 	g := GlobalOptions{NoLLM: true, Stdout: io.Discard, Stderr: io.Discard}
-	rt, err := newEnforcementRuntime(g, &cfg, enforcementOptions{Host: channel, NoNotify: true})
+	rt, err := newEnforcementRuntime(g, &cfg, enforcementOptions{Host: host, NoNotify: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,50 +259,22 @@ func TestEnforcementFixtureFindingsToFirewallCommands(t *testing.T) {
 		t.Fatalf("expected 4 egress blocks and 7 actions, got %v", events)
 	}
 
-	runs := host.snapshot()
-	if len(runs) != len(executed) {
-		t.Fatalf("expected one kyuu-enforce run per executed action, got %d runs for %d", len(runs), len(executed))
+	rules := host.rules["gpu-01"]
+	if len(rules) != len(executed) {
+		t.Fatalf("%d actions have rules, %d were executed", len(rules), len(executed))
 	}
 	sawCanaryException := false
 	for _, rec := range executed {
-		c, err := containment.DecodeCandidate(rec)
-		if err != nil {
-			t.Fatal(err)
+		req, ok := rules[rec.ID]
+		if !ok || string(req.Kind) != rec.Kind || !req.Expires.Equal(*rec.ExpiresAt) {
+			t.Fatalf("%s %s: request %+v", rec.Kind, rec.Subject, req)
 		}
-		req := containment.EnforceRequest{Op: containment.EnforceApply, ID: rec.ID, Kind: c.Kind, Expires: *rec.ExpiresAt}
-		switch c.Kind {
-		case containment.ActionRestrictServicePort:
-			req.Proto, req.Port, req.Allow = c.Port.Proto, c.Port.Port, cfg.Enforcement.AllowCIDRs
-		case containment.ActionBlockOOBEgress:
-			req.Domains, req.Suffixes, req.Except = c.Egress.Domains, c.Egress.Suffixes, c.Egress.Except
-			if reflect.DeepEqual(c.Egress.Except, []string{"kyuu-canary.trycloudflare.com"}) {
-				sawCanaryException = true
-			}
+		if req.Kind == containment.ActionRestrictServicePort && (req.Port != 11434 || !reflect.DeepEqual(req.Allow, cfg.Enforcement.AllowCIDRs)) {
+			t.Fatalf("port restriction %+v", req)
 		}
-		wantCmds, err := containment.HostRuleCommands(req, enforceTestSSHClient, []int{4, 6}, map[int]bool{4: true, 6: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var run *enforceScriptRun
-		for i := range runs {
-			if strings.Contains(runs[i].Request, "\nop=apply\nid="+rec.ID+"\n") {
-				run = &runs[i]
-			}
-		}
-		if run == nil {
-			t.Fatalf("no kyuu-enforce run for %s", rec.ID)
-		}
-		if got := ruleAddCommands(run.Calls); !reflect.DeepEqual(got, wantCmds) {
-			t.Fatalf("%s %s: recorded rules differ\n got %q\nwant %q", rec.Kind, rec.Subject, got, wantCmds)
-		}
-		if rec.Receipts["host.rules"] != fmt.Sprint(len(wantCmds)) || rec.Receipts["host.channel"] != "ssh_kyuu_enforce" {
+		sawCanaryException = sawCanaryException || reflect.DeepEqual(req.Except, []string{"kyuu-canary.trycloudflare.com"})
+		if rec.Receipts["host.rules"] != "1" || rec.Receipts["host.channel"] != "recording_host" {
 			t.Fatalf("receipt: %+v", rec.Receipts)
-		}
-		for _, call := range run.Calls {
-			if len(call) > 3 && (call[2] == "-A" || call[2] == "-I") && !strings.HasPrefix(call[3], "KYUU-") &&
-				!(len(call) == 7 && call[4] == "1" && call[5] == "-j" && strings.HasPrefix(call[6], "KYUU-")) {
-				t.Fatalf("rule outside the KYUU chains: %q", call)
-			}
 		}
 	}
 	if !sawCanaryException {
@@ -405,27 +286,12 @@ func TestEnforcementFixtureFindingsToFirewallCommands(t *testing.T) {
 	if err != nil || len(off.RolledBack) != 5 || len(off.Cancelled) != 2 || !reflect.DeepEqual(off.Cleared, []string{"gpu-01"}) || len(off.Errors) != 0 {
 		t.Fatalf("off: %+v %v", off, err)
 	}
-	runs = host.snapshot()
-	last := runs[len(runs)-1]
-	if last.Request != "KYUU-ENFORCE/1\nop=off\nend\n" {
-		t.Fatalf("last request: %q", last.Request)
+	before := len(host.requests())
+	if len(host.rules["gpu-01"]) != 0 {
+		t.Fatalf("rules after off: %v", host.rules)
 	}
-	for _, want := range [][]string{
-		{"iptables", "-w", "-F", "KYUU-IN"}, {"iptables", "-w", "-X", "KYUU-IN"},
-		{"iptables", "-w", "-F", "KYUU-OUT"}, {"iptables", "-w", "-X", "KYUU-FWD"},
-		{"ip6tables", "-w", "-X", "KYUU-OUT"},
-	} {
-		found := false
-		for _, c := range last.Calls {
-			found = found || reflect.DeepEqual(c, want)
-		}
-		if !found {
-			t.Errorf("off did not run %q", want)
-		}
-	}
-	before := len(runs)
 	rep, err = rt.processFindings(ctx, findings)
-	if err != nil || rep.Count(containment.EventDrafted) != 7 || len(rep.Outcomes) != 7 || len(host.snapshot()) != before {
+	if err != nil || rep.Count(containment.EventDrafted) != 7 || len(rep.Outcomes) != 7 || len(host.requests()) != before {
 		t.Fatalf("after off: %v %+v", err, rep.Outcomes)
 	}
 	for _, o := range rep.Outcomes {
@@ -652,14 +518,14 @@ func TestServeOnceEnforcesAuditFindings(t *testing.T) {
 	cfg := enforceTestConfig(t, dir, core.TargetConfig{ID: "gpu-01", Name: "gpu-01", Type: core.TargetTypeFixture, FixturePath: fixture})
 	cfg.Serve.ListenAddr = "127.0.0.1:0"
 	cfg.Serve.AuditInterval = "168h"
-	if err := core.SaveConfig(cfgPath, &cfg); err != nil {
-		t.Fatal(err)
-	}
 	var out bytes.Buffer
 	g := GlobalOptions{ConfigPath: cfgPath, NoLLM: true, NoColor: true, Passphrase: "enforce-serve-pass", Stdout: &out, Stderr: io.Discard}
 	host := &recordingHostChannel{available: map[string]bool{"gpu-01": true}}
 	serve := func() string {
 		t.Helper()
+		if err := core.SaveConfig(cfgPath, &cfg); err != nil {
+			t.Fatal(err)
+		}
 		out.Reset()
 		if err := RunServe(ctx, g, ServeOptions{ListenAddr: "127.0.0.1:0", Once: true, EnforcementChannel: host}); err != nil {
 			t.Fatalf("RunServe: %v\n%s", err, out.String())
@@ -693,6 +559,14 @@ func TestServeOnceEnforcesAuditFindings(t *testing.T) {
 	active, _ := st.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementActive}})
 	if len(pending) != 2 || len(active) != 1 {
 		t.Fatalf("pending %d active %d", len(pending), len(active))
+	}
+
+	// Without a mode in kyuu.yaml a person decides about each of them.
+	anchorStoragePaths(&cfg, filepath.Join(t.TempDir(), "kyuu.yaml"))
+	cfg.Enforcement.Mode = ""
+	host = &recordingHostChannel{available: map[string]bool{"gpu-01": true}}
+	if text := serve(); strings.Count(text, " KYUU enforce · approval needed · ") != 3 || len(host.requests()) != 0 {
+		t.Fatalf("without a mode:\n%s\n%v", text, host.requests())
 	}
 }
 
@@ -862,5 +736,29 @@ func TestEnforcementSkipsHostActionsOnWindowsTargets(t *testing.T) {
 	}
 	if rep, err := rt.processIntrusion(ctx, alert); err != nil || len(rep.Outcomes) != 0 {
 		t.Fatalf("without the edge a decoy use on a Windows target has no action: %v %+v", err, rep.Outcomes)
+	}
+}
+
+// `kyuu defend /` works in the directory of a kyuu.yaml that does not list this machine, and what it blocks there must
+// be found again. A directory with the files of another machine has no firewall.
+func TestLocalChannelIsThisMachine(t *testing.T) {
+	cfg := &core.Config{Targets: []core.TargetConfig{
+		{ID: "this-one", Type: core.TargetTypeLocal, LocalRoot: "/"},
+		{ID: "unset", Type: core.TargetTypeLocal},
+		{ID: "mounted", Type: core.TargetTypeLocal, LocalRoot: "/mnt/backup"},
+		{ID: "web-1", Type: core.TargetTypeSSH, Host: "203.0.113.25"},
+	}}
+	slash, err := target.Resolve("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := buildDefaultHostChannel(cfg, nil, time.Now)
+	for id, want := range map[string]bool{"this-one": true, "unset": true, slash.TargetID: true, "mounted": false, "web-1": false} {
+		if got := ch.Available(id); got != want {
+			t.Errorf("%s: available %t, want %t", id, got, want)
+		}
+	}
+	if !buildDefaultHostChannel(&core.Config{}, nil, time.Now).Available(slash.TargetID) {
+		t.Error("nothing can undo what kyuu defend / blocked")
 	}
 }

@@ -1,14 +1,18 @@
 package containment
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,11 +26,12 @@ type memEnforcementStore struct {
 	recs    map[string]core.EnforcementRecord
 	order   []string
 	state   map[string]string
+	owners  map[string]core.Owner
 	failPut bool
 }
 
 func newMemEnforcementStore() *memEnforcementStore {
-	return &memEnforcementStore{recs: map[string]core.EnforcementRecord{}, state: map[string]string{}}
+	return &memEnforcementStore{recs: map[string]core.EnforcementRecord{}, state: map[string]string{}, owners: map[string]core.Owner{}}
 }
 
 func (s *memEnforcementStore) PutEnforcementRecord(_ context.Context, rec core.EnforcementRecord) error {
@@ -66,7 +71,7 @@ func (s *memEnforcementStore) ListEnforcementRecords(_ context.Context, f core.E
 	var out []core.EnforcementRecord
 	for i := len(s.order) - 1; i >= 0; i-- {
 		r := s.recs[s.order[i]]
-		if f.Key != "" && r.Key != f.Key {
+		if f.Key != "" && r.Key != f.Key || f.ID != "" && r.ID != f.ID {
 			continue
 		}
 		if len(f.Statuses) > 0 {
@@ -79,9 +84,10 @@ func (s *memEnforcementStore) ListEnforcementRecords(_ context.Context, f core.E
 			}
 		}
 		out = append(out, r)
-		if f.Limit > 0 && len(out) == f.Limit {
-			break
-		}
+	}
+	slices.SortStableFunc(out, func(a, b core.EnforcementRecord) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	if f.Limit > 0 && len(out) > f.Limit {
+		out = out[:f.Limit]
 	}
 	return out, nil
 }
@@ -103,47 +109,61 @@ func (s *memEnforcementStore) SetEnforcementState(_ context.Context, key, value 
 	return nil
 }
 
-// fakeHost answers like kyuu-enforce.sh and records every request.
-type fakeHost struct {
-	targets map[string]bool
-	failOp  map[EnforceOp]bool
-	reqs    []string // "target op id"
-	last    map[string]EnforceRequest
+func (s *memEnforcementStore) Owners(context.Context) ([]core.Owner, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.SortedFunc(maps.Values(s.owners), func(a, b core.Owner) int {
+		return cmp.Or(b.LastSeen.Compare(a.LastSeen), strings.Compare(a.Address, b.Address))
+	}), nil
 }
 
-func (h *fakeHost) Name() string                   { return "fake_host" }
-func (h *fakeHost) Available(targetID string) bool { return h.targets[targetID] }
-
-func (h *fakeHost) Enforce(_ context.Context, targetID string, req EnforceRequest) (EnforceReceipt, error) {
-	if _, err := req.Render(); err != nil {
-		return EnforceReceipt{}, err
-	}
-	h.reqs = append(h.reqs, fmt.Sprintf("%s %s %s", targetID, req.Op, req.ID))
-	if h.last == nil {
-		h.last = map[string]EnforceRequest{}
-	}
-	h.last[string(req.Op)] = req
-	if h.failOp[req.Op] {
-		return EnforceReceipt{Op: string(req.Op), Status: "error", Error: "iptables_failed"}, errors.New("kyuu-enforce refused")
-	}
-	rc := EnforceReceipt{Op: string(req.Op), Status: "ok", ID: req.ID, Families: "4,6", DockerUser: "4"}
-	if req.Op == EnforceApply || req.Op == EnforceRenew {
-		cmds, err := HostRuleCommands(req, "", []int{4, 6}, map[int]bool{4: true})
-		if err != nil {
-			return EnforceReceipt{}, err
+func (s *memEnforcementStore) SeeOwner(_ context.Context, o core.Owner) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if known, ok := s.owners[o.Address]; ok {
+		visitors, still := known.How == core.SeenVisitors, o.How == core.SeenVisitors
+		if visitors == still && !o.LastSeen.After(known.LastSeen) || still && !visitors {
+			return nil
 		}
-		rc.Rules = len(cmds)
+		o.FirstSeen, o.Removed = known.FirstSeen, known.Removed && visitors == still
+		if known.How == core.OwnerByHand {
+			o.How = known.How
+		}
 	}
-	return rc, nil
+	s.owners[o.Address] = o
+	return nil
+}
+
+func (s *memEnforcementStore) PutOwner(_ context.Context, o core.Owner) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if known, ok := s.owners[o.Address]; ok {
+		o.FirstSeen = known.FirstSeen
+	}
+	s.owners[o.Address] = o
+	return nil
+}
+
+func (s *memEnforcementStore) ForgetOwners(_ context.Context, before time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maps.DeleteFunc(s.owners, func(_ string, o core.Owner) bool {
+		return o.LastSeen.Before(before) && (o.How != core.OwnerByHand || o.Removed)
+	})
+	return nil
 }
 
 type fakeEdge struct {
+	off     bool  // no new rules
+	gone    error // no access to the zone any more
 	fail    bool
 	applied []string
 	revoked []string
 }
 
 func (e *fakeEdge) Name() string { return "fake_edge" }
+
+func (e *fakeEdge) Enabled() bool { return !e.off }
 
 func (e *fakeEdge) MitigateIP(_ context.Context, spec BlockIPSpec) (DriverReceipt, error) {
 	if e.fail {
@@ -157,6 +177,9 @@ func (e *fakeEdge) MitigateIP(_ context.Context, spec BlockIPSpec) (DriverReceip
 }
 
 func (e *fakeEdge) RevokeIP(_ context.Context, spec BlockIPSpec, r DriverReceipt) error {
+	if e.gone != nil {
+		return e.gone
+	}
 	e.revoked = append(e.revoked, spec.IP+" "+r.Metadata["rule_id"])
 	return nil
 }
@@ -188,29 +211,30 @@ func (a *fakeAIApps) UnblockGatewayKey(_ context.Context, s GatewayKeySpec, _ Dr
 }
 
 type enforceHarness struct {
+	*simWorld
 	t       *testing.T
 	e       *Enforcer
 	store   *memEnforcementStore
-	host    *fakeHost
 	edge    *fakeEdge
 	ai      *fakeAIApps
 	ledger  *security.Ledger
 	drafts  string
-	now     time.Time
-	ids     int
+	ids     atomic.Int32
 	notices []core.EnforcementNotice
 }
 
-func newEnforceHarness(t *testing.T, mode Mode, rules core.EnforcementRules) *enforceHarness {
+func newEnforceHarness(t *testing.T, mode Mode, rules core.EnforcementRules, servers ...string) *enforceHarness {
 	t.Helper()
+	if servers == nil {
+		servers = []string{"web-1"}
+	}
 	h := &enforceHarness{
-		t:      t,
-		store:  newMemEnforcementStore(),
-		host:   &fakeHost{targets: map[string]bool{"web-1": true}},
-		edge:   &fakeEdge{},
-		ai:     &fakeAIApps{},
-		drafts: t.TempDir(),
-		now:    time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC),
+		simWorld: newSimWorld(time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC), servers...),
+		t:        t,
+		store:    newMemEnforcementStore(),
+		edge:     &fakeEdge{},
+		ai:       &fakeAIApps{},
+		drafts:   t.TempDir(),
 	}
 	h.ledger, _ = openTestLedger(t)
 	h.e = h.enforcer(mode, rules)
@@ -229,21 +253,20 @@ func (h *enforceHarness) enforcer(mode Mode, rules core.EnforcementRules) *Enfor
 		ApprovalTTL: 24 * time.Hour,
 		Store:       h.store,
 		Ledger:      h.ledger,
-		Host:        h.host,
+		Host:        h.simWorld,
+		Sites:       h.visit,
 		Edge:        h.edge,
 		AIApps:      h.ai,
-		OffTargets:  []string{"web-1", "lab"},
+		OffTargets:  append(slices.Collect(maps.Keys(h.servers)), "lab"),
 		DraftDir:    h.drafts,
-		Clock:       func() time.Time { return h.now },
-		NewID: func() string {
-			h.ids++
-			return fmt.Sprintf("enf_%03x000000000", h.ids)
-		},
-		Notify: func(_ context.Context, n core.EnforcementNotice) { h.notices = append(h.notices, n) },
+		Clock:       h.clock,
+		NewID:       func() string { return fmt.Sprintf("enf_%03x000000000", h.ids.Add(1)) },
+		Notify:      func(_ context.Context, n core.EnforcementNotice) { h.notices = append(h.notices, n) },
 	})
 	if err != nil {
 		h.t.Fatalf("NewEnforcer: %v", err)
 	}
+	e.pause = 0
 	return e
 }
 
@@ -328,10 +351,10 @@ func TestEnforcerAutoModeExecutesQueuesRefusesAndDrafts(t *testing.T) {
 		}
 	}
 	if ollama.Status != core.EnforcementActive || ollama.ExpiresAt == nil || !ollama.ExpiresAt.Equal(h.now.Add(24*time.Hour)) ||
-		ollama.Receipts["host.rules"] == "" || ollama.Receipts["host.channel"] != "fake_host" || ollama.Reason != "no_auth" {
+		ollama.Receipts["host.rules"] == "" || ollama.Receipts["host.channel"] != "simulated" || ollama.Reason != "no_auth" {
 		t.Fatalf("ollama record: %+v", ollama)
 	}
-	if req := h.host.last[string(EnforceApply)]; req.Kind != ActionBlockSource && req.Kind != ActionRestrictServicePort {
+	if req := h.servers["web-1"].last[EnforceApply]; req.Kind != ActionBlockSource && req.Kind != ActionRestrictServicePort {
 		t.Fatalf("unexpected last apply %+v", req)
 	}
 	if webui.Status != core.EnforcementPending || !webui.ExpiresAt.Equal(h.now.Add(24*time.Hour)) || webui.DraftDir == "" {
@@ -351,9 +374,9 @@ func TestEnforcerAutoModeExecutesQueuesRefusesAndDrafts(t *testing.T) {
 		len(h.edge.applied) != 1 || h.edge.applied[0] != "203.0.113.7" {
 		t.Fatalf("block_source must use host and edge: %+v edge=%+v", block, h.edge)
 	}
-	for _, r := range h.host.reqs {
+	for _, r := range h.reqs {
 		if strings.Contains(r, "lab ") {
-			t.Fatalf("target without the write channel was contacted: %v", h.host.reqs)
+			t.Fatalf("target without the write channel was contacted: %v", h.reqs)
 		}
 	}
 
@@ -378,12 +401,12 @@ func TestEnforcerAutoModeExecutesQueuesRefusesAndDrafts(t *testing.T) {
 	}
 
 	// Same findings again: nothing new happens.
-	before := len(h.host.reqs)
+	before := len(h.reqs)
 	if rep := h.process(portCand("web-1", "ollama", 11434, core.RiskHigh, true), portCand("web-1", "open-webui", 3000, core.RiskCritical, false),
 		portCand("web-1", "ollama", 2222, core.RiskCritical, true), portCand("lab", "ollama", 11434, core.RiskHigh, true)); len(rep.Outcomes) != 0 {
 		t.Fatalf("repeat produced outcomes: %+v", rep.Outcomes)
 	}
-	if len(h.host.reqs) != before {
+	if len(h.reqs) != before {
 		t.Fatal("repeat contacted the host")
 	}
 }
@@ -434,14 +457,14 @@ func TestEnforcerApproveRejectAndRollback(t *testing.T) {
 		t.Fatalf("rejected action proposed again before max_ttl: %+v", rep.Outcomes)
 	}
 
-	rec, err = h.e.Rollback(ctx, webui, "cli:alice")
+	rec, err = h.e.Rollback(ctx, webui, "cli:alice", "")
 	if err != nil || rec.Status != core.EnforcementRolledBack {
 		t.Fatalf("rollback: %+v %v", rec, err)
 	}
-	if last := h.host.reqs[len(h.host.reqs)-1]; last != "web-1 rollback "+webui {
-		t.Fatalf("rollback request: %v", h.host.reqs)
+	if last := h.reqs[len(h.reqs)-1]; last != "web-1 rollback "+webui {
+		t.Fatalf("rollback request: %v", h.reqs)
 	}
-	if _, err := h.e.Rollback(ctx, webui, "cli:alice"); !errors.Is(err, ErrEnforcementNotActive) {
+	if _, err := h.e.Rollback(ctx, webui, "cli:alice", ""); !errors.Is(err, ErrEnforcementNotActive) {
 		t.Fatalf("second rollback: %v", err)
 	}
 	if rep := h.process(portCand("web-1", "open-webui", 3000, core.RiskCritical, false)); len(rep.Outcomes) != 0 {
@@ -494,7 +517,7 @@ func TestEnforcerRenewsWhileFindingPersistsAndExpiresAfter(t *testing.T) {
 	if len(rep.Outcomes) != 1 || rep.Outcomes[0].Event != EventRenewed || rep.Outcomes[0].Record.ID != portID {
 		t.Fatalf("renew: %+v", rep.Outcomes)
 	}
-	if got := h.host.last[string(EnforceRenew)]; got.ID != portID || !got.Expires.Equal(h.now.Add(24*time.Hour)) {
+	if got := h.servers["web-1"].last[EnforceRenew]; got.ID != portID || !got.Expires.Equal(h.now.Add(24*time.Hour)) {
 		t.Fatalf("renew request: %+v", got)
 	}
 	if rec := h.get(portID); !rec.ExpiresAt.Equal(h.now.Add(24*time.Hour)) || rec.RenewedAt == nil {
@@ -513,13 +536,13 @@ func TestEnforcerRenewsWhileFindingPersistsAndExpiresAfter(t *testing.T) {
 		}
 	}
 	var rollbacks int
-	for _, r := range h.host.reqs {
+	for _, r := range h.reqs {
 		if strings.Contains(r, " rollback ") {
 			rollbacks++
 		}
 	}
 	if rollbacks != 2 {
-		t.Fatalf("expiry must remove the rules: %v", h.host.reqs)
+		t.Fatalf("expiry must remove the rules: %v", h.reqs)
 	}
 	if !strings.Contains(strings.Join(h.ledgerActions(), ","), LedgerEnforcementExpired) || !strings.Contains(strings.Join(h.ledgerActions(), ","), LedgerEnforcementRenewed) {
 		t.Fatal("ledger misses renewed or expired")
@@ -567,8 +590,8 @@ func TestEnforcerFailedLegUndoesCompletedLegs(t *testing.T) {
 	if rec.Status != core.EnforcementFailed || !strings.Contains(rec.Error, "edge") || !rec.ExpiresAt.Equal(h.now.Add(time.Hour)) {
 		t.Fatalf("failed record: %+v", rec)
 	}
-	if strings.Join(h.host.reqs, ",") != "web-1 apply "+rec.ID+",web-1 rollback "+rec.ID {
-		t.Fatalf("host leg must be undone: %v", h.host.reqs)
+	if strings.Join(h.reqs, ",") != "web-1 logins,web-1 apply "+rec.ID+",web-1 rollback "+rec.ID {
+		t.Fatalf("host leg must be undone: %v", h.reqs)
 	}
 	if !strings.Contains(strings.Join(h.ledgerActions(), ","), LedgerEnforcementFailed) {
 		t.Fatal("ledger misses failed")
@@ -584,7 +607,8 @@ func TestEnforcerFailedLegUndoesCompletedLegs(t *testing.T) {
 	}
 
 	// A refusal from kyuu-enforce fails the action without touching the edge.
-	h.host.failOp = map[EnforceOp]bool{EnforceApply: true}
+	web := h.servers["web-1"]
+	web.during = map[EnforceOp]func(){EnforceLogins: func() { web.refuse = 1 }}
 	rep = h.process(portCand("web-1", "ollama", 11434, core.RiskHigh, true))
 	if rep.Outcomes[0].Event != EventFailed || !strings.Contains(rep.Outcomes[0].Record.Error, "host") {
 		t.Fatalf("host refusal: %+v", rep.Outcomes)
@@ -613,8 +637,8 @@ func TestEnforcerEmergencyStopAndModes(t *testing.T) {
 	if len(h.edge.revoked) != 1 {
 		t.Fatalf("edge rule not revoked: %+v", h.edge)
 	}
-	if last := h.host.reqs[len(h.host.reqs)-1]; last != "web-1 off " {
-		t.Fatalf("off must clear the KYUU chains last: %v", h.host.reqs)
+	if last := h.reqs[len(h.reqs)-2:]; last[0] != "web-1 off" || last[1] != "web-1 list" {
+		t.Fatalf("off must clear the server and read it again: %v", h.reqs)
 	}
 	st, err := h.e.Status(ctx)
 	if err != nil || !st.Stopped || st.Active != 0 || st.Pending != 0 || st.EffectiveMode != ModeObserve || st.ConfiguredMode != ModeAuto {
@@ -622,10 +646,10 @@ func TestEnforcerEmergencyStopAndModes(t *testing.T) {
 	}
 
 	// While stopped, everything is drafted and nothing reaches a channel.
-	calls := len(h.host.reqs)
+	calls := len(h.reqs)
 	rep = h.process(portCand("web-1", "ollama", 11434, core.RiskHigh, true), blockCand("web-1", "203.0.113.9", true, true))
-	if rep.Count(EventDrafted) != 2 || len(h.host.reqs) != calls || len(h.edge.applied) != 1 {
-		t.Fatalf("observe after off: %+v host=%v", rep.Outcomes, h.host.reqs)
+	if rep.Count(EventDrafted) != 2 || len(h.reqs) != calls || len(h.edge.applied) != 1 {
+		t.Fatalf("observe after off: %+v host=%v", rep.Outcomes, h.reqs)
 	}
 	if _, err := h.e.Approve(ctx, rep.Outcomes[0].Record.ID, "cli:alice", "cli"); !errors.Is(err, ErrEnforcementNotPending) {
 		t.Fatalf("drafts cannot be approved: %v", err)
@@ -653,8 +677,8 @@ func TestEnforcerEmergencyStopAndModes(t *testing.T) {
 		if m == ModeDryRun {
 			want = EventSimulated
 		}
-		if rep.Count(want) != 1 || rep.Count(EventRefused) != 1 || len(hm.host.reqs) != 0 || len(hm.notices) != 0 {
-			t.Fatalf("%s: %+v host=%v", m, rep.Outcomes, hm.host.reqs)
+		if rep.Count(want) != 1 || rep.Count(EventRefused) != 1 || len(hm.reqs) != 0 || len(hm.notices) != 0 {
+			t.Fatalf("%s: %+v host=%v", m, rep.Outcomes, hm.reqs)
 		}
 	}
 }
@@ -693,15 +717,15 @@ func TestEnforcerAIApplicationActions(t *testing.T) {
 	if exp, _ := h.e.ExpireDue(ctx); len(exp.Outcomes) != 0 {
 		t.Fatalf("AI app actions must not expire on a timer: %+v", exp.Outcomes)
 	}
-	if _, err := h.e.Rollback(ctx, chatID, "cli:alice"); err != nil {
+	if _, err := h.e.Rollback(ctx, chatID, "cli:alice", ""); err != nil {
 		t.Fatal(err)
 	}
 	want := "disable webui tool:harvest_env,block litellm 0123456789abcdef,restore webui tool:harvest_env was_active=true"
 	if got := strings.Join(h.ai.calls, ","); got != want {
 		t.Fatalf("AI driver calls\n got %s\nwant %s", got, want)
 	}
-	if len(h.host.reqs) != 0 {
-		t.Fatalf("AI app actions must not touch the host firewall: %v", h.host.reqs)
+	if slices.ContainsFunc(h.reqs, func(r string) bool { return r != "web-1 logins" }) {
+		t.Fatalf("AI app actions must not touch the host firewall: %v", h.reqs)
 	}
 }
 
@@ -712,17 +736,17 @@ func TestEnforcerApproveOnlyAndSetMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	rep := h.process(portCand("web-1", "ollama", 11434, core.RiskHigh, true))
-	if rep.Count(EventQueued) != 1 || len(h.host.reqs) != 0 {
-		t.Fatalf("approve_only must queue: %+v host=%v", rep.Outcomes, h.host.reqs)
+	if rep.Count(EventQueued) != 1 || len(h.reqs) != 0 {
+		t.Fatalf("approve_only must queue: %+v host=%v", rep.Outcomes, h.reqs)
 	}
-	if _, err := h.e.Approve(ctx, rep.Outcomes[0].Record.ID, "dashboard", "dashboard"); err != nil || len(h.host.reqs) == 0 {
-		t.Fatalf("approve: %v host=%v", err, h.host.reqs)
+	if _, err := h.e.Approve(ctx, rep.Outcomes[0].Record.ID, "dashboard", "dashboard"); err != nil || len(h.reqs) == 0 {
+		t.Fatalf("approve: %v host=%v", err, h.reqs)
 	}
-	calls := len(h.host.reqs)
+	calls := len(h.reqs)
 	if err := h.e.SetMode(ctx, ModeObserve, "dashboard"); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := h.e.Status(ctx); err != nil || st.Active != 1 || len(h.host.reqs) != calls {
+	if st, err := h.e.Status(ctx); err != nil || st.Active != 1 || len(h.reqs) != calls {
 		t.Fatalf("a mode change must keep active blocks: %+v %v", st, err)
 	}
 	if err := h.e.SetMode(ctx, ModeAuto, "dashboard"); err != nil {
@@ -744,5 +768,24 @@ func TestEnforcerApproveOnlyAndSetMode(t *testing.T) {
 	}
 	if mode, _ := strict.EffectiveMode(ctx); mode != ModeApproveOnly {
 		t.Fatalf("stored override loosened the mode: %s", mode)
+	}
+}
+
+func TestApprovalKeepsTheRequestedLifetime(t *testing.T) {
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	for _, tc := range []struct{ ttl, want time.Duration }{{20 * time.Minute, 20 * time.Minute}, {0, 24 * time.Hour}} {
+		cand := blockCand("web-1", "203.0.113.7", false, false)
+		out, err := h.e.ProcessDirect(context.Background(), cand, tc.ttl, "tester", "", false)
+		if err != nil || out.Event != EventQueued {
+			t.Fatalf("ProcessDirect = %s, %v", out.Event, err)
+		}
+		h.now = h.now.Add(time.Hour)
+		rec, err := h.e.Approve(context.Background(), out.Record.ID, "tester", "cli")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rec.ExpiresAt.Sub(h.now); got != tc.want {
+			t.Errorf("asked for %s: lifetime after approval = %s, want %s", tc.ttl, got, tc.want)
+		}
 	}
 }

@@ -43,14 +43,12 @@ func TestNewHotDeployRuntimeLocalWAFAndAtomicFirewall(t *testing.T) {
 	}
 
 	g := GlobalOptions{Now: func() time.Time { return now }}
-	fwRunner := containment.NewRecordingCommandRunner()
 	rt, err := NewHotDeployRuntime(g, &cfg, HotDeployOptions{
 		Mode:                   containment.ModeAuto,
 		AllowWAFModify:         true,
 		AllowFirewallHotDeploy: true,
-		LocalCommandRunner:     fwRunner,
+		Host:                   &recordingHostChannel{available: map[string]bool{"local-box": true}},
 		LocalWAFRunner:         testAppLocalWAFRunner{},
-		LocalFirewallBackend:   "nftables",
 		NoNotify:               true,
 	})
 	if err != nil {

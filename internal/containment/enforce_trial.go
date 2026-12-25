@@ -1,0 +1,266 @@
+package containment
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+)
+
+// An action that KYUU takes by itself begins with a trial. Its rules last trialLife, by the clock of the server, so they
+// go when KYUU dies or no longer reaches the server. Meanwhile KYUU looks whether the server answers as it did before: it
+// logs in again and requests the sites. Then the rules get their full life. When something got worse KYUU takes them back
+// at once, and asks a person before it does the same again.
+const (
+	trialLife = 5 * time.Minute
+	// trialLimit bounds the work of a trial. It is shorter than crashedAfter: no check takes a running trial for one that
+	// KYUU left behind.
+	trialLimit = 2 * time.Minute
+	// lookLimit bounds the look at the server after the change. What does not answer is asked again, lookTries times.
+	lookLimit = 45 * time.Second
+	lookTries = 3
+	lookPause = 2 * time.Second
+
+	// What is looked at, apart from the sites, which go by their URL.
+	lookLogin  = "login"
+	lookSites  = "sites"
+	lookLogins = "logins" // who is logged in there, and from where a key was used
+
+	eventUndone = "undone" // of a notice
+)
+
+// serverExpiry is when the rules on the server end: with the trial, or with the action.
+func serverExpiry(rec core.EnforcementRecord) *time.Time {
+	if rec.OnTrial() {
+		return rec.Trial.Until
+	}
+	return rec.ExpiresAt
+}
+
+// sight is what a look at a server found.
+type sight struct {
+	answers map[string]string // see core.EnforcementTrial
+	rules   []HostAction
+	err     error // the server did not answer
+}
+
+// look logs in to the server of an action, where read asks for the rules, and requests its sites.
+func (e *Enforcer) look(ctx context.Context, rec core.EnforcementRecord, c Candidate, read func(context.Context) (EnforceReceipt, error)) sight {
+	s := sight{answers: make(map[string]string)}
+	var wg sync.WaitGroup
+	if slices.Contains(rec.Channels, LegHost) {
+		wg.Go(func() {
+			rc, err := read(ctx)
+			s.rules, s.err = rc.Actions, err
+		})
+	}
+	var sites map[string]int
+	if e.cfg.Sites != nil && rec.TargetID != "" {
+		wg.Go(func() { sites = e.cfg.Sites(ctx, rec.TargetID) })
+	}
+	wg.Wait()
+	if s.err == nil && slices.Contains(rec.Channels, LegHost) && localFirewall(e.cfg.Host, rec.TargetID) == nil {
+		s.answers[lookLogin] = "ok"
+	}
+	for site, status := range sites {
+		if c.Port != nil && sitePort(site) == c.Port.Port {
+			continue // the action closes it
+		}
+		s.answers[site] = ""
+		if status > 0 {
+			s.answers[site] = strconv.Itoa(status)
+		}
+	}
+	return s
+}
+
+func sitePort(site string) int {
+	u, err := url.Parse(site)
+	if err != nil {
+		return 0
+	}
+	if n, err := strconv.Atoi(u.Port()); err == nil {
+		return n
+	}
+	return map[string]int{"http": 80, "https": 443}[u.Scheme]
+}
+
+// notChecked names what a look could not say anything about.
+func notChecked(rec core.EnforcementRecord, answers map[string]string) []string {
+	var out []string
+	if slices.Contains(rec.Channels, LegHost) && answers[lookLogin] == "" {
+		out = append(out, lookLogin)
+	}
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(answers)), func(what string) bool { return what != lookLogin && works(answers[what]) }) {
+		out = append(out, lookSites)
+	}
+	return out
+}
+
+// works reports whether an answer comes from the thing itself. A status of 500 and more comes from what stands before a
+// site that does not answer.
+func works(answer string) bool {
+	status, err := strconv.Atoi(answer)
+	return answer == "ok" || err == nil && status < 500
+}
+
+// worse says what answered before and does not now.
+func worse(before, after map[string]string) string {
+	for _, what := range slices.Sorted(maps.Keys(before)) {
+		switch {
+		case !works(before[what]) || works(after[what]):
+		case what == lookLogin:
+			return "KYUU could not log in to the server any more"
+		default:
+			return fmt.Sprintf("%s answered %s before and %s afterwards", what, before[what], firstNonEmpty(after[what], "nothing"))
+		}
+	}
+	return ""
+}
+
+// beginTrial looks at the server before the change. Storing what it saw also tells the other parts of KYUU that this one
+// carries out the action. When the action would hit the owner it becomes a request for approval.
+func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, c Candidate) error {
+	ck := e.lastCheck(ctx, rec.TargetID)
+	s := e.look(ctx, *rec, c, func(ctx context.Context) (EnforceReceipt, error) { return e.readServer(ctx, &ck) })
+	if s.err != nil {
+		return s.err
+	}
+	unread := notChecked(*rec, s.answers)
+	if slices.Contains(rec.Channels, LegHost) && ck.LoginsError != "" {
+		unread = append(unread, lookLogins)
+	}
+	if c.Kind == ActionBlockSource {
+		owners, err := e.ownersAt(ctx, ck)
+		if err != nil {
+			return err
+		}
+		if owner := ownerIn(owners, c.Block.Source); owner != nil {
+			if len(rec.Receipts) > 0 && missingReceipt(*rec) == "" {
+				return errors.New(owner.Whose()) // the next check takes back what is in effect
+			}
+			return e.change(ctx, rec, func(r *core.EnforcementRecord) {
+				r.Status, r.Verdict, r.Reason, r.Rule, r.Owner = core.EnforcementPending, string(VerdictAsk), askAbout(owner), "", owner
+				r.Trial, r.Auto, r.Error, r.ExpiresAt = nil, false, "", timePtr(e.now().Add(e.cfg.ApprovalTTL))
+			})
+		}
+	}
+	until := e.now().Add(trialLife)
+	if rec.ExpiresAt != nil && rec.ExpiresAt.Before(until) {
+		until = *rec.ExpiresAt
+	}
+	return e.change(ctx, rec, func(r *core.EnforcementRecord) {
+		r.Error, r.Trial = "", &core.EnforcementTrial{Before: s.answers, NotChecked: unread}
+		if slices.Contains(rec.Channels, LegHost) {
+			r.Trial.Until = &until
+		}
+	})
+}
+
+// lookAfter looks at the server after the change, again when something is worse than before.
+func (e *Enforcer) lookAfter(ctx context.Context, rec core.EnforcementRecord, c Candidate) (s sight, why string) {
+	limited, cancel := context.WithTimeout(ctx, lookLimit)
+	defer cancel()
+	list := func(ctx context.Context) (EnforceReceipt, error) {
+		return e.ask(ctx, rec.TargetID, EnforceRequest{Op: EnforceList})
+	}
+	for try := 1; ; try++ {
+		s = e.look(limited, rec, c, list)
+		if why = worse(rec.Trial.Before, s.answers); why == "" && s.err == nil || try == lookTries {
+			return s, why
+		}
+		select {
+		case <-limited.Done():
+			return s, why
+		case <-time.After(e.pause):
+		}
+	}
+}
+
+// askUndone is why a person decides about an action that somebody undid before.
+const askUndone = "undone_before"
+
+// asksFirst says why a person decides on an action that KYUU would take by itself.
+func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c Candidate, legs []string) (string, error) {
+	if rec.Owner != nil {
+		return askAbout(rec.Owner), nil
+	}
+	if l := localFirewall(e.cfg.Host, rec.TargetID); l != nil && l.pf() && slices.Contains(legs, LegHost) {
+		return "no_expiry", nil // a rule would stay when KYUU dies
+	}
+	word, err := e.lastWord(ctx, c)
+	if err != nil || word != nil {
+		return askUndone, err
+	}
+	earlier, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: rec.Key})
+	for _, r := range earlier {
+		if r.Trial != nil && r.Trial.Result == core.TrialWorse {
+			rec.Trial = r.Trial // for the one who decides
+			return "worse_before", err
+		}
+	}
+	return "", err
+}
+
+// localFirewall returns the channel of a server when it is the machine KYUU runs on. KYUU does not log in there.
+func localFirewall(ch HostChannel, server string) *LocalHostChannel {
+	if m, ok := ch.(*MultiHostChannel); ok {
+		ch = m.channelFor(server)
+	}
+	l, _ := ch.(*LocalHostChannel)
+	return l
+}
+
+// endTrial looks at the server again and stores what follows: the action gets its full life, or it is undone. It returns an
+// event when the action is over, and unsure when nothing is decided or the server did not confirm the full life.
+func (e *Enforcer) endTrial(ctx, work context.Context, rec *core.EnforcementRecord, c Candidate, receipts map[string]string) (event string, unsure, err error) {
+	// Stored first, so that whoever ends the action during the look finds all of it.
+	if ours, err := e.keep(ctx, rec, receipts, func(*core.EnforcementRecord) {}); !ours {
+		return EventFailed, nil, err
+	} else if err != nil {
+		return EventUnconfirmed, nil, err // the rules end by themselves
+	}
+	s, why := e.lookAfter(work, *rec, c)
+	trial, onServer := *rec.Trial, slices.Contains(rec.Channels, LegHost)
+	trial.After = s.answers
+	switch {
+	case work.Err() != nil:
+		return "", errors.New("the trial was cut short"), nil
+	case why != "":
+		undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: e.cfg.Actor, Why: core.EndedWorse, Error: why, QuietUntil: timePtr(e.now())}
+		trial.Result = core.TrialWorse
+		if ours, err := e.keep(ctx, rec, receipts, func(r *core.EnforcementRecord) { r.Trial, r.Undo, r.Error = &trial, &undo, why }); !ours {
+			return EventFailed, nil, err
+		}
+		err = errors.Join(e.ledger(LedgerEnforcementDispatched, undo.Actor, *rec, map[string]string{"op": "rollback", "why": undo.Why}), e.end(ctx, rec, undo, nil))
+		told := *rec
+		told.Reason = why
+		e.notify(ctx, told, eventUndone)
+		return EventUndone, nil, err
+	case onServer && s.err != nil:
+		return "", s.err, nil
+	case onServer && !slices.ContainsFunc(s.rules, func(a HostAction) bool { return a.ID == rec.ID && a.State == RulesInEffect }):
+		trial.Until, unsure = nil, errors.New("the rules did not arrive on the server") // the next check begins again
+	default:
+		trial.Result = core.TrialPassed
+	}
+	if ours, err := e.keep(ctx, rec, receipts, func(r *core.EnforcementRecord) { r.Trial = &trial }); !ours {
+		return EventFailed, nil, err
+	} else if err != nil {
+		return EventUnconfirmed, nil, err
+	}
+	if unsure == nil && onServer {
+		var meta map[string]string
+		if meta, unsure = e.applyHost(work, *rec, c, EnforceRenew); unsure == nil {
+			maps.Copy(receipts, meta)
+		}
+	}
+	return "", unsure, nil
+}

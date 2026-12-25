@@ -137,6 +137,13 @@ var (
 		netip.MustParsePrefix("192.168.0.0/16"),
 		netip.MustParsePrefix("fc00::/7"),
 	}
+	// Prefixes of IPv6 that stand for all of IPv4.
+	ipv4InIPv6 = []netip.Prefix{
+		netip.MustParsePrefix("::ffff:0:0/96"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("::/96"),
+	}
 	protectedRootDomains = []string{"cloudflare.com", "cfargotunnel.com"}
 	cloudflareEdge       = egress.CloudflareEdgePrefixes()
 	noAuthByDefault      = map[string]bool{"ollama": true, "mcp-inspector": true}
@@ -231,7 +238,7 @@ func guardCheck(c Candidate, cfg ClassifierConfig) (string, string) {
 			return "too_broad", "network wider than /8 (IPv4) or /32 (IPv6)"
 		}
 		if p.Addr().Is6() {
-			for _, emb := range localIPv4EmbeddedV6CIDRs {
+			for _, emb := range ipv4InIPv6 {
 				if p.Overlaps(emb) {
 					return "protected_address", "IPv6 source overlaps IPv4-embedded/mapped prefix"
 				}
@@ -294,7 +301,7 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 			return decide(VerdictAsk, "unconfirmed", "source address not verified")
 		}
 		p, _ := c.SourcePrefix()
-		if p.Bits() != p.Addr().BitLen() {
+		if !core.OneClient(p) {
 			return decide(VerdictAsk, "network_range", "network-level block")
 		}
 		if label, ok := BuiltinSharedRange(p); ok {
@@ -305,7 +312,10 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 				return decide(VerdictAsk, "shared_range", label)
 			}
 		}
-		return decide(VerdictExecute, "decoy_used", "single address used an internal decoy")
+		if c.Source != SourceTrapIntrusion {
+			return decide(VerdictExecute, "attack_seen", "a log shows an attack from this client")
+		}
+		return decide(VerdictExecute, "decoy_used", "one client used an internal decoy")
 	case ActionDisableChatUIItem, ActionBlockGatewayKey:
 		if !severityAtLeast(c.Severity, core.RiskCritical) {
 			return decide(VerdictAsk, "below_critical", "indicators below CRITICAL")

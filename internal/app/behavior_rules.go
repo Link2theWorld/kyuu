@@ -209,7 +209,7 @@ func behaviorRuleOptions(cfg *core.Config, policy anomaly.WakePolicy) (cloudflar
 			return cloudflare.BehaviorRuleOptions{}, 0, err
 		}
 	}
-	allow, err := cfg.Enforcement.ParsedAllowCIDRs()
+	trusted, err := cfg.TrustedCIDRs()
 	if err != nil {
 		return cloudflare.BehaviorRuleOptions{}, 0, err
 	}
@@ -218,7 +218,7 @@ func behaviorRuleOptions(cfg *core.Config, policy anomaly.WakePolicy) (cloudflar
 		Action:       cloudflare.WAFAction(action),
 		TTL:          ttl,
 		ZoneID:       strings.TrimSpace(cfg.Cloudflare.WAF.ZoneID),
-		TrustedCIDRs: append(append([]netip.Prefix(nil), allow...), policy.IgnoreCIDRs...),
+		TrustedCIDRs: trusted,
 	}, maxActive, nil
 }
 
@@ -265,13 +265,25 @@ func (s *AutoDefenseService) deployBehaviorRule(
 		p.Status, p.Reason = "failed", core.SanitizeUntrustedText(err.Error(), 240)
 		return p
 	}
-	var refresh *openBehaviorRule
+	asks := ""
+	if s.policy.Mode == core.AutoDefenseModeAuto {
+		if web, ssh := bundleSignedIn(bundle); web || ssh {
+			asks = "the evidence includes a successful sign-in"
+		} else {
+			asks = bundle.AskFirst.String()
+		}
+	}
+	var refresh, waiting *openBehaviorRule
 	for i := range open {
 		o := &open[i]
 		if !cloudflare.CoversBehavior(o.spec, spec) {
 			continue
 		}
 		if o.rec.Status == core.EnforcementPending {
+			if s.policy.Mode == core.AutoDefenseModeAuto && asks == "" {
+				waiting = o // DeployWAFRule carries it out when it is the same rule
+				continue
+			}
 			p.Status, p.ActionID, p.ExpiresAt = "pending_approval", o.rec.ID, o.rec.ExpiresAt
 			p.Reason = "an equal rule already waits for approval"
 			return p
@@ -298,7 +310,7 @@ func (s *AutoDefenseService) deployBehaviorRule(
 			return p
 		}
 		p.Expression, p.Action, p.RuleID = preview.Expression, string(preview.Action), spec.RuleID
-		unchanged := preview.Expression == refresh.rec.Receipts["waf.expression"] && string(preview.Action) == refresh.rec.Receipts["waf.action"]
+		unchanged := s.hotDeployCtrl.SameWAFRule(spec, refresh.rec)
 		// Below half of the lifetime a refresh is due. Refreshing on every wake would only repeat the API write.
 		if unchanged && refresh.rec.ExpiresAt != nil && refresh.rec.ExpiresAt.Sub(now)*2 > spec.TTL {
 			p.Status, p.ActionID, p.ExpiresAt = behaviorStatusAlreadyActive, refresh.rec.ID, refresh.rec.ExpiresAt
@@ -308,7 +320,7 @@ func (s *AutoDefenseService) deployBehaviorRule(
 		p.Status = behaviorStatusHeld
 		p.Reason = fmt.Sprintf("%s was rolled back or denied; an overlapping rule is not deployed before %s", held, until.UTC().Format(time.RFC3339))
 		return p
-	} else if len(open) >= maxActive {
+	} else if len(open) >= maxActive && (waiting == nil || !s.hotDeployCtrl.SameWAFRule(spec, waiting.rec)) {
 		p.Status = behaviorStatusLimitReached
 		p.Reason = fmt.Sprintf("%d behavior rule(s) active or pending; cloudflare.waf.behavior_rules.max_active is %d", len(open), maxActive)
 		return p
@@ -318,21 +330,13 @@ func (s *AutoDefenseService) deployBehaviorRule(
 	spec.AnomalyID = bundle.BundleID
 	spec.Actor = cloudflare.AutoDefenseApproverID
 	req := containment.WAFRuleDeployRequest{Spec: spec}
-	if s.policy.Mode == core.AutoDefenseModeAuto {
-		why := ""
-		if web, ssh := bundleSignedIn(bundle); web || ssh {
-			why = "the evidence includes a successful sign-in"
-		} else {
-			why = bundle.AskFirst.String()
-		}
-		if why != "" {
-			req.ModeOverride = containment.ModeApproveOnly
-			p.Notes = append(p.Notes, "waits for approval: "+why)
-		}
+	if asks != "" {
+		req.ModeOverride = containment.ModeApproveOnly
+		p.Notes = append(p.Notes, "waits for approval: "+asks)
 	}
 	res, err := s.hotDeployCtrl.DeployWAFRule(ctx, req)
 	p.Status, p.ActionID, p.ExpiresAt = normalizeDefenseStatus(res.Status), res.ActionID, res.ExpiresAt
-	p.RuleID = firstNonEmpty(res.RuleID, p.RuleID)
+	p.RuleID, p.Expression = firstNonEmpty(res.RuleID, p.RuleID), firstNonEmpty(res.Expression, p.Expression)
 	if err != nil || res.RefusalReason != "" {
 		p.Reason = core.SanitizeUntrustedText(firstNonEmpty(res.RefusalReason, res.Error, errText(err)), 240)
 	}

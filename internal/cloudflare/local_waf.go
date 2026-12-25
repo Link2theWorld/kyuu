@@ -118,7 +118,8 @@ type LocalWAFDriver struct {
 }
 
 // NewLocalWAFDriver constructs and validates a LocalWAFDriver.
-// When cfg.Enabled is false, construction succeeds in disabled mode and writes return ErrLocalWAFDisabled.
+// When cfg.Enabled is false, it writes no rule: UpsertRule returns ErrLocalWAFDisabled. It still removes what it wrote
+// before, as long as cfg names the directory.
 func NewLocalWAFDriver(cfg LocalWAFConfig) (*LocalWAFDriver, error) {
 	clock := cfg.Clock
 	if clock == nil {
@@ -134,7 +135,7 @@ func NewLocalWAFDriver(cfg LocalWAFConfig) (*LocalWAFDriver, error) {
 		ledger: cfg.Ledger,
 		clock:  clock,
 	}
-	if !cfg.Enabled {
+	if !cfg.Enabled && strings.TrimSpace(cfg.SnippetDir) == "" {
 		return d, nil
 	}
 	if cfg.Ledger == nil {
@@ -168,6 +169,11 @@ func (d *LocalWAFDriver) Enabled() bool {
 	return d != nil && d.cfg.Enabled
 }
 
+// CanRemove reports whether rules can be removed, which does not take Enabled.
+func (d *LocalWAFDriver) CanRemove() bool {
+	return d != nil && d.binary != ""
+}
+
 // Backend returns the resolved local WAF engine ("local_nginx" or "local_caddy").
 func (d *LocalWAFDriver) Backend() string {
 	if d == nil {
@@ -181,7 +187,7 @@ func (d *LocalWAFDriver) Inspect(ctx context.Context) ([]WAFLiveRule, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !d.Enabled() {
+	if !d.CanRemove() {
 		return nil, nil
 	}
 	d.mu.Lock()
@@ -411,7 +417,7 @@ func (d *LocalWAFDriver) RollbackRule(ctx context.Context, ruleID, actor string)
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if !d.Enabled() {
+	if !d.CanRemove() {
 		return false, ErrLocalWAFDisabled
 	}
 	cleanID := strings.TrimSpace(ruleID)
@@ -492,7 +498,7 @@ func (d *LocalWAFDriver) RevokeExpired(ctx context.Context, now time.Time) ([]st
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !d.Enabled() {
+	if !d.CanRemove() {
 		return nil, nil
 	}
 	if now.IsZero() {

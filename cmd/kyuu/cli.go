@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -687,6 +688,9 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	if g.JSON && opts.Once {
 		runG.Stdout = io.Discard
 	}
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50) // a quarter less memory while much is read from the logs, in the same processor time
+	}
 	if err := app.RunServe(ctx, runG, opts); err != nil {
 		code := exitCodeForErr(err)
 		printOperationalErrorCode(*g, stderr, err, code)
@@ -1252,7 +1256,7 @@ Flags:
   --chatops                              Start configured Slack Socket Mode and Discord Gateway bots
   --postgres <addr|off>                  Answer Postgres decoy logins on this address
   --smtp <addr|off>                      Answer SMTP decoy logins on this address
-  --auto-contain <observe|dry-run|auto>  Freeze forensic bundle and evaluate containment on canary INTRUSION
+  --auto-contain <observe|dry-run|auto>  Seal evidence and write contain.sh on canary INTRUSION; auto also blocks the address, on this machine only
   --forensics-dir <dir>                  Directory to store pre-containment DFIR evidence bundles
   --auto-defend                          Enable autonomous anomaly detection and Kyuu wakeup loop
   --auto-defense-mode <mode>             Auto-defense mode: observe, dry_run, approve_only, or auto

@@ -26,9 +26,9 @@ func (s *Store) SwapEnforcementRecord(ctx context.Context, rec, prev core.Enforc
 	}
 	res, err := s.db.ExecContext(ctx, `
 UPDATE enforcement_actions
-SET action_key = ?, kind = ?, target_id = ?, status = ?, updated_at = ?, expires_at = ?, data = ?
+SET action_key = ?, kind = ?, target_id = ?, status = ?, created_at = ?, updated_at = ?, expires_at = ?, data = ?
 WHERE id = ? AND status = ? AND updated_at = ?`,
-		rec.Key, rec.Kind, rec.TargetID, string(rec.Status), formatTime(rec.UpdatedAt), expires, string(data),
+		rec.Key, rec.Kind, rec.TargetID, string(rec.Status), formatTime(rec.CreatedAt), formatTime(rec.UpdatedAt), expires, string(data),
 		rec.ID, string(prev.Status), formatTime(prev.UpdatedAt))
 	if err != nil {
 		return false, fmt.Errorf("store: swap enforcement record: %w", err)

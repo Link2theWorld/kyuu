@@ -22,7 +22,6 @@ import (
 const (
 	maxHomeEvents  = 12
 	maxHomeSources = 5
-	maxHomeActions = 100
 )
 
 // Values of HomeResponse.Audit.
@@ -172,13 +171,6 @@ type HomeDecoy struct {
 	Hits int    `json:"hits"`
 }
 
-// HomeBlocking is the enforcement mode in effect and the most permissive one kyuu.yaml allows.
-type HomeBlocking struct {
-	Enabled bool   `json:"enabled"`
-	Mode    string `json:"mode"`
-	Limit   string `json:"limit"`
-}
-
 func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/api/v1/home" {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
@@ -284,21 +276,14 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 			TrapPlan: s.command("trap", "plan"),
 			Serve:    s.command("serve", "--dashboard", "--dashboard-interactive"),
 		},
-		Alerts:  alerts,
-		Fixed:   fixed,
-		Checked: core.HostsRead(facts),
-		Missed:  []HomeMiss{},
-		Actions: defense.RecentActions,
-		Blocking: HomeBlocking{
-			Enabled: defense.Capabilities.EnforcementEnabled,
-			Mode:    defense.EffectiveMode,
-			Limit:   defense.ConfiguredMode,
-		},
-		Engine:  "rules",
-		Engines: []ChatEngine{},
-	}
-	if len(out.Actions) > maxHomeActions {
-		out.Actions = out.Actions[:maxHomeActions]
+		Alerts:   alerts,
+		Fixed:    fixed,
+		Checked:  core.HostsRead(facts),
+		Missed:   []HomeMiss{},
+		Actions:  defense.RecentActions,
+		Blocking: defense.Blocking,
+		Engine:   "rules",
+		Engines:  []ChatEngine{},
 	}
 	if s.cfg.Audits != nil {
 		out.Audits = &HomeAudits{Running: audits.Requested, Last: formatTimestampUTC(audits.Last, time.Time{})}

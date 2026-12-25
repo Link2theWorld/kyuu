@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -58,23 +59,21 @@ type V4ProviderOptions struct {
 	SigningKey         ed25519.PrivateKey
 	ContainmentMode    containment.Mode
 	ContainmentPolicy  *containment.Policy
-	ContainmentDrivers *containment.Drivers
-	CommandRunner      containment.CommandRunner
+	Enforcer           *containment.Enforcer // blocks addresses in the automatic mode
 	WAF                agents.WAFProvider
 	Firewall           agents.FirewallHotDeployProvider
 }
 
 // V4ProviderSuite bundles the concrete v0.4 provider implementations and cleanup hooks.
 type V4ProviderSuite struct {
-	Target            *V4TargetReconProvider
-	Rules             *V4RuleAuditProvider
-	Forensics         *V4ForensicsProvider
-	Deception         *V4DeceptionProvider
-	Containment       *V4ContainmentProvider
-	WAF               agents.WAFProvider
-	Firewall          agents.FirewallHotDeployProvider
-	ContainmentEngine *containment.Engine
-	cleanupFn         func()
+	Target      *V4TargetReconProvider
+	Rules       *V4RuleAuditProvider
+	Forensics   *V4ForensicsProvider
+	Deception   *V4DeceptionProvider
+	Containment *V4ContainmentProvider
+	WAF         agents.WAFProvider
+	Firewall    agents.FirewallHotDeployProvider
+	cleanupFn   func()
 }
 
 // Providers returns the agents.Providers interface bundle wired for agents.Orchestrator.
@@ -228,32 +227,23 @@ func NewV4Providers(opts V4ProviderOptions) (*V4ProviderSuite, error) {
 		policy.Mode = opts.ContainmentMode
 	}
 
-	containmentProv, engine, err := newV4ContainmentProvider(v4ContainmentConfig{
-		BasePolicy:     policy,
-		Drivers:        opts.ContainmentDrivers,
-		CommandRunner:  opts.CommandRunner,
-		Forensics:      forensicsProv,
-		TargetResolver: targetProv,
-		Vault:          opts.Vault,
-		Ledger:         opts.Ledger,
-		BundleDir:      containmentDir,
-		Clock:          clock,
-	})
-	if err != nil {
-		cleanupFn()
-		return nil, err
-	}
-
 	return &V4ProviderSuite{
-		Target:            targetProv,
-		Rules:             rulesProv,
-		Forensics:         forensicsProv,
-		Deception:         deceptionProv,
-		Containment:       containmentProv,
-		WAF:               opts.WAF,
-		Firewall:          opts.Firewall,
-		ContainmentEngine: engine,
-		cleanupFn:         cleanupFn,
+		Target:    targetProv,
+		Rules:     rulesProv,
+		Forensics: forensicsProv,
+		Deception: deceptionProv,
+		Containment: &V4ContainmentProvider{
+			policy:         policy,
+			enforcer:       opts.Enforcer,
+			forensics:      forensicsProv,
+			targetResolver: targetProv,
+			ledger:         opts.Ledger,
+			bundleDir:      containmentDir,
+			clock:          clock,
+		},
+		WAF:       opts.WAF,
+		Firewall:  opts.Firewall,
+		cleanupFn: cleanupFn,
 	}, nil
 }
 
@@ -1536,93 +1526,20 @@ func decoyProposalsFromCandidates(candidates []core.TrapCandidate, callbackURL s
 // 5. ContainmentProvider (containment.Engine + ForensicFreezerFunc + remote_addr->remote_ip)
 // ---------------------------------------------------------------------------
 
-type v4ContainmentConfig struct {
-	BasePolicy     containment.Policy
-	Drivers        *containment.Drivers
-	CommandRunner  containment.CommandRunner
-	Forensics      *V4ForensicsProvider
-	TargetResolver *V4TargetReconProvider
-	Vault          *security.Vault
-	Ledger         *security.Ledger
-	BundleDir      string
-	Clock          func() time.Time
-}
-
 // V4ContainmentProvider implements agents.ContainmentProvider over internal/containment.Engine,
 // strictly enforcing forensic-freeze-before-contain and anti-lockout guards.
 type V4ContainmentProvider struct {
-	mu             sync.Mutex
-	basePolicy     containment.Policy
-	drivers        containment.Drivers
-	defaultEngine  *containment.Engine
+	policy         containment.Policy
+	enforcer       *containment.Enforcer
 	forensics      *V4ForensicsProvider
 	targetResolver *V4TargetReconProvider
-	vault          *security.Vault
 	ledger         *security.Ledger
 	bundleDir      string
 	clock          func() time.Time
 
+	mu              sync.Mutex
 	activePreSealed *agents.ForensicBundleSummary
 	activeTarget    *agents.TargetSpec
-}
-
-func newV4ContainmentProvider(cfg v4ContainmentConfig) (*V4ContainmentProvider, *containment.Engine, error) {
-	clock := cfg.Clock
-	if clock == nil {
-		clock = func() time.Time { return time.Now().UTC() }
-	}
-	policy := cfg.BasePolicy
-	if !policy.Mode.Valid() {
-		policy.Mode = containment.ModeObserve
-	}
-
-	var drv containment.Drivers
-	if cfg.Drivers != nil {
-		drv = *cfg.Drivers
-	} else {
-		runner := cfg.CommandRunner
-		if runner == nil {
-			runner = containment.NewExecCommandRunner()
-		}
-		drv = containment.Drivers{
-			Firewall:  containment.NewLocalFirewallDriver(policy, runner),
-			Container: containment.NewLocalContainerDriver(policy, runner),
-			Account:   containment.NewLocalAccountDriver(policy, runner),
-		}
-	}
-
-	prov := &V4ContainmentProvider{
-		basePolicy:     policy,
-		drivers:        drv,
-		forensics:      cfg.Forensics,
-		targetResolver: cfg.TargetResolver,
-		vault:          cfg.Vault,
-		ledger:         cfg.Ledger,
-		bundleDir:      cfg.BundleDir,
-		clock:          clock,
-	}
-
-	eng, err := containment.NewEngine(containment.EngineConfig{
-		Policy:    policy,
-		Freezer:   containment.ForensicFreezerFunc(prov.freezeBeforeContain),
-		Drivers:   drv,
-		Ledger:    cfg.Ledger,
-		BundleDir: cfg.BundleDir,
-		Actor:     "kyuu-containment",
-		Clock:     clock,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	prov.defaultEngine = eng
-	return prov, eng, nil
-}
-
-// Engine returns the active containment.Engine (supporting Rollback, RevokeExpired, ActiveActions, and RespondToIntrusion).
-func (p *V4ContainmentProvider) Engine() *containment.Engine {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.defaultEngine
 }
 
 func (p *V4ContainmentProvider) freezeBeforeContain(ctx context.Context, freq containment.FreezeRequest) (containment.FreezeReceipt, error) {
@@ -1687,18 +1604,40 @@ func (p *V4ContainmentProvider) freezeBeforeContain(ctx context.Context, freq co
 	}, nil
 }
 
+// hostRoot is the file system of the machine KYUU runs on. Tests put a prepared host in its place.
+var hostRoot = "/"
+
+// containmentTarget tells the engine whether KYUU read the target as the machine it runs on. A copy of another host in
+// a directory is not that machine, and neither is one that KYUU logs in to.
+func containmentTarget(id string, spec agents.TargetSpec) containment.Target {
+	local := spec.Kind == agents.TargetKindLocal || spec.Kind == agents.TargetKindFixture
+	return containment.Target{ID: id, Here: local && isHere(spec.LocalPath)}
+}
+
+func isHere(root string) bool { return filepath.Clean(cmp.Or(root, "/")) == hostRoot }
+
 // EvaluateAndContain executes policy-gated emergency containment after guaranteeing forensic freeze and mapping remote_addr -> remote_ip.
 func (p *V4ContainmentProvider) EvaluateAndContain(ctx context.Context, req agents.ContainmentRequest) (agents.ContainmentSummary, error) {
-	mode := p.basePolicy.Mode
+	policy := p.policy
 	if strings.TrimSpace(req.RequestedMode) != "" {
 		parsed, err := ParseContainmentMode(req.RequestedMode)
 		if err != nil {
 			return agents.ContainmentSummary{}, err
 		}
-		mode = parsed
+		policy.Mode = parsed
 	}
+	mode := policy.Mode
+	policy.RequireForensicFreeze = policy.RequireForensicFreeze || req.RequireForensicFreeze
 
-	eng, err := p.engineForRequest(mode, req.RequireForensicFreeze)
+	eng, err := containment.NewEngine(containment.EngineConfig{
+		Policy:    policy,
+		Freezer:   containment.ForensicFreezerFunc(p.freezeBeforeContain),
+		Enforcer:  p.enforcer,
+		Ledger:    p.ledger,
+		BundleDir: p.bundleDir,
+		Actor:     "kyuu-containment",
+		Clock:     p.clock,
+	})
 	if err != nil {
 		return agents.ContainmentSummary{}, err
 	}
@@ -1716,11 +1655,12 @@ func (p *V4ContainmentProvider) EvaluateAndContain(ctx context.Context, req agen
 	}()
 
 	normalizedFindings := mapRemoteAddrEvidence(req.Findings)
+	target := containmentTarget(firstNonEmpty(req.Target.TargetID, req.Target.Host, req.Target.Raw, "target"), req.Target)
 
 	var outcome *containment.ResponseOutcome
 	if len(req.Alerts) > 0 {
 		for _, alert := range req.Alerts {
-			out, aErr := eng.RespondToIntrusion(ctx, alert)
+			out, aErr := eng.RespondToIntrusion(ctx, target, alert)
 			if aErr != nil {
 				return convertContainmentOutcome(out, mode), aErr
 			}
@@ -1732,8 +1672,7 @@ func (p *V4ContainmentProvider) EvaluateAndContain(ctx context.Context, req agen
 		}
 	}
 	if (outcome == nil || !outcome.Eligible) && len(normalizedFindings) > 0 {
-		tid := firstNonEmpty(req.Target.TargetID, req.Target.Host, req.Target.Raw, "target")
-		out, fErr := eng.RespondToCriticalFindings(ctx, tid, normalizedFindings)
+		out, fErr := eng.RespondToCriticalFindings(ctx, target, normalizedFindings)
 		if fErr != nil {
 			return convertContainmentOutcome(out, mode), fErr
 		}
@@ -1741,37 +1680,6 @@ func (p *V4ContainmentProvider) EvaluateAndContain(ctx context.Context, req agen
 	}
 
 	return convertContainmentOutcome(outcome, mode), nil
-}
-
-func (p *V4ContainmentProvider) engineForRequest(mode containment.Mode, requireFreeze bool) (*containment.Engine, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if p.defaultEngine != nil && p.basePolicy.Mode == mode && p.basePolicy.RequireForensicFreeze == (p.basePolicy.RequireForensicFreeze || requireFreeze) {
-		return p.defaultEngine, nil
-	}
-
-	pol := p.basePolicy
-	pol.Mode = mode
-	if requireFreeze {
-		pol.RequireForensicFreeze = true
-	}
-	pol.AllowCriticalCompromise = true
-
-	eng, err := containment.NewEngine(containment.EngineConfig{
-		Policy:    pol,
-		Freezer:   containment.ForensicFreezerFunc(p.freezeBeforeContain),
-		Drivers:   p.drivers,
-		Ledger:    p.ledger,
-		BundleDir: p.bundleDir,
-		Actor:     "kyuu-containment",
-		Clock:     p.clock,
-	})
-	if err != nil {
-		return nil, err
-	}
-	p.defaultEngine = eng
-	return eng, nil
 }
 
 func mapRemoteAddrEvidence(findings []core.Finding) []core.Finding {
@@ -1812,10 +1720,8 @@ func convertContainmentOutcome(out *containment.ResponseOutcome, fallbackMode co
 			ttlStr = rec.BlockIP.TTL.String()
 		}
 		reason := rec.Summary
-		if rec.RejectReason != "" {
-			reason = rec.RejectReason
-		} else if rec.Error != "" {
-			reason = rec.Error
+		if why := firstNonEmpty(rec.RejectReason, rec.NotRun, rec.Error); why != "" {
+			reason = why
 		}
 		actions = append(actions, agents.ContainmentActionRecord{
 			ActionID:      rec.ActionID,
@@ -1824,7 +1730,7 @@ func convertContainmentOutcome(out *containment.ResponseOutcome, fallbackMode co
 			Status:        string(rec.Status),
 			Reason:        reason,
 			TTL:           ttlStr,
-			RollbackToken: rec.RollbackToken,
+			RollbackToken: rec.EnforcementID,
 			ExpiresAt:     rec.ExpiresAt,
 		})
 	}

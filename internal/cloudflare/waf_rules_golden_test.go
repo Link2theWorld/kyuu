@@ -13,7 +13,8 @@ import (
 
 // TestExistingWAFRuleOutputUnchanged compares compiled output with a golden file generated from the
 // code before behavior rules existed (origin/main 5798a1d). Inputs without behavior conditions must
-// keep producing the same bytes. Since then the rules for Caddy got their end, and nginx has no rule that only logs.
+// keep producing the same bytes. Since then the rules for nginx and Caddy got their end, and nginx has no rule that only
+// logs.
 func TestExistingWAFRuleOutputUnchanged(t *testing.T) {
 	guard := WAFRuleGuard{
 		ProtectedCIDRs: []netip.Prefix{

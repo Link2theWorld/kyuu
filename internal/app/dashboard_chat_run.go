@@ -763,7 +763,7 @@ func (r *chatRun) enforce(ctx context.Context, cands []containment.Candidate) ([
 			continue
 		}
 		switch rec := recs[0]; {
-		case rec.Status == core.EnforcementPending, rec.Status == core.EnforcementActive, fresh[rec.ID]:
+		case rec.Status == core.EnforcementPending, rec.Open(), fresh[rec.ID]:
 			out = append(out, rec)
 		}
 	}
@@ -775,7 +775,7 @@ func countActions(recs []core.EnforcementRecord) (pending, active int) {
 		switch rec.Status {
 		case core.EnforcementPending:
 			pending++
-		case core.EnforcementActive:
+		case core.EnforcementActive, core.EnforcementApplying:
 			active++
 		}
 	}

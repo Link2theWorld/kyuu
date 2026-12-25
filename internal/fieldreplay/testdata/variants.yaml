@@ -73,6 +73,12 @@
   steps:
     - {log: access, ip: 198.51.100.69, every: 180s, repeat: 24, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
 
+- id: another-address-of-one-home-per-password
+  title: Every password comes from another address of the same IPv6 /64
+  expect: {signals: [auth_bruteforce_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: "2001:db8:7:1::{n}", every: 5s, repeat: 25, method: POST, statuses: [401], paths: [/api/v1/auth/login]}
+
 - id: one-password-per-address
   title: Twelve networks with one wrong password each
   expect: {signals: [distributed_replay], min_severity: HIGH}
@@ -168,7 +174,7 @@
 
 - id: secret-file-next-to-the-page-for-every-name
   title: A site that shows its start page for every name, except for the settings that are really there
-  expect: {signals: [secret_files_taken], min_severity: HIGH, ask: true}
+  expect: {signals: [secret_files_taken], min_severity: HIGH}
   steps:
     - {log: access, ip: 198.51.100.102, every: 2s, sizes: [5432, 733, 5432], ua: Go-http-client/1.1, paths: [/.git/config, /.env, /.aws/credentials]}
 
@@ -227,3 +233,10 @@
   expect: {signals: [secret_files_taken], min_severity: HIGH}
   steps:
     - {log: access, ip: 198.51.100.114, every: 1s, statuses: [404, 404, 404, 404, 404, 404, 200, 200], sizes: [146, 146, 146, 146, 146, 146, 733, 281], ua: Go-http-client/1.1, paths: [/admin, /old, /phpinfo.php, /test.php, /server-status, /console, /.env, /.git/config]}
+
+- id: settings-then-a-scan
+  title: The settings of a site, and a scan after them
+  expect: {signals: [secret_files_taken, high_rate_recon_burst], min_severity: HIGH}
+  steps:
+    - {log: access, ip: 198.51.100.115, sizes: [733, 281], paths: [/.env, /.git/config]}
+    - {log: access, ip: 198.51.100.115, gap: 40s, every: 1s, statuses: [404], sizes: [146], paths: [/admin, /old, /phpinfo.php, /test.php, /server-status, /console, /manager, /jenkins]}

@@ -222,7 +222,7 @@ func printV4TopicHelp(w io.Writer, topic string) {
 
 Flags:
   --mode <posture|hunt|ir>                 Initial mission mode (default posture; auto-escalates on compromise)
-  --auto-contain <observe|dry-run|auto>    Emergency stop-bleeding containment policy (default observe)
+  --auto-contain <observe|dry-run|auto>    Seal evidence and write contain.sh; auto also blocks addresses, on this machine only (default observe)
   --auto-defense-mode <mode>               Autonomous WAF/firewall mode: observe, dry_run, approve_only, or auto
   --allow-waf-modify                       Allow Kyuu to create or modify WAF rules
   --allow-firewall-hot-deploy              Allow Kyuu to atomically hot-deploy firewall rules

@@ -160,19 +160,6 @@ func recheckQueuedWAF(ctx context.Context, st *store.Store, cfg *core.Config, po
 	if mode != containment.ModeAuto && mode != containment.ModeApproveOnly {
 		return spec, containment.ErrEnforcementPaused
 	}
-	// allow_cidrs reach the controller through its guard. ignore_cidrs is a trusted list as well, and the wake
-	// that queued the rule read it only then.
-	for _, raw := range append(append([]string(nil), spec.Predicate.SourceIPs...), spec.Predicate.SourceCIDRs...) {
-		p, perr := core.ParseAddrOrPrefix(raw)
-		if perr != nil {
-			continue
-		}
-		for _, trusted := range policy.IgnoreCIDRs {
-			if trusted.Overlaps(p) {
-				return spec, fmt.Errorf("%w: source %s overlaps %s in auto_defense.ignore_cidrs", containment.ErrWAFRuleRefused, p, trusted)
-			}
-		}
-	}
 	if spec.Predicate.Behavior == nil {
 		return spec, nil
 	}

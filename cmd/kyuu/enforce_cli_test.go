@@ -96,6 +96,8 @@ func TestCLI_EnforceCommands(t *testing.T) {
 		"missing id":     {"enforce", "approve"},
 		"extra argument": {"enforce", "status", "extra"},
 		"unknown":        {"enforce", "flush"},
+		"owners: verb":   {"enforce", "owners", "forget", "203.0.113.7"},
+		"owners: no one": {"enforce", "owners", "add"},
 	} {
 		if _, _, code := run(args...); code != 2 {
 			t.Errorf("%s: exit %d, want 2", name, code)
@@ -128,5 +130,26 @@ func TestCLI_EnforceCommands(t *testing.T) {
 	out, _, code = run("enforce", "on")
 	if code != 0 || !strings.Contains(out, "mode auto") {
 		t.Fatalf("on: %d\n%s", code, out)
+	}
+
+	if out, _, code := run("enforce", "owners"); code != 0 || out != " KYUU knows no address of the owner or of visitors\n" {
+		t.Fatalf("owners: %d %q", code, out)
+	}
+	for _, args := range [][]string{{"add", "203.0.113.7"}, {"add", "2001:db8:1:2::7"}, {"remove", "203.0.113.7"}} {
+		if _, errOut, code := run(append([]string{"enforce", "owners"}, args...)...); code != 0 {
+			t.Fatalf("%v: %d %s", args, code, errOut)
+		}
+	}
+	if out, _, _ := run("enforce", "owners"); out != " 2001:db8:1:2::/64 · added by hand\n Removed · 203.0.113.7\n" {
+		t.Fatalf("owners: %q", out)
+	}
+	var owners []core.Owner
+	if out, _, code := run("enforce", "owners", "--json"); code != 0 || json.Unmarshal([]byte(out), &owners) != nil || len(owners) != 2 {
+		t.Fatalf("owners --json: %d %s", code, out)
+	}
+	for _, args := range [][]string{{"remove", "203.0.113.9"}, {"add", "home"}} {
+		if _, errOut, code := run(append([]string{"enforce", "owners"}, args...)...); code != 1 || errOut == "" {
+			t.Fatalf("%v: %d %q", args, code, errOut)
+		}
 	}
 }

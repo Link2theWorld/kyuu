@@ -12,6 +12,7 @@ const FALLBACK = {
 
 const DO = {
   up: ['升级', 'Upgrade', '업그레이드', '更新'],
+  restart: ['重启这个服务', 'Restart the service', '서비스 재시작', 'サービスを再起動'],
   upTo: ['升级到 {v}', 'Upgrade to {v}', '{v}(으)로 업그레이드', '{v} に更新'],
   local: ['改为仅本机可连', 'Allow local access only', '로컬 접속만 허용', 'ローカル接続のみ許可'],
   inside: ['改为仅内网可用', 'Allow private network only', '내부망에서만 허용', '内部ネットワークのみ許可'],
@@ -70,6 +71,7 @@ const RULES = {
   'nday.vuln_package': [FLAW, 'up'],
   'nday.vuln_dependency': [FLAW, 'up'],
   'ci.vulnerable_dependency': [FLAW, 'up'],
+  'forensics.old_version_running': [['{p} 更新了，运行的还是旧版本', '{p} was updated, the old version still runs', '{p}이(가) 업데이트되었지만 이전 버전이 실행 중입니다', '{p} は更新済みですが、古いバージョンが動いています'], 'restart'],
 
   // Open to the internet
   'zt02.public_database': [['谁都能连上 {p} 数据库', 'Anyone can reach the {p} database', '누구나 {p} 데이터베이스에 접속할 수 있습니다', '誰でも {p} データベースに接続できます'], 'local'],
