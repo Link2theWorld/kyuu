@@ -312,8 +312,8 @@ func TestSARIFStrictRepoOnlyFilteringOnGoldenManifest(t *testing.T) {
 	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
 		t.Fatalf("unmarshal manifest: %v", err)
 	}
-	if len(manifest.ExpectedFindings) != 14 {
-		t.Fatalf("expected 14 golden findings in manifest, got %d", len(manifest.ExpectedFindings))
+	if len(manifest.ExpectedFindings) != 15 {
+		t.Fatalf("expected 15 golden findings in manifest, got %d", len(manifest.ExpectedFindings))
 	}
 
 	findings := make([]core.Finding, 0, len(manifest.ExpectedFindings)+1)
@@ -482,8 +482,8 @@ func TestJSONLWriteFileAndRoundTripSanitization(t *testing.T) {
 	}
 
 	outFile := filepath.Join(t.TempDir(), "exports", "findings.jsonl")
-	if err := ExportFindingsJSONLFile(outFile, findings); err != nil {
-		t.Fatalf("ExportFindingsJSONLFile: %v", err)
+	if err := ExportAuditJSONLFile(outFile, &core.AuditReport{Findings: findings}); err != nil {
+		t.Fatalf("ExportAuditJSONLFile: %v", err)
 	}
 
 	info, err := os.Stat(outFile)

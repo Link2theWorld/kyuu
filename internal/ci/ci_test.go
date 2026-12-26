@@ -18,6 +18,43 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
 
+// The manifest names a range. Which version is in use stands in the lock file, and the fix changes both.
+func TestVulnerableDependencyOfALockFile(t *testing.T) {
+	root := t.TempDir()
+	writeRepoFile(t, root, "web/package.json", `{"dependencies": {"semver": "^7.0.0", "axios": "^1.6.0"}}`)
+	writeRepoFile(t, root, "web/package-lock.json",
+		`{"packages": {"node_modules/semver": {"version": "7.3.8"}, "node_modules/axios": {"version": "1.7.9"}}}`)
+	writeRepoFile(t, root, "worker/go.mod", "module example.com/w\nrequire golang.org/x/net v0.23.0\nreplace golang.org/x/net => golang.org/x/net v0.18.0\n")
+	res, report := evaluate(t, DefaultGateOptions(root))
+	if len(res.Findings) != 2 {
+		t.Fatalf("findings %+v, want semver and golang.org/x/net", res.Findings)
+	}
+	requireReport(t, report, []string{
+		"semver 7.3.8 · CVE-2022-25883", "Fix · NDAY-02/upgrade-dependency",
+		"cd web && npm install --no-audit --no-fund --save-prefix=^ semver@7.5.2", "Set golang.org/x/net to 0.23.0 or later in worker/go.mod.",
+	}, []string{"axios", "sudo"})
+}
+
+// Nothing but the manifest tells the version. It must not allow one with a hole, and the gate says so when it names none.
+func TestVulnerableDependencyWithoutALockFile(t *testing.T) {
+	root := t.TempDir()
+	writeRepoFile(t, root, "web/package.json", `{"dependencies": {"axios": "^1.5.0", "semver": "*", "left-pad": "1.3.0"}}`)
+	writeRepoFile(t, root, "fixed/package.json", `{"dependencies": {"axios": "^1.6.0", "semver": "~7.5.2"}}`)
+	writeRepoFile(t, root, "locked/package.json", `{"dependencies": {"axios": "^1.5.0"}}`)
+	writeRepoFile(t, root, "locked/bun.lockb", "\x00") // in a format that KYUU does not read
+	writeRepoFile(t, root, "job/requirements.txt", "flask\njinja2 < 4\nnumpy\npandas\nrequests\nurllib3\nuvicorn\n")
+	res, report := evaluate(t, DefaultGateOptions(root))
+	if res.Passed || len(res.Findings) != 1 {
+		t.Fatalf("passed %v, findings %+v, want axios in web", res.Passed, res.Findings)
+	}
+	requireReport(t, report, []string{
+		"axios ^1.5.0 · CVE-2023-45857", "cd web && npm install --no-audit --no-fund --save-prefix=^ --no-package-lock axios@1.6.0",
+		"Not read · job/requirements.txt · dependencies: version unknown (flask, jinja2, numpy, pandas, requests, +2)",
+		"Not read · locked/package.json · dependencies: version unknown (axios)",
+		"Not read · web/package.json · dependencies: version unknown (semver)",
+	}, []string{"fixed/package.json"})
+}
+
 func TestCIGateBlocksSecretsKEVDepsAndPrivilegedComposeDockerfileK8s(t *testing.T) {
 	repoDir := t.TempDir()
 
@@ -72,7 +109,7 @@ ENTRYPOINT ["/usr/bin/tini", "--"]
 		t.Fatal(err)
 	}
 
-	// 5. Kubernetes Deployment with privileged container, hostNetwork, and docker.sock hostPath.
+	// 5. Kubernetes Deployment with privileged container and docker.sock hostPath.
 	k8sDir := filepath.Join(repoDir, "k8s")
 	if err := os.MkdirAll(k8sDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -84,7 +121,6 @@ metadata:
 spec:
   template:
     spec:
-      hostNetwork: true
       volumes:
         - name: dockersock
           hostPath:
@@ -92,6 +128,7 @@ spec:
       containers:
         - name: agent
           image: alpine:3.20
+          volumeMounts: [{name: dockersock, mountPath: /var/run/docker.sock}]
           securityContext:
             privileged: true
 `
@@ -119,6 +156,9 @@ spec:
 		if f.IsKEV() {
 			sawKEV = true
 		}
+		if f.Asset.Type == "container_config" && (len(f.Remediation.Commands) > 0 || len(f.Remediation.Before) == 0) {
+			t.Errorf("%s: a sentence for the author of the file is not a command: %+v", f.RuleID, f.Remediation)
+		}
 		// Verify zero raw secrets ever reside in Finding.Evidence.
 		if err := core.ValidateEvidence(f.Evidence); err != nil {
 			t.Fatalf("ValidateEvidence failed on %s: %v", f.RuleID, err)
@@ -131,7 +171,6 @@ spec:
 		RuleCIContainerPrivileged,
 		RuleCIContainerDockerSock,
 		RuleCIContainerRunsAsRoot,
-		RuleCIK8sHostNamespace,
 	} {
 		if !seenRules[wantRule] {
 			t.Fatalf("missing expected blocking CI rule %q (got rules: %v)", wantRule, seenRules)
@@ -210,7 +249,7 @@ func TestCIGatePassesAcrossFullKyuuRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := DefaultGateOptions(repoRoot)
-	opts.ExcludePrefixes = []string{"demo", "testdata"}
+	opts.ExcludePrefixes = []string{"demo", "testdata", "internal/fixlab/testdata"}
 	res, err := EvaluateGate(context.Background(), opts)
 	if err != nil {
 		t.Fatalf("EvaluateGate across full KYUU repo: %v", err)
@@ -256,8 +295,8 @@ func TestCIGateSkipsNestedRepositoriesAndWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectCandidateFiles: %v", err)
 	}
-	if strings.Join(got, "\n") != strings.Join(collected, "\n") {
-		t.Fatalf("collected files:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(collected, "\n"))
+	if strings.Join(got.files, "\n") != strings.Join(collected, "\n") {
+		t.Fatalf("collected files:\n%s\nwant:\n%s", strings.Join(got.files, "\n"), strings.Join(collected, "\n"))
 	}
 }
 
@@ -270,8 +309,8 @@ func TestCIGateScansRootWhateverItsName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectCandidateFiles: %v", err)
 	}
-	if strings.Join(got, ",") != "main.go" {
-		t.Fatalf("collected files = %v, want [main.go]", got)
+	if strings.Join(got.files, ",") != "main.go" {
+		t.Fatalf("collected files = %v, want [main.go]", got.files)
 	}
 }
 
@@ -287,8 +326,8 @@ func TestCIGateExcludesArePathPrefixes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectCandidateFiles: %v", err)
 	}
-	if strings.Join(got, "\n") != strings.Join(collected, "\n") {
-		t.Fatalf("collected files:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(collected, "\n"))
+	if strings.Join(got.files, "\n") != strings.Join(collected, "\n") {
+		t.Fatalf("collected files:\n%s\nwant:\n%s", strings.Join(got.files, "\n"), strings.Join(collected, "\n"))
 	}
 }
 

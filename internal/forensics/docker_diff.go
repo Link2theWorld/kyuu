@@ -2,13 +2,16 @@ package forensics
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,7 +26,11 @@ const (
 	DockerChangeDeleted  = 2
 )
 
-const maxDockerChangesBytes = 16 << 20 // 16 MiB bound
+const (
+	maxDockerChangesBytes = 16 << 20 // 16 MiB bound
+	maxTemporaryFiles     = 100      // one request each
+	maxAddedScripts       = 25
+)
 
 // ErrDirectDockerSocketForbidden is returned when a caller attempts to use unix:///var/run/docker.sock directly.
 var ErrDirectDockerSocketForbidden = errors.New("forensics: direct docker.sock access prohibited; use read-only HTTP docker-socket-proxy")
@@ -49,29 +56,9 @@ type ContainerDiffItem struct {
 }
 
 var (
-	webshellExtensions = map[string]bool{
-		".php":   true,
-		".phtml": true,
-		".php3":  true,
-		".php4":  true,
-		".php5":  true,
-		".php7":  true,
-		".php8":  true,
-		".phar":  true,
-		".jsp":   true,
-		".jspx":  true,
-		".war":   true,
-		".aspx":  true,
-		".ashx":  true,
-		".asmx":  true,
-		".ascx":  true,
-		".py":    true,
-		".js":    true,
-		".mjs":   true,
-		".cjs":   true,
-		".cgi":   true,
-		".pl":    true,
-	}
+	// Entrypoints write the settings of a page into .js files, and only browsers run those.
+	webshellExtensions = stringSet(".php", ".phtml", ".php3", ".php4", ".php5", ".php7", ".php8", ".phar",
+		".jsp", ".jspx", ".war", ".aspx", ".ashx", ".asmx", ".ascx", ".py", ".cgi", ".pl")
 
 	webrootPrefixes = []string{
 		"/var/www/",
@@ -112,8 +99,8 @@ func ChangeKindLabel(kind int) string {
 }
 
 // ParseDockerChangesJSON parses Docker Engine read-only GET /containers/{id}/changes JSON
-// and flags webshells added/modified under webroots, dropped binaries in /tmp or /dev/shm or system bin paths,
-// and tampered /etc/passwd, /etc/shadow, /etc/sudoers, or /etc/ld.so.preload inside running containers.
+// and flags scripts in web roots, programs in temporary and system directories, and files that decide who can log in
+// or what every program loads.
 func ParseDockerChangesJSON(containerID, containerName, image string, raw []byte) ([]ContainerDiffItem, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
@@ -196,7 +183,25 @@ func classifyDockerFSChanges(containerID, containerName, image string, changes [
 		item := classifySingleContainerChange(cid, cname, img, ch)
 		out = append(out, item)
 	}
+	scripts := 0
+	for _, item := range out {
+		if item.Category == "webshell" {
+			scripts++
+		}
+	}
+	// Many images install their application when they start.
+	if scripts > maxAddedScripts {
+		for i := range out {
+			if out[i].Category == "webshell" && !inUploadDir(out[i].Path) {
+				out[i].Suspicious, out[i].Severity, out[i].Reason = false, core.RiskPass, ""
+			}
+		}
+	}
 	return out
+}
+
+func inUploadDir(file string) bool {
+	return slices.ContainsFunc(strings.Split(strings.ToLower(path.Dir(file)), "/"), func(dir string) bool { return uploadDirNames[dir] })
 }
 
 func normalizeContainerPath(p string) string {
@@ -224,89 +229,40 @@ func classifySingleContainerChange(cid, cname, img string, ch DockerFSChange) Co
 		Severity:      core.RiskPass,
 	}
 
+	sign := func(category string, severity core.RiskLevel, reason string) {
+		item.Category, item.Suspicious, item.Severity, item.Reason = category, true, severity, reason
+	}
 	lowerPath := strings.ToLower(ch.Path)
-	baseName := path.Base(lowerPath)
-	ext := strings.ToLower(path.Ext(lowerPath))
 
 	if ch.Kind == DockerChangeDeleted {
 		switch lowerPath {
 		case "/var/log/auth.log", "/var/log/secure", "/var/log/wtmp", "/var/log/btmp", "/var/log/lastlog":
-			item.Category = "log_tamper"
-			item.Suspicious = true
-			item.Severity = core.RiskHigh
-			item.Reason = "audit/authentication log deleted inside running container (T1070.002)"
+			sign("log_tamper", core.RiskHigh, "The log of the logins was deleted.")
 		}
 		return item
 	}
-
-	// 1. Dynamic linker hijack (/etc/ld.so.preload)
-	if lowerPath == "/etc/ld.so.preload" {
-		item.Category = "ld_preload"
-		item.Suspicious = true
-		item.Severity = core.RiskCritical
-		item.Reason = "dynamic linker hook /etc/ld.so.preload added or modified in container upperdir (T1574.006)"
-		return item
-	}
-
-	// 2. Identity & privilege files tampered inside running container
-	if lowerPath == "/etc/passwd" ||
-		lowerPath == "/etc/shadow" ||
-		lowerPath == "/etc/sudoers" ||
-		strings.HasPrefix(lowerPath, "/etc/sudoers.d/") ||
-		lowerPath == "/root/.ssh/authorized_keys" ||
-		(strings.HasPrefix(lowerPath, "/home/") && strings.HasSuffix(lowerPath, "/.ssh/authorized_keys")) {
-		item.Category = "identity_tamper"
-		item.Suspicious = true
-		item.Severity = core.RiskCritical
-		item.Reason = "critical identity or privilege configuration modified inside running container (T1098)"
-		return item
-	}
-
-	// 3. Webshell added or modified under webroot
-	if isContainerWebrootPath(lowerPath) && webshellExtensions[ext] {
-		item.Category = "webshell"
-		item.Suspicious = true
-		item.Severity = core.RiskCritical
-		item.Reason = fmt.Sprintf("executable script/webshell (%s) %s under container webroot (T1505.003)", ext, item.ChangeType)
-		return item
-	}
-
-	// 4. Dropped binaries / payloads in /dev/shm, /tmp, /var/tmp, or system binary directories
-	if strings.HasPrefix(lowerPath, "/dev/shm/") {
+	switch {
+	case lowerPath == "/etc/ld.so.preload":
+		sign("ld_preload", core.RiskCritical, "It loads a library into every program of the container.")
+	// Entrypoints change passwd and shadow to run as the account of a volume.
+	case lowerPath == "/etc/sudoers", strings.HasPrefix(lowerPath, "/etc/sudoers.d/"), strings.HasSuffix(lowerPath, "/.ssh/authorized_keys"):
+		sign("identity_tamper", core.RiskHigh, "It decides who can log in or become administrator.")
+	case isContainerWebrootPath(lowerPath) && webshellExtensions[path.Ext(lowerPath)]:
+		sign("webshell", core.RiskCritical, "It is a script that visitors of the website can start.")
+	case inTemporaryDir(lowerPath):
 		item.Category = "dropped_binary"
-		item.Suspicious = true
-		item.Severity = core.RiskCritical
-		item.Reason = "file dropped into volatile shared-memory path /dev/shm inside running container (T1059 / T1505.003)"
-		return item
-	}
-
-	if strings.HasPrefix(lowerPath, "/tmp/") || strings.HasPrefix(lowerPath, "/var/tmp/") {
-		if isLikelyExecutableOrPayloadName(baseName, ext) {
-			item.Category = "dropped_binary"
-			item.Suspicious = true
-			item.Severity = core.RiskCritical
-			item.Reason = "dropped executable or payload staged in container temp directory"
-			return item
+		if programExtensions[path.Ext(lowerPath)] {
+			sign(item.Category, core.RiskHigh, temporaryProgram)
 		}
-		item.Category = "dropped_binary"
-		item.Suspicious = true
-		item.Severity = core.RiskHigh
-		item.Reason = "unexpected file written to container temp directory"
-		return item
+	case slices.ContainsFunc(systemBinPrefixes, func(dir string) bool { return strings.HasPrefix(lowerPath, dir) }):
+		sign("dropped_binary", core.RiskHigh, "It is a program in a directory of the system.")
 	}
-
-	for _, sysBin := range systemBinPrefixes {
-		if strings.HasPrefix(lowerPath, sysBin) {
-			item.Category = "dropped_binary"
-			item.Suspicious = true
-			item.Severity = core.RiskCritical
-			item.Reason = "binary or script added/modified in container system binary path"
-			return item
-		}
-	}
-
 	return item
 }
+
+const temporaryProgram = "It is a program in a temporary directory."
+
+var programExtensions = stringSet(".sh", ".elf", ".bin", ".py", ".pl", ".rb", ".php", ".out", ".exe")
 
 func isContainerWebrootPath(lowerPath string) bool {
 	for _, prefix := range webrootPrefixes {
@@ -324,38 +280,27 @@ func isContainerWebrootPath(lowerPath string) bool {
 	return false
 }
 
-func isLikelyExecutableOrPayloadName(baseName, ext string) bool {
-	if strings.HasPrefix(baseName, ".") {
-		return true
-	}
-	switch ext {
-	case "", ".sh", ".elf", ".bin", ".so", ".py", ".pl", ".rb", ".php", ".out", ".exe":
-		return true
-	default:
-		return false
-	}
-}
-
 type dockerProxyContainerSummary struct {
 	ID    string   `json:"Id"`
 	Names []string `json:"Names"`
 	Image string   `json:"Image"`
 }
 
-// FetchDockerContainerDiffs queries a read-only HTTP docker-socket-proxy (/containers/json and /containers/{id}/changes)
-// without ever touching unix:///var/run/docker.sock directly or issuing mutating calls.
-func FetchDockerContainerDiffs(ctx context.Context, client *http.Client, dockerProxyURL string) ([]ContainerDiffItem, map[string]string, error) {
+// AddContainerDiffs queries a read-only HTTP docker-socket-proxy (/containers/json and /containers/{id}/changes)
+// without ever touching unix:///var/run/docker.sock directly or issuing mutating calls. A container whose
+// changes cannot be read is listed in s.Unread.
+func (s *Snapshot) AddContainerDiffs(ctx context.Context, client *http.Client, dockerProxyURL string) error {
 	rawURL := strings.TrimSpace(dockerProxyURL)
 	if rawURL == "" {
-		return nil, nil, nil
+		return nil
 	}
 	lowerURL := strings.ToLower(rawURL)
 	if strings.HasPrefix(lowerURL, "unix://") || strings.Contains(lowerURL, "docker.sock") {
-		return nil, nil, ErrDirectDockerSocketForbidden
+		return ErrDirectDockerSocketForbidden
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, nil, fmt.Errorf("forensics: invalid docker_proxy_url %q", rawURL)
+		return fmt.Errorf("forensics: invalid docker_proxy_url %q", rawURL)
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
@@ -364,19 +309,21 @@ func FetchDockerContainerDiffs(ctx context.Context, client *http.Client, dockerP
 
 	listBody, err := getReadOnlyJSON(ctx, client, base+"/containers/json")
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	var summaries []dockerProxyContainerSummary
 	if err := json.Unmarshal(listBody, &summaries); err != nil {
-		return nil, nil, fmt.Errorf("forensics: decode /containers/json: %w", err)
+		return fmt.Errorf("forensics: decode /containers/json: %w", err)
 	}
 
 	sort.Slice(summaries, func(i, j int) bool {
 		return summaries[i].ID < summaries[j].ID
 	})
 
-	var allDiffs []ContainerDiffItem
-	rawByContainer := make(map[string]string, len(summaries))
+	raw := s.RawSections["container_diffs"]
+	if raw != "" && !strings.HasSuffix(raw, "\n") {
+		raw += "\n"
+	}
 	for _, c := range summaries {
 		if strings.TrimSpace(c.ID) == "" {
 			continue
@@ -387,19 +334,67 @@ func FetchDockerContainerDiffs(ctx context.Context, client *http.Client, dockerP
 		} else if len(cname) > 12 {
 			cname = cname[:12]
 		}
-		diffBody, dErr := getReadOnlyJSON(ctx, client, base+"/containers/"+url.PathEscape(c.ID)+"/changes")
-		if dErr != nil {
-			// Proxy may disallow /changes on individual stopped containers; continue gracefully.
-			continue
+		diffBody, err := getReadOnlyJSON(ctx, client, base+"/containers/"+url.PathEscape(c.ID)+"/changes")
+		if err == nil {
+			var items []ContainerDiffItem
+			raw += fmt.Sprintf("[container=%s format=docker_changes_json]\n%s\n", cname, SanitizeRawForensicText(string(diffBody)))
+			items, err = ParseDockerChangesJSON(c.ID, cname, c.Image, diffBody)
+			judgeTemporaryFiles(ctx, client, base+"/containers/"+url.PathEscape(c.ID), items)
+			s.ContainerDiffs = append(s.ContainerDiffs, items...)
 		}
-		rawByContainer[cname] = string(diffBody)
-		items, pErr := ParseDockerChangesJSON(c.ID, cname, c.Image, diffBody)
-		if pErr != nil {
-			continue
+		if err != nil {
+			s.Unread = append(s.Unread, fmt.Sprintf("changes in container %s: %s", core.SanitizeUntrustedText(cname, 128), core.SourceErrorText(err.Error())))
 		}
-		allDiffs = append(allDiffs, items...)
 	}
-	return allDiffs, rawByContainer, nil
+	if raw != "" {
+		if s.RawSections == nil {
+			s.RawSections = make(map[string]string)
+		}
+		s.RawSections["container_diffs"] = raw
+	}
+	return nil
+}
+
+// judgeTemporaryFiles asks which of the files in temporary directories can be started. Their names say little: programs
+// leave caches and sessions there, and miners are called like kernel threads.
+func judgeTemporaryFiles(ctx context.Context, client *http.Client, container string, items []ContainerDiffItem) {
+	asked := 0
+	for i := range items {
+		item := &items[i]
+		if item.Kind == DockerChangeDeleted || !inTemporaryDir(item.Path) || asked == maxTemporaryFiles {
+			continue
+		}
+		asked++
+		mode, err := containerFileMode(ctx, client, container, item.Path)
+		if err != nil {
+			continue
+		}
+		item.Suspicious, item.Severity, item.Reason = false, core.RiskPass, ""
+		if mode.IsRegular() && mode&0o111 != 0 {
+			item.Suspicious, item.Severity, item.Reason = true, core.RiskHigh, temporaryProgram
+		}
+	}
+}
+
+func containerFileMode(ctx context.Context, client *http.Client, container, file string) (os.FileMode, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, container+"/archive?path="+url.QueryEscape(file), nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	raw, err := base64.StdEncoding.DecodeString(resp.Header.Get("X-Docker-Container-Path-Stat"))
+	if err != nil {
+		return 0, err
+	}
+	var stat struct {
+		Mode os.FileMode `json:"mode"`
+	}
+	err = json.Unmarshal(raw, &stat)
+	return stat.Mode, err
 }
 
 func getReadOnlyJSON(ctx context.Context, client *http.Client, endpoint string) ([]byte, error) {

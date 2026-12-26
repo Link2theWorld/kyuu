@@ -1,11 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/ad"
 	"github.com/Link2theWorld/kyuu/internal/cloud"
@@ -15,20 +18,28 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/egress"
 	"github.com/Link2theWorld/kyuu/internal/identity"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
 // PartialAuditError reports an audit round whose results were stored without one or more sources.
-// RunAuditWithConfig returns it together with the report.
+// RunAuditWithConfig returns it together with the report. Other commands that lose part of their input
+// return it with their name in Task.
 type PartialAuditError struct {
+	Task   string // "audit" when empty
 	Failed []core.SourceFailure
 }
 
 func (e *PartialAuditError) Error() string {
-	parts := make([]string, 0, len(e.Failed))
-	for _, f := range e.Failed {
+	const listed = 10
+	var parts []string
+	for _, f := range e.Failed[:min(listed, len(e.Failed))] {
 		parts = append(parts, f.Label()+": "+f.Error)
 	}
-	return "app: audit incomplete: " + strings.Join(parts, "; ")
+	if more := len(e.Failed) - listed; more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
+	}
+	return "app: " + cmp.Or(e.Task, "audit") + " incomplete: " + strings.Join(parts, "; ")
 }
 
 // sourceRef identifies one fact source of an audit round.
@@ -49,9 +60,6 @@ var crossSourceRules = map[string][]string{
 	identity.RuleOrphanSSHKeyPrivileged: {core.SourceKindTrust, core.SourceKindOrg},
 	identity.RuleNoTrustBaseline:        {core.SourceKindTrust, core.SourceKindOrg},
 }
-
-// errSocketsNotRead is the failure recorded for a collected target without its listening sockets.
-var errSocketsNotRead = errors.New("listening ports not read: no usable ss or netstat output")
 
 // fatalSourceErrors still abort the audit when one source returns them: a missing Vault, Vault key,
 // or credential reference is a configuration error, not a source outage.
@@ -84,6 +92,9 @@ type auditRound struct {
 	okKeys      map[string]bool
 	collected   map[string]bool
 	noSockets   map[string]bool // hosts collected without their listening sockets
+	stale       map[string]bool // hosts with stored facts that this round did not renew
+	gaps        map[string][]store.Gap
+	facts       []core.Fact
 }
 
 func newAuditRound() *auditRound {
@@ -114,13 +125,21 @@ func (r *auditRound) fail(ctx context.Context, src sourceRef, err error) error {
 	return nil
 }
 
+// failFeeds records vulnerability feeds that could not be read.
+func (r *auditRound) failFeeds(feeds []core.SourceFailure) {
+	for _, f := range feeds {
+		r.failed = append(r.failed, f)
+		r.failedKinds[f.Kind] = true
+	}
+}
+
 // checkSockets records a failure when the listening sockets of a collected target could not be
 // read. The other facts of the target count as collected.
 func (r *auditRound) checkSockets(target core.TargetConfig, facts []core.Fact) {
 	if r == nil || !slices.ContainsFunc(facts, core.SocketsUncollected) {
 		return
 	}
-	r.failed = append(r.failed, core.NewSourceFailure(core.SourceKindTarget, target.ID, string(target.Type), errSocketsNotRead))
+	r.failed = append(r.failed, core.NewSourceFailure(core.SourceKindTarget, target.ID, string(target.Type), core.ErrSocketsNotRead))
 	r.noSockets[target.ID] = true
 }
 
@@ -147,6 +166,43 @@ func (r *auditRound) finish(facts []core.Fact) {
 	for k := range r.failedKeys {
 		delete(r.collected, k)
 	}
+}
+
+// read returns the target IDs that this round has results of.
+func (r *auditRound) read(facts []core.Fact) []string {
+	ids := slices.Collect(maps.Keys(r.okKeys))
+	for _, f := range facts {
+		ids = append(ids, f.TargetID)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// compare looks up in st which hosts and parts of hosts this round missed.
+func (r *auditRound) compare(ctx context.Context, st *store.Store, facts []core.Fact, now time.Time) error {
+	stored, err := st.FactTargets(ctx)
+	if err != nil {
+		return err
+	}
+	read := r.read(facts)
+	r.facts = facts
+	r.stale = make(map[string]bool)
+	for _, id := range stored {
+		r.stale[id] = !slices.Contains(read, id)
+	}
+	r.gaps, err = st.TrackUnread(ctx, store.RunAudit, read, core.UnreadParts(facts), now)
+	return err
+}
+
+// uncovered returns the hosts with stored facts that no source of this round stands for.
+func (r *auditRound) uncovered() []string {
+	var out []string
+	for id, stale := range r.stale {
+		if stale && !r.failedKeys[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func (r *auditRound) failures() []core.SourceFailure {
@@ -189,23 +245,26 @@ func (r *auditRound) dropUncertain(findings []core.Finding) []core.Finding {
 	return out
 }
 
-// keepUnseen decides whether an active finding that this partial round did not observe keeps its
-// status. It is marked fixed only when its Asset.Host was collected without error, for a ZT-02 rule
-// with its listening sockets, no offline snapshot failed, and, for a cross-source rule, no other
-// input failed. Everything else keeps its status, so no false fixed state, ticket auto-close, or
-// lapsed block renewal follows an outage.
-func (r *auditRound) keepUnseen(f core.Finding) bool {
+// keepUnseen decides whether an active finding that this round did not observe keeps its status.
+// It is marked fixed only when its Asset.Host was collected without error, including every part that
+// the finding may come from, for a ZT-02 rule with its listening sockets, for a vulnerability with
+// every feed, no offline snapshot failed, and, for a cross-source rule, no other input failed.
+// Everything else keeps its status, so no false fixed state, ticket auto-close, or lapsed block
+// renewal follows an outage. seen is when an audit saw the finding last.
+func (r *auditRound) keepUnseen(f core.Finding, seen time.Time) bool {
 	if r.failedKinds[core.SourceKindOffline] || r.crossInputFailed(f.RuleID) {
 		return true
 	}
-	host := strings.TrimSpace(f.Asset.Host)
-	return !r.collected[host] || r.noSockets[host] && strings.HasPrefix(f.RuleID, "zt02.")
-}
-
-// keepFunc returns keepUnseen for UpsertPartialScanFindings, or nil when every source was collected.
-func (r *auditRound) keepFunc() func(core.Finding) bool {
-	if r == nil || len(r.failed) == 0 {
-		return nil
+	if r.failedKinds[core.SourceKindIntel] && f.Vuln != nil {
+		return true
 	}
-	return r.keepUnseen
+	host := strings.TrimSpace(f.Asset.Host)
+	if len(r.failed) > 0 && !r.collected[host] || r.noSockets[host] && strings.HasPrefix(f.RuleID, "zt02.") {
+		return true
+	}
+	// Another machine tries the ports of the private network, and only if kyuu.yaml says so.
+	if source, _ := f.Evidence["source_node"].(string); f.RuleID == ztv2.RuleZT04EastWestUnsegmented && r.stale[source] {
+		return true
+	}
+	return r.stale[host] || missedSince(r.gaps[host], f, seen) || unknownFile(r.facts, f)
 }

@@ -14,7 +14,7 @@ import (
 func TestAIReconProxyAndCDNOriginBypassRulesAndMonotonicity(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 
-	// 1. All 6 new rules trigger cleanly on vulnerable facts.
+	// 1. The rules trigger cleanly on vulnerable facts.
 	vulnFacts := []core.Fact{
 		core.NewFact("ssh", "edge-01", "host.meta", "edge-01", map[string]any{
 			"host_id": "edge-01", "os_id": "debian", "public_ip": "203.0.113.50",
@@ -31,31 +31,15 @@ func TestAIReconProxyAndCDNOriginBypassRulesAndMonotonicity(t *testing.T) {
 		}),
 		core.NewFact(core.CollectorTargetL0, "edge-01", core.FactKindL0AIReconMetadata, "api.example.test:443", map[string]any{
 			"host": "api.example.test", "port": 443, "origin": "https://api.example.test", "probed": true, "has_leak": true,
-			"exposed_openapi_paths":  []string{"/openapi.json"},
-			"robots_sensitive_paths": []string{"/admin"},
-			"llms_txt_signals":       []string{"internal_api_routes", "version_strings"},
-			"vantage":                core.VantageExternal,
-		}),
-		core.NewFact(core.CollectorTargetL0, "edge-01", core.FactKindL0ErrorFingerprintDiff, "api.example.test:443", map[string]any{
-			"host": "api.example.test", "port": 443, "origin": "https://api.example.test",
-			"root_status": 404, "api_status": 404, "root_body_class": "html", "api_body_class": "json",
-			"different": true, "diff_reasons": []string{"body_class:html_vs_json"}, "vantage": core.VantageExternal,
-		}),
-		core.NewFact("ssh", "edge-01", core.FactKindHostProxyHardening, "nginx:/etc/nginx/sites-enabled/pay-api.conf", map[string]any{
-			"proxy_kind": "nginx", "config_path": "/etc/nginx/sites-enabled/pay-api.conf",
-			"has_public_tls": true, "has_ssl_reject_handshake": false,
-			"has_proxied_api": true, "has_proxy_intercept_errors": false,
-			"unintercepted_api_routes": []string{"/api/v1/"},
+			"exposed_openapi_paths": []string{"/openapi.json"},
+			"vantage":               core.VantageExternal,
 		}),
 	}
 
 	findings := evaluateAll(t, vulnFacts, now)
 	wantSev := map[string]core.RiskLevel{
-		zerotrust.RuleL0TLSIPCertLeak:                    core.RiskHigh,
-		zerotrust.RuleL0AIReconMetadataLeak:              core.RiskHigh,
-		zerotrust.RuleL0ErrorFingerprintDiff:             core.RiskMedium,
-		zerotrust.RuleProxyMissingSSLRejectHandshake:     core.RiskMedium,
-		zerotrust.RuleProxyMissingErrorInterception:      core.RiskMedium,
+		zerotrust.RuleL0TLSIPCertLeak:                    core.RiskMedium,
+		zerotrust.RuleL0AIReconMetadataLeak:              core.RiskMedium,
 		zerotrust.RuleNetworkNonstandardOriginAPIExposed: core.RiskHigh,
 	}
 	gotSev := make(map[string]core.RiskLevel)
@@ -80,16 +64,16 @@ func TestAIReconProxyAndCDNOriginBypassRulesAndMonotonicity(t *testing.T) {
 	vulnEval := core.NewEvalContext(vulnFacts, nil, now)
 	vulnV1 := zerotrust.EvaluateZeroTrust(vulnEval, findings)
 	vulnV2 := ztv2.EvaluateAllLaws(context.Background(), vulnEval, findings)
-	if lawByID(t, vulnV1, core.LawZT02).ResolvedScore() != 35 || lawByID(t, vulnV2, core.LawZT02).ResolvedScore() != 35 {
-		t.Fatalf("ZT-02 vulnerable score v1=%d v2=%d, want 35 (100 - 25 - 25 - 15)",
+	if lawByID(t, vulnV1, core.LawZT02).ResolvedScore() != 60 || lawByID(t, vulnV2, core.LawZT02).ResolvedScore() != 60 {
+		t.Fatalf("ZT-02 vulnerable score v1=%d v2=%d, want 60 (100 - 25 - 15)",
 			lawByID(t, vulnV1, core.LawZT02).ResolvedScore(), lawByID(t, vulnV2, core.LawZT02).ResolvedScore())
 	}
-	if lawByID(t, vulnV1, core.LawZT05).ResolvedScore() != 45 || lawByID(t, vulnV2, core.LawZT05).ResolvedScore() != 45 {
-		t.Fatalf("ZT-05 vulnerable score v1=%d v2=%d, want 45 (100 - 25 - 15 - 15)",
+	if lawByID(t, vulnV1, core.LawZT05).ResolvedScore() != 85 || lawByID(t, vulnV2, core.LawZT05).ResolvedScore() != 85 {
+		t.Fatalf("ZT-05 vulnerable score v1=%d v2=%d, want 85 (100 - 15)",
 			lawByID(t, vulnV1, core.LawZT05).ResolvedScore(), lawByID(t, vulnV2, core.LawZT05).ResolvedScore())
 	}
 
-	// 2. Hardened state: 8443 firewalled, bare-IP TLS rejected, OpenAPI/robots/llms clean, uniform 404, proxy hardened.
+	// 2. Hardened state: 8443 firewalled, bare-IP TLS rejected, no public API documentation.
 	// Fixing all issues MUST raise ZT-02 and ZT-05 monotonically to 100/100 (ZTPass), never dropping to Not assessed.
 	hardenedFacts := []core.Fact{
 		core.NewFact("ssh", "edge-01", "host.meta", "edge-01", map[string]any{
@@ -107,12 +91,6 @@ func TestAIReconProxyAndCDNOriginBypassRulesAndMonotonicity(t *testing.T) {
 		core.NewFact(core.CollectorTargetL0, "edge-01", core.FactKindL0AIReconMetadata, "api.example.test:443", map[string]any{
 			"host": "api.example.test", "port": 443, "origin": "https://api.example.test", "probed": true, "has_leak": false,
 			"vantage": core.VantageExternal,
-		}),
-		core.NewFact("ssh", "edge-01", core.FactKindHostProxyHardening, "nginx:/etc/nginx/sites-enabled/pay-api.conf", map[string]any{
-			"proxy_kind": "nginx", "config_path": "/etc/nginx/sites-enabled/pay-api.conf",
-			"has_public_tls": true, "has_ssl_reject_handshake": true,
-			"has_proxied_api": true, "has_proxy_intercept_errors": true,
-			"unintercepted_api_routes": []string{},
 		}),
 	}
 	hardenedFindings := evaluateAll(t, hardenedFacts, now)
@@ -178,5 +156,20 @@ func TestAIReconProxyAndCDNOriginBypassRulesAndMonotonicity(t *testing.T) {
 	}
 	if len(originFindings) != 1 || originFindings[0].Asset.Host != "web-cf" {
 		t.Fatalf("expected only web-cf to trigger network.nonstandard_origin_api_exposed, got %v", ruleAssets(originFindings))
+	}
+}
+
+// Versions alone matter less than a description of the whole API.
+func TestPublicVersionsAreALowRisk(t *testing.T) {
+	health := core.NewFact(core.CollectorTargetL0, "edge-01", core.FactKindL0AIReconMetadata, "api.example.test:443", map[string]any{
+		"host": "api.example.test", "port": 443, "origin": "https://api.example.test", "probed": true, "has_leak": true,
+		"health_leaked_fields": []string{"version"}, "vantage": core.VantageExternal,
+	})
+	got := evaluateAll(t, []core.Fact{health}, time.Now())
+	if len(got) != 1 || got[0].RuleID != zerotrust.RuleL0AIReconMetadataLeak || got[0].Severity != core.RiskLow {
+		t.Fatalf("findings = %+v", got)
+	}
+	if plan := notesByRule(t, got)[zerotrust.RuleL0AIReconMetadataLeak]; plan != "health_short" {
+		t.Fatalf("plan = %q", plan)
 	}
 }

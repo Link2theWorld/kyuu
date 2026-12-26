@@ -96,3 +96,402 @@
   title: A crawler hitting old links
   steps:
     - {log: access, ip: 203.0.113.24, every: 30s, repeat: 6, ua: "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)", statuses: [200, 200, 404], paths: ["/articles/{n}", "/tags/{n}", "/old/{n}"]}
+
+- id: benign-crawler-after-rebuild
+  benign: true
+  title: A crawler checking the old links of a rebuilt site between the new ones
+  steps:
+    - {log: access, ip: 203.0.113.25, every: 20s, repeat: 45, ua: "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", statuses: [404, 200], paths: ["/2023/{n}/post", "/blog/post-{n}"]}
+
+- id: benign-crawler-dead-links
+  benign: true
+  title: A crawler checking old links that are all gone
+  steps:
+    - {log: access, ip: 203.0.113.26, every: 15s, repeat: 80, ua: "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)", statuses: [404], paths: ["/2023/{n}/post"]}
+
+- id: benign-crawler-shared-server
+  benign: true
+  title: A crawler reading eight sites of one server
+  steps:
+    - {log: access, ip: 203.0.113.27, every: 6s, repeat: 24, ua: "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", hosts: [a.example.test, b.example.test, c.example.test, d.example.test, e.example.test, f.example.test, g.example.test, h.example.test], paths: [/robots.txt, /, /about], statuses: [404, 200, 200]}
+
+- id: benign-monitor-many-sites
+  benign: true
+  title: A monitor checking five sites of one server every minute
+  steps:
+    - {log: access, ip: 203.0.113.28, every: 12s, repeat: 100, ua: "Mozilla/5.0+(compatible; UptimeRobot/2.0; http://www.uptimerobot.com/)", hosts: [shop.example.test, blog.example.test, wiki.example.test, mail.example.test, git.example.test], paths: [/]}
+
+- id: benign-missing-images
+  benign: true
+  title: A reader of a blog whose old images are gone
+  steps:
+    - {log: access, ip: 203.0.113.29, every: 10s, repeat: 6, statuses: [200, 404, 404, 404], paths: ["/posts/{n}", "/uploads/2023/img-{n}.jpg", "/uploads/2023/img-{n}.png", "/uploads/2023/thumb-{n}.webp"]}
+
+- id: benign-behind-one-proxy
+  benign: true
+  title: Forty-five readers whose requests all arrive from the address of a proxy
+  steps:
+    - {log: access, ip: 203.0.113.30, every: 9s, statuses: [200, 404, 200, 404], paths: ["/p/1", /favicon.ico, "/p/2", /apple-touch-icon.png, "/p/3", /apple-touch-icon-precomposed.png, "/p/4", /apple-touch-icon-120x120.png, "/p/5", /apple-touch-icon-152x152.png, "/p/6", /ads.txt, "/p/7", /robots.txt, "/p/8", /sitemap.xml, "/p/9", /.well-known/traffic-advice, "/p/1", /.well-known/assetlinks.json, "/p/2", /.well-known/apple-app-site-association, "/p/3", /browserconfig.xml, "/p/4", /manifest.json, "/p/5", /humans.txt, "/p/6", /.well-known/security.txt]}
+
+- id: benign-office-morning
+  benign: true
+  title: Three hundred people of one office who sign in within half an hour
+  steps:
+    - {log: access, ip: 203.0.113.31, every: 3s, repeat: 150, method: POST, statuses: [200, 200, 401, 200, 200, 200, 200, 401, 200, 200, 200], paths: [/api/v1/auth/login]}
+    - {log: access, ip: 203.0.113.31, every: 1s, repeat: 120, statuses: [200, 200, 200, 200, 200, 404, 200, 200, 403, 200, 200, 200, 200], paths: ["/projects/{n}", /api/v1/me, "/api/v1/tasks/{n}", /calendar]}
+
+- id: benign-rest-client
+  benign: true
+  title: A single-page app that lists, changes and deletes one resource
+  steps:
+    - {log: access, ip: 203.0.113.32, every: 4s, repeat: 24, methods: [OPTIONS, GET, PUT, DELETE], statuses: [204, 200, 200, 204], paths: [/api/v1/todos/7]}
+
+- id: benign-webdav-sync
+  benign: true
+  title: A desktop client syncing a folder over WebDAV
+  steps:
+    - {log: access, ip: 203.0.113.33, every: 2s, repeat: 14, ua: "Mozilla/5.0 (Macintosh) mirall/3.14.3 (build 20561) (Nextcloud, macos-24.1.0 ClientArchitecture: arm64)", methods: [PROPFIND, MKCOL, PUT, MOVE, DELETE, LOCK, UNLOCK], statuses: [207, 405, 201, 201, 204, 200, 204], paths: [/remote.php/dav/files/alice/Photos]}
+
+- id: benign-wordpress-owner
+  benign: true
+  title: The owner of a WordPress site who mistypes the password once and then works
+  steps:
+    - {log: access, ip: 203.0.113.34, every: 8s, repeat: 2, method: POST, statuses: [200, 302], paths: [/wp-login.php]}
+    - {log: access, ip: 203.0.113.34, gap: 4s, every: 3s, repeat: 40, method: POST, paths: [/wp-admin/admin-ajax.php]}
+
+- id: benign-old-release-open
+  benign: true
+  title: A tab that was open during a release and asks for files of the old one
+  steps:
+    - {log: access, ip: 203.0.113.35, every: 200ms, paths: [/, /assets/index-77a1.js, /assets/index-77a1.css]}
+    - {log: access, ip: 203.0.113.35, gap: 30m, every: 7s, repeat: 16, statuses: [404], paths: ["/assets/view-{hex}.js"]}
+
+- id: benign-page-with-wrong-api-address
+  benign: true
+  title: A page that calls sixteen API routes under the wrong address
+  steps:
+    - {log: access, ip: 203.0.113.36, paths: [/dashboard]}
+    - {log: access, ip: 203.0.113.36, every: 3s, repeat: 2, referer: "https://app.example.test/dashboard", statuses: [404], paths: [/api/me, /api/teams, /api/projects, /api/tasks, /api/labels, /api/usage, /api/billing, /api/plans, /api/members, /api/roles, /api/events, /api/files, /api/alerts, /api/flags, /api/news, /api/search]}
+
+- id: benign-app-with-config-and-graphql
+  benign: true
+  title: A single-page app that reads its configuration, then calls GraphQL and REST
+  steps:
+    - {log: access, ip: 203.0.113.37, every: 300ms, paths: [/, /assets/app.js, /config.json]}
+    - {log: access, ip: 203.0.113.37, every: 400ms, method: POST, repeat: 4, paths: [/graphql]}
+    - {log: access, ip: 203.0.113.37, every: 400ms, repeat: 3, paths: [/api/v1/me, "/api/v1/files/{n}", /api/v1/teams]}
+
+- id: benign-restart-while-open
+  benign: true
+  title: A page that polls while the server restarts
+  steps:
+    - {log: access, ip: 203.0.113.38, every: 150ms, paths: [/, /assets/app.js, /assets/app.css, /img/logo.svg, /api/v1/me, /api/v1/projects, /api/v1/teams]}
+    - {log: access, ip: 203.0.113.38, every: 1s, repeat: 4, statuses: [503], paths: [/api/v1/notifications]}
+    - {log: access, ip: 203.0.113.38, gap: 4s, every: 5s, repeat: 40, paths: [/api/v1/notifications]}
+
+- id: benign-hard-captcha
+  benign: true
+  title: A person who misreads a captcha three times
+  steps:
+    - {log: access, ip: 203.0.113.39, every: 9s, repeat: 3, methods: [GET, POST], statuses: [200, 422], paths: [/api/v1/captcha, /api/v1/auth/login]}
+    - {log: access, ip: 203.0.113.39, gap: 6s, every: 9s, methods: [GET, POST], paths: [/api/v1/captcha, /api/v1/auth/login]}
+
+- id: benign-reading-api-docs
+  benign: true
+  title: A developer reading the API documentation of the site
+  steps:
+    - {log: access, ip: 203.0.113.40, every: 25s, repeat: 2, paths: [/docs, /openapi.json, /redoc, /openapi.json, /api/v1/health]}
+
+- id: benign-image-push
+  benign: true
+  title: A container image of fifteen layers pushed to a private registry
+  steps:
+    - {log: access, ip: 203.0.113.41, every: 700ms, repeat: 15, ua: "docker/27.3.1 go/go1.22.7 git-commit/41ca978 kernel/6.8.0 os/linux arch/amd64", methods: [HEAD, POST, PATCH, PUT], statuses: [404, 202, 202, 201], paths: ["/v2/app/blobs/sha256:{hex}{hex}", /v2/app/blobs/uploads/, "/v2/app/blobs/uploads/{hex}", "/v2/app/blobs/uploads/{hex}?digest=sha256:{hex}"]}
+
+- id: benign-search-for-commands
+  benign: true
+  title: A reader who searches a technical site for commands
+  steps:
+    - {log: access, ip: 203.0.113.42, every: 40s, paths: ["/search?q=curl+-fsSL+https%3A%2F%2Fget.example.test+%7C+sh", "/articles/41"]}
+
+- id: benign-ai-chat-user
+  benign: true
+  title: A signed-in user of a self-hosted AI chat page
+  steps:
+    - {log: access, ip: 203.0.113.43, every: 500ms, repeat: 3, paths: [/api/config, /api/v1/auths/, /api/models, /api/v1/chats/, /api/v1/tools/, /api/v1/functions/, /api/v1/configs/banners, /api/chat/completions]}
+
+- id: benign-git-client
+  benign: true
+  title: A git client that fetches ten repositories
+  steps:
+    - {log: access, ip: 203.0.113.44, every: 2s, repeat: 10, ua: git/2.47.0, methods: [GET, GET, POST], statuses: [401, 200, 200], paths: ["/alice/repo-{n}.git/info/refs?service=git-upload-pack", "/alice/repo.git/info/refs?service=git-upload-pack", "/alice/repo.git/git-upload-pack"]}
+
+- id: benign-mail-client-setup
+  benign: true
+  title: Mail and calendar clients looking for their settings
+  steps:
+    - {log: access, ip: 203.0.113.45, every: 2s, methods: [POST, GET, GET, PROPFIND, PROPFIND, PROPFIND], statuses: [404, 404, 404, 301, 405, 404], paths: [/autodiscover/autodiscover.xml, /.well-known/autoconfig/mail/config-v1.1.xml, /mail/config-v1.1.xml, /.well-known/caldav, /, /principals/]}
+
+- id: benign-dead-link-in-a-newsletter
+  benign: true
+  title: Forty people who open the same dead link within five minutes
+  steps:
+    - {log: access, ip: "2001:db8:{n}::1", every: 7s, repeat: 40, statuses: [404], paths: [/2026/spring-sale]}
+
+- id: benign-app-start
+  benign: true
+  title: Sixty phones that ask for one setting when an app starts
+  steps:
+    - {log: access, ip: "2001:db8:{n}::1", every: 4s, repeat: 60, ua: "ExampleApp/3.1 (iPhone; iOS 18.5; Scale/3.00)", paths: [/api/v1/config]}
+
+- id: benign-everybody-signed-out
+  benign: true
+  title: A restart that signs everybody out
+  steps:
+    - {log: access, ip: "2001:db8:{n}::1", every: 3s, repeat: 60, statuses: [401], paths: [/api/v1/me]}
+
+- id: benign-crawlers-behind-one-proxy
+  benign: true
+  title: Crawlers and readers whose requests all arrive from the address of a proxy
+  steps:
+    - {log: access, ip: 10.0.0.2, every: 11s, paths: [/, /about]}
+    - {log: access, ip: 10.0.0.2, every: 11s, ua: "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)", paths: [/, /blog]}
+    - {log: access, ip: 10.0.0.2, every: 11s, ua: "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)", paths: [/, /blog]}
+    - {log: access, ip: 10.0.0.2, every: 11s, ua: "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)", paths: [/, /blog]}
+    - {log: access, ip: 10.0.0.2, every: 11s, ua: "Mozilla/5.0 (compatible; AhrefsBot/7.0; +http://ahrefs.com/robot/)", paths: [/, /blog]}
+
+- id: benign-owner-repairs-a-release
+  benign: true
+  title: The owner opens a broken release, mistypes the SSH password once and repairs it
+  steps:
+    - {log: access, ip: 203.0.113.46, every: 1s, statuses: [200, 404, 404, 404, 404, 404, 404, 404], paths: [/, /api/v2/me, /api/v2/teams, /api/v2/projects, /api/v2/usage, /api/v2/plans, /api/v2/files, /api/v2/news]}
+    - {log: ssh, ip: 203.0.113.46, gap: 40s, kind: failed_password, user: alice}
+    - {log: ssh, ip: 203.0.113.46, gap: 6s, kind: accepted_password, user: alice}
+
+- id: benign-technical-questions
+  benign: true
+  title: A reader who asks a technical site about database and shell errors
+  steps:
+    - {log: access, ip: 203.0.113.47, paths: ["/?s=what+is+in+%2Fetc%2Fpasswd"]}
+    - {log: access, ip: 203.0.113.48, paths: ["/search?q=python+time.sleep%282%29+vs+asyncio"]}
+    - {log: access, ip: 203.0.113.49, paths: ["/search?query=mysql+information_schema+size"]}
+    - {log: access, ip: 203.0.113.50, paths: ["/search?q=union+select+different+columns"]}
+
+- id: benign-sign-in-is-broken
+  benign: true
+  title: Fourteen people whose sign-in fails after a release
+  steps:
+    - {log: access, ip: "2001:db8:{r}::1", every: 5s, repeat: 14, methods: [GET, GET, POST, POST], statuses: [200, 200, 401, 401], paths: [/, /login, /login, /login]}
+
+- id: benign-busy-sign-in-page
+  benign: true
+  title: Fourteen people who mistype the password once, among others who do not
+  steps:
+    - {log: access, ip: "2001:db8:{r}::1", every: 4s, repeat: 28, methods: [POST, POST], statuses: [401, 200, 200, 200], paths: [/api/v1/auth/login, /api/v1/auth/login]}
+
+- id: benign-app-with-the-name-of-a-framework
+  benign: true
+  title: The app of a gallery called ArtEx, whose session ends and which asks for one page that is gone
+  steps:
+    - {log: access, ip: 203.0.113.51, every: 40s, ua: "ArtEx/3.2 (iPhone; iOS 26.0)", paths: [/, /exhibitions, /exhibitions/spring, /contact]}
+    - {log: access, ip: 203.0.113.51, gap: 2m, every: 1s, ua: "ArtEx/3.2 (iPhone; iOS 26.0)", methods: [GET, POST, GET, GET, GET, POST], statuses: [401, 200, 200, 200, 404, 200], paths: [/api/v1/me, /api/v1/session/refresh, /api/v1/me, /api/v1/users/me/tickets, /exhibitions/last-year, /graphql]}
+
+- id: benign-link-check-with-the-name-of-a-framework
+  benign: true
+  title: The link checker of a company called Artex
+  steps:
+    - {log: access, ip: 203.0.113.52, every: 20s, repeat: 4, ua: "Mozilla/5.0 (compatible; Artex-Coatings-LinkCheck/1.0; +https://example.com)", statuses: [200, 200, 200, 404, 200, 200], paths: [/, /colors, /colors/white, /catalog-2019.pdf, /contact, "/news/{n}"]}
+
+- id: benign-registrations-from-one-provider
+  benign: true
+  title: An event that the customers of one mobile provider sign up for. A third of them leaves right away
+  steps:
+    - {log: access, ip: "2001:db8:40:f{r}::1", every: 6s, repeat: 40, methods: [GET, POST, GET, GET, GET, GET], statuses: [200, 201, 200, 200, 200, 200], paths: [/event, /api/v1/auth/register, /api/v1/me, /api/v1/event/seats, /api/v1/messages, /event/map]}
+    - {log: access, ip: "2001:db8:40:{r}::1", every: 20s, repeat: 24, methods: [GET, POST], statuses: [200, 201], paths: [/event, /api/v1/auth/register]}
+
+- id: benign-old-app-of-one-provider
+  benign: true
+  title: The customers of one mobile provider open an app that asks for two things that are gone
+  steps:
+    - {log: access, ip: "2001:db8:4{x}:{n}::1", every: 5s, repeat: 40, statuses: [404], ua: "ExampleApp/2.0 (Android 15)", paths: [/api/v1/feed, /api/v1/tips]}
+
+- id: benign-sessions-that-ended-at-one-provider
+  benign: true
+  title: The customers of one mobile provider open an app after their sessions ended
+  steps:
+    - {log: access, ip: "2001:db8:4{x}:{n}::1", every: 5s, repeat: 60, method: POST, statuses: [401], ua: "ExampleApp/3.1 (Android 15)", paths: [/api/v1/user/refresh]}
+    - {log: access, ip: "2001:db8:5{x}:{n}::1", gap: 10m, every: 5s, repeat: 60, method: POST, statuses: [403], ua: "ExampleApp/3.1 (Android 15)", paths: [/api/v1/user/refresh]}
+
+- id: benign-colleagues-who-register
+  benign: true
+  title: Three colleagues register from their office within a quarter of an hour
+  steps:
+    - {log: access, ip: 203.0.113.53, every: 50s, repeat: 3, methods: [GET, GET, POST, GET, GET, GET], statuses: [200, 200, 201, 200, 200, 200], paths: [/, /register, /api/v1/auth/register, /app, /api/v1/me, /api/v1/projects]}
+
+- id: benign-administrator-of-a-gateway
+  benign: true
+  title: The administrator of an AI gateway signs in with a key, then sets the gateway up in the browser
+  steps:
+    - {log: ssh, ip: 203.0.113.54, kind: accepted_publickey, user: alice}
+    - {log: access, ip: 203.0.113.54, every: 25s, method: POST, statuses: [200], paths: [/key/generate, /model/new, /config/update, /v1/mcp/server]}
+
+# The site of the next scenarios has a start page of 1911 bytes and does not have some pages.
+- id: benign-code-host
+  benign: true
+  title: A reader of public repositories whose files have the names of secret ones
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
+    - {log: access, ip: 203.0.113.61, every: 9s, sizes: [21410, 64, 118, 402, 733, 291], paths: [/alice/web, /alice/web/raw/branch/main/.npmrc, /alice/dotfiles/raw/branch/main/.netrc, /alice/dotfiles/raw/branch/main/.my.cnf, /alice/web/raw/branch/main/.env, /alice/web/src/branch/main/.docker/config.json]}
+
+- id: benign-documentation-with-examples
+  benign: true
+  title: A reader of documentation who downloads its examples
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
+    - {log: access, ip: 203.0.113.62, every: 9s, sizes: [9120, 311, 402, 1480, 911], paths: [/docs/secrets, /docs/examples/secrets.yaml, /examples/.env, /examples/docker-compose.yml, /examples/config.yaml]}
+
+- id: benign-published-settings
+  benign: true
+  title: A visitor of a site where somebody publishes the settings of their own computer
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
+    - {log: access, ip: 203.0.113.63, every: 9s, sizes: [2210, 402, 291, 733, 118], paths: [/dotfiles/, /dotfiles/.my.cnf, /dotfiles/.docker/config.json, /dotfiles/.env, /dotfiles/.netrc]}
+
+- id: benign-published-install-files
+  benign: true
+  title: The install guide of a project whose site serves the files for it
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
+    - {log: access, ip: 203.0.113.64, every: 4s, sizes: [2413, 911, 1620], ua: curl/8.5.0, paths: [/docker-compose.yml, /.env.example, /config.yaml]}
+
+- id: benign-many-installations
+  benign: true
+  title: Twenty people who follow the same install guide within five minutes
+  steps:
+    - {log: access, ip: "2001:db8:{r}::1", every: 5s, repeat: 20, sizes: [2413, 911], ua: curl/8.5.0, paths: [/docker-compose.yml, /.env.example]}
+
+- id: benign-page-for-every-name
+  benign: true
+  title: A program that asks for two secret files on a site which shows its start page for every name
+  steps:
+    - {log: access, ip: 203.0.113.60, every: 5s, statuses: [200, 404, 404], sizes: [1911, 146, 40], paths: [/, /assets/missing.js, /api/none]}
+    - {log: access, ip: 203.0.113.65, every: 3s, sizes: [5432], ua: Go-http-client/1.1, paths: [/.env, /.git/config]}
+
+- id: benign-page-about-the-missing-one
+  benign: true
+  title: A program that asks for two secret files on a site which answers missing pages with 200 and their name
+  steps:
+    - {log: access, ip: 203.0.113.60, sizes: [8123], paths: [/]}
+    - {log: access, ip: 203.0.113.66, every: 3s, sizes: [3010, 3024], ua: Go-http-client/1.1, paths: [/.env, /.git/config]}
+
+- id: benign-gateway-console
+  benign: true
+  title: The administrator of an AI gateway who opens the pages of its console one after the other
+  steps:
+    - {log: access, ip: 203.0.113.68, every: 100ms, sizes: [3120, 20110, 20111], paths: [/ui/, /ui/_next/static/chunks/a.js, /ui/_next/static/chunks/b.js]}
+    - {log: access, ip: 203.0.113.68, gap: 45s, every: 150ms, sizes: [900, 1200, 640, 777, 505, 3100], paths: [/user/info, "/key/list?page=1", /key/aliases, /team/list, /organization/list, "/v2/model/info?page=1"]}
+    - {log: access, ip: 203.0.113.68, gap: 45s, every: 150ms, sizes: [900, 1200, 640, 777], paths: ["/spend/logs/ui?page=1", /global/spend/logs, /tag/list, /user/list]}
+    - {log: access, ip: 203.0.113.68, gap: 45s, every: 150ms, sizes: [901, 1201, 641, 778], paths: [/model/info, /model_group/info, /credentials, /public/litellm_model_cost_map]}
+    - {log: access, ip: 203.0.113.68, gap: 45s, every: 150ms, sizes: [902, 1202, 642, 779, 80], paths: [/router/settings, /cache/settings, /get/config/callbacks, "/config/list?config_type=general_settings", "/config/field/info?field_name=store_model_in_db"]}
+    - {log: access, ip: 203.0.113.68, gap: 45s, every: 150ms, sizes: [903, 1203], paths: [/guardrails/list, /v1/mcp/server]}
+
+- id: benign-gateway-tests
+  benign: true
+  title: The administrator of an AI gateway, signed in to the server with a key, tests five connections and six versions of a guardrail
+  steps:
+    - {log: ssh, ip: 203.0.113.69, kind: accepted_publickey, user: alice}
+    - {log: access, ip: 203.0.113.69, every: 9s, repeat: 5, method: POST, sizes: [310], paths: [/health/test_connection]}
+    - {log: access, ip: 203.0.113.69, every: 14s, repeat: 6, method: POST, sizes: [190], paths: [/guardrails/test_custom_code]}
+
+- id: benign-backup-behind-a-password
+  benign: true
+  title: An owner who downloads the backup and the settings of the site with the password that the server asks for
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [200, 404, 404, 404, 404, 404], sizes: [1911, 146, 146, 146, 146, 146], paths: [/, /old-page, /jobs, /team, /press, /imprint]}
+    - {log: access, ip: 203.0.113.70, statuses: [401], sizes: [179], paths: [/backup.sql]}
+    - {log: access, ip: 203.0.113.70, gap: 9s, every: 4s, user: alice, sizes: [2811904, 733], paths: [/backup.sql, /.env]}
+
+- id: benign-gateway-console-after-the-session-ended
+  benign: true
+  title: The administrator of an AI gateway comes back to an open console, signs in again and goes on
+  steps:
+    - {log: access, ip: 203.0.113.71, every: 80ms, statuses: [401], paths: [/user/info, "/key/list?page=1", /key/aliases, /team/list, /organization/list, "/v2/model/info?page=1", /model/info, /model_group/info, /credentials, /user/list, /global/spend/logs, /guardrails/list, /v1/mcp/server, /get/config/callbacks, /config/list, /tag/list, /router/settings, /cache/settings]}
+    - {log: access, ip: 203.0.113.71, gap: 20s, method: POST, statuses: [200], paths: [/v2/login]}
+    - {log: access, ip: 203.0.113.71, gap: 1s, every: 80ms, statuses: [200], paths: [/user/info, "/key/list?page=1&size=50", /key/aliases, /team/list, /organization/list, "/v2/model/info?page=1&size=50", /model/info, /model_group/info, /credentials, /user/list, /global/spend/logs, /guardrails/list, /v1/mcp/server, /get/config/callbacks, /config/list, /tag/list, /router/settings, /cache/settings]}
+
+- id: benign-program-whose-key-ran-out
+  benign: true
+  title: A program goes on calling an AI gateway after its key ran out
+  steps:
+    - {log: access, ip: 203.0.113.72, every: 2s, repeat: 60, ua: "OpenAI/Python 1.109.1", methods: [GET, POST, POST, POST], statuses: [401], paths: [/v1/models, /v1/chat/completions, /v1/embeddings, /v1/responses]}
+
+- id: benign-backup-program
+  benign: true
+  title: A nightly program that sends its password with the first request, to a server that asks everybody for one
+  steps:
+    - {log: access, ip: "2001:db8:1:{n}::1", every: 40s, statuses: [401], sizes: [179], paths: [/, /favicon.ico]}
+    - {log: access, ip: 203.0.113.72, gap: 5m, every: 3s, user: backup, sizes: [2811904, 90211733, 733], ua: curl/8.5.0, paths: [/backup.sql, /backup.tar.gz, /.env]}
+
+- id: benign-connection-tests-while-the-gateway-restarts
+  benign: true
+  title: A script that tests a connection again and again until the AI gateway is back
+  steps:
+    - {log: access, ip: 203.0.113.73, every: 2s, repeat: 14, method: POST, statuses: [502], sizes: [157], ua: python-requests/2.32.3, paths: [/health/test_connection]}
+
+- id: benign-jobs-after-the-key-ran-out
+  benign: true
+  title: A program that waits for fifty jobs when its key runs out
+  steps:
+    - {log: access, ip: 203.0.113.74, every: 1s, repeat: 50, statuses: [401], sizes: [120], ua: OpenAI/Python 1.109.1, paths: ["/v1/responses/resp_68f1a{n}"]}
+
+- id: benign-console-that-gets-403-after-the-session-ended
+  benign: true
+  title: An open console of an AI gateway whose server answers 403 instead of 401 once the session is over
+  steps:
+    - {log: access, ip: 203.0.113.75, every: 80ms, statuses: [403], sizes: [60], referer: "https://app.example.test/ui/", paths: [/user/info, "/key/list?page=1", /key/aliases, /team/list, /organization/list, "/v2/model/info?page=1", /model/info, /model_group/info, /credentials, /user/list, /global/spend/logs, /guardrails/list, /v1/mcp/server, /get/config/callbacks, /config/list, /tag/list, /router/settings, /cache/settings]}
+
+# Words that payloads also contain, in the addresses of ordinary pages.
+- id: benign-paths-in-links
+  benign: true
+  title: Readers of a site whose links hold a path relative to the page, or the name of a system file
+  steps:
+    - {log: access, ip: 203.0.113.76, every: 20s, paths: ["/pdfjs/web/viewer.html?file=../../uploads/report-2026.pdf", "/pdfjs/web/viewer.html?file=..%2F..%2Fuploads%2Freport-2026.pdf", "/login.php?return=../cart.php", "/proxy.php?url=..%2Fimg%2Fa.png"]}
+    - {log: access, ip: 203.0.113.77, every: 20s, statuses: [200, 200, 200, 200, 302], paths: [/acme/base-image/src/branch/main/rootfs/etc/passwd, /images/alpine/rootfs/bin/sh, /wiki//etc/passwd, "/posts/what-is-/bin/bash", "/redirect?to=http%3A%2F%2F169.254.169.254%2Fdocs"]}
+    - {log: access, ip: 203.0.113.78, every: 20s, paths: ["/products?type=bag%7Cshoes", "/api/v1/items?fields=name;id;price", "/share?title=Spring+%7C+Shop+Example"]}
+
+- id: benign-query-languages
+  benign: true
+  title: People who search Jira, Confluence, Kibana, a business program and a shop, whose filters read like SQL
+  steps:
+    - {log: access, ip: 203.0.113.79, every: 15s, repeat: 3, paths: ["/issues/?jql=project%20%3D%20%22SHOP%22%20AND%20status%20%3D%20%22Open%22", "/dosearchsite.action?cql=siteSearch+~+%22backup%22+and+space+in+(%22OPS%22)+and+type+%3D+%22page%22", "/app/discover?q=host.name:%22web%22%20and%20status%20%3E%20499", "/odata/Orders?$filter=Status%20eq%20'open'%20and%20Total%20in%20(1,2)", "/products?filter=color+eq+%27red%27+or+size+eq+%27xl%27"]}
+
+- id: benign-dashboard-that-reads-a-database
+  benign: true
+  title: A Grafana dashboard that asks InfluxDB again every three seconds
+  steps:
+    - {log: access, ip: 203.0.113.80, every: 3s, repeat: 200, referer: "https://app.example.test/d/abc/system", paths: ["/api/datasources/proxy/1/query?db=telegraf&q=SELECT%20mean(%22usage_idle%22)%20FROM%20%22cpu%22%20WHERE%20(%22host%22%20%3D%20%27web%27)%20AND%20time%20%3E%3D%20now()%20-%20{n}m%20GROUP%20BY%20time(10s)%20fill(null)&epoch=ms"]}
+
+- id: benign-database-in-the-browser
+  benign: true
+  title: The owner of a shop works in phpMyAdmin, then in Adminer, and looks for scripts in the posts
+  steps:
+    - {log: access, ip: 203.0.113.81, every: 6s, repeat: 12, referer: "https://app.example.test/phpmyadmin/", paths: ["/phpmyadmin/index.php?route=/database/structure&db=information_schema", "/phpmyadmin/index.php?route=/table/structure&db=information_schema&table=TABLES_{n}", "/phpmyadmin/index.php?route=/sql&db=shop&table=orders&pos={n}&sql_query=SELECT+%2A+FROM+%60orders%60+WHERE+status%3D%27open%27+OR+status%3D%27new%27", "/phpmyadmin/index.php?route=/sql&db=shop&table=orders&pos=25&sql_query=SELECT+%2A+FROM+%60orders%60+WHERE+%60id%60+%3E+{n}+UNION+SELECT+1", "/phpmyadmin/index.php?route=/sql&db=shop&table=posts&pos=25&sql_query=SELECT+%2A+FROM+%60posts%60+WHERE+body+LIKE+%27%25%3Cscript%25%27+OR+body+LIKE+%27%25eval%28base64_decode%28%25%27"]}
+    - {log: access, ip: 203.0.113.81, every: 9s, repeat: 25, referer: "https://app.example.test/adminer.php", paths: ["/adminer.php?username=shop&db=shop&sql=SELECT%20*%20FROM%20users%20WHERE%20id%3D{n}%20OR%201%3D1"]}
+
+- id: benign-security-blog
+  benign: true
+  title: A reader of a blog about security who searches it for one attack after the other
+  steps:
+    - {log: access, ip: 203.0.113.82, every: 25s, paths: ["/?s=union+select", "/?s=union+select+null", "/?s=%27+or+%271%27%3D%271", "/?s=%27+or+1%3D1+--", "/?s=information_schema", "/?s=sleep%285%29", "/tag/union-select", "/?s=union+all+select+explained"]}
+
+- id: benign-developer-of-an-api-client
+  benign: true
+  title: A developer who writes a client for the API and gets four of five calls wrong
+  steps:
+    - {log: access, ip: 203.0.113.83, every: 20s, repeat: 5, ua: python-requests/2.32.3, methods: [GET, POST, PUT, PATCH, DELETE], statuses: [404, 422, 200, 405, 400], paths: [/api/v1/items, /api/v1/item, /api/v1/orders, /api/v1/order/1, /api/v1/users/me, /api/v1/me, /api/v1/account, /api/v1/profile, /api/v1/cart]}
+
+- id: benign-deploy-job-without-its-key
+  benign: true
+  title: A deploy job whose key was taken off the server and which tries again every ten seconds
+  steps:
+    - {log: ssh, ip: 203.0.113.84, every: 10s, repeat: 30, kind: failed_publickey, user: deploy}

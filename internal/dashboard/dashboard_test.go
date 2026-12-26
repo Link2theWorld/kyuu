@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -85,11 +86,19 @@ func seedTestStore(t *testing.T) (*store.Store, core.Finding, core.Finding) {
 			"Attacker writes authorized_keys or dumps memory",
 		},
 		Remediation: core.RemediationPlan{
-			TemplateID: "ZT-02/redis-bind-localhost",
+			TemplateID: "ZT-02/close-port",
+			Before: []core.PlanNote{
+				{Code: "login_over_tunnel", Args: map[string]string{"login": "ssh <user>@100.101.102.103"}, Text: "Log in over the tunnel first: ssh <user>@100.101.102.103"},
+				{Code: "not_translated", Text: "A sentence the page has no copy for."},
+			},
 			Commands: []string{
 				"sudo sed -i 's/^bind .*/bind 127.0.0.1 ::1/' /etc/redis/redis.conf",
 				"sudo systemctl restart redis-server",
 			},
+			Confirm: []string{"sudo systemctl stop kyuu-undo-redis.timer"},
+			After: []core.PlanNote{{Code: "over_ssh", Args: map[string]string{"port": "6379", "address": "127.0.0.1:6379", "command": "ssh -L 6379:127.0.0.1:6379 <user>@192.0.2.10"},
+				Text: "From your computer: ssh -L 6379:127.0.0.1:6379 <user>@192.0.2.10"}},
+			Undo: []string{"printf '%s' 'bind  0.0.0.0\nport 6379\n' | sudo tee /etc/redis/redis.conf >/dev/null"},
 		},
 		AIExplanation: "Redis listens on 0.0.0.0:6379 without authentication on host-02. This explanation is AI-generated and may be inaccurate. Do not run ```bash\nsudo rm -rf /tmp/redis\n``` or `redis-cli FLUSHALL` blindly! 100% guaranteed protection is impossible!",
 		Status:        core.StatusNew,
@@ -279,7 +288,7 @@ func openEmptyStore(t *testing.T) *store.Store {
 }
 
 func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
-	css := dashboard.EmbeddedStylesCSS()
+	css := dashboard.EmbeddedStyles()["styles.css"]
 	light, dark, ok := strings.Cut(css, `:root[data-theme="dark"]`)
 	if !ok {
 		t.Fatal("styles.css has no dark theme")
@@ -301,26 +310,28 @@ func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
 			t.Errorf("styles.css is missing %q", want)
 		}
 	}
-	for _, m := range regexp.MustCompile(`var\((--[\w-]+)\)`).FindAllStringSubmatch(css, -1) {
-		if !strings.Contains(css, m[1]+":") {
-			t.Errorf("styles.css uses undefined %s", m[1])
+	for name, sheet := range dashboard.EmbeddedStyles() {
+		for _, m := range regexp.MustCompile(`var\((--[\w-]+)\)`).FindAllStringSubmatch(sheet, -1) {
+			if !strings.Contains(css+sheet, m[1]+":") && !strings.Contains(sheet, "@property "+m[1]+" ") {
+				t.Errorf("%s uses undefined %s", name, m[1])
+			}
 		}
-	}
 
-	// Remove Apple system font token "blinkmacsystemfont" before checking for prohibited "blink" animations.
-	lowerCSS := strings.ReplaceAll(strings.ToLower(css), "blinkmacsystemfont", "")
-	for _, bad := range []string{
-		`data-accent="red"`, `data-accent="pink"`, `data-accent="orange"`,
-		"backdrop-filter", "blur(", "skeleton", "shimmer", "blink", "text-shadow",
-		"font-weight: 300", "font-weight: 500", "font-weight: 800", "font-weight: 900",
-		"@import", "https://", "http://",
-	} {
-		if strings.Contains(lowerCSS, bad) {
-			t.Errorf("styles.css contains prohibited construct %q", bad)
+		// Remove Apple system font token "blinkmacsystemfont" before checking for prohibited "blink" animations.
+		lower := strings.ReplaceAll(strings.ToLower(sheet), "blinkmacsystemfont", "")
+		for _, bad := range []string{
+			`data-accent="red"`, `data-accent="pink"`, `data-accent="orange"`,
+			"backdrop-filter", "blur(", "skeleton", "shimmer", "blink", "text-shadow",
+			"font-weight: 300", "font-weight: 500", "font-weight: 800", "font-weight: 900",
+			"@import", "https://", "http://",
+		} {
+			if strings.Contains(lower, bad) {
+				t.Errorf("%s contains prohibited construct %q", name, bad)
+			}
 		}
 	}
-	// The logo's heartbeat is the only thing that scales.
-	for _, line := range strings.Split(lowerCSS, "\n") {
+	// In the console, the logo's heartbeat is the only thing that scales.
+	for _, line := range strings.Split(css, "\n") {
 		if strings.Contains(line, "scale(") && !strings.HasPrefix(line, "@keyframes beat") {
 			t.Errorf("scaling outside the heartbeat: %s", line)
 		}
@@ -329,7 +340,10 @@ func TestMyntraDesignTokensAndCSSProhibitions(t *testing.T) {
 
 func TestScriptsWriteMarkupInOnePlace(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
-	for _, name := range []string{"app.js", "chat.js", "i18n.js", "alerts.js", "html.js"} {
+	for _, name := range []string{
+		"app.js", "chat.js", "i18n.js", "alerts.js", "notes.js", "html.js", "icons.js", "page.js",
+		"levels/main.js", "levels/play.js", "levels/own.js", "levels/stage.js", "levels/levels.js", "levels/copy.js",
+	} {
 		if strings.TrimSpace(scripts[name]) == "" {
 			t.Fatalf("%s is missing", name)
 		}
@@ -517,6 +531,56 @@ func TestAuthMiddlewareLoopbackVaultBearerAndSessionCookie(t *testing.T) {
 			t.Errorf("%s /api/v1/findings expected 405, got %d", method, rec.Code)
 		}
 	}
+
+	// 4. A configured token that is not in the vault lets nobody in.
+	if err := vault.Delete("dashboard_auth_token"); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	tokenSrv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/overview"))
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("without the configured token expected 401, got %d", rec.Code)
+	}
+	if _, err := dashboard.NewServer(dashboard.Config{Store: st, Vault: vault, AuthTokenVaultRef: "dashboard_auth_token"}); err == nil {
+		t.Error("the console starts without the configured token")
+	}
+}
+
+// The address of whoever is signed in counts as the owner's. One that a header names does not.
+func TestConsoleTellsWhereItIsUsed(t *testing.T) {
+	st, _, _ := seedTestStore(t)
+	const token = "kyuu-dash-token-9f8e7d6c5b4a"
+	var used []string
+	srv, err := dashboard.NewServer(dashboard.Config{
+		Store: st, AuthToken: token, Now: func() time.Time { return fixedNow }, OnUse: func(a netip.Addr) { used = append(used, a.String()) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ from, token, header, want string }{
+		{"203.0.113.55:44123", token, "", "203.0.113.55"},
+		{"[::ffff:203.0.113.56]:44123", token, "", "203.0.113.56"},
+		{"[2001:db8:1:2::7]:44123", token, "", "2001:db8:1:2::7"},
+		{"127.0.0.1:44123", token, "", "127.0.0.1"},
+		{"203.0.113.55:44123", "", "", ""},
+		{"203.0.113.55:44123", "wrong", "", ""},
+		{"127.0.0.1:44123", token, "X-Forwarded-For", ""},
+		{"203.0.113.55:44123", token, "CF-Connecting-IP", ""},
+	} {
+		used = nil
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/overview", nil)
+		req.RemoteAddr = tc.from
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
+		if tc.header != "" {
+			req.Header.Set(tc.header, "203.0.113.99")
+		}
+		srv.ServeHTTP(httptest.NewRecorder(), req)
+		if got := strings.Join(used, ","); got != tc.want {
+			t.Errorf("%+v: %q", tc, got)
+		}
+	}
 }
 
 func TestStrictCSPAndOfflineEmbeddedAssets(t *testing.T) {
@@ -535,8 +599,11 @@ func TestStrictCSPAndOfflineEmbeddedAssets(t *testing.T) {
 		"/?view=traps",
 		"/?view=recon",
 		dashboard.FindingDetailPath(crit.ShortID()),
+		"/levels",
 		"/assets/styles.css",
 		"/assets/app.js",
+		"/assets/levels/levels.css",
+		"/assets/levels/main.js",
 		"/api/v1/overview",
 	}
 
@@ -911,6 +978,7 @@ func TestShellAppearance(t *testing.T) {
 		{dashboard.Config{}, "/", []string{`data-theme="light"`, `data-accent="rose"`, `src="/assets/app.js"`, `href="/assets/kyuu-mark.png"`}},
 		{dashboard.Config{}, "/?theme=dark&accent=purple&style=tinted", []string{`data-theme="dark"`, `data-accent="purple"`, `data-accent-style="tinted"`}},
 		{dashboard.Config{Theme: "dark", Locale: "ja"}, "/", []string{`data-theme="dark"`, `data-locale="ja"`}},
+		{dashboard.Config{Theme: "dark", Locale: "ja"}, "/levels", []string{`data-theme="dark"`, `data-locale="ja"`, `src="/assets/levels/main.js"`, `href="/assets/styles.css"`, `href="/assets/levels/levels.css"`}},
 	} {
 		body := get(tc.cfg, tc.path)
 		for _, want := range tc.want {

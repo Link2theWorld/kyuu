@@ -85,6 +85,7 @@ type ChatSummary struct {
 	Title     string   `json:"title"`
 	Topic     string   `json:"topic,omitempty"`
 	Running   bool     `json:"running"`
+	Failed    bool     `json:"failed,omitempty"` // the last run ended before its answer
 	Actions   []string `json:"actions,omitempty"`
 	UpdatedAt string   `json:"updated_at"`
 }
@@ -297,13 +298,8 @@ func (s *Server) handleAPIIntrusionStep(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) writeHomeAfterChange(w http.ResponseWriter, r *http.Request) {
-	home, err := s.buildHome(r.Context(), requestAuditActor(r))
-	if err != nil {
-		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
-		return
-	}
 	s.PublishEvent(StreamEvent{Kind: "info", Summary: "Console settings changed"})
-	s.writeJSON(w, http.StatusOK, home)
+	s.writeHome(w, r, http.StatusOK)
 }
 
 // CleanChatText drops control characters and secrets and caps the length. Newlines stay.

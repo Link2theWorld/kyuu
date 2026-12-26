@@ -30,11 +30,9 @@ func RedactSecretsInText(s string) string {
 	return s
 }
 
-// SanitizeCommand sanitizes a deterministic remediation command string so raw secrets and multi-line injections cannot leak.
+// SanitizeCommand redacts secrets in a remediation command and keeps everything else, since people copy it into a shell.
 func SanitizeCommand(cmd string) string {
-	single := strings.ReplaceAll(strings.ReplaceAll(cmd, "\r", " "), "\n", " ")
-	redacted := RedactSecretsInText(strings.TrimSpace(single))
-	return notifiers.CleanCopy(redacted)
+	return RedactSecretsInText(strings.TrimSpace(cmd))
 }
 
 // SanitizeFindingForTicket returns a deep-sanitized copy of f with zero raw secrets, defanged URLs,
@@ -59,6 +57,8 @@ func SanitizeFindingForTicket(f core.Finding) core.Finding {
 		out.AttackPath = hops
 	}
 
+	text := func(s string) string { return notifiers.CleanCopy(notifiers.DefangURLsInText(RedactSecretsInText(s))) }
+	out.Remediation = f.Remediation.Map(SanitizeCommand, text)
 	if len(f.Remediation.Params) > 0 {
 		anyMap := make(map[string]any, len(f.Remediation.Params))
 		for k, v := range f.Remediation.Params {
@@ -72,17 +72,7 @@ func SanitizeFindingForTicket(f core.Finding) core.Finding {
 		out.Remediation.Params = cleanParams
 	}
 
-	if len(f.Remediation.Commands) > 0 {
-		cmds := make([]string, 0, len(f.Remediation.Commands))
-		for _, c := range f.Remediation.Commands {
-			if sc := SanitizeCommand(c); sc != "" {
-				cmds = append(cmds, sc)
-			}
-		}
-		out.Remediation.Commands = cmds
-	}
 	out.Remediation.TemplateID = notifiers.CleanCopy(RedactSecretsInText(f.Remediation.TemplateID))
-	out.Remediation.Notes = notifiers.CleanCopy(notifiers.DefangURLsInText(RedactSecretsInText(f.Remediation.Notes)))
 	return out
 }
 
@@ -185,21 +175,9 @@ func FormatTicketMarkdown(f core.Finding) string {
 		}
 	}
 
-	if clean.Remediation.TemplateID != "" || len(clean.Remediation.Commands) > 0 || clean.Remediation.Notes != "" {
+	if !clean.Remediation.Empty() {
 		b.WriteString("\n## Remediation\n\n")
-		if clean.Remediation.TemplateID != "" {
-			fmt.Fprintf(&b, "Template: `%s`\n\n", clean.Remediation.TemplateID)
-		}
-		if len(clean.Remediation.Commands) > 0 {
-			b.WriteString("```sh\n")
-			for _, cmd := range clean.Remediation.Commands {
-				b.WriteString(cmd + "\n")
-			}
-			b.WriteString("```\n")
-		}
-		if clean.Remediation.Notes != "" {
-			b.WriteString("\n" + clean.Remediation.Notes + "\n")
-		}
+		b.WriteString(clean.Remediation.Markdown())
 	}
 
 	firstSeen := "Unknown"

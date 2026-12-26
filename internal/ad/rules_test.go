@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
-	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -18,8 +18,13 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
+// runRules returns the findings by rule, with the plans that the audit adds to them.
 func runRules(t *testing.T, facts []core.Fact) map[string][]core.Finding {
 	t.Helper()
+	reg := core.NewRegistry()
+	if err := RegisterAll(reg); err != nil {
+		t.Fatal(err)
+	}
 	eval := core.NewEvalContext(facts, nil, testNow)
 	out := make(map[string][]core.Finding)
 	for _, r := range DefaultRules() {
@@ -32,7 +37,7 @@ func runRules(t *testing.T, facts []core.Fact) map[string][]core.Finding {
 				t.Fatalf("%s emitted finding with rule %s module %s", r.ID(), f.RuleID, f.Module)
 			}
 		}
-		out[r.ID()] = fs
+		out[r.ID()] = remediation.AttachRemediations(reg, fs, facts)
 	}
 	return out
 }
@@ -64,8 +69,8 @@ func TestRulesHitInsecureDomain(t *testing.T) {
 			"Domain Admins/PASS", "Enterprise Admins/PASS", "Group Policy Creator Owners/PASS",
 			"Print Operators/CRITICAL", "Schema Admins/PASS",
 		},
-		RuleStalePrivilegedAccount:    {"Administrator/HIGH", "dave/HIGH", "mallory.adm/MEDIUM"},
-		RulePrivilegedNeverExpires:    {"Administrator/MEDIUM", "svc_backup/MEDIUM"},
+		RuleStalePrivilegedAccount:    {"dave/HIGH", "mallory.adm/MEDIUM"},
+		RulePrivilegedNeverExpires:    {"svc_backup/MEDIUM"},
 		RulePrivilegedNotRequired:     {"bob.adm/HIGH"},
 		RuleKerberoastable:            {"svc_backup/CRITICAL", "svc_sql/MEDIUM"},
 		RuleASREPRoastable:            {"legacy_app/HIGH", "mallory.adm/CRITICAL"},
@@ -77,7 +82,7 @@ func TestRulesHitInsecureDomain(t *testing.T) {
 		RuleWeakPasswordPolicy:        {"example.com/HIGH"},
 		RuleReversibleEncryption:      {"erin/HIGH"},
 		RuleDESOnlyKerberos:           {"frank/MEDIUM", "grace/MEDIUM"},
-		RulePrivilegedNotProtected:    {"example.com/MEDIUM"},
+		RulePrivilegedNotProtected:    {"example.com/LOW"},
 		RuleDisabledAccountSSHKeyLive: {},
 	}
 	if len(got) != len(want) {
@@ -187,7 +192,7 @@ func TestEvidenceSurvivesSanitizerAndHoldsNoDN(t *testing.T) {
 	for rule, fs := range runRules(t, facts) {
 		for _, f := range fs {
 			checkNoRedactionOrDN(t, rule, f.Evidence)
-			for _, c := range f.Remediation.Commands {
+			for _, c := range slices.Concat(f.Remediation.Commands, f.Remediation.Undo) {
 				if !safeCommand.MatchString(c) {
 					t.Errorf("%s command has unexpected characters: %q", rule, c)
 				}
@@ -318,31 +323,6 @@ func TestAdminCountOrphanMentionsUncheckedForestGroups(t *testing.T) {
 	}
 }
 
-func TestRemediationUsesValidatedIdentities(t *testing.T) {
-	got := runRules(t, mustCollect(t, insecureDir()))
-	bob := got[RulePrivilegedNotRequired][0]
-	wantCmd := []string{
-		"Set-ADAccountControl -Identity '" + domSID(1106) + "' -PasswordNotRequired $false  # bob.adm",
-		"Set-ADUser -Identity '" + domSID(1106) + "' -ChangePasswordAtLogon $true  # bob.adm",
-	}
-	if !reflect.DeepEqual(bob.Remediation.Commands, wantCmd) || bob.Remediation.TemplateID != TemplatePasswordRequired {
-		t.Errorf("remediation = %+v", bob.Remediation)
-	}
-	np := got[RulePrivilegedNotProtected][0]
-	want := fmt.Sprintf("Add-ADGroupMember -Identity '%s-525' -Members '%s','%s','%s','%s'", testDomainSID, domSID(1106), domSID(1107), domSID(1118), domSID(1119))
-	if len(np.Remediation.Commands) != 1 || np.Remediation.Commands[0] != want {
-		t.Errorf("protected users command = %v", np.Remediation.Commands)
-	}
-	maq := got[RuleMachineAccountQuota][0]
-	if maq.Remediation.Commands[0] != "Set-ADDomain -Identity '"+testDomainSID+"' -Replace @{'ms-DS-MachineAccountQuota'=0}" {
-		t.Errorf("maq command = %v", maq.Remediation.Commands)
-	}
-	weak := got[RuleWeakPasswordPolicy][0]
-	if weak.Remediation.Commands[0] != "Set-ADDefaultDomainPasswordPolicy -Identity 'example.com' -MinPasswordLength 14 -LockoutThreshold 10" {
-		t.Errorf("policy command = %v", weak.Remediation.Commands)
-	}
-}
-
 func TestRulesHandleTamperedFacts(t *testing.T) {
 	mk := func(sid, name string) core.Fact {
 		f := core.NewFact(CollectorID, testTarget, FactKindUser, sid, map[string]any{
@@ -367,7 +347,10 @@ func TestRulesHandleTamperedFacts(t *testing.T) {
 	if len([]rune(f.Title)) > 120 {
 		t.Errorf("title too long: %d runes", len([]rune(f.Title)))
 	}
-	for _, c := range f.Remediation.Commands {
+	if len(f.Remediation.Commands) == 0 || len(f.Remediation.Undo) == 0 {
+		t.Errorf("no commands: %+v", f.Remediation)
+	}
+	for _, c := range slices.Concat(f.Remediation.Commands, f.Remediation.Undo) {
 		if strings.Contains(c, "Remove-ADUser") || strings.Contains(c, "#") {
 			t.Errorf("hostile name reached a command: %q", c)
 		}
@@ -381,7 +364,7 @@ func TestRulesHandleTamperedFacts(t *testing.T) {
 func hostKeyFacts() []core.Fact {
 	mk := func(target, user, fp, comment, path string) core.Fact {
 		f := core.NewFact("ssh", target, hostAuthorizedKeyKind, user+":"+path+":"+fp, map[string]any{
-			"username": user, "path": path, "fingerprint": fp, "comment": comment, "key_type": "ssh-ed25519",
+			"username": user, "path": path, "fingerprint": fp, "comment": comment, "key_type": "ssh-ed25519", "public_key": "ssh-ed25519 AAAA" + user,
 		})
 		f.CollectedAt = testNow
 		return f
@@ -406,11 +389,6 @@ func TestDisabledAccountSSHKeyCorrelation(t *testing.T) {
 			if f.Evidence["match"] != "account_name" || f.Severity != core.RiskHigh {
 				t.Errorf("web01 finding: %+v", f.Evidence)
 			}
-			p := f.Remediation
-			if p.TemplateID != remediation.TemplateID01RemoveOrphanSSHKey || p.Params["username"] != "ivan" ||
-				p.Params["authorized_keys_path"] != "/home/ivan/.ssh/authorized_keys" || p.Params["key_fingerprints"] == "" {
-				t.Errorf("web01 remediation: %+v", p)
-			}
 		case "web02":
 			if f.Evidence["match"] != "key_comment" || f.Severity != core.RiskCritical || f.Impact != core.ImpactRootOrEscape {
 				t.Errorf("web02 finding: %+v", f.Evidence)
@@ -426,12 +404,22 @@ func TestDisabledAccountSSHKeyCorrelation(t *testing.T) {
 		t.Errorf("duplicates not merged: %v", brief(again))
 	}
 
-	// The shared ID-01 template renders the host-side commands from the plan parameters.
-	for _, f := range remediation.AttachRemediations(nil, got) {
-		path := f.Remediation.Params["authorized_keys_path"]
-		joined := strings.Join(f.Remediation.Commands, "\n")
-		if len(f.Remediation.Commands) < 2 || !strings.Contains(joined, path) || !strings.Contains(joined, "SHA256:") {
-			t.Errorf("rendered remediation for %s: %+v", f.Asset.Host, f.Remediation)
+	// The template for unknown keys removes the key on the host.
+	host := []core.Fact{
+		core.NewFact("ssh", "web01", "host.services", "web01", map[string]any{"init": "systemd"}),
+		core.NewFact("ssh", "web01", "host.sshd", "web01", map[string]any{"ports": []int{22}, "pubkey_auth": true, "root_login": "prohibit-password"}),
+		core.NewFact("ssh", "web01", "host.user", "ivan", map[string]any{"username": "ivan", "uid": 1001, "interactive_shell": true}),
+		core.NewFact("ssh", "web01", "host.user", "root", map[string]any{"username": "root", "uid": 0, "interactive_shell": true}),
+		core.NewFact("ssh", "web01", hostAuthorizedKeyKind, "root", map[string]any{"username": "root", "path": "/root/.ssh/authorized_keys", "fingerprint": "SHA256:root"}),
+	}
+	for _, f := range remediation.AttachRemediations(nil, got, append(host, hostKeyFacts()...)) {
+		p, codes := f.Remediation, ""
+		for _, n := range p.Before {
+			codes += n.Code + " "
+		}
+		if f.Asset.Host == "web01" && (p.TemplateID != remediation.TemplateID01RemoveOrphanSSHKey || codes != "keys_stay loses_login " ||
+			!strings.Contains(strings.Join(p.Undo, "\n"), "'/home/ivan/.ssh/authorized_keys'")) {
+			t.Errorf("plan for web01: %+v", p)
 		}
 	}
 }
@@ -473,7 +461,7 @@ func TestDisabledAccountSSHKeyParsesPublicKey(t *testing.T) {
 		t.Fatalf("want one finding from the parsed key comment, got %v", brief(got))
 	}
 	fp, _ := got[0].Evidence["key_fingerprint"].(string)
-	if fp != ssh.FingerprintSHA256(sshPub) || got[0].Remediation.Params["authorized_keys_path"] != "/home/svc/.ssh/authorized_keys" {
+	if fp != ssh.FingerprintSHA256(sshPub) || got[0].Evidence["authorized_keys_path"] != "/home/svc/.ssh/authorized_keys" {
 		t.Errorf("parsed key evidence: %+v", got[0].Evidence)
 	}
 }

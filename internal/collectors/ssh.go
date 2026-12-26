@@ -2,6 +2,7 @@ package collectors
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha1"
@@ -30,6 +31,8 @@ const (
 	// DefaultSSHCollectorCommand is the fixed read-only collection script path.
 	DefaultSSHCollectorCommand = "/usr/local/bin/kyuu-readonly-collect.sh"
 	maxSSHOutputBytes          = 32 << 20 // 32 MiB stdout safety cap
+	// MaxSSHCollection limits one connection. The script takes seconds, and minutes on a slow disk.
+	MaxSSHCollection = 10 * time.Minute
 )
 
 var (
@@ -100,6 +103,8 @@ func (c *SSHCollector) ID() string { return "ssh" }
 
 // Collect connects to target over SSH, reads the forced-command collector output, and emits canonical Facts.
 func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([]core.Fact, error) {
+	ctx, cancel := context.WithTimeout(ctx, MaxSSHCollection)
+	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -159,34 +164,30 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	if err != nil {
 		return nil, fmt.Errorf("collectors: dial ssh %s: %w", addr, err)
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = rawConn.SetDeadline(deadline)
-	}
+	// The end of ctx closes the connection, and is then the reason for what fails.
+	why := func(err error) error { return cmp.Or(ctx.Err(), err) }
 	if knownHosts != nil {
 		sshCfg.HostKeyAlgorithms = knownHosts.HostKeyAlgorithms(addr, rawConn.RemoteAddr())
 	}
-
-	clientConn, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
+	client, err := SSHHandshake(ctx, rawConn, addr, sshCfg)
 	if err != nil {
-		_ = rawConn.Close()
 		var hostKeyErr *HostKeyError
 		if errors.As(err, &hostKeyErr) {
 			return nil, hostKeyErr
 		}
-		return nil, fmt.Errorf("collectors: ssh handshake %s: %w", addr, err)
+		return nil, fmt.Errorf("collectors: ssh handshake %s: %w", addr, why(err))
 	}
-	client := ssh.NewClient(clientConn, chans, reqs)
 	defer client.Close()
 
 	sess, err := client.NewSession()
 	if err != nil {
-		return nil, fmt.Errorf("collectors: open ssh session %s: %w", addr, err)
+		return nil, fmt.Errorf("collectors: open ssh session %s: %w", addr, why(err))
 	}
 	defer sess.Close()
 
 	// Windows OpenSSH: stream the PowerShell collector over stdin (or run the forced command,
 	// which ignores stdin). Other servers run the fixed forced-command collector path.
-	windows, _ := core.UseWindowsCollector(target.Platform, string(clientConn.ServerVersion()))
+	windows, _ := core.UseWindowsCollector(target.Platform, string(client.ServerVersion()))
 	command := DefaultSSHCollectorCommand
 	var stdinPipe io.WriteCloser
 	if windows {
@@ -204,7 +205,7 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	sess.Stderr = &stderrBuf
 
 	if err := sess.Start(command); err != nil {
-		return nil, fmt.Errorf("collectors: start readonly collector on %s: %w", addr, err)
+		return nil, fmt.Errorf("collectors: start readonly collector on %s: %w", addr, why(err))
 	}
 	if stdinPipe != nil {
 		go func() {
@@ -215,17 +216,18 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	outBytes, readErr := io.ReadAll(io.LimitReader(stdoutPipe, maxSSHOutputBytes))
 	waitErr := sess.Wait()
 	if readErr != nil {
-		return nil, fmt.Errorf("collectors: read ssh stdout from %s: %w", addr, readErr)
+		return nil, fmt.Errorf("collectors: read ssh stdout from %s: %w", addr, why(readErr))
 	}
 	if waitErr != nil && !bytes.Contains(outBytes, []byte("===KYUU_END===")) {
 		return nil, fmt.Errorf("collectors: ssh collector on %s failed: %w (%s)",
-			addr, waitErr, core.SanitizeUntrustedText(stderrBuf.String(), 160))
+			addr, why(waitErr), core.SanitizeUntrustedText(stderrBuf.String(), 160))
 	}
 
-	facts, err := ParseCollectorOutput(c.ID(), target, string(outBytes))
+	facts, err := ParseSSHOutput(c.ID(), target, string(outBytes))
 	if err != nil {
 		return nil, err
 	}
+	markOwnKey(facts, ssh.FingerprintSHA256(signer.PublicKey()))
 
 	if strings.TrimSpace(target.DockerProxyURL) != "" {
 		dc := c.DockerClient
@@ -240,6 +242,31 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	}
 
 	return facts, nil
+}
+
+// markOwnKey tells the key that kyuu logs in with from the others.
+func markOwnKey(facts []core.Fact, fingerprint string) {
+	for i := range facts {
+		if f := &facts[i]; f.Kind == FactHostAuthKey && f.Data["fingerprint"] == fingerprint {
+			f.Data["used_by_kyuu"] = true
+			f.ContentHash = core.ComputeContentHash(f.Kind, f.Key, f.Data)
+		}
+	}
+}
+
+// SSHHandshake opens an SSH connection on conn and closes conn when ctx ends, so that a server that stops answering
+// does not hold up the caller. The ssh package applies cfg.Timeout to dialing only. The handshake gets longer than
+// that: the server may look up the name of the client, and a hardware key waits for a touch.
+func SSHHandshake(ctx context.Context, conn net.Conn, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+	context.AfterFunc(ctx, func() { _ = conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(4 * cfg.Timeout))
+	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return ssh.NewClient(c, chans, reqs), nil
 }
 
 func (c *SSHCollector) dial(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {

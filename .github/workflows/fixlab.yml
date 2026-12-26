@@ -1,0 +1,132 @@
+name: Fix lab
+
+# Tries the fixes on real systems. docs/FIXLAB.md says what a run checks.
+on:
+  workflow_dispatch:
+    inputs:
+      setup:
+        description: Setups to try, as a regular expression
+        default: ".*"
+  push: # a run takes all runners of the repository for hours
+    branches: ["fixlab/**"]
+
+concurrency:
+  group: fixlab-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    name: ${{ matrix.fix }} · ${{ matrix.system }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every fix on one system first, so that a problem of the runners shows early.
+        system:
+          - ubuntu-22.04
+          - ubuntu-24.04
+          - ubuntu-26.04
+          - debian-12
+          - debian-13
+          - rocky-8
+          - rocky-9
+          - rocky-10
+        fix:
+          - ZT-02/close-port
+          - ZT-02/close-route
+          - ZT-02/ssh-restrict-tailscale
+          - ZT-02/ssh-keys-only
+          - ZT-02/ai-service-settings
+          - ZT-04/segment-east-west-network
+          - EGRESS-02/block-anomalous-egress
+          - ZT-05/add-route-auth-middleware
+          - ZT-05/enable-endpoint-rate-limit
+          - DFIR-01/capture-and-terminate-volatile-process
+          - DFIR-02/contain-service-shell-breakout
+          - DFIR-19/capture-disguised-process
+          - DFIR-06/sever-c2-egress-and-quarantine-binary
+          - DFIR-03/remove-ld-preload-hook
+          - DFIR-04/quarantine-persistence-artifact
+          - DFIR-15/preserve-and-remove-web-script
+          - DFIR-16/preserve-and-trace-probe-artifact
+          - DFIR-05/quarantine-and-rebuild-tampered-container
+          - ZT-06/container-least-privilege
+          - ID-01/remove-orphan-ssh-key
+          - ID-02/revoke-nopasswd-sudo
+          - ID-03/disable-legacy-account
+          - NDAY-01/upgrade-package
+          - NDAY-02/upgrade-dependency
+          - ZT-01/compose-secret-rotate
+          - ZT-01/env-token-rotate
+          - ZT-01/secret-on-website
+          - ZT-01/default-password
+          - FIX-01/keep-change
+          - PROXY-01/nginx-ssl-reject-handshake
+          - PROXY-02/hide-version
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the release whose collector is still on the server of one setup
+        run: git fetch --depth 1 origin tag v0.7.1
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Try the fix
+        env:
+          FIXLAB_TARGETS: 3
+          FIXLAB_RESULTS: ${{ runner.temp }}/results
+          RUN: TestFixes/${{ matrix.fix }}/${{ inputs.setup || '.*' }}/${{ matrix.system }}
+        # The servers write as root. Docker on one of them loads br_netfilter, and the rules of the runner would then
+        # drop what the machines of the lab send each other. The profiles of AppArmor on the runner go by the path of a
+        # program, also in the servers. Containers start with the one of runc.
+        run: |
+          find /etc/apparmor.d -maxdepth 1 -type f ! -name runc -exec sudo apparmor_parser -R {} \; 2>/dev/null || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo modprobe br_netfilter
+          sudo sysctl -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0
+          sudo -E env "PATH=$PATH" go test -tags fixlab -timeout 0 ./internal/fixlab -v -run "$RUN"
+      - name: Name the artifact
+        if: always()
+        id: name
+        env:
+          FIX: ${{ matrix.fix }}
+        run: echo "fix=$(printf %s "$FIX" | tr / _)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ steps.name.outputs.fix }}-${{ matrix.system }}
+          path: ${{ runner.temp }}/results
+
+  table:
+    name: Table
+    needs: try
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-*
+          path: ${{ runner.temp }}/results
+      - name: Write the table
+        env:
+          FIXLAB_RESULTS: ${{ runner.temp }}/results
+        run: |
+          go generate ./internal/fixlab
+          cat docs/FIXES.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixes
+          path: |
+            docs/FIXES.md
+            internal/remediation/tested.json
+            internal/fixlab/results

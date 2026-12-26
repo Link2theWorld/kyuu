@@ -178,6 +178,8 @@ type RuleAuditRequest struct {
 type RuleAuditResult struct {
 	Findings  []core.Finding      `json:"findings,omitempty"`
 	ZeroTrust core.ZeroTrustScore `json:"zero_trust"`
+	// FailedSources lists vulnerability feeds that the rules had to do without.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
 }
 
 // RuleAuditProvider evaluates collected facts through KYUU's deterministic N-day, identity,
@@ -249,6 +251,7 @@ type ForensicSnapshotSummary struct {
 	Persistence    []ForensicPersistenceClue   `json:"persistence,omitempty"`
 	ContainerDiffs []ForensicContainerDiffClue `json:"container_diffs,omitempty"`
 	AuthEvents     []ForensicAuthClue          `json:"auth_events,omitempty"`
+	Unread         []string                    `json:"unread,omitempty"`
 	Facts          []core.Fact                 `json:"facts,omitempty"`
 }
 
@@ -380,8 +383,7 @@ type HardeningStep struct {
 	Title           string         `json:"title"`
 	Severity        core.RiskLevel `json:"severity"`
 	PublicKEV       bool           `json:"public_kev,omitempty"`
-	TemplateID      string         `json:"template_id,omitempty"`
-	Commands        []string       `json:"commands,omitempty"`
+	core.RemediationPlan
 	ConflictChecked bool           `json:"conflict_checked"`
 	ConflictNotes   string         `json:"conflict_notes,omitempty"`
 }
@@ -465,6 +467,10 @@ type AnomalySummary struct {
 	FirstSeen          time.Time      `json:"first_seen,omitempty"`
 	LastSeen           time.Time      `json:"last_seen,omitempty"`
 	Summary            string         `json:"summary"`
+	// Deed is what the source did.
+	Deed core.Deed `json:"deed,omitempty"`
+	// AskFirst leaves every action to a person.
+	AskFirst core.AskReason `json:"ask_first,omitempty"`
 }
 
 // AutoDefensePolicy controls autonomous WAF rule modification and firewall hot-deployment guardrails.
@@ -549,6 +555,14 @@ type WAFRuleSpec struct {
 	DryRun      bool              `json:"dry_run,omitempty"`
 	ApproveOnly bool              `json:"approve_only,omitempty"`
 	AnomalyID   string            `json:"anomaly_id,omitempty"`
+	RuleEvidence
+}
+
+// RuleEvidence is what the anomalies of the mission say about a rule. A model has no say in it.
+type RuleEvidence struct {
+	Confirmed bool           `json:"-"` // the anomalies show the source of the rule for sure
+	Deed      core.Deed      `json:"-"` // what the sources did
+	Ask       core.AskReason `json:"-"` // why a person decides
 }
 
 // WAFLiveRule summarizes a live WAF rule inspected on Cloudflare or a local reverse proxy.
@@ -611,8 +625,8 @@ type FirewallRuleSpec struct {
 	DryRun      bool           `json:"dry_run,omitempty"`
 	ApproveOnly bool           `json:"approve_only,omitempty"`
 	AnomalyID   string         `json:"anomaly_id,omitempty"`
-	Confirmed   bool           `json:"-"` // derived locally from verified blackboard anomaly evidence; never LLM-supplied
 	Severity    core.RiskLevel `json:"-"` // derived locally from matched blackboard anomaly evidence
+	RuleEvidence
 }
 
 // FirewallLiveState summarizes the inspected firewall backend and currently active Kyuu-managed rules.
@@ -769,11 +783,15 @@ type MissionReport struct {
 	TarpitLures       []TarpitLureRecommendation `json:"tarpit_lures,omitempty"`
 	Hardening         HardeningPlan              `json:"hardening"`
 	Containment       *ContainmentSummary        `json:"containment,omitempty"`
-	AgentSummaries    map[AgentRole]string       `json:"agent_summaries,omitempty"`
-	TokenUsage        MissionTokenUsage          `json:"token_usage"`
-	Trace             []TraceEvent               `json:"trace"`
-	LedgerEntry       *security.LedgerEntry      `json:"ledger_entry,omitempty"`
-	LLMUsed           bool                       `json:"llm_used"`
-	StartedAt         time.Time                  `json:"started_at"`
-	CompletedAt       time.Time                  `json:"completed_at"`
+	// SourceFailures lists what the mission could not look at. Its findings do not cover them.
+	SourceFailures []core.SourceFailure `json:"source_failures,omitempty"`
+	// Unread lists the parts of the hosts read that the collector had no access to.
+	Unread         []core.UnreadPart     `json:"unread,omitempty"`
+	AgentSummaries map[AgentRole]string  `json:"agent_summaries,omitempty"`
+	TokenUsage     MissionTokenUsage     `json:"token_usage"`
+	Trace          []TraceEvent          `json:"trace"`
+	LedgerEntry    *security.LedgerEntry `json:"ledger_entry,omitempty"`
+	LLMUsed        bool                  `json:"llm_used"`
+	StartedAt      time.Time             `json:"started_at"`
+	CompletedAt    time.Time             `json:"completed_at"`
 }

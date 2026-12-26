@@ -1,320 +1,314 @@
 package containment
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-func TestLocalHostChannelNFTablesLifecycleAndGuards(t *testing.T) {
-	ctx := context.Background()
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	runner := NewRecordingCommandRunner()
-
-	ch := NewLocalHostChannel(LocalHostChannelConfig{
-		TargetIDs:   []string{"local-node"},
-		Backend:     "nftables",
-		SSHPort:     2222,
-		SSHClientIP: "198.51.100.50",
-		AllowCIDRs:  []string{"198.51.100.0/24"},
-		Runner:      runner,
-		Clock:       func() time.Time { return now },
-		NFTBin:      BinNFT,
+// channel runs the script on the server as a KYUU does that runs there.
+func (s *fakeServer) channel(t *testing.T, targetID string) *LocalHostChannel {
+	t.Helper()
+	script, err := os.ReadFile(enforceScriptPath(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewLocalHostChannel(LocalHostChannelConfig{
+		TargetIDs: []string{targetID}, Script: string(script), OS: "linux",
+		Clock: func() time.Time { return time.Unix(s.firewall(t).Now, 0).UTC() },
+		Run: func(ctx context.Context, stdin string, argv ...string) (string, error) {
+			cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+			cmd.Env = []string{"PATH=/usr/bin:/bin", "KYUU_ENFORCE_TEST_BIN=" + s.dir, "FAKE_DIR=" + s.dir, "FAKE_FAULT=" + s.fault}
+			cmd.Stdin = strings.NewReader(stdin)
+			var stdout bytes.Buffer
+			cmd.Stdout = &stdout
+			err := cmd.Run()
+			return stdout.String(), err
+		},
 	})
-	if !ch.Available("local-node") || ch.Available("remote-node") {
-		t.Fatalf("unexpected Available() results")
-	}
+}
 
-	// Anti-lockout rejections.
-	badReqs := []EnforceRequest{
-		{Op: EnforceApply, ID: "enf_000000000001", Kind: ActionBlockSource, Src: "127.0.0.1", Expires: now.Add(time.Hour)},
-		{Op: EnforceApply, ID: "enf_000000000002", Kind: ActionBlockSource, Src: "198.51.100.50", Expires: now.Add(time.Hour)},
-		{Op: EnforceApply, ID: "enf_000000000003", Kind: ActionRateLimitPort, Proto: "tcp", Port: 2222, RatePerSec: 10, Burst: 20, Expires: now.Add(time.Hour)},
-		{Op: EnforceApply, ID: "enf_000000000004", Kind: ActionBlockSource, Src: "203.0.113.5", Expires: now.Add(200 * time.Hour)},
+// localHarness returns a harness whose server web-1 is s, and restart, which stands for a new KYUU process.
+func localHarness(t *testing.T, s *fakeServer) (h *enforceHarness, restart func()) {
+	h = newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	h.now = time.Unix(s.firewall(t).Now, 0).UTC()
+	restart = func() {
+		h.e = h.enforcer(ModeAuto, core.EnforcementRules{})
+		h.e.cfg.Host = &MultiHostChannel{Channels: []HostChannel{s.channel(t, "web-1")}}
 	}
-	for _, r := range badReqs {
-		if _, err := ch.Enforce(ctx, "local-node", r); err == nil {
-			t.Fatalf("expected guard rejection for %+v", r)
+	restart()
+	return h, restart
+}
+
+// Two processes of KYUU, or one before and after a restart, change the rules of the same machine.
+func TestLocalRulesOfTwoProcesses(t *testing.T) {
+	const first, second, third = "203.0.113.7", "203.0.113.8", "203.0.113.9"
+	onFirewalls(t, func(t *testing.T, s *fakeServer, _ string) {
+		h, restart := localHarness(t, s)
+		one := h.process(blockCand("web-1", first, true, false)).Outcomes[0].Record
+		restart()
+		two := h.process(blockCand("web-1", second, true, false)).Outcomes[0].Record
+		if got := kyuuRules(t, s); got[one.ID] == 0 || got[two.ID] == 0 {
+			t.Fatalf("after a restart and a second block: %v", got)
 		}
-	}
-
-	// Valid block_source + rate_limit_port.
-	rc, err := ch.Enforce(ctx, "local-node", EnforceRequest{
-		Op: EnforceApply, ID: "enf_111111111111", Kind: ActionBlockSource,
-		Src: "203.0.113.44", Expires: now.Add(24 * time.Hour),
+		running := h.e
+		restart()
+		if _, err := h.e.Rollback(context.Background(), one.ID, "tester", ""); err != nil {
+			t.Fatal(err)
+		}
+		// The process that runs must not bring back what another one undid.
+		rep, err := running.Process(context.Background(), []Candidate{blockCand("web-1", third, true, false)})
+		if err != nil || len(rep.Outcomes) != 1 {
+			t.Fatalf("%+v, %v", rep, err)
+		}
+		if got := kyuuRules(t, s); got[one.ID] != 0 || got[two.ID] == 0 || got[rep.Outcomes[0].Record.ID] == 0 {
+			t.Fatalf("after an undo by another process: %v", got)
+		}
 	})
-	if err != nil || !rc.OK() || rc.Backend != "nftables" || rc.Rules != 4 {
-		t.Fatalf("apply block_source: rc=%+v err=%v", rc, err)
-	}
-	rc2, err := ch.Enforce(ctx, "local-node", EnforceRequest{
-		Op: EnforceApply, ID: "enf_222222222222", Kind: ActionRateLimitPort,
-		Proto: "tcp", Port: 8080, RatePerSec: 25, Burst: 50, Expires: now.Add(12 * time.Hour),
-	})
-	if err != nil || !rc2.OK() || rc2.Rules != 12 {
-		t.Fatalf("apply rate_limit_port: rc=%+v err=%v", rc2, err)
-	}
+}
 
-	// Inspect returns both active rules.
-	insp, err := ch.Enforce(ctx, "local-node", EnforceRequest{Op: EnforceInspect})
-	if err != nil || !insp.OK() || len(insp.InspectRules) != 2 {
-		t.Fatalf("inspect: rc=%+v err=%v", insp, err)
+// An egress block is on iptables while the other rules are on nftables.
+func TestLocalRulesOnTwoFirewalls(t *testing.T) {
+	shell := enforceShells(t)[0]
+	s := newFakeServer(t, shell, false, "nft", "iptables", "ip6tables")
+	h, restart := localHarness(t, s)
+	queued := h.process(oobCand("web-1", "interactsh", []string{"oob.example.com"}, nil, core.RiskCritical, true)).Outcomes[0].Record
+	egress, err := h.e.Approve(context.Background(), queued.ID, "tester", "cli")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	// Rollback one rule leaves the other intact.
-	rb, err := ch.Enforce(ctx, "local-node", EnforceRequest{Op: EnforceRollback, ID: "enf_111111111111"})
-	if err != nil || !rb.OK() || rb.Rules != 8 {
-		t.Fatalf("rollback: rc=%+v err=%v", rb, err)
+	restart()
+	block := h.process(blockCand("web-1", "203.0.113.7", true, false)).Outcomes[0].Record
+	if len(s.rules(t, "iptables KYUU-OUT")) == 0 || len(s.rules(t, "inet kyuu prerouting")) != 1 {
+		t.Fatalf("rules %v", kyuuRules(t, s))
 	}
-
-	// Off deletes table inet kyuu.
-	off, err := ch.Enforce(ctx, "local-node", EnforceRequest{Op: EnforceOff})
-	if err != nil || !off.OK() {
-		t.Fatalf("off: rc=%+v err=%v", off, err)
+	if rep, err := h.e.Off(context.Background(), "tester"); err != nil || len(rep.Errors) > 0 {
+		t.Fatalf("off: %+v %v", rep, err)
+	}
+	if got := kyuuRules(t, s); len(got) != 0 {
+		t.Fatalf("%s and %s, left after off: %v", egress.ID, block.ID, got)
 	}
 }
 
-func TestLocalHostChannelPFAtomicAndRollback(t *testing.T) {
+func TestLocalChannelAnswers(t *testing.T) {
 	ctx := context.Background()
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	runner := NewRecordingCommandRunner()
-
-	ch := NewLocalHostChannel(LocalHostChannelConfig{
-		TargetIDs: []string{"mac-host"},
-		Backend:   "pf",
-		SSHPort:   22,
-		Runner:    runner,
-		Clock:     func() time.Time { return now },
-		PFctlBin:  "/sbin/pfctl",
-	})
-
-	rc, err := ch.Enforce(ctx, "mac-host", EnforceRequest{
-		Op: EnforceApply, ID: "enf_aaaaaaaaaaaa", Kind: ActionBlockSource,
-		Src: "203.0.113.77", Expires: now.Add(time.Hour),
-	})
-	if err != nil || !rc.OK() || rc.Backend != "pf" || rc.Rules != 2 {
-		t.Fatalf("pf apply: rc=%+v err=%v", rc, err)
+	shell := enforceShells(t)[0]
+	s := newFakeServer(t, shell, false, "nft")
+	ch := s.channel(t, "web-1")
+	if ch.Available("web-2") || !ch.Available("web-1") {
+		t.Fatal("the channel serves only the machine KYUU runs on")
 	}
-	foundValidate := false
-	for _, c := range runner.Commands() {
-		if c.Binary == "/sbin/pfctl" && len(c.Args) > 0 && c.Args[0] == "-n" && strings.Contains(c.Stdin, "203.0.113.77") {
-			foundValidate = true
-		}
+	block := blockReq("enf_00000000000a", "203.0.113.7", s.expires(t, time.Hour))
+	if _, err := ch.Enforce(ctx, "web-2", block); err == nil {
+		t.Fatal("a rule for another server was accepted")
 	}
-	if !foundValidate {
-		t.Fatalf("expected pfctl -n syntax check before commit")
+	late := block
+	late.Expires = s.expires(t, -time.Hour)
+	if _, err := ch.Enforce(ctx, "web-1", late); err == nil {
+		t.Fatal("a rule that has ended was accepted")
 	}
-
-	// Simulate commit error -> snapshot restore attempted.
-	commits := 0
-	runner.StdinStub = func(_ context.Context, _ []byte, _ string, args ...string) ([]byte, error) {
-		if len(args) >= 3 && args[2] == "-sr" {
-			return []byte("block drop in quick from 203.0.113.77 to any\n"), nil
-		}
-		if len(args) >= 4 && args[0] == "-a" && args[2] == "-f" {
-			commits++
-			if commits == 1 {
-				return []byte("pfctl commit error"), errors.New("exit 1")
-			}
-		}
-		return nil, nil
+	if rc, err := ch.Enforce(ctx, "web-1", block); err != nil || !rc.OK() || rc.Rules != 2 {
+		t.Fatalf("%+v %v", rc, err)
 	}
-	if _, err := ch.Enforce(ctx, "mac-host", EnforceRequest{
-		Op: EnforceApply, ID: "enf_bbbbbbbbbbbb", Kind: ActionRateLimitPort,
-		Proto: "tcp", Port: 443, RatePerSec: 30, Burst: 60, Expires: now.Add(time.Hour),
-	}); err == nil {
-		t.Fatalf("expected pf commit error")
+	s.fault = "fail:nft -f -"
+	if rc, err := ch.Enforce(ctx, "web-1", EnforceRequest{Op: EnforceRollback, ID: block.ID}); err == nil || rc.Error != "rules_left" ||
+		!strings.Contains(err.Error(), "rules are left in the firewall") || !strings.Contains(err.Error(), "nftables,prerouting,1") {
+		t.Fatalf("%+v %v", rc, err)
 	}
-	if commits != 2 {
-		t.Fatalf("expected snapshot restore after pf commit failure, got %d commits", commits)
+	egress := EnforceRequest{Op: EnforceApply, ID: "enf_00000000000b", Kind: ActionBlockOOBEgress, Domains: []string{"oob.example.com"}, Expires: block.Expires}
+	if _, err := ch.Enforce(ctx, "web-1", egress); err == nil || !strings.Contains(err.Error(), "no iptables") {
+		t.Fatalf("%v", err)
+	}
+	broken := NewLocalHostChannel(LocalHostChannelConfig{TargetIDs: []string{"web-1"}, OS: "linux", Script: "exit 3", Clock: ch.cfg.Clock})
+	if _, err := broken.Enforce(ctx, "web-1", block); err == nil || !strings.Contains(err.Error(), "exit status 3") {
+		t.Fatalf("a script that prints nothing: %v", err)
 	}
 }
 
 func TestMultiHostChannelRouting(t *testing.T) {
-	ctx := context.Background()
-	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	local := NewLocalHostChannel(LocalHostChannelConfig{
-		TargetIDs: []string{"local-a"},
-		Backend:   "nftables",
-		Runner:    NewRecordingCommandRunner(),
-		Clock:     func() time.Time { return now },
-	})
-	other := NewLocalHostChannel(LocalHostChannelConfig{
-		TargetIDs: []string{"local-b"},
-		Backend:   "pf",
-		Runner:    NewRecordingCommandRunner(),
-		Clock:     func() time.Time { return now },
-	})
-	multi := &MultiHostChannel{Channels: []HostChannel{local, other}}
-	if !multi.Available("local-a") || !multi.Available("local-b") || multi.Available("unknown") {
-		t.Fatalf("unexpected MultiHostChannel.Available")
+	a, b := newSimWorld(time.Now(), "a"), newSimWorld(time.Now(), "b")
+	multi := &MultiHostChannel{Channels: []HostChannel{a, b}}
+	if !multi.Available("a") || !multi.Available("b") || multi.Available("c") {
+		t.Fatal("unexpected MultiHostChannel.Available")
 	}
-	rcA, err := multi.Enforce(ctx, "local-a", EnforceRequest{Op: EnforceInspect})
-	if err != nil || rcA.Backend != "nftables" {
-		t.Fatalf("route local-a: rc=%+v err=%v", rcA, err)
+	if _, err := multi.Enforce(context.Background(), "b", EnforceRequest{Op: EnforceList}); err != nil || len(a.reqs) != 0 || len(b.reqs) != 1 {
+		t.Fatalf("a got %v, b got %v, %v", a.reqs, b.reqs, err)
 	}
-	rcB, err := multi.Enforce(ctx, "local-b", EnforceRequest{Op: EnforceInspect})
-	if err != nil || rcB.Backend != "pf" {
-		t.Fatalf("route local-b: rc=%+v err=%v", rcB, err)
+	if _, err := multi.Enforce(context.Background(), "c", EnforceRequest{Op: EnforceList}); err == nil {
+		t.Fatal("a target without a channel was accepted")
 	}
 }
 
-func TestLocalHostChannelVerifierSecurityAndRollbackRegressions(t *testing.T) {
+// fakePF is the pf of a machine. What is left out of the main ruleset has no effect, and pfctl does not say so.
+type fakePF struct {
+	on      bool
+	main    string
+	anchors map[string]string
+	ignore  bool
+	// fails are the commands that pfctl does not carry out: an anchor and what is asked of it.
+	fails  map[string]bool
+	killed []string
+}
+
+func (p *fakePF) run(_ context.Context, stdin string, argv ...string) (string, error) {
+	args := strings.Join(argv[1:], " ")
+	anchor := ""
+	if argv[1] == "-a" {
+		anchor, args = argv[2], strings.Join(argv[3:], " ")
+	}
+	switch {
+	case p.fails[anchor+" "+args]:
+		return "", errors.New("pfctl: Resource busy")
+	case args == "-s info":
+		return map[bool]string{true: "Status: Enabled for 3 days 01:02:03\n", false: "Status: Disabled\n"}[p.on], nil
+	case args == "-s rules" && anchor == "":
+		return p.main, nil
+	case args == "-s rules":
+		return p.anchors[anchor], nil
+	case args == "-s Anchors":
+		var out string
+		for name := range p.anchors {
+			out += "  " + name + "\n"
+		}
+		return out, nil
+	case args == "-f -":
+		if !p.ignore {
+			p.anchors[anchor] = stdin
+		}
+		return "", nil
+	case args == "-F rules":
+		if !p.ignore {
+			delete(p.anchors, anchor)
+		}
+		return "", nil
+	case argv[1] == "-k":
+		p.killed = append(p.killed, args)
+		return "", nil
+	}
+	return "", fmt.Errorf("pfctl %s is not simulated", args)
+}
+
+const pfMain = "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n"
+
+func TestPFFailsWhereItsRulesDoNothing(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	block := blockReq("enf_00000000000a", "203.0.113.7", now.Add(time.Hour))
+	for name, tc := range map[string]struct {
+		pf   fakePF
+		want string
+	}{
+		"pf is off":                {fakePF{main: pfMain + pfLine + " all\n"}, "pf is off"},
+		"nothing leads to KYUU":    {fakePF{on: true, main: pfMain}, `the line anchor "com.kyuu/*" is missing in /etc/pf.conf`},
+		"the kernel holds nothing": {fakePF{on: true, main: pfMain + pfLine + " all\n", ignore: true}, "not there"},
+	} {
+		pf := tc.pf
+		pf.anchors = map[string]string{}
+		ch := NewLocalHostChannel(LocalHostChannelConfig{TargetIDs: []string{"mac"}, OS: "darwin", Run: pf.run, Clock: func() time.Time { return now }})
+		if rc, err := ch.Enforce(context.Background(), "mac", block); err == nil || rc.OK() || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %+v %v, want %q", name, rc, err, tc.want)
+		}
+		if len(pf.anchors) != 0 {
+			t.Errorf("%s: left %v", name, pf.anchors)
+		}
+	}
+}
+
+func TestPFChangesOneAction(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	pf := &fakePF{on: true, main: pfMain + pfLine + " all\n", anchors: map[string]string{}}
+	ch := NewLocalHostChannel(LocalHostChannelConfig{TargetIDs: []string{"mac"}, OS: "darwin", Run: pf.run, Clock: func() time.Time { return now }})
+	enforce := func(req EnforceRequest) EnforceReceipt {
+		t.Helper()
+		rc, err := ch.Enforce(ctx, "mac", req)
+		if err != nil {
+			t.Fatalf("%s: %v", req.Op, err)
+		}
+		return rc
+	}
+	exp := now.Add(time.Hour)
+	enforce(blockReq("enf_00000000000a", "203.0.113.7", exp))
+	enforce(EnforceRequest{Op: EnforceApply, ID: "enf_00000000000b", Kind: ActionRestrictServicePort, Proto: "tcp", Port: 3000, Expires: exp})
+	want := []HostAction{
+		{ID: "enf_00000000000a", State: RulesInEffect, Expires: enforceTime(exp), Rules: 2},
+		{ID: "enf_00000000000b", State: RulesInEffect, Expires: enforceTime(exp), Rules: 2},
+	}
+	list := func() []HostAction {
+		rc := enforce(EnforceRequest{Op: EnforceList})
+		slices.SortFunc(rc.Actions, func(a, b HostAction) int { return strings.Compare(a.ID, b.ID) })
+		return rc.Actions
+	}
+	if got := list(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("list %+v, want %+v", got, want)
+	}
+	if !slices.Contains(pf.killed, "-k 203.0.113.7") {
+		t.Fatalf("connections of a blocked address go on: %v", pf.killed)
+	}
+	pf.main = pfMain
+	if got := list(); got[0].State != RulesUnused {
+		t.Fatalf("without the line in the main ruleset: %+v", got)
+	}
+	pf.main += pfLine + "\n"
+	enforce(EnforceRequest{Op: EnforceRollback, ID: "enf_00000000000a"})
+	if got := list(); !reflect.DeepEqual(got, want[1:]) {
+		t.Fatalf("after the undo %+v, want %+v", got, want[1:])
+	}
+	pf.ignore = true
+	if rc, err := ch.Enforce(ctx, "mac", EnforceRequest{Op: EnforceOff}); err == nil || rc.OK() || len(rc.Left) != 1 {
+		t.Fatalf("off that did nothing: %+v %v", rc, err)
+	}
+	pf.ignore = false
 
-	t.Run("AllowCIDRs automatically merged into Policy.ProtectedCIDRs and IPv4-embedded IPv6 blocked", func(t *testing.T) {
-		ch := NewLocalHostChannel(LocalHostChannelConfig{
-			TargetIDs:  []string{"local-node"},
-			Backend:    "nftables",
-			AllowCIDRs: []string{"198.51.100.0/24"},
-			Runner:     NewRecordingCommandRunner(),
-			Clock:      func() time.Time { return now },
-		})
-		for _, src := range []string{"198.51.100.42", "198.51.100.0/25", "::fffe:0:0/95", "64:ff9b::/96"} {
-			if _, err := ch.Enforce(ctx, "local-node", EnforceRequest{
-				Op: EnforceApply, ID: "enf_000000000099", Kind: ActionBlockSource,
-				Src: src, Expires: now.Add(time.Hour),
-			}); !errors.Is(err, ErrSafetyGuardBlocked) {
-				t.Fatalf("expected ErrSafetyGuardBlocked for %q, got %v", src, err)
-			}
+	// One anchor that cannot be changed does not keep the others. What cannot be read is not taken for nothing.
+	enforce(blockReq("enf_00000000000a", "203.0.113.7", exp))
+	stuck := pfAnchor + "/enf_00000000000a"
+	pf.fails = map[string]bool{stuck + " -F rules": true}
+	if rc, err := ch.Enforce(ctx, "mac", EnforceRequest{Op: EnforceOff}); err == nil || rc.Error != "rules_left" ||
+		!slices.Equal(rc.Left, []string{"pf," + stuck + ",2"}) || !strings.Contains(err.Error(), "Resource busy") || len(pf.anchors) != 1 {
+		t.Fatalf("off with an anchor that does not change: %+v %v, there are %v", rc, err, pf.anchors)
+	}
+	pf.fails = map[string]bool{stuck + " -s rules": true}
+	for _, req := range []EnforceRequest{{Op: EnforceList}, {Op: EnforceRollback, ID: "enf_00000000000a"}} {
+		if rc, err := ch.Enforce(ctx, "mac", req); err == nil || rc.OK() || rc.Error != "read_failed" {
+			t.Fatalf("%s of rules that cannot be read: %+v %v", req.Op, rc, err)
 		}
-	})
+	}
+	pf.fails = nil
+	enforce(EnforceRequest{Op: EnforceOff})
+	if len(pf.anchors) != 0 {
+		t.Fatalf("left after off: %v", pf.anchors)
+	}
+}
 
-	t.Run("iptables rollback restores both IPv4 and IPv6 snapshots without --noflush", func(t *testing.T) {
-		runner := NewRecordingCommandRunner()
-		runner.StdinStub = func(_ context.Context, _ []byte, binary string, args ...string) ([]byte, error) {
-			switch binary {
-			case "/sbin/iptables-save":
-				return []byte("*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n"), nil
-			case "/sbin/ip6tables-save":
-				return []byte("*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n"), nil
-			case BinIP6Tables:
-				for _, a := range args {
-					if a == "2001:db8::5" {
-						return []byte("ip6tables apply error"), errors.New("exit 1")
-					}
-				}
-			}
-			return nil, nil
+func TestPFRefuses(t *testing.T) {
+	t.Setenv("SSH_CLIENT", "203.0.113.50 50022 2222")
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	pf := &fakePF{on: true, main: pfMain + pfLine + "\n", anchors: map[string]string{}}
+	ch := NewLocalHostChannel(LocalHostChannelConfig{TargetIDs: []string{"mac"}, OS: "darwin", Run: pf.run, Clock: func() time.Time { return now }})
+	port := func(p int) EnforceRequest {
+		return EnforceRequest{Op: EnforceApply, ID: "enf_00000000000a", Kind: ActionRestrictServicePort, Proto: "tcp", Port: p, Expires: now.Add(time.Hour)}
+	}
+	for name, req := range map[string]EnforceRequest{
+		"port 22":                port(22),
+		"port of the session":    port(2222),
+		"network of the session": blockReq("enf_00000000000a", "203.0.113.0/24", now.Add(time.Hour)),
+		"limit":                  limitReq("enf_00000000000a", 8080, now.Add(time.Hour)),
+	} {
+		if rc, err := ch.Enforce(context.Background(), "mac", req); err == nil || rc.OK() {
+			t.Errorf("%s: accepted, %+v", name, rc)
 		}
-		ch := NewLocalHostChannel(LocalHostChannelConfig{
-			TargetIDs:           []string{"linux-host"},
-			Backend:             "iptables",
-			Runner:              runner,
-			Clock:               func() time.Time { return now },
-			IPTablesBin:         BinIPTables,
-			IP6TablesBin:        BinIP6Tables,
-			IPTablesSaveBin:     "/sbin/iptables-save",
-			IPTablesRestoreBin:  "/sbin/iptables-restore",
-			IP6TablesSaveBin:    "/sbin/ip6tables-save",
-			IP6TablesRestoreBin: "/sbin/ip6tables-restore",
-		})
-		if _, err := ch.Enforce(ctx, "linux-host", EnforceRequest{
-			Op: EnforceApply, ID: "enf_1234567890ef", Kind: ActionBlockSource,
-			Src: "2001:db8::5", Expires: now.Add(time.Hour),
-		}); err == nil {
-			t.Fatalf("expected iptables apply error")
-		}
-		var sawV4Restore, sawV6Restore bool
-		for _, c := range runner.Commands() {
-			if c.Binary == "/sbin/iptables-restore" {
-				sawV4Restore = true
-				for _, a := range c.Args {
-					if a == "--noflush" {
-						t.Fatalf("iptables-restore must NOT pass --noflush (would duplicate rules): %+v", c)
-					}
-				}
-			}
-			if c.Binary == "/sbin/ip6tables-restore" {
-				sawV6Restore = true
-				for _, a := range c.Args {
-					if a == "--noflush" {
-						t.Fatalf("ip6tables-restore must NOT pass --noflush: %+v", c)
-					}
-				}
-			}
-		}
-		if !sawV4Restore || !sawV6Restore {
-			t.Fatalf("expected both iptables-restore and ip6tables-restore on failure: v4=%v v6=%v", sawV4Restore, sawV6Restore)
-		}
-	})
-
-	t.Run("PF rule ordering, SSH port deduplication, UDP rejection, and allow/SSH validation", func(t *testing.T) {
-		active := map[string]EnforceRequest{
-			"enf_111122223333": {
-				Op: EnforceApply, ID: "enf_111122223333", Kind: ActionRateLimitPort,
-				Proto: "tcp", Port: 8443, RatePerSec: 15, Burst: 30,
-				Allow: []string{"198.51.100.0/24"}, Expires: now.Add(time.Hour),
-			},
-		}
-		script, count, err := RenderPFAnchorRuleset(active, 22, "198.51.100.5", nil, now)
-		if err != nil || count != 3 {
-			t.Fatalf("RenderPFAnchorRuleset: count=%d err=%v\n%s", count, err, script)
-		}
-		// Must deduplicate { 22, 22 } -> port 22.
-		if strings.Contains(script, "{ 22, 22 }") || !strings.Contains(script, "port 22 ") {
-			t.Fatalf("expected deduplicated port 22 in PF script:\n%s", script)
-		}
-		// Rule ordering: allow pass -> block drop <overload> -> pass ... overload.
-		allowIdx := strings.Index(script, "pass in quick proto tcp from { ")
-		blockIdx := strings.Index(script, "block drop in quick from <kyuu_rl_111122223333>")
-		overloadIdx := strings.Index(script, "max-src-conn-rate 15/1, overload <kyuu_rl_111122223333>")
-		if allowIdx < 0 || blockIdx < 0 || overloadIdx < 0 || allowIdx >= blockIdx || blockIdx >= overloadIdx {
-			t.Fatalf("invalid PF rate_limit_port rule order (allow=%d block=%d overload=%d):\n%s",
-				allowIdx, blockIdx, overloadIdx, script)
-		}
-
-		// UDP rate_limit_port must be rejected on PF (max-src-conn-rate is TCP-only).
-		udpActive := map[string]EnforceRequest{
-			"enf_111122224444": {
-				Op: EnforceApply, ID: "enf_111122224444", Kind: ActionRateLimitPort,
-				Proto: "udp", Port: 5353, RatePerSec: 10, Burst: 20, Expires: now.Add(time.Hour),
-			},
-		}
-		if _, _, err := RenderPFAnchorRuleset(udpActive, 22, "", nil, now); !errors.Is(err, ErrInvalidSpec) {
-			t.Fatalf("expected ErrInvalidSpec for UDP rate_limit_port on PF, got %v", err)
-		}
-
-		// Malformed sshClientIP and extraAllow entries must be rejected (no PF injection).
-		if _, _, err := RenderPFAnchorRuleset(active, 22, "1.2.3.4\npass all", nil, now); !errors.Is(err, ErrInvalidSpec) {
-			t.Fatalf("expected ErrInvalidSpec for injected sshClientIP, got %v", err)
-		}
-		if _, _, err := RenderPFAnchorRuleset(active, 22, "", []string{"1.2.3.4} pass all {"}, now); !errors.Is(err, ErrInvalidSpec) {
-			t.Fatalf("expected ErrInvalidSpec for injected allow CIDR, got %v", err)
-		}
-	})
-
-	t.Run("mixed-backend off clears both nftables and iptables when Backend is empty", func(t *testing.T) {
-		runner := NewRecordingCommandRunner()
-		ch := NewLocalHostChannel(LocalHostChannelConfig{
-			TargetIDs:    []string{"linux-mixed"},
-			Backend:      "nftables",
-			Runner:       runner,
-			Clock:        func() time.Time { return now },
-			NFTBin:       BinNFT,
-			IPTablesBin:  BinIPTables,
-			IP6TablesBin: BinIP6Tables,
-		})
-		rc, err := ch.Enforce(ctx, "linux-mixed", EnforceRequest{Op: EnforceOff})
-		if err != nil || !rc.OK() {
-			t.Fatalf("EnforceOff mixed: rc=%+v err=%v", rc, err)
-		}
-		var sawNFT, sawIPT, sawIP6T bool
-		for _, c := range runner.Commands() {
-			if c.Binary == BinNFT && len(c.Args) >= 2 && c.Args[0] == "delete" && c.Args[1] == "table" {
-				sawNFT = true
-			}
-			if c.Binary == BinIPTables && len(c.Args) >= 2 && c.Args[1] == "-X" {
-				sawIPT = true
-			}
-			if c.Binary == BinIP6Tables && len(c.Args) >= 2 && c.Args[1] == "-X" {
-				sawIP6T = true
-			}
-		}
-		if !sawNFT || !sawIPT || !sawIP6T {
-			t.Fatalf("emergency off must clear nftables + iptables + ip6tables on Linux: nft=%v ipt=%v ip6t=%v", sawNFT, sawIPT, sawIP6T)
-		}
-	})
+	}
+	if len(pf.anchors) != 0 {
+		t.Fatalf("rules %v", pf.anchors)
+	}
 }

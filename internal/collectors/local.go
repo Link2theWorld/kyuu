@@ -2,15 +2,19 @@ package collectors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 // CommandRunner executes fixed read-only local diagnostic commands when inspecting live "/" without snapshot files.
@@ -44,13 +48,10 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	if root == "" {
 		root = "/"
 	}
-	info, err := os.Stat(root)
-	if err != nil {
-		return nil, fmt.Errorf("collectors: stat local_root %q: %w", root, err)
+	if err := checkDir("local_root", root); err != nil {
+		return nil, err
 	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("collectors: local_root %q is not a directory", root)
-	}
+	files := &hostFiles{root: root}
 
 	now := time.Now().UTC()
 	if c.Now != nil {
@@ -63,32 +64,29 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	}
 	hostname := target.Name
 	if hostname == "" {
-		if hRaw, err := readOptionalFile(filepath.Join(root, "etc", "hostname")); err == nil && strings.TrimSpace(hRaw) != "" {
+		if hRaw, err := files.read("system", filepath.Join(root, "etc", "hostname")); err == nil && strings.TrimSpace(hRaw) != "" {
 			hostname = strings.TrimSpace(hRaw)
 		} else {
 			hostname = targetID
 		}
 	}
 
-	osRelRaw, _ := readOptionalFile(filepath.Join(root, "etc", "os-release"))
+	osRelRaw, _ := files.read("system", filepath.Join(root, "etc", "os-release"))
 	osRel := ParseOSRelease(osRelRaw)
 
-	passwdRaw, _ := readOptionalFile(filepath.Join(root, "etc", "passwd"))
+	passwdRaw, _ := files.read("accounts", filepath.Join(root, "etc", "passwd"))
 	passwdEntries := ParsePasswd(passwdRaw)
 
-	groupRaw, _ := readOptionalFile(filepath.Join(root, "etc", "group"))
+	groupRaw, _ := files.read("accounts", filepath.Join(root, "etc", "group"))
 	groupInfo := ParseGroups(groupRaw)
 
-	sudoers := readLocalSudoers(root)
-	authKeys := readLocalAuthorizedKeys(root, passwdEntries)
-
-	lastlogRaw, _ := readOptionalFile(filepath.Join(root, "var", "log", "lastlog.txt"))
+	lastlogRaw, _ := files.read("accounts", filepath.Join(root, "var", "log", "lastlog.txt"))
 	if lastlogRaw == "" && root == "/" && c.CommandRunner != nil {
 		if out, rErr := c.CommandRunner(ctx, lastlogCommand[0], lastlogCommand[1:]...); rErr == nil {
 			lastlogRaw = string(out)
 		}
 	}
-	authLogRaw, _ := readOptionalFile(filepath.Join(root, "var", "log", "auth.log"))
+	authLogRaw, _ := files.read("accounts", filepath.Join(root, "var", "log", "auth.log"))
 	earliest := ParseAuthLogEarliest(authLogRaw)
 	if earliest != "" && !strings.Contains(lastlogRaw, "auth_log_earliest=") && !strings.Contains(lastlogRaw, "history_earliest=") {
 		lastlogRaw = "auth_log_earliest=" + earliest + "\n" + lastlogRaw
@@ -98,12 +96,36 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		lastlog.EarliestObservedAt = earliest
 	}
 
-	packages := readLocalPackages(ctx, root, osRel.Ecosystem, c.CommandRunner)
+	packages := readLocalPackages(ctx, files, osRel.Ecosystem, c.CommandRunner)
 
-	tunnelsRaw, _ := readOptionalFile(filepath.Join(root, "network", "tunnels.txt"))
-	tunnels := ParseTunnels(tunnelsRaw)
+	sections := readRecordedSections(files)
+	liveRoot := root == "/" && c.CommandRunner != nil && len(sections) == 0
+	if liveRoot {
+		if out, odd, rErr := readRunningSystem(ctx, c.CommandRunner); rErr == nil {
+			sections = out
+			files.unread = append(files.unread, odd...)
+		} else if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	live := parseLiveSections(sections, daysSinceEpoch(now))
+	live.Network.NAT = live.natAddress(target)
+	live.addLogins(&lastlog)
+	var sudoers []SudoerEntry
+	if raw, ok := sections["sudoers"]; ok {
+		sudoers = ParseSudoersSection(raw, "/etc/sudoers")
+	} else {
+		sudoers = readLocalSudoers(files)
+	}
+	var authKeys []AuthorizedKeyEntry
+	if raw, ok := sections["authorized_keys"]; ok {
+		authKeys = ParseAuthorizedKeysSection(raw)
+	} else {
+		authKeys = readLocalAuthorizedKeys(files, passwdEntries)
+	}
+	tunnels := live.Tunnels
 
-	ifacesRaw, _ := readOptionalFile(filepath.Join(root, "network", "interfaces.txt"))
+	ifacesRaw, _ := files.read("network", filepath.Join(root, "network", "interfaces.txt"))
 	ipToIface := ParseInterfaces(ifacesRaw)
 	if len(tunnels) == 0 && len(ipToIface) > 0 {
 		for ip, iface := range ipToIface {
@@ -127,29 +149,17 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		}
 	}
 
-	ufwRaw, _ := readOptionalFile(filepath.Join(root, "network", "ufw_status.txt"))
-	if ufwRaw == "" {
-		ufwRaw, _ = readOptionalFile(filepath.Join(root, "network", "iptables.txt"))
-	}
-	fw := ParseFirewall(ufwRaw)
-	if ufwRaw == "" && root == "/" && c.CommandRunner != nil {
-		fw = readLiveFirewall(ctx, c.CommandRunner)
-	}
+	live.Sockets = enrichSocketsWithLocalServiceConfigs(files, live.Sockets)
+	var sockets []SocketEntry
+	sockets, packages = live.enrich(packages, tunnels, ipToIface)
 
-	sockRaw, _ := readOptionalFile(filepath.Join(root, "network", "listening_sockets.txt"))
-	sockets, socketsRead := parseListeningSockets(sockRaw)
-	if sockRaw == "" && root == "/" && c.CommandRunner != nil {
-		sockets, socketsRead = readLiveSockets(ctx, c.CommandRunner)
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	proxyRoutes := scanLocalProxyConfigs(files, target.ProxyConfigPaths)
+	containers := scanLocalContainers(files, target.ComposePaths)
+	deps := scanLocalDependencyManifests(ctx, files, target.RepoPaths, c.CommandRunner)
+	if root == "/" {
+		DescribeInstallations(root, deps, passwdEntries)
 	}
-	sockets = enrichSocketsWithLocalServiceConfigs(root, sockets)
-	sockets, packages = EnrichSocketsAndPackages(sockets, packages, tunnels, fw, ipToIface)
-
-	proxyRoutes := scanLocalProxyConfigs(root, target.ProxyConfigPaths)
-	containers := scanLocalContainers(root, target.ComposePaths)
-	deps := scanLocalDependencyManifests(root, target.RepoPaths)
+	live.Unread = append(live.Unread, files.unread...)
 
 	var histPtr *int
 	if lastlog.HasHistoryDays {
@@ -163,10 +173,15 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		histPtr, lastlog.EarliestObservedAt, now,
 	)
 	// A snapshot root may leave the file out; on the live root the sockets always belong to the result.
-	if !socketsRead && (root == "/" || sockRaw != "") {
+	if !live.SocketsRead && (root == "/" || sections["listening_sockets"] != "") {
 		meta.Data[core.HostMetaSocketsUncollected] = true
 	}
+	if _, read := sections[credfile.AppSectionName]; !read && root == "/" {
+		meta.Data[core.HostMetaFilesUncollected] = true
+	}
+	liveFacts := buildLiveFacts(c.ID(), targetID, &live, &meta, now)
 	facts = append(facts, meta)
+	facts = append(facts, liveFacts...)
 
 	keysByUser := make(map[string][]AuthorizedKeyEntry)
 	for _, k := range authKeys {
@@ -180,7 +195,6 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 		if forcedOnly {
 			interactive = false
 		}
-		nopasswd := UserHasNoPasswdSudo(u.Username, groups, sudoers)
 
 		var lastLoginVal any
 		var inactivePtr *int
@@ -193,10 +207,12 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 			inactivePtr = &days
 		}
 
-		facts = append(facts, buildHostUserFact(
+		userFact := buildHostUserFact(
 			c.ID(), targetID, u.Username, u.UID, u.GID, u.Home, u.Shell, groups,
-			interactive, forcedOnly, nopasswd, lastLoginVal, inactivePtr, histPtr, now,
-		))
+			interactive, forcedOnly, lastLoginVal, inactivePtr, histPtr, now,
+		)
+		live.describeAccount(&userFact, u.Username, groups, sudoers)
+		facts = append(facts, userFact)
 	}
 
 	for _, k := range authKeys {
@@ -220,6 +236,20 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	for _, cnt := range containers {
 		facts = append(facts, buildContainerRuntimeFact(c.ID(), targetID, cnt, now))
 	}
+	var running []core.Fact
+	for _, cnt := range live.Containers {
+		running = append(running, buildContainerRuntimeFact(c.ID(), targetID, cnt, now))
+	}
+	facts = mergeContainerFacts(facts, running)
+	facts = append(facts, live.appFileFacts(c.ID(), targetID, passwdEntries, groupInfo, now)...)
+	if root == "/" && runtime.GOOS == "linux" {
+		credFiles := credfile.Discover(ctx, root).Files
+		live.addReaders(credFiles, passwdEntries, groupInfo)
+		facts = append(facts, credfile.BuildFacts(c.ID(), targetID, "local", credFiles, now)...)
+	}
+	if live.ContainersRead {
+		facts = append(facts, buildContainerInventoryFact(c.ID(), targetID, "collector", len(live.Containers), now))
+	}
 	for _, dep := range deps {
 		facts = append(facts, buildRepoDependencyFact(c.ID(), targetID, dep, now))
 	}
@@ -239,36 +269,75 @@ func (c *LocalCollector) Collect(ctx context.Context, target core.TargetConfig) 
 	return facts, nil
 }
 
-func readOptionalFile(path string) (string, error) {
-	b, err := os.ReadFile(path)
+// checkDir returns an error when dir, the value of a target setting, is not a directory that KYUU may enter.
+func checkDir(setting, dir string) error {
+	info, err := os.Stat(strings.TrimSuffix(dir, "/") + "/.") // the dot needs permission to enter the directory
 	if err != nil {
-		return "", err
+		return fmt.Errorf("collectors: stat %s %q: %w", setting, dir, err)
 	}
-	return string(b), nil
+	if !info.IsDir() {
+		return fmt.Errorf("collectors: %s %q is not a directory", setting, dir)
+	}
+	return nil
 }
 
-func readLocalSudoers(root string) []SudoerEntry {
+// hostFiles reads the files of a host below root. It lists in unread what it had no permission for.
+type hostFiles struct {
+	root   string
+	unread []UnreadItem
+}
+
+// read returns the text of the file at path, which belongs to a section of the host.
+func (h *hostFiles) read(section, path string) (string, error) {
+	b, err := os.ReadFile(path)
+	h.note(section, path, err)
+	return string(b), err
+}
+
+func (h *hostFiles) note(section, path string, err error) {
+	if errors.Is(err, fs.ErrPermission) {
+		h.unread = append(h.unread, UnreadItem{Section: section, What: virtualManifestPath(h.root, path), Reason: "permission denied"})
+	}
+}
+
+// markUnread adds unread to the unread parts of the host.meta fact in facts.
+func (h *hostFiles) markUnread(facts []core.Fact) {
+	if len(h.unread) == 0 {
+		return
+	}
+	for i, f := range facts {
+		if f.Kind == FactHostMeta {
+			parts, _ := f.Data[core.HostMetaUnread].([]string)
+			f.Data[core.HostMetaUnread] = append(parts, summarizeUnread(h.unread)...)
+			facts[i].ContentHash = core.ComputeContentHash(f.Kind, f.Key, f.Data)
+		}
+	}
+}
+
+func readLocalSudoers(files *hostFiles) []SudoerEntry {
 	var out []SudoerEntry
-	if mainRaw, err := readOptionalFile(filepath.Join(root, "etc", "sudoers")); err == nil {
+	if mainRaw, err := files.read("sudoers", filepath.Join(files.root, "etc", "sudoers")); err == nil {
 		out = append(out, ParseSudoersSection(mainRaw, "/etc/sudoers")...)
 	}
-	sudoDir := filepath.Join(root, "etc", "sudoers.d")
+	sudoDir := filepath.Join(files.root, "etc", "sudoers.d")
 	entries, err := os.ReadDir(sudoDir)
+	files.note("sudoers", sudoDir, err)
 	if err == nil {
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
 			if e.IsDir() {
 				continue
 			}
+			// sudo ignores the other names too.
 			n := e.Name()
-			if n == "README" || strings.HasSuffix(n, ".bak") || strings.HasSuffix(n, "~") {
+			if n == "README" || strings.Contains(n, ".") || strings.HasSuffix(n, "~") {
 				continue
 			}
 			names = append(names, n)
 		}
 		sort.Strings(names)
 		for _, n := range names {
-			if raw, rErr := readOptionalFile(filepath.Join(sudoDir, n)); rErr == nil {
+			if raw, rErr := files.read("sudoers", filepath.Join(sudoDir, n)); rErr == nil {
 				out = append(out, ParseSudoersSection(raw, "/etc/sudoers.d/"+n)...)
 			}
 		}
@@ -276,73 +345,45 @@ func readLocalSudoers(root string) []SudoerEntry {
 	return out
 }
 
-func readLocalAuthorizedKeys(root string, users []PasswdEntry) []AuthorizedKeyEntry {
+func readLocalAuthorizedKeys(files *hostFiles, users []PasswdEntry) []AuthorizedKeyEntry {
 	var out []AuthorizedKeyEntry
 	for _, u := range users {
 		if u.Home == "" {
 			continue
 		}
-		dispPath := filepath.ToSlash(filepath.Join(u.Home, ".ssh", "authorized_keys"))
-		realPath := filepath.Join(root, strings.TrimPrefix(u.Home, "/"), ".ssh", "authorized_keys")
-		if raw, err := readOptionalFile(realPath); err == nil && strings.TrimSpace(raw) != "" {
-			out = append(out, ParseAuthorizedKeysFile(u.Username, dispPath, raw)...)
+		for _, name := range []string{"authorized_keys", "authorized_keys2"} {
+			file := filepath.ToSlash(filepath.Join(u.Home, ".ssh", name))
+			if raw, err := files.read("accounts", filepath.Join(files.root, strings.TrimPrefix(file, "/"))); err == nil {
+				out = append(out, ParseAuthorizedKeysFile(u.Username, file, raw)...)
+			}
 		}
 	}
 	return out
 }
 
-// readLiveSockets returns the first socketCommands output that is understood.
-func readLiveSockets(ctx context.Context, runner CommandRunner) ([]SocketEntry, bool) {
-	for _, argv := range socketCommands {
-		out, err := runner(ctx, argv[0], argv[1:]...)
-		if err != nil {
-			continue
-		}
-		if sockets, ok := parseListeningSockets(string(out)); ok {
-			return sockets, true
-		}
-	}
-	return nil, false
-}
-
-// readLiveFirewall returns the policy of the first firewallCommands output with an active firewall. Without one the
-// firewall is unknown or inactive, and a public port counts as open.
-func readLiveFirewall(ctx context.Context, runner CommandRunner) FirewallPolicy {
-	var last FirewallPolicy
-	for _, argv := range firewallCommands {
-		out, err := runner(ctx, argv[0], argv[1:]...)
-		if err != nil {
-			continue
-		}
-		if fw := ParseFirewall(string(out)); fw.Active {
-			return fw
-		} else if fw.Known {
-			last = fw
-		}
-	}
-	return last
-}
-
-func readLocalPackages(ctx context.Context, root, ecosystem string, runner CommandRunner) []PackageEntry {
-	if dpkgRaw, err := readOptionalFile(filepath.Join(root, "var", "lib", "dpkg", "status")); err == nil && dpkgRaw != "" {
+func readLocalPackages(ctx context.Context, files *hostFiles, ecosystem string, runner CommandRunner) []PackageEntry {
+	if dpkgRaw, err := files.read("packages", filepath.Join(files.root, "var", "lib", "dpkg", "status")); err == nil && dpkgRaw != "" {
 		return ParseDpkgStatus(dpkgRaw, ecosystem)
 	}
-	if apkRaw, err := readOptionalFile(filepath.Join(root, "lib", "apk", "db", "installed")); err == nil && apkRaw != "" {
+	if apkRaw, err := files.read("packages", filepath.Join(files.root, "lib", "apk", "db", "installed")); err == nil && apkRaw != "" {
 		return ParseApkInstalled(apkRaw, ecosystem)
 	}
-	if rpmRaw, err := readOptionalFile(filepath.Join(root, "var", "lib", "rpm", "packages.txt")); err == nil && rpmRaw != "" {
+	if rpmRaw, err := files.read("packages", filepath.Join(files.root, "var", "lib", "rpm", "packages.txt")); err == nil && rpmRaw != "" {
 		return ParsePackagesSection("manager=rpm\n"+rpmRaw, ecosystem)
 	}
-	if root == "/" && runner != nil {
-		if out, err := runner(ctx, rpmCommand[0], rpmCommand[1:]...); err == nil && len(out) > 0 {
+	if files.root != "/" || runner == nil {
+		return nil
+	}
+	for _, argv := range [][]string{rpmCommand, rpmCommandOld} {
+		if out, err := runner(ctx, argv[0], argv[1:]...); err == nil && len(out) > 0 {
 			return ParsePackagesSection("manager=rpm\n"+string(out), ecosystem)
 		}
 	}
 	return nil
 }
 
-func enrichSocketsWithLocalServiceConfigs(root string, sockets []SocketEntry) []SocketEntry {
-	redisRaw, err := readOptionalFile(filepath.Join(root, "etc", "redis", "redis.conf"))
+func enrichSocketsWithLocalServiceConfigs(files *hostFiles, sockets []SocketEntry) []SocketEntry {
+	redisRaw, err := files.read("redis", filepath.Join(files.root, "etc", "redis", "redis.conf"))
 	if err != nil {
 		return sockets
 	}
@@ -356,17 +397,15 @@ func enrichSocketsWithLocalServiceConfigs(root string, sockets []SocketEntry) []
 		}
 	}
 	for i := range sockets {
-		if sockets[i].Process == "redis-server" || sockets[i].Service == "redis" || sockets[i].Port == 6379 {
-			if !sockets[i].HasAuthInfo {
-				sockets[i].HasAuthInfo = true
-				sockets[i].AuthEnabled = hasRequirePass
-			}
+		if sockets[i].Service == "redis" && !sockets[i].HasAuthInfo {
+			sockets[i].HasAuthInfo = true
+			sockets[i].AuthEnabled = hasRequirePass
 		}
 	}
 	return sockets
 }
 
-func scanLocalProxyConfigs(root string, extraPaths []string) []ProxyRouteEntry {
+func scanLocalProxyConfigs(files *hostFiles, extraPaths []string) []ProxyRouteEntry {
 	candidates := []string{
 		"/etc/caddy/Caddyfile",
 		"/etc/nginx/nginx.conf",
@@ -378,12 +417,12 @@ func scanLocalProxyConfigs(root string, extraPaths []string) []ProxyRouteEntry {
 
 	// Also discover dynamic Traefik YAML or NPM proxy_host configs if directories exist.
 	for _, relDir := range []string{"etc/traefik/dynamic", "data/coolify/proxy/dynamic", "data/nginx/proxy_host"} {
-		fullDir := filepath.Join(root, relDir)
-		if entries, err := os.ReadDir(fullDir); err == nil {
-			for _, e := range entries {
-				if !e.IsDir() {
-					candidates = appendUniqueString(candidates, "/"+filepath.ToSlash(filepath.Join(relDir, e.Name())))
-				}
+		fullDir := filepath.Join(files.root, relDir)
+		entries, err := os.ReadDir(fullDir)
+		files.note("proxy", fullDir, err)
+		for _, e := range entries {
+			if !e.IsDir() {
+				candidates = appendUniqueString(candidates, "/"+filepath.ToSlash(filepath.Join(relDir, e.Name())))
 			}
 		}
 	}
@@ -391,11 +430,11 @@ func scanLocalProxyConfigs(root string, extraPaths []string) []ProxyRouteEntry {
 	var sectionBuf strings.Builder
 	seen := make(map[string]bool)
 	for _, rel := range candidates {
-		dispPath, realPath := resolveVirtualAndRealPath(root, rel)
+		dispPath, realPath := resolveVirtualAndRealPath(files.root, rel)
 		if seen[dispPath] {
 			continue
 		}
-		raw, err := readOptionalFile(realPath)
+		raw, err := files.read("proxy", realPath)
 		if err != nil || strings.TrimSpace(raw) == "" {
 			continue
 		}
@@ -412,18 +451,22 @@ func scanLocalProxyConfigs(root string, extraPaths []string) []ProxyRouteEntry {
 	return ParseProxyConfigsSection(sectionBuf.String())
 }
 
-func scanLocalContainers(root string, extraComposePaths []string) []ContainerRuntimeEntry {
-	composeFiles := discoverComposeFiles(root, extraComposePaths)
+func scanLocalContainers(files *hostFiles, extraComposePaths []string) []ContainerRuntimeEntry {
+	composeFiles := discoverComposeFiles(files, extraComposePaths)
 	composeByName := make(map[string]ContainerRuntimeEntry)
 	var composeOrder []string
 
 	for _, cf := range composeFiles {
-		dispPath, realPath := resolveVirtualAndRealPath(root, cf)
-		raw, err := readOptionalFile(realPath)
+		dispPath, realPath := resolveVirtualAndRealPath(files.root, cf)
+		raw, err := files.read("containers", realPath)
 		if err != nil {
 			continue
 		}
-		for _, entry := range ParseComposeFile(dispPath, raw) {
+		entries, err := ParseComposeFile(dispPath, raw)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
 			if _, exists := composeByName[entry.Name]; !exists {
 				composeOrder = append(composeOrder, entry.Name)
 			}
@@ -432,9 +475,9 @@ func scanLocalContainers(root string, extraComposePaths []string) []ContainerRun
 	}
 
 	// Merge with docker/containers_inspect.json if present in snapshot root
-	inspectPath := filepath.Join(root, "docker", "containers_inspect.json")
-	if inspectBytes, err := os.ReadFile(inspectPath); err == nil && len(inspectBytes) > 0 {
-		if inspected, pErr := ParseContainersInspectJSON(inspectBytes); pErr == nil && len(inspected) > 0 {
+	inspectPath := filepath.Join(files.root, "docker", "containers_inspect.json")
+	if inspectRaw, err := files.read("containers", inspectPath); err == nil && inspectRaw != "" {
+		if inspected, pErr := ParseContainersInspectJSON([]byte(inspectRaw)); pErr == nil && len(inspected) > 0 {
 			for i := range inspected {
 				if comp, ok := composeByName[inspected[i].Name]; ok {
 					if inspected[i].ComposePath == "" {
@@ -456,27 +499,25 @@ func scanLocalContainers(root string, extraComposePaths []string) []ContainerRun
 	return out
 }
 
-func discoverComposeFiles(root string, extra []string) []string {
+func discoverComposeFiles(files *hostFiles, extra []string) []string {
 	var found []string
 	found = append(found, extra...)
 
 	searchDirs := []string{
-		filepath.Join(root, "data", "coolify", "applications"),
-		filepath.Join(root, "etc", "dokploy"),
-		filepath.Join(root, "srv"),
-		filepath.Join(root, "opt"),
+		filepath.Join(files.root, "data", "coolify", "applications"),
+		filepath.Join(files.root, "etc", "dokploy"),
+		filepath.Join(files.root, "srv"),
+		filepath.Join(files.root, "opt"),
 	}
 	for _, dir := range searchDirs {
-		if _, err := os.Stat(dir); err != nil {
-			continue
-		}
 		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			files.note("containers", path, err)
 			if err != nil || d.IsDir() {
 				return nil
 			}
 			base := strings.ToLower(d.Name())
 			if base == "compose.yml" || base == "compose.yaml" || base == "docker-compose.yml" || base == "docker-compose.yaml" {
-				rel, rErr := filepath.Rel(root, path)
+				rel, rErr := filepath.Rel(files.root, path)
 				if rErr == nil {
 					found = appendUniqueString(found, "/"+filepath.ToSlash(rel))
 				}
@@ -488,82 +529,96 @@ func discoverComposeFiles(root string, extra []string) []string {
 	return found
 }
 
-func scanLocalDependencyManifests(root string, repoPaths []string) []DependencyEntry {
+// scanLocalDependencyManifests finds the programs that bring packages of their own along. The runner is nil when the
+// files are not those of the running system.
+func scanLocalDependencyManifests(ctx context.Context, files *hostFiles, repoPaths []string, runner CommandRunner) []DependencyEntry {
 	var searchRoots []string
 	for _, rp := range repoPaths {
-		_, realPath := resolveVirtualAndRealPath(root, rp)
-		if _, err := os.Stat(realPath); err == nil {
-			searchRoots = appendUniqueString(searchRoots, realPath)
-		}
+		_, realPath := resolveVirtualAndRealPath(files.root, rp)
+		searchRoots = appendUniqueString(searchRoots, realPath)
 	}
 	for _, rel := range []string{"srv/apps", "apps", "opt", "srv"} {
-		cand := filepath.Join(root, rel)
-		if info, err := os.Stat(cand); err == nil && info.IsDir() {
-			searchRoots = appendUniqueString(searchRoots, cand)
-		}
+		searchRoots = appendUniqueString(searchRoots, filepath.Join(files.root, rel))
 	}
 
-	var files []string
-	seenReal := make(map[string]bool)
+	var manifests []string
 	for _, sr := range searchRoots {
 		_ = filepath.WalkDir(sr, func(path string, d fs.DirEntry, err error) error {
+			files.note("dependencies", path, err)
 			if err != nil {
 				return nil
 			}
 			if d.IsDir() {
-				base := d.Name()
-				if base == "node_modules" || base == ".git" || base == "vendor" {
+				if holdsInstalledPackages(path) {
 					return filepath.SkipDir
 				}
 				return nil
 			}
 			switch d.Name() {
 			case "package.json", "go.mod", "go.mod.txt", "requirements.txt", "Dockerfile":
-				if !seenReal[path] {
-					seenReal[path] = true
-					files = append(files, path)
-				}
+				manifests = append(manifests, path)
 			}
 			return nil
 		})
 	}
-	sort.Strings(files)
+	slices.Sort(manifests)
+	manifests = withoutSystemPackages(ctx, files.root, slices.Compact(manifests), runner)
 
 	// Skip embed-safe mirror `worker-go-manifest/go.mod.txt` if canonical `go.mod` exists.
-	hasCanonicalGoMod := false
-	for _, f := range files {
-		if filepath.Base(f) == "go.mod" {
-			hasCanonicalGoMod = true
-			break
-		}
-	}
+	hasCanonicalGoMod := slices.ContainsFunc(manifests, func(f string) bool { return filepath.Base(f) == "go.mod" })
 
 	var out []DependencyEntry
-	for _, realPath := range files {
-		base := filepath.Base(realPath)
-		if base == "go.mod.txt" && hasCanonicalGoMod && strings.Contains(realPath, "-manifest") {
-			continue
-		}
-		raw, err := readOptionalFile(realPath)
-		if err != nil || strings.TrimSpace(raw) == "" {
-			continue
-		}
-		virtPath := virtualManifestPath(root, realPath)
-		switch base {
-		case "package.json":
-			out = append(out, ParsePackageJSON(virtPath, raw)...)
-		case "go.mod", "go.mod.txt":
-			if strings.HasSuffix(virtPath, ".txt") {
-				virtPath = strings.TrimSuffix(virtPath, ".txt")
+	for _, realPath := range manifests {
+		virtPath := virtualManifestPath(files.root, realPath)
+		if filepath.Base(realPath) == "go.mod.txt" {
+			if hasCanonicalGoMod && strings.Contains(realPath, "-manifest") {
+				continue
 			}
-			out = append(out, ParseGoMod(virtPath, raw)...)
-		case "requirements.txt":
-			out = append(out, ParseRequirementsTxt(virtPath, raw)...)
-		case "Dockerfile":
-			out = append(out, ParseDockerfile(virtPath, raw)...)
+			virtPath = strings.TrimSuffix(virtPath, ".txt")
+		}
+		if raw, err := files.read("dependencies", realPath); err == nil {
+			out = append(out, InstalledDependencies(files.root, realPath, virtPath, raw)...)
 		}
 	}
 	return out
+}
+
+// holdsInstalledPackages reports whether a package manager filled the directory. The manifests in it are those of
+// other people's programs.
+func holdsInstalledPackages(dir string) bool {
+	switch filepath.Base(dir) {
+	case "node_modules", ".git", "vendor", "site-packages", "dist-packages":
+		return true
+	case "mod":
+		return filepath.Base(filepath.Dir(dir)) == "pkg" // of Go
+	}
+	return exists(filepath.Join(dir, "pyvenv.cfg")) || exists(filepath.Join(dir, "conda-meta"))
+}
+
+// withoutSystemPackages leaves out the files that came with a package of the system, which updates them too.
+func withoutSystemPackages(ctx context.Context, root string, files []string, runner CommandRunner) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	packaged := map[string]bool{}
+	lists, _ := filepath.Glob(filepath.Join(root, "var", "lib", "dpkg", "info", "*.list"))
+	for _, list := range lists {
+		raw, _ := os.ReadFile(list)
+		for line := range strings.Lines(string(raw)) {
+			packaged[filepath.Join(root, strings.TrimSuffix(line, "\n"))] = true
+		}
+	}
+	if len(lists) == 0 && root == "/" && runner != nil {
+		// rpm names the directories of its files. The two that everybody shares say nothing.
+		if out, err := runner(ctx, rpmDirsCommand[0], rpmDirsCommand[1:]...); err == nil {
+			dirs := strings.Split(string(out), "\n")
+			for _, f := range files {
+				dir := filepath.Dir(f) + "/"
+				packaged[f] = dir != "/opt/" && dir != "/srv/" && slices.Contains(dirs, dir)
+			}
+		}
+	}
+	return slices.DeleteFunc(files, func(f string) bool { return packaged[f] })
 }
 
 func virtualManifestPath(root, realPath string) string {

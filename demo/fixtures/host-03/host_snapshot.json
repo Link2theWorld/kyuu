@@ -90,11 +90,51 @@
     {
       "location": "/data/coolify/applications/acme-saas/compose.yml",
       "fixture_rel_path": "data/coolify/applications/acme-saas/compose.yml",
+      "line": 11,
+      "key_name": "DATABASE_URL",
+      "secret_kind": "database_connection_uri",
+      "scope": "repo",
+      "value_sha256": "b97f0c5ea2591e6537788d29cf777f3ec2946755b2c9c8889fa779af9878dd8c",
+      "estimated_age_days": 74
+    },
+    {
+      "location": "/data/coolify/applications/acme-saas/compose.yml",
+      "fixture_rel_path": "data/coolify/applications/acme-saas/compose.yml",
       "line": 26,
       "key_name": "POSTGRES_PASSWORD",
       "secret_kind": "database_password",
       "scope": "repo",
       "value_sha256": "8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d",
+      "estimated_age_days": 74
+    },
+    {
+      "location": "/data/coolify/applications/acme-saas/compose.yml",
+      "fixture_rel_path": "data/coolify/applications/acme-saas/compose.yml",
+      "line": 40,
+      "key_name": "POSTGRES_PASSWORD",
+      "secret_kind": "database_password",
+      "scope": "repo",
+      "value_sha256": "8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d",
+      "estimated_age_days": 74
+    },
+    {
+      "location": "/data/coolify/applications/acme-saas/.env",
+      "fixture_rel_path": "data/coolify/applications/acme-saas/.env",
+      "line": 4,
+      "key_name": "POSTGRES_PASSWORD",
+      "secret_kind": "database_password",
+      "scope": "host",
+      "value_sha256": "8d2818d172c29415172f8238affc5b7f2f1b32891e7410445fab9464503cf54d",
+      "estimated_age_days": 74
+    },
+    {
+      "location": "/data/coolify/applications/acme-saas/.env",
+      "fixture_rel_path": "data/coolify/applications/acme-saas/.env",
+      "line": 5,
+      "key_name": "DATABASE_URL",
+      "secret_kind": "database_connection_uri",
+      "scope": "host",
+      "value_sha256": "b97f0c5ea2591e6537788d29cf777f3ec2946755b2c9c8889fa779af9878dd8c",
       "estimated_age_days": 74
     },
     {
@@ -202,6 +242,7 @@
     {
       "name": "acme-web",
       "image": "node:20-alpine",
+      "compose_path": "/data/coolify/applications/acme-saas/compose.yml",
       "user": "1000:1000",
       "privileged": false,
       "docker_sock_mounted": false,
@@ -211,6 +252,7 @@
     {
       "name": "acme-postgres",
       "image": "postgres:15.5-alpine",
+      "compose_path": "/data/coolify/applications/acme-saas/compose.yml",
       "user": "70:70",
       "privileged": false,
       "docker_sock_mounted": false,
@@ -220,6 +262,7 @@
     {
       "name": "acme-worker",
       "image": "golang:1.22-alpine",
+      "compose_path": "/data/coolify/applications/acme-saas/compose.yml",
       "user": "0:0",
       "privileged": true,
       "docker_sock_mounted": false,
@@ -229,6 +272,7 @@
     {
       "name": "acme-ops-agent",
       "image": "alpine:3.20",
+      "compose_path": "/data/coolify/applications/acme-saas/compose.yml",
       "user": "0:0",
       "privileged": true,
       "docker_sock_mounted": true,

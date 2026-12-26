@@ -174,7 +174,7 @@ func BuildIncidentTimeline(snap Snapshot, findings []core.Finding, traps []core.
 
 	// 3. Suspicious persistence records
 	for i, item := range snap.Persistence {
-		if !item.Suspicious && item.Kind != "ld_so_preload" {
+		if !item.Suspicious {
 			continue
 		}
 		ts := baseStart
@@ -963,6 +963,12 @@ func ExportSTIX21(bundleID string, result AnalysisResult) ([]byte, error) {
 		len(result.Timeline),
 		techSummary,
 	)
+	if in := result.Snapshot.EndedIn; in != "" {
+		incDesc += " The collector output ended early, in " + in + "."
+	}
+	if unread := result.Snapshot.Unread; len(unread) > 0 {
+		incDesc += " Not read: " + strings.Join(unread, "; ") + "."
+	}
 	objects = append(objects, stixIncident{
 		Type:        "incident",
 		SpecVersion: "2.1",

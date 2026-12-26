@@ -1,16 +1,12 @@
 package cloudflare
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +38,10 @@ var (
 	ErrSeparateWAFTokenRequired = errors.New("cloudflare: separate minimal-privilege WAF token vault ref is required")
 	// ErrLedgerRequired enforces tamper-evident Audit Ledger logging before any Cloudflare WAF write call.
 	ErrLedgerRequired = errors.New("cloudflare: audit ledger is required before executing approved WAF action")
+	// ErrRemovalUnrecorded means that the rule is gone and the audit ledger could not take the entry about it.
+	ErrRemovalUnrecorded = errors.New("cloudflare: the rule is gone, but the audit ledger has no entry about it")
+	// ErrWAFRuleNotOwned rejects the change of a rule that KYUU did not add.
+	ErrWAFRuleNotOwned = errors.New("cloudflare: the rule was not created by KYUU, or by an earlier version; create a new rule instead")
 	// ErrApprovalRequired indicates a missing or mismatched human approval record.
 	ErrApprovalRequired = errors.New("cloudflare: explicit human approval record is required")
 	// ErrUnauthorizedApprover indicates an approver ID outside the configured AllowedApprovers allowlist.
@@ -130,7 +130,8 @@ type WAFAppliedRule struct {
 }
 
 // WAFApprovalGate enforces default-off opt-in, separate minimal-privilege Vault token resolution,
-// managed_challenge + 7d expiration defaults, approver allowlist verification, and pre-execution Audit Ledger writes.
+// managed_challenge + 7d expiration defaults, approver allowlist verification, and Audit Ledger writes: before a rule is
+// added or changed, and after it is removed.
 type WAFApprovalGate struct {
 	mu               sync.Mutex
 	mutationMu       sync.Mutex
@@ -142,8 +143,9 @@ type WAFApprovalGate struct {
 }
 
 // NewWAFApprovalGate constructs a WAFApprovalGate.
-// When cfg.Enabled is false (the default), construction succeeds so callers can hold a disabled gate safely,
-// and every operation returns ErrWAFActionDisabled without touching Vault or network.
+// When cfg.Enabled is false (the default), construction succeeds so callers can hold a disabled gate safely. It then
+// writes nothing: ErrWAFActionDisabled comes back without touching Vault or network. It still removes what it wrote
+// before, see CanRemove.
 func NewWAFApprovalGate(cfg WAFApprovalConfig, vault *security.Vault, ledger *security.Ledger) (*WAFApprovalGate, error) {
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		cfg.BaseURL = DefaultAPIBaseURL
@@ -175,8 +177,27 @@ func (g *WAFApprovalGate) Enabled() bool {
 	return g != nil && g.cfg.Enabled
 }
 
+// CanRemove reports whether rules can be removed. That takes the zone and its token, not Enabled: a rule still has to end
+// when somebody has switched the writing off since.
+func (g *WAFApprovalGate) CanRemove() bool {
+	return g.validateAccess() == nil
+}
+
 func (g *WAFApprovalGate) validateEnabledInvariants() error {
 	if g == nil || !g.cfg.Enabled {
+		return ErrWAFActionDisabled
+	}
+	if err := g.validateAccess(); err != nil {
+		return err
+	}
+	if len(g.cfg.AllowedApprovers) == 0 {
+		return errors.New("cloudflare: at least one allowed approver ID must be configured")
+	}
+	return g.validateBackends()
+}
+
+func (g *WAFApprovalGate) validateAccess() error {
+	if g == nil {
 		return ErrWAFActionDisabled
 	}
 	if g.vault == nil {
@@ -186,7 +207,7 @@ func (g *WAFApprovalGate) validateEnabledInvariants() error {
 		return ErrLedgerRequired
 	}
 	if strings.TrimSpace(g.cfg.ZoneID) == "" {
-		return errors.New("cloudflare: zone_id is required when WAF action is enabled")
+		return errors.New("cloudflare: cloudflare.waf.zone_id is required")
 	}
 	wafRef, err := validateVaultRef(g.cfg.WAFTokenVaultRef)
 	if err != nil {
@@ -199,10 +220,7 @@ func (g *WAFApprovalGate) validateEnabledInvariants() error {
 	if roRef != "" && wafRef == roRef {
 		return ErrSeparateWAFTokenRequired
 	}
-	if len(g.cfg.AllowedApprovers) == 0 {
-		return errors.New("cloudflare: at least one allowed approver ID must be configured")
-	}
-	return g.validateBackends()
+	return nil
 }
 
 func (g *WAFApprovalGate) resolveMinimalPrivilegeToken() (string, error) {
@@ -451,7 +469,12 @@ func (g *WAFApprovalGate) ApproveAndExecute(ctx context.Context, req WAFMitigati
 	case normReq.Action == WAFActionBlock && g.cfg.IPList.Enabled:
 		err = g.withPendingMutation(ctx, func() error { return g.addListIP(ctx, token, &applied) })
 	default:
-		applied.RulesetID, applied.RuleID, err = g.pushCustomFirewallRule(ctx, token, normReq, expr)
+		applied.RulesetID, applied.RuleID, err = g.addRule(ctx, token, normReq.ZoneID, WAFPhaseCustom, cfCustomRulePayload{
+			Action:      string(normReq.Action),
+			Expression:  expr,
+			Description: fmt.Sprintf("KYUU approved mitigation req=%s expires=%s", normReq.RequestID, normReq.ExpiresAt.Format(time.RFC3339)),
+			Enabled:     true,
+		})
 	}
 	if err != nil {
 		return WAFAppliedRule{}, err
@@ -508,11 +531,11 @@ func (g *WAFApprovalGate) AppliedRules() []WAFAppliedRule {
 	return append([]WAFAppliedRule(nil), g.appliedRules...)
 }
 
-// RevokeExpired deletes any tracked rules whose 7-day (or configured) ExpiresAt has passed,
-// recording each revocation in `security.Ledger` before calling Cloudflare.
+// RevokeExpired deletes any tracked rules whose 7-day (or configured) ExpiresAt has passed and returns their IDs. Those
+// that the audit ledger could not take are among them, and in the error.
 func (g *WAFApprovalGate) RevokeExpired(ctx context.Context, now time.Time) ([]string, error) {
-	if err := g.validateEnabledInvariants(); err != nil {
-		return nil, err
+	if g == nil {
+		return nil, nil
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -531,23 +554,25 @@ func (g *WAFApprovalGate) RevokeExpired(ctx context.Context, now time.Time) ([]s
 		if now.Before(r.ExpiresAt) {
 			continue
 		}
-		if err := g.revoke(ctx, r, "system", "cloudflare.waf.expire_revoke"); err != nil {
-			failures = append(failures, err)
-			continue
+		err := g.revoke(ctx, r, "system", "cloudflare.waf.expire_revoke")
+		if isGone(err) {
+			revokedIDs = append(revokedIDs, r.RuleID)
 		}
-		revokedIDs = append(revokedIDs, r.RuleID)
+		if !errors.Is(err, errUnsettled) {
+			failures = append(failures, err)
+		}
 	}
 
 	return revokedIDs, errors.Join(failures...)
 }
 
-// Revoke deletes one applied rule now, recording `cloudflare.waf.revoke` in security.Ledger before the API call.
+// Revoke deletes one applied rule now and records `cloudflare.waf.revoke`. After ErrRemovalUnrecorded the rule is gone.
 func (g *WAFApprovalGate) Revoke(ctx context.Context, rule WAFAppliedRule, actor string) error {
 	return g.revoke(ctx, rule, actor, "cloudflare.waf.revoke")
 }
 
 func (g *WAFApprovalGate) Rollback(ctx context.Context, rule WAFAppliedRule, approver string) error {
-	if err := g.validateEnabledInvariants(); err != nil {
+	if err := g.validateAccess(); err != nil {
 		return err
 	}
 	if !g.isApproverAllowed(approver) {
@@ -557,7 +582,7 @@ func (g *WAFApprovalGate) Rollback(ctx context.Context, rule WAFAppliedRule, app
 }
 
 func (g *WAFApprovalGate) revoke(ctx context.Context, rule WAFAppliedRule, actor, ledgerAction string) error {
-	if err := g.validateEnabledInvariants(); err != nil {
+	if err := g.validateAccess(); err != nil {
 		return err
 	}
 	if strings.TrimSpace(rule.RuleID) == "" || (!rule.SeparatelyPersisted() && strings.TrimSpace(rule.RulesetID) == "") {
@@ -566,11 +591,7 @@ func (g *WAFApprovalGate) revoke(ctx context.Context, rule WAFAppliedRule, actor
 	if strings.TrimSpace(rule.ZoneID) == "" {
 		rule.ZoneID = g.cfg.ZoneID
 	}
-	action := rule.Action
-	if rule.ListID == "" && action != WAFActionUnderAttack {
-		action = WAFActionManagedChallenge
-	}
-	token, err := g.tokenForAction(action)
+	token, err := g.tokenForRemoval(rule)
 	if err != nil {
 		return err
 	}
@@ -604,39 +625,14 @@ func (g *WAFApprovalGate) revokeLocked(ctx context.Context, token string, rule W
 		}
 		rule = current
 	}
-	if _, err := g.ledger.Append(ledgerAction, core.SanitizeUntrustedText(actor, 80), firstCFString(rule.SourceIP, rule.ZoneID, rule.RuleID), map[string]string{
-		"request_id": rule.RequestID,
-		"zone_id":    rule.ZoneID,
-		"ruleset_id": rule.RulesetID,
-		"rule_id":    rule.RuleID,
-		"expired_at": rule.ExpiresAt.Format(time.RFC3339),
-	}); err != nil {
-		return err
-	}
 	var err error
 	switch {
 	case rule.Action == WAFActionUnderAttack:
 		err = g.restoreSecurityLevel(ctx, token, rule)
 	case rule.ListID != "":
 		err = g.removeListIP(ctx, token, rule)
-	case rule.WasUpdated && strings.TrimSpace(rule.PreviousExpression) != "":
-		prevEnabled := true
-		if rule.PreviousEnabled != nil {
-			prevEnabled = *rule.PreviousEnabled
-		}
-		prevAction := rule.PreviousAction
-		if prevAction == "" {
-			prevAction = WAFActionManagedChallenge
-		}
-		err = g.patchCustomFirewallRule(ctx, token, rule.ZoneID, rule.RulesetID, rule.RuleID, cfCustomRulePayload{
-			Action:      string(prevAction),
-			Expression:  rule.PreviousExpression,
-			Description: rule.PreviousDescription,
-			Enabled:     prevEnabled,
-			RateLimit:   toCFRateLimitPayload(rule.PreviousRateLimit),
-		})
 	default:
-		err = g.deleteCustomFirewallRule(ctx, token, rule.ZoneID, rule.RulesetID, rule.RuleID)
+		err = g.removeRule(ctx, token, rule)
 	}
 	if err != nil {
 		return err
@@ -647,8 +643,24 @@ func (g *WAFApprovalGate) revokeLocked(ctx context.Context, token string, rule W
 		}
 	}
 	g.untrack(rule.RuleID)
+	return recordRemoval(g.ledger, ledgerAction, core.SanitizeUntrustedText(actor, 80), firstCFString(rule.SourceIP, rule.ZoneID, rule.RuleID), map[string]string{
+		"request_id": rule.RequestID,
+		"zone_id":    rule.ZoneID,
+		"ruleset_id": rule.RulesetID,
+		"rule_id":    rule.RuleID,
+		"expired_at": rule.ExpiresAt.Format(time.RFC3339),
+	})
+}
+
+// recordRemoval adds the entry about a rule that is gone.
+func recordRemoval(ledger *security.Ledger, action, actor, target string, details map[string]string) error {
+	if _, err := ledger.AppendRemoval(action, actor, target, details); err != nil {
+		return fmt.Errorf("%w: %w", ErrRemovalUnrecorded, err)
+	}
 	return nil
 }
+
+func isGone(err error) bool { return err == nil || errors.Is(err, ErrRemovalUnrecorded) }
 
 func (g *WAFApprovalGate) untrack(ruleID string) {
 	g.mu.Lock()
@@ -707,10 +719,6 @@ type cfDetailedRuleset struct {
 	ID    string           `json:"id"`
 	Phase string           `json:"phase"`
 	Rules []cfDetailedRule `json:"rules"`
-}
-
-type cfEntrypointCreatePayload struct {
-	Rules []cfCustomRulePayload `json:"rules"`
 }
 
 func toCFRateLimitPayload(rl *WAFRateLimitSpec) *cfRateLimitPayload {
@@ -811,7 +819,7 @@ func (g *WAFApprovalGate) InspectCustomRules(ctx context.Context, zoneID string)
 }
 
 // UpsertCustomRule validates a structured WAFRuleSpec, writes mandatory pre-execution Audit Ledger entries,
-// and creates (POST/PUT) or modifies in-place (PATCH, saving previous expression for rollback) a Cloudflare WAF rule.
+// and creates (POST) a Cloudflare WAF rule or modifies one of KYUU in place (PATCH, saving previous expression for rollback).
 func (g *WAFApprovalGate) UpsertCustomRule(
 	ctx context.Context,
 	spec WAFRuleSpec,
@@ -940,10 +948,10 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 		if prev == nil {
 			return WAFAppliedRule{}, fmt.Errorf("cloudflare: rule %s not found in ruleset %s", norm.RuleID, rs.ID)
 		}
-		if norm.Predicate.Behavior != nil {
-			if managed, _, _ := ParseKYUUWAFDescription(prev.Description); !managed {
-				return WAFAppliedRule{}, fmt.Errorf("cloudflare: rule %s was not created by KYUU; behavior rules never modify it", norm.RuleID)
-			}
+		// The behavior rules of earlier versions have no mark. Those versions changed no rule of the user into one.
+		managed, _, _ := ParseKYUUWAFDescription(prev.Description)
+		if !isAddedByKYUU(prev.Description) && (!managed || norm.Predicate.Behavior == nil) {
+			return WAFAppliedRule{}, fmt.Errorf("%w (rule %s)", ErrWAFRuleNotOwned, norm.RuleID)
 		}
 		existingRulesetID = rs.ID
 	}
@@ -992,10 +1000,7 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 		return WAFAppliedRule{}, fmt.Errorf("cloudflare: append WAF execution to ledger: %w", err)
 	}
 
-	desc := fmt.Sprintf("KYUU auto-defense req=%s expires=%s", reqID, expiresAt.Format(time.RFC3339))
-	if norm.Name != "" {
-		desc = fmt.Sprintf("KYUU %s req=%s expires=%s", norm.Name, reqID, expiresAt.Format(time.RFC3339))
-	}
+	desc := fmt.Sprintf("KYUU %s req=%s expires=%s", firstCFString(strings.TrimPrefix(norm.Name, "kyuu "), "auto-defense"), reqID, expiresAt.Format(time.RFC3339)) + addedByKYUU
 	payload := cfCustomRulePayload{
 		Action:      string(action),
 		Expression:  expr,
@@ -1019,11 +1024,11 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 	}
 
 	if norm.RuleID != "" {
-		if err := g.patchCustomFirewallRule(ctx, token, zid, existingRulesetID, norm.RuleID, payload); err != nil {
+		applied.RulesetID, applied.RuleID, err = g.writeRule(ctx, token, http.MethodPatch,
+			rulesetsPath(zid, existingRulesetID, "rules", norm.RuleID), zid, phase, payload, desc)
+		if err != nil {
 			return WAFAppliedRule{}, err
 		}
-		applied.RulesetID = existingRulesetID
-		applied.RuleID = norm.RuleID
 		// Refreshing a behavior rule extends the same KYUU rule. No previous state is kept, so expiry and
 		// rollback delete the rule instead of restoring its earlier copy.
 		if norm.Predicate.Behavior == nil {
@@ -1035,12 +1040,10 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 			applied.PreviousRateLimit = fromCFRateLimitPayload(prev.RateLimit)
 		}
 	} else {
-		rsID, rID, perr := g.pushRulePayloadToPhase(ctx, token, zid, phase, reqID, payload)
-		if perr != nil {
-			return WAFAppliedRule{}, perr
+		applied.RulesetID, applied.RuleID, err = g.addRule(ctx, token, zid, phase, payload)
+		if err != nil {
+			return WAFAppliedRule{}, err
 		}
-		applied.RulesetID = rsID
-		applied.RuleID = rID
 	}
 
 	g.mu.Lock()
@@ -1060,233 +1063,11 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 	return applied, nil
 }
 
-func (g *WAFApprovalGate) fetchRulesetByPhase(ctx context.Context, token, zoneID, phase string) (cfDetailedRuleset, bool, error) {
-	base := strings.TrimRight(strings.TrimSpace(g.cfg.BaseURL), "/")
-	getURL := fmt.Sprintf("%s/zones/%s/rulesets/phases/%s/entrypoint", base, url.PathEscape(zoneID), url.PathEscape(phase))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, getURL, nil)
-	if err != nil {
-		return cfDetailedRuleset{}, false, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
-	resp, err := g.httpClient().Do(req)
-	if err != nil {
-		return cfDetailedRuleset{}, false, fmt.Errorf("cloudflare: GET ruleset phase %s failed: %w", phase, err)
-	}
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-	_ = resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return cfDetailedRuleset{}, false, nil
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return cfDetailedRuleset{}, false, fmt.Errorf("cloudflare: GET ruleset phase %s returned HTTP %d", phase, resp.StatusCode)
-	}
-	var env cfEnvelope[cfDetailedRuleset]
-	if err := json.Unmarshal(respBytes, &env); err != nil {
-		return cfDetailedRuleset{}, false, fmt.Errorf("cloudflare: decode ruleset phase %s: %w", phase, err)
-	}
-	if !env.Success {
-		return cfDetailedRuleset{}, false, fmt.Errorf("cloudflare: GET ruleset phase %s returned success=false", phase)
-	}
-	return env.Result, true, nil
-}
-
-func (g *WAFApprovalGate) pushRulePayloadToPhase(ctx context.Context, token, zoneID, phase, fallbackID string, ruleBody cfCustomRulePayload) (rulesetID, ruleID string, err error) {
-	base := strings.TrimRight(strings.TrimSpace(g.cfg.BaseURL), "/")
-	rawRule, err := json.Marshal(ruleBody)
-	if err != nil {
-		return "", "", err
-	}
-	postURL := fmt.Sprintf("%s/zones/%s/rulesets/phases/%s/entrypoint/rules",
-		base, url.PathEscape(zoneID), url.PathEscape(phase))
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, postURL, bytes.NewReader(rawRule))
-	if err != nil {
-		return "", "", err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+token)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := g.httpClient().Do(httpReq)
-	if err != nil {
-		return "", "", unconfirmedWrite(fmt.Errorf("cloudflare: POST %s rule failed: %w", phase, err), false)
-	}
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	_ = resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		putBody, _ := json.Marshal(cfEntrypointCreatePayload{Rules: []cfCustomRulePayload{ruleBody}})
-		putURL := fmt.Sprintf("%s/zones/%s/rulesets/phases/%s/entrypoint",
-			base, url.PathEscape(zoneID), url.PathEscape(phase))
-		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, putURL, bytes.NewReader(putBody))
-		if err != nil {
-			return "", "", err
-		}
-		putReq.Header.Set("Authorization", "Bearer "+token)
-		putReq.Header.Set("Content-Type", "application/json")
-
-		putResp, err := g.httpClient().Do(putReq)
-		if err != nil {
-			return "", "", unconfirmedWrite(fmt.Errorf("cloudflare: PUT %s entrypoint failed: %w", phase, err), false)
-		}
-		respBytes, _ = io.ReadAll(io.LimitReader(putResp.Body, 2*1024*1024))
-		_ = putResp.Body.Close()
-		resp = putResp
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", writeStatusError(fmt.Errorf("cloudflare: rulesets API rejected rule with HTTP %d", resp.StatusCode), resp.StatusCode)
-	}
-
-	var env cfEnvelope[cfRuleset]
-	if err := json.Unmarshal(respBytes, &env); err != nil {
-		return "", "", unconfirmedWrite(fmt.Errorf("cloudflare: decode ruleset response: %w", err), true)
-	}
-	if !env.Success {
-		return "", "", unconfirmedWrite(errors.New("cloudflare: rulesets API returned success=false"), true)
-	}
-	rulesetID = env.Result.ID
-	if len(env.Result.Rules) > 0 {
-		ruleID = env.Result.Rules[len(env.Result.Rules)-1].ID
-	}
-	if ruleID == "" {
-		ruleID = fallbackID
-	}
-	return rulesetID, ruleID, nil
-}
-
-func (g *WAFApprovalGate) patchCustomFirewallRule(ctx context.Context, token, zoneID, rulesetID, ruleID string, ruleBody cfCustomRulePayload) error {
-	base := strings.TrimRight(strings.TrimSpace(g.cfg.BaseURL), "/")
-	rawRule, err := json.Marshal(ruleBody)
-	if err != nil {
-		return err
-	}
-	patchURL := fmt.Sprintf("%s/zones/%s/rulesets/%s/rules/%s",
-		base, url.PathEscape(zoneID), url.PathEscape(rulesetID), url.PathEscape(ruleID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, patchURL, bytes.NewReader(rawRule))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := g.httpClient().Do(req)
-	if err != nil {
-		return unconfirmedWrite(fmt.Errorf("cloudflare: PATCH WAF rule %s failed: %w", ruleID, err), false)
-	}
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	_ = resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return writeStatusError(fmt.Errorf("cloudflare: PATCH WAF rule %s returned HTTP %d", ruleID, resp.StatusCode), resp.StatusCode)
-	}
-	var env cfEnvelope[json.RawMessage]
-	if err := json.Unmarshal(respBytes, &env); err != nil {
-		return unconfirmedWrite(fmt.Errorf("cloudflare: decode PATCH WAF rule response: %w", err), true)
-	}
-	if !env.Success {
-		return unconfirmedWrite(errors.New("cloudflare: PATCH WAF rule returned success=false"), true)
-	}
-	return nil
-}
-
 func firstSliceElem(s []string) string {
 	if len(s) == 0 {
 		return ""
 	}
 	return s[0]
-}
-
-func (g *WAFApprovalGate) pushCustomFirewallRule(ctx context.Context, token string, req WAFMitigationRequest, expr string) (rulesetID, ruleID string, err error) {
-	base := strings.TrimRight(strings.TrimSpace(g.cfg.BaseURL), "/")
-	desc := fmt.Sprintf("KYUU approved mitigation req=%s expires=%s", req.RequestID, req.ExpiresAt.Format(time.RFC3339))
-	ruleBody := cfCustomRulePayload{
-		Action:      string(req.Action),
-		Expression:  expr,
-		Description: desc,
-		Enabled:     true,
-	}
-
-	rawRule, err := json.Marshal(ruleBody)
-	if err != nil {
-		return "", "", err
-	}
-
-	postURL := fmt.Sprintf("%s/zones/%s/rulesets/phases/http_request_firewall_custom/entrypoint/rules",
-		base, url.PathEscape(req.ZoneID))
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, postURL, bytes.NewReader(rawRule))
-	if err != nil {
-		return "", "", err
-	}
-	httpReq.Header.Set("Authorization", "Bearer "+token)
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	resp, err := g.httpClient().Do(httpReq)
-	if err != nil {
-		return "", "", fmt.Errorf("cloudflare: POST custom firewall rule failed: %w", err)
-	}
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	_ = resp.Body.Close()
-
-	// If zone has no custom firewall entrypoint ruleset yet, initialize entrypoint via PUT.
-	if resp.StatusCode == http.StatusNotFound {
-		putBody, _ := json.Marshal(cfEntrypointCreatePayload{Rules: []cfCustomRulePayload{ruleBody}})
-		putURL := fmt.Sprintf("%s/zones/%s/rulesets/phases/http_request_firewall_custom/entrypoint",
-			base, url.PathEscape(req.ZoneID))
-		putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, putURL, bytes.NewReader(putBody))
-		if err != nil {
-			return "", "", err
-		}
-		putReq.Header.Set("Authorization", "Bearer "+token)
-		putReq.Header.Set("Content-Type", "application/json")
-
-		putResp, err := g.httpClient().Do(putReq)
-		if err != nil {
-			return "", "", fmt.Errorf("cloudflare: PUT custom firewall entrypoint failed: %w", err)
-		}
-		respBytes, _ = io.ReadAll(io.LimitReader(putResp.Body, 2*1024*1024))
-		_ = putResp.Body.Close()
-		resp = putResp
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", fmt.Errorf("cloudflare: rulesets API rejected rule with HTTP %d", resp.StatusCode)
-	}
-
-	var env cfEnvelope[cfRuleset]
-	if err := json.Unmarshal(respBytes, &env); err != nil {
-		return "", "", fmt.Errorf("cloudflare: decode ruleset response: %w", err)
-	}
-	if !env.Success {
-		return "", "", errors.New("cloudflare: rulesets API returned success=false")
-	}
-
-	rulesetID = env.Result.ID
-	if len(env.Result.Rules) > 0 {
-		ruleID = env.Result.Rules[len(env.Result.Rules)-1].ID
-	}
-	if ruleID == "" {
-		ruleID = req.RequestID
-	}
-	return rulesetID, ruleID, nil
-}
-
-func (g *WAFApprovalGate) deleteCustomFirewallRule(ctx context.Context, token, zoneID, rulesetID, ruleID string) error {
-	base := strings.TrimRight(strings.TrimSpace(g.cfg.BaseURL), "/")
-	delURL := fmt.Sprintf("%s/zones/%s/rulesets/%s/rules/%s",
-		base, url.PathEscape(zoneID), url.PathEscape(rulesetID), url.PathEscape(ruleID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, delURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := g.httpClient().Do(req)
-	if err != nil {
-		return fmt.Errorf("cloudflare: DELETE expired WAF rule failed: %w", err)
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024*1024))
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
-		return fmt.Errorf("cloudflare: DELETE expired WAF rule returned HTTP %d", resp.StatusCode)
-	}
-	return nil
 }
 
 func validatePublicAttackerIP(raw string) (string, error) {

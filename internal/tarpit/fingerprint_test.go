@@ -244,11 +244,19 @@ func TestTwoDeploymentsShareNoDistinctiveToken(t *testing.T) {
 	}
 }
 
+var randomID = regexp.MustCompile(`[a-z0-9]{16,}`)
+
 func TestResponsesNeverNameTheTarpit(t *testing.T) {
 	banned := []string{"kyuu", "tarpit", "honeypot", "decoy", "canary", "synthetic", "shard", "control plane", "schema_revision", "window_drift",
 		"fake", " lure", "\"lure", "_lure"}
 	for i := 0; i < 40; i++ {
-		text := strings.ToLower(corpus(t, fmt.Sprintf("deployment-%d", i)))
+		// A random identifier spells one of the words now and then.
+		text := randomID.ReplaceAllStringFunc(strings.ToLower(corpus(t, fmt.Sprintf("deployment-%d", i))), func(id string) string {
+			if strings.ContainsAny(id, "0123456789") {
+				return ""
+			}
+			return id
+		})
 		for _, word := range banned {
 			if at := strings.Index(text, word); at >= 0 {
 				t.Errorf("seed %d contains %q: ...%s...", i, word, text[max(0, at-60):min(len(text), at+60)])

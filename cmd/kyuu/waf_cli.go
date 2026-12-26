@@ -73,7 +73,7 @@ func bindWAFPredicateFlags(fs *flag.FlagSet, opts *app.WAFUpsertOptions, h *wafP
 	fs.StringVar(&opts.Backend, "backend", "", "WAF backend: auto, cloudflare, local_nginx, or local_caddy")
 	fs.StringVar(&opts.ZoneID, "zone-id", "", "Cloudflare zone ID")
 	fs.StringVar(&opts.TargetID, "target", "", "Target ID")
-	fs.StringVar(&opts.RuleID, "rule-id", "", "Existing WAF rule ID to modify in place")
+	fs.StringVar(&opts.RuleID, "rule-id", "", "ID of a rule that KYUU created, to change it")
 	fs.StringVar(&opts.Name, "name", "", "Rule description")
 	fs.StringVar(&opts.Action, "action", "", "WAF action: managed_challenge, js_challenge, block, rate_limit, or log")
 	fs.StringVar(&opts.Preset, "preset", "", "Preset rule: anti-artex-recon, anti-artex-proxy-bypass, or anti-ocr-auth")

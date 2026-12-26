@@ -68,6 +68,22 @@ func (g *WAFApprovalGate) tokenForAction(action WAFAction) (string, error) {
 	if !enabled {
 		return "", ErrWAFActionDisabled
 	}
+	return g.edgeToken(ref)
+}
+
+// tokenForRemoval returns the token that wrote rule. The switch of its backend can be off by now.
+func (g *WAFApprovalGate) tokenForRemoval(rule WAFAppliedRule) (string, error) {
+	switch {
+	case rule.Action == WAFActionUnderAttack:
+		return g.edgeToken(g.cfg.UnderAttack.TokenVaultRef)
+	case rule.ListID != "":
+		return g.edgeToken(g.cfg.IPList.TokenVaultRef)
+	default:
+		return g.resolveMinimalPrivilegeToken()
+	}
+}
+
+func (g *WAFApprovalGate) edgeToken(ref string) (string, error) {
 	token, err := g.vault.Get(strings.TrimSpace(ref))
 	if err != nil {
 		return "", err
@@ -109,10 +125,34 @@ func (g *WAFApprovalGate) rememberPending(rule WAFAppliedRule) error {
 	return nil
 }
 
+// settleAfter is how long a change without an answer can still take effect.
+const settleAfter = 10 * time.Minute
+
+var errUnsettled = errors.New("cloudflare: the change was not confirmed and can still take effect; KYUU looks for it again")
+
+// unsettled reports whether a change that is not there can still come: no answer named the operation of the list, or the
+// record was left to the next cleanup.
+func (r WAFAppliedRule) unsettled() bool {
+	unconfirmed := r.ListOperationID == "" && (r.ListID != "" || !r.ExpiresAt.After(r.AppliedAt))
+	return unconfirmed && time.Since(r.AppliedAt) < settleAfter
+}
+
+// takeBackLater leaves a change that was not confirmed to the next cleanup, also when this approval context has expired.
+func (g *WAFApprovalGate) takeBackLater(rule WAFAppliedRule, err error) error {
+	rule.ExpiresAt = rule.AppliedAt
+	return &WAFWriteError{Err: errors.Join(err, g.updatePending(rule))}
+}
+
+// forgetRejected drops the record of a change that was not made. When nobody knows that, it returns a WAFWriteError.
 func (g *WAFApprovalGate) forgetRejected(rule WAFAppliedRule, err error) error {
+	if err == nil {
+		return nil
+	}
 	var api *edgeAPIError
 	if !errors.As(err, &api) || api.status >= 500 {
-		return err
+		if errors.As(unconfirmedWrite(err, false), new(*WAFWriteError)) {
+			return g.takeBackLater(rule, err)
+		}
 	}
 	if g.cfg.DeletePending != nil {
 		if deleteErr := g.cfg.DeletePending(rule); deleteErr != nil {
@@ -160,7 +200,7 @@ func (g *WAFApprovalGate) edgeAPIWithResultInfo(ctx context.Context, token, verb
 	}
 	defer resp.Body.Close()
 	var env cfEnvelope[json.RawMessage]
-	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&env)
+	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&env)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || decodeErr == nil && !env.Success {
 		e := &edgeAPIError{status: resp.StatusCode}
 		if len(env.Errors) > 0 {
@@ -313,22 +353,16 @@ func (g *WAFApprovalGate) addListIP(ctx context.Context, token string, rule *WAF
 		return g.forgetRejected(*rule, listWriteError(err))
 	}
 	rule.ListOperationID = op.ID
-	if err := g.updateListPending(*rule); err != nil {
-		return err
+	if err := g.updatePending(*rule); err != nil {
+		return &WAFWriteError{Err: err}
 	}
 	if err := g.waitListOperation(ctx, token, rule.ListAccountID, op); err != nil {
-		if op.ID != "" {
-			// Reconcile the accepted operation on the next cleanup pass, even if
-			// this approval context has expired.
-			rule.ExpiresAt = rule.AppliedAt
-			return errors.Join(err, g.updateListPending(*rule))
-		}
-		return err
+		return g.takeBackLater(*rule, err)
 	}
 	return nil
 }
 
-func (g *WAFApprovalGate) updateListPending(rule WAFAppliedRule) error {
+func (g *WAFApprovalGate) updatePending(rule WAFAppliedRule) error {
 	if g.cfg.UpdatePending != nil {
 		if err := g.cfg.UpdatePending(rule); err != nil {
 			return err
@@ -346,7 +380,7 @@ func (g *WAFApprovalGate) updateListPending(rule WAFAppliedRule) error {
 }
 
 func (g *WAFApprovalGate) removeListIP(ctx context.Context, token string, rule WAFAppliedRule) error {
-	if rule.ListID != g.cfg.IPList.ID || rule.ListAccountID != g.cfg.IPList.AccountID || !g.cfg.IPList.Enabled {
+	if rule.ListID != g.cfg.IPList.ID || rule.ListAccountID != g.cfg.IPList.AccountID {
 		return errors.New("cloudflare: restore the original IP List configuration before revoking items")
 	}
 	if rule.ListOperationID != "" {
@@ -376,6 +410,9 @@ func (g *WAFApprovalGate) removeListIP(ctx context.Context, token string, rule W
 			return listWriteError(err)
 		}
 		return g.waitListOperation(ctx, token, rule.ListAccountID, op)
+	}
+	if rule.unsettled() {
+		return errUnsettled
 	}
 	return nil
 }
@@ -428,8 +465,14 @@ func (g *WAFApprovalGate) restoreSecurityLevel(ctx context.Context, token string
 		return errors.New("cloudflare: restore the original zone configuration before rolling back Under Attack")
 	}
 	level, err := g.securityLevel(ctx, token, rule.ZoneID)
-	if err != nil || level != string(WAFActionUnderAttack) {
+	switch {
+	case err != nil:
 		return err
+	case level == string(WAFActionUnderAttack):
+		return g.setSecurityLevel(ctx, token, rule.ZoneID, rule.PreviousSecurityLevel)
+	case rule.unsettled():
+		return errUnsettled
+	default:
+		return nil
 	}
-	return g.setSecurityLevel(ctx, token, rule.ZoneID, rule.PreviousSecurityLevel)
 }

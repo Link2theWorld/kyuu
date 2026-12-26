@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -133,6 +135,7 @@ func (c *ExposureCollector) Collect(ctx context.Context, target core.TargetConfi
 		if err != nil {
 			return nil, err
 		}
+		logins, loginsRead := c.fetchAccessApps(ctx, token, z)
 		for _, rec := range records {
 			recType := strings.ToUpper(strings.TrimSpace(rec.Type))
 			targetVal := strings.TrimSpace(rec.Content)
@@ -152,6 +155,9 @@ func (c *ExposureCollector) Collect(ctx context.Context, target core.TargetConfi
 				"proxiable":         rec.Proxiable,
 				"ttl":               rec.TTL,
 				"origin_ip_exposed": originExposed,
+			}
+			if loginsRead {
+				data["access_protected"] = rec.Proxied && asksForLogin(logins, rec.Name)
 			}
 			key := fmt.Sprintf("%s:%s:%s:%s", z.ID, recType, strings.ToLower(strings.TrimSpace(rec.Name)), rec.ID)
 			f := core.NewFact(c.ID(), targetID, FactCloudflareDNSRecord, key, data)
@@ -190,9 +196,26 @@ type cfAPIError struct {
 }
 
 type cfZone struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Status string `json:"status"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Account struct {
+		ID string `json:"id"`
+	} `json:"account"`
+}
+
+// cfAccessApp is an application of Cloudflare Access, which asks for a login in front of its names.
+type cfAccessApp struct {
+	Type              string   `json:"type"`
+	Domain            string   `json:"domain"`
+	SelfHostedDomains []string `json:"self_hosted_domains"`
+	Destinations      []struct {
+		URI string `json:"uri"`
+	} `json:"destinations"`
+	Policies []struct {
+		Decision string                       `json:"decision"`
+		Include  []map[string]json.RawMessage `json:"include"`
+	} `json:"policies"`
 }
 
 type cfDNSRecord struct {
@@ -327,6 +350,59 @@ func (c *ExposureCollector) fetchDNSRecords(ctx context.Context, token, zoneID s
 		page++
 	}
 	return records, nil
+}
+
+// fetchAccessApps returns the applications of Cloudflare Access. ok is false when the token may not read them.
+func (c *ExposureCollector) fetchAccessApps(ctx context.Context, token string, z cfZone) (apps []cfAccessApp, ok bool) {
+	for _, owner := range []string{"/accounts/" + url.PathEscape(z.Account.ID), "/zones/" + url.PathEscape(z.ID)} {
+		for page := 1; ; page++ {
+			var env cfEnvelope[[]cfAccessApp]
+			status, err := c.getJSON(ctx, token, fmt.Sprintf("%s/access/apps?per_page=100&page=%d", owner, page), &env)
+			if err != nil || status != http.StatusOK || !env.Success {
+				break
+			}
+			apps = append(apps, env.Result...)
+			if env.ResultInfo == nil || page >= env.ResultInfo.TotalPages || len(env.Result) == 0 {
+				return apps, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// asksForLogin says whether one of the applications stands in front of every page of a name.
+func asksForLogin(apps []cfAccessApp, name string) bool {
+	labels := func(host string) string {
+		return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(host)), ".", "/")
+	}
+	for _, a := range apps {
+		if !slices.Contains([]string{"self_hosted", "ssh", "vnc", "rdp"}, a.Type) || a.letsEveryoneIn() {
+			continue
+		}
+		covers := append([]string{a.Domain}, a.SelfHostedDomains...)
+		for _, d := range a.Destinations {
+			covers = append(covers, d.URI)
+		}
+		for _, c := range covers {
+			host, page, _ := strings.Cut(c, "/")
+			// A * stands for letters of one label.
+			if ok, _ := path.Match(labels(host), labels(name)); ok && (page == "" || page == "*") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a cfAccessApp) letsEveryoneIn() bool {
+	for _, p := range a.Policies {
+		for _, who := range p.Include {
+			if _, everyone := who["everyone"]; everyone && p.Decision == "bypass" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *ExposureCollector) fetchZoneSecurityFact(ctx context.Context, token, targetID string, z cfZone, collectedAt time.Time) (core.Fact, error) {

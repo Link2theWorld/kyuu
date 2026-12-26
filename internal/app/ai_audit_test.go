@@ -45,7 +45,7 @@ func TestAudit_AIHostFixture_NoLLMParity(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"model": "gpt-4o-mini",
-			"choices": [{"message": {"role": "assistant", "content": "{\"template_id\":\"ZT-02/panel-tunnel-isolate\",\"explanation\":\"Keep the service on loopback on HOST_01.\"}"}}],
+			"choices": [{"message": {"role": "assistant", "content": "{\"template_id\":\"ZT-02/close-port\",\"explanation\":\"Keep the service on loopback on HOST_01.\"}"}}],
 			"usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}
 		}`))
 	}))
@@ -120,13 +120,12 @@ func TestAudit_AIHostFixture_NoLLMParity(t *testing.T) {
 		byTitle[f.Title] = f.Severity
 	}
 	for title, sev := range map[string]core.RiskLevel{
-		"LiteLLM 4000 open to the internet":                              core.RiskCritical,
-		"Open WebUI 3000 open to the internet":                           core.RiskCritical,
-		"Ollama 11434 open to the internet":                              core.RiskHigh,
-		"Open WebUI sign-up open · default role user":                    core.RiskCritical,
-		"LiteLLM models editable through the API · admin UI without SSO": core.RiskMedium,
-		"MCP Inspector proxy auth off":                                   core.RiskHigh,
-		"MCP Inspector 6277 listening on 10.0.0.5":                       core.RiskHigh,
+		"LiteLLM 4000 open to the internet":           core.RiskCritical,
+		"Open WebUI 3000 open to the internet":        core.RiskCritical,
+		"Ollama 11434 open to the internet":           core.RiskHigh,
+		"Open WebUI sign-up open · default role user": core.RiskCritical,
+		"MCP Inspector proxy auth off":                core.RiskHigh,
+		"MCP Inspector 6277 listening on 10.0.0.5":    core.RiskHigh,
 	} {
 		got, ok := byTitle[title]
 		if !ok {

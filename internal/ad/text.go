@@ -87,10 +87,7 @@ func rdnValue(rdn string) (string, string) {
 	return strings.ToLower(strings.TrimSpace(rdn[:i])), strings.TrimSpace(rdn[i+1:])
 }
 
-var (
-	dnsLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	dnsNamePattern  = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
-)
+var dnsLabelPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // domainDN keeps only the DC= components of dn ("OU=x,DC=example,DC=com" -> "DC=example,DC=com").
 func domainDN(dn string) string {
@@ -139,8 +136,8 @@ func foreignSID(dn string) (string, bool) {
 
 var safeNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._$-]{0,63}$`)
 
-// psQuote single-quotes s for PowerShell. Callers pass only values that already passed
-// validSID or safeNamePattern; quoting is defense in depth.
+// psQuote single-quotes s for PowerShell. Callers pass only values that already passed validSID; quoting is defense
+// in depth.
 func psQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
@@ -151,14 +148,6 @@ func psIdentity(sid string) string {
 		return ""
 	}
 	return psQuote(sid)
-}
-
-// commentName returns name for use after "#" in a command, or "" when it is not a plain account name.
-func commentName(name string) string {
-	if safeNamePattern.MatchString(name) {
-		return name
-	}
-	return ""
 }
 
 func titleName(name string) string { return cleanText(name, maxTitleName) }

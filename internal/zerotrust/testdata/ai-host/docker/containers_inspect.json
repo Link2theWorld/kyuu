@@ -2,21 +2,24 @@
   {
     "Id": "a1000000000000000000000000000000000000000000000000000000000000a1",
     "Name": "/open-webui",
-    "Image": "ghcr.io/open-webui/open-webui:v0.6.30",
+    "Image": "sha256:4fe5acb64e7c31d649be90126cf05616224366cb846b6350886db5281d456ef8",
     "Config": {
+      "Image": "ghcr.io/open-webui/open-webui:v0.6.30",
       "User": "",
-      "Env": ["ENABLE_SIGNUP=true", "DEFAULT_USER_ROLE=user", "WEBUI_SECRET_KEY=kyuu_synth_webui_secret_0001", "OLLAMA_BASE_URL=http://host.docker.internal:11434"]
+      "Env": ["ENABLE_SIGNUP=true", "DEFAULT_USER_ROLE=user", "ENABLE_PERSISTENT_CONFIG=False", "WEBUI_SECRET_KEY=kyuu_synth_webui_secret_0001", "OLLAMA_BASE_URL=http://host.docker.internal:11434"]
     },
+    "Mounts": [{"Type": "volume", "Name": "open-webui", "Source": "/var/lib/docker/volumes/open-webui/_data", "Destination": "/app/backend/data", "RW": true}],
     "HostConfig": {"Privileged": false, "NetworkMode": "bridge", "CapAdd": [], "Binds": []},
     "NetworkSettings": {"Ports": {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "3000"}]}}
   },
   {
     "Id": "a2000000000000000000000000000000000000000000000000000000000000a2",
     "Name": "/litellm",
-    "Image": "ghcr.io/berriai/litellm:main-v1.55.3",
+    "Image": "sha256:4c2e8ce3cd4954453cbfe0cb6ff8f089262aa8523ae59dbc08bbc4799418ceb0",
     "Config": {
+      "Image": "ghcr.io/berriai/litellm:main-v1.55.3",
       "User": "",
-      "Env": ["STORE_MODEL_IN_DB=True", "LITELLM_MASTER_KEY=kyuu_synth_litellm_master_0002"]
+      "Env": ["LITELLM_MASTER_KEY=kyuu_synth_litellm_master_0002"]
     },
     "HostConfig": {"Privileged": false, "NetworkMode": "bridge", "CapAdd": [], "Binds": []},
     "NetworkSettings": {"Ports": {"4000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "4000"}]}}
@@ -24,8 +27,9 @@
   {
     "Id": "a3000000000000000000000000000000000000000000000000000000000000a3",
     "Name": "/mcp-inspector",
-    "Image": "ghcr.io/modelcontextprotocol/inspector:0.17.0",
+    "Image": "sha256:366ff4a4436c23c6fe7d8329bda8be42e8f97f826ad02b96878f39d1bfafdd26",
     "Config": {
+      "Image": "ghcr.io/modelcontextprotocol/inspector:0.17.0",
       "User": "",
       "Env": ["DANGEROUSLY_OMIT_AUTH=true", "HOST=0.0.0.0"]
     },

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -37,13 +38,6 @@ type ApproveResult struct {
 
 // maxWAFTTL is the ceiling: approved IP mitigations expire automatically within 7 days.
 const maxWAFTTL = cloudflare.DefaultWAFTTL
-
-// wafRuleTracker is satisfied by WAFApprovalGate versions that can restore persisted applied rules,
-// allowing a long-running `kyuu serve` to revoke rules applied by one-shot `kyuu approve` runs.
-type wafRuleTracker interface {
-	TrackAppliedRules(rules []cloudflare.WAFAppliedRule)
-	AppliedRules() []cloudflare.WAFAppliedRule
-}
 
 // newWAFGate builds the opt-in WAF approval gate from configuration (disabled unless cloudflare.waf.enabled).
 func newWAFGate(g GlobalOptions, cfg *core.Config, vault *security.Vault, ledger *security.Ledger) (*cloudflare.WAFApprovalGate, error) {
@@ -127,36 +121,32 @@ func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*App
 	if err != nil {
 		return nil, err
 	}
-	if !cfg.Cloudflare.WAF.Enabled {
+	if !cfg.Cloudflare.WAF.Enabled && opts.Rollback == "" {
 		return nil, fmt.Errorf("%w (set cloudflare.waf.enabled, zone_id, waf_token_vault_ref, and allowed_approvers in kyuu.yaml)", cloudflare.ErrWAFActionDisabled)
 	}
 	vault, err := OpenVaultIfNeeded(g, cfg, false)
 	if err != nil {
 		return nil, err
 	}
-	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
-	if err != nil {
-		return nil, err
-	}
+	ledger := security.OpenLedgerForRemoval(cfg.Storage.LedgerPath) // a broken one takes no new rule
 	gate, err := newWAFGate(g, cfg, vault, ledger)
 	if err != nil {
 		return nil, err
 	}
 	if opts.Rollback != "" {
 		rules, err := loadPendingWAFRules(cfg)
-		if err != nil {
-			return nil, err
-		}
 		for _, rule := range rules {
 			if rule.RequestID == opts.Rollback {
-				if err := gate.Rollback(ctx, rule, strings.TrimSpace(opts.Approver)); err != nil {
+				if err := gate.Rollback(ctx, rule, strings.TrimSpace(opts.Approver)); errors.Is(err, cloudflare.ErrRemovalUnrecorded) {
+					_, _ = fmt.Fprintf(g.stdout(), " %s\n", core.SanitizeUntrustedText(err.Error(), 240)) // it is gone all the same
+				} else if err != nil {
 					return nil, err
 				}
 				_, _ = fmt.Fprintf(g.stdout(), " Cloudflare mitigation rolled back · %s\n", rule.RequestID)
 				return &ApproveResult{Applied: rule}, nil
 			}
 		}
-		return nil, errors.New("app: no tracked IP List or Under Attack mitigation with that request ID")
+		return nil, errors.Join(errors.New("app: no tracked IP List or Under Attack mitigation with that request ID"), err)
 	}
 
 	now := g.nowUTC()
@@ -182,17 +172,12 @@ func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*App
 	if err != nil {
 		return nil, err
 	}
-	if err := appendWAFRuleRecord(cfg, applied); err != nil {
-		return nil, err
-	}
+	// The rule is in place from here on, so a later error does not hide it.
 	res := &ApproveResult{Request: req, Applied: applied}
-
+	err = appendWAFRuleRecord(cfg, applied)
 	if opts.SubmitCrowdSec {
-		sig, err := submitCrowdSecForIP(ctx, cfg, vault, ledger, applied.SourceIP)
-		if err != nil {
-			return nil, err
-		}
-		res.CrowdSecSignal = sig
+		sig, sigErr := submitCrowdSecForIP(ctx, cfg, vault, ledger, applied.SourceIP)
+		res.CrowdSecSignal, err = sig, errors.Join(err, sigErr)
 	}
 
 	out := g.stdout()
@@ -209,7 +194,7 @@ func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*App
 	if res.CrowdSecSignal != nil {
 		_, _ = fmt.Fprintf(out, "   CrowdSec      passive signal submitted · scenario %s\n", res.CrowdSecSignal.Scenario)
 	}
-	return res, nil
+	return res, err
 }
 
 // submitCrowdSecForIP shares a passive CrowdSec signal only for a confirmed internal canary intrusion
@@ -260,6 +245,9 @@ func wafRulesPath(cfg *core.Config) string {
 	return filepath.Join(filepath.Dir(cfg.Storage.DBPath), "cloudflare_waf_rules.json")
 }
 
+// errWAFRecordsDamaged is the state of a list that KYUU cannot read. The next change moves it aside.
+var errWAFRecordsDamaged = errors.New("app: the list of Cloudflare rules is damaged; KYUU keeps it as cloudflare_waf_rules.json.damaged")
+
 func loadWAFRuleRecords(cfg *core.Config) ([]cloudflare.WAFAppliedRule, error) {
 	raw, err := os.ReadFile(wafRulesPath(cfg))
 	if errors.Is(err, os.ErrNotExist) {
@@ -270,66 +258,64 @@ func loadWAFRuleRecords(cfg *core.Config) ([]cloudflare.WAFAppliedRule, error) {
 	}
 	var rules []cloudflare.WAFAppliedRule
 	if err := json.Unmarshal(raw, &rules); err != nil {
-		return nil, fmt.Errorf("app: parse %s: %w", filepath.Base(wafRulesPath(cfg)), err)
+		return nil, fmt.Errorf("%w: %w", errWAFRecordsDamaged, err)
 	}
 	return rules, nil
 }
 
-func saveWAFRuleRecords(cfg *core.Config, rules []cloudflare.WAFAppliedRule) error {
-	sort.SliceStable(rules, func(i, j int) bool { return rules[i].AppliedAt.Before(rules[j].AppliedAt) })
-	raw, err := json.MarshalIndent(rules, "", "  ")
-	if err != nil {
-		return err
-	}
-	p := wafRulesPath(cfg)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(p, append(raw, '\n'), 0o600)
+// changeWAFRuleRecords rewrites the list while no other process does. The rules of a damaged list still end, because
+// their descriptions in the zone hold the expiry as well.
+func changeWAFRuleRecords(cfg *core.Config, change func([]cloudflare.WAFAppliedRule) []cloudflare.WAFAppliedRule) error {
+	return withPendingWAFMutation(context.Background(), cfg, func() error {
+		path := wafRulesPath(cfg)
+		rules, err := loadWAFRuleRecords(cfg)
+		if errors.Is(err, errWAFRecordsDamaged) {
+			err = os.Rename(path, path+".damaged")
+		}
+		if err != nil {
+			return err
+		}
+		before := len(rules)
+		if rules = change(rules); len(rules) == before {
+			return nil
+		}
+		sort.SliceStable(rules, func(i, j int) bool { return rules[i].AppliedAt.Before(rules[j].AppliedAt) })
+		raw, err := json.MarshalIndent(rules, "", "  ")
+		if err != nil {
+			return err
+		}
+		return replaceFile(path, append(raw, '\n'))
+	})
 }
 
 func appendWAFRuleRecord(cfg *core.Config, rule cloudflare.WAFAppliedRule) error {
 	if rule.SeparatelyPersisted() {
 		return nil
 	}
-	rules, err := loadWAFRuleRecords(cfg)
-	if err != nil {
-		return err
-	}
-	rules = append(rules, rule)
-	return saveWAFRuleRecords(cfg, rules)
+	return changeWAFRuleRecords(cfg, func(rules []cloudflare.WAFAppliedRule) []cloudflare.WAFAppliedRule {
+		return append(rules, rule)
+	})
 }
 
-// revokeExpiredWAFRules restores persisted rules into the gate (when supported), revokes expired ones
-// through gate.RevokeExpired, and rewrites the persisted record set. It is a no-op when the gate is disabled.
+func removeWAFRuleRecords(cfg *core.Config, ruleIDs ...string) error {
+	if len(ruleIDs) == 0 {
+		return nil
+	}
+	return changeWAFRuleRecords(cfg, func(rules []cloudflare.WAFAppliedRule) []cloudflare.WAFAppliedRule {
+		return slices.DeleteFunc(rules, func(r cloudflare.WAFAppliedRule) bool { return slices.Contains(ruleIDs, r.RuleID) })
+	})
+}
+
+// revokeExpiredWAFRules makes the gate track the recorded rules, revokes the expired ones and drops their records. A
+// record or a rule that fails does not hold up the others.
 func revokeExpiredWAFRules(ctx context.Context, cfg *core.Config, gate *cloudflare.WAFApprovalGate, now time.Time) ([]string, error) {
-	if gate == nil || !gate.Enabled() {
-		return nil, nil
+	persisted, persistedErr := loadWAFRuleRecords(cfg)
+	if errors.Is(persistedErr, errWAFRecordsDamaged) {
+		persistedErr = errors.Join(persistedErr, changeWAFRuleRecords(cfg, func(kept []cloudflare.WAFAppliedRule) []cloudflare.WAFAppliedRule { return kept }))
 	}
-	persisted, err := loadWAFRuleRecords(cfg)
-	if err != nil {
-		return nil, err
-	}
-	tracker, canTrack := any(gate).(wafRuleTracker)
-	pending, err := loadPendingWAFRules(cfg)
-	if err != nil {
-		return nil, err
-	}
-	if canTrack {
-		tracker.TrackAppliedRules(append(persisted, pending...))
-	}
+	pending, pendingErr := loadPendingWAFRules(cfg)
+	gate.TrackAppliedRules(append(persisted, pending...))
 	revoked, revokeErr := gate.RevokeExpired(ctx, now)
-	revokeErr = errors.Join(revokeErr, closeRevokedWAFRecords(ctx, cfg, revoked, now))
-	if canTrack {
-		var legacy []cloudflare.WAFAppliedRule
-		for _, rule := range tracker.AppliedRules() {
-			if !rule.SeparatelyPersisted() {
-				legacy = append(legacy, rule)
-			}
-		}
-		if len(legacy) != len(persisted) {
-			return revoked, errors.Join(revokeErr, saveWAFRuleRecords(cfg, legacy))
-		}
-	}
-	return revoked, revokeErr
+	return revoked, errors.Join(persistedErr, pendingErr, revokeErr,
+		closeRevokedWAFRecords(ctx, cfg, revoked, now), removeWAFRuleRecords(cfg, revoked...))
 }

@@ -284,6 +284,71 @@ func TestAutoDefenseFastTriageNoLLMDeterministicParity(t *testing.T) {
 	}
 }
 
+// Somebody who guesses SSH passwords is not slowed down by a limit on the website, which only holds up its visitors.
+func TestSSHGuessesLeaveTheWebsiteAlone(t *testing.T) {
+	policy := AutoDefensePolicy{Enabled: true, AllowWAFModify: true, AllowFirewallHotDeploy: true}
+	guesses := AnomalySummary{Category: "auth_bruteforce", Severity: core.RiskHigh, SourceIPs: []string{"198.51.100.20"}, SourceVerified: true, Signals: []string{"ssh_auth_bruteforce", "ssh_preauth_probe"}}
+	server := TargetSpec{TargetID: "web-01"}
+	if waf, fw := buildDeterministicWAFPlan(guesses, policy, "1h"), buildDeterministicFirewallArgs(guesses, server, policy, "1h"); len(waf)+len(fw) > 0 {
+		t.Errorf("five failed SSH logins: %v %v", waf, fw)
+	}
+	guesses.Severity = core.RiskCritical
+	if fw := buildDeterministicFirewallArgs(guesses, server, policy, "1h"); len(fw) != 1 || fw[0]["kind"] != "block_source" {
+		t.Errorf("ten failed SSH logins: %v", fw)
+	}
+	website := AnomalySummary{Category: "auth_bruteforce", Severity: core.RiskHigh, SourceIPs: guesses.SourceIPs, SourceVerified: true, Signals: []string{"auth_bruteforce"}, Paths: []string{"/login"}}
+	if waf := buildDeterministicWAFPlan(website, policy, "1h"); len(waf) == 0 {
+		t.Error("failed sign-ins on the website: no web firewall rule")
+	}
+}
+
+// Many clients that came once are kept out by a rule for their network.
+func TestRulesForANetwork(t *testing.T) {
+	mitigate := func(a AnomalySummary) *stubDefenseProviders {
+		stub := &stubDefenseProviders{}
+		orch := NewOrchestrator(OrchestratorConfig{LLM: core.LLMConfig{NoLLM: true}, Providers: Providers{Target: stub, WAF: stub, Firewall: stub}})
+		if _, err := orch.RunMission(t.Context(), MissionRequest{
+			Target: "web-01", FastTriage: true, Anomalies: []AnomalySummary{a},
+			AutoDefense: AutoDefensePolicy{Enabled: true, Mode: core.AutoDefenseModeAuto, AllowWAFModify: true, AllowFirewallHotDeploy: true, DefaultWAFAction: "managed_challenge"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return stub
+	}
+	crowd := AnomalySummary{
+		BundleID: "abnd_crowd", Category: "distributed_replay", Severity: core.RiskHigh, SourceCIDRs: []string{"2001:db8:40::/44"}, SourceVerified: true,
+		Signals: []string{"one_shot_sources"}, Summary: "20 addresses came once and left",
+	}
+	stub := mitigate(crowd)
+	if len(stub.wafUpserts) != 1 || !stub.wafUpserts[0].Confirmed || stub.wafUpserts[0].Action != "managed_challenge" || stub.wafUpserts[0].Reason != crowd.Summary {
+		t.Errorf("website rules: %+v", stub.wafUpserts)
+	}
+	if len(stub.fwDeploys) != 1 || stub.fwDeploys[0].Source != "2001:db8:40::/44" || !stub.fwDeploys[0].Confirmed || stub.fwDeploys[0].Reason != crowd.Summary {
+		t.Errorf("firewall: %+v", stub.fwDeploys)
+	}
+
+	replay := AnomalySummary{
+		BundleID: "abnd_replay", Category: "distributed_replay", Severity: core.RiskHigh, SourceIPs: []string{"198.51.100.7", "203.0.113.8"}, SourceVerified: true,
+		Signals: []string{"distributed_replay"}, Paths: []string{"/login"},
+	}
+	stub = mitigate(replay)
+	if len(stub.fwDeploys) != 0 {
+		t.Errorf("blocked an address for one request: %+v", stub.fwDeploys)
+	}
+	if confirmed, _ := deriveFirewallEvidenceAttributes([]AnomalySummary{replay}, "block_source", "203.0.113.8", nil); confirmed {
+		t.Error("one address of a replay counts as confirmed")
+	}
+	single := replay
+	single.Category = "ai_pentest_agent"
+	if stub = mitigate(single); len(stub.fwDeploys) != 2 || len(stub.wafUpserts) != 1 || !stub.wafUpserts[0].Confirmed {
+		t.Errorf("single addresses: website %+v, firewall %+v", stub.wafUpserts, stub.fwDeploys)
+	}
+	single.SourceIPs, single.SourceCIDRs = nil, []string{"2001:db8:1:2::/64"} // what one customer has
+	if stub = mitigate(single); len(stub.wafUpserts) != 1 || !stub.wafUpserts[0].Confirmed {
+		t.Errorf("one IPv6 client: website %+v", stub.wafUpserts)
+	}
+}
+
 func TestAutoDefenseLLMReActRedactionAndRestoreToolArgs(t *testing.T) {
 	stub := &stubDefenseProviders{}
 	client := &scriptedAutoDefenseLLM{
@@ -761,7 +826,7 @@ func TestOrchestratorConsolidatedZeroTrustSumsMultiAgentDeductionsAndPreservesFi
 }
 
 func TestAutoDefenseHeaderExistsAndAntiARTEXDeterministicPlaybook(t *testing.T) {
-	t.Run("proxy_bypass_header_probe emits HeaderExists block rule plus source mitigation and firewall block", func(t *testing.T) {
+	t.Run("proxy_bypass_header_probe emits HeaderExists block rule for the source plus source mitigation and firewall block", func(t *testing.T) {
 		stub := &stubDefenseProviders{}
 		orch := NewOrchestrator(OrchestratorConfig{
 			LLM: core.LLMConfig{NoLLM: true},
@@ -814,10 +879,11 @@ func TestAutoDefenseHeaderExistsAndAntiARTEXDeterministicPlaybook(t *testing.T) 
 		}
 		var sawHeaderExistsRule, sawSourceBlockRule bool
 		for _, spec := range stub.wafUpserts {
-			if len(spec.Predicate.HeaderExists) == 2 && spec.Action == "block" {
+			fromSource := len(spec.Predicate.SourceCIDRs) == 1 && spec.Predicate.SourceCIDRs[0] == "198.51.100.77/32" && spec.Action == "block"
+			if len(spec.Predicate.HeaderExists) == 2 && fromSource {
 				sawHeaderExistsRule = true
 			}
-			if len(spec.Predicate.SourceCIDRs) == 1 && spec.Predicate.SourceCIDRs[0] == "198.51.100.77/32" && spec.Action == "block" {
+			if len(spec.Predicate.HeaderExists) == 0 && fromSource {
 				sawSourceBlockRule = true
 			}
 		}
@@ -910,6 +976,16 @@ func TestAutoDefenseHeaderExistsAndAntiARTEXDeterministicPlaybook(t *testing.T) 
 			"header_exists": []any{"X-Bad;Header\nInject"},
 		}, true); err == nil {
 			t.Fatalf("expected malformed header_exists entry to fail validation")
+		}
+
+		// What every browser sends does not tell an attacker from the visitors.
+		for name, ok := range map[string]bool{"Mozilla": false, "Chrome/131.0": false, "windows nt 6.1": false, "sqlmap": true, "python-requests": true} {
+			for _, sources := range [][]any{nil, {"198.51.100.77"}} {
+				_, err := parseWAFRuleSpecArgs(bb, map[string]any{"action": "block", "user_agent_contains": []any{name}, "source_cidrs": sources}, true)
+				if (err == nil) != (ok || sources != nil) {
+					t.Errorf("a rule about %q from %v: %v", name, sources, err)
+				}
+			}
 		}
 	})
 

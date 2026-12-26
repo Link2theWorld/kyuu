@@ -4,7 +4,7 @@ type: software
 title: "KYUU: Self-Hosted Continuous Threat Exposure Management (CTEM) and Active Blue-Team Defense"
 abstract: >-
   KYUU is an open-source (Apache-2.0) self-hosted CTEM and active blue-team defense tool
-  shipped as a single static Go binary with embedded SQLite (<150 MB daemon RAM). It
+  shipped as a single static Go binary with embedded SQLite (~35 MB RAM at rest). It
   performs agentless read-only audits across Linux, Windows, Docker, Kubernetes, cloud
   accounts, Active Directory, identity providers, and self-hosted AI infrastructure
   (Ollama, Open WebUI, LiteLLM, vLLM, MCP Inspector), ranks reachable N-day CVEs via
@@ -15,8 +15,8 @@ authors:
   - name: "Mint Ryu"
     website: "https://github.com/Link2theWorld"
     email: "i@fand.dev"
-version: "0.7.1"
-date-released: 2026-12-22
+version: "0.8.0"
+date-released: 2026-12-25
 repository-code: "https://github.com/Link2theWorld/kyuu"
 url: "https://link2theworld.github.io/kyuu/"
 license: Apache-2.0

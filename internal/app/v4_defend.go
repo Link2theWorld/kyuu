@@ -2,15 +2,20 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/agents"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/llm"
@@ -61,8 +66,7 @@ type DefendOptions struct {
 	L0Collector         *target.L0Collector
 	SSHRunner           target.SSHRunner
 	ContainmentPolicy   *containment.Policy
-	ContainmentDrivers  *containment.Drivers
-	CommandRunner       containment.CommandRunner
+	EnforcementChannel  containment.HostChannel
 	InitialAlerts       []core.IntrusionAlert
 	TrapEvents          []core.TrapTriggerEvent
 	Anomalies           []agents.AnomalySummary
@@ -71,15 +75,14 @@ type DefendOptions struct {
 	HotDeployController *containment.HotDeployController
 }
 
-// DefendResult packages the multi-agent MissionReport alongside active state handles for programmatic inspection & rollback.
+// DefendResult packages the multi-agent MissionReport with the places of its state.
 type DefendResult struct {
-	Report            *agents.MissionReport
-	StateDir          string
-	ForensicsDir      string
-	ContainmentDir    string
-	ContainmentEngine *containment.Engine
-	LedgerPath        string
-	VaultPath         string
+	Report         *agents.MissionReport
+	StateDir       string
+	ForensicsDir   string
+	ContainmentDir string
+	LedgerPath     string
+	VaultPath      string
 }
 
 // A one-off CLI override must not inherit an API provider's key, endpoint or model.
@@ -121,16 +124,26 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		})
 	}
 
-	resolvedSpec, err := target.Resolve(rawTarget)
+	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
 	if err != nil {
 		return nil, err
+	}
+	resolvedSpec, err := resolveTarget(rawTarget, shared)
+	if err != nil {
+		return nil, err
+	}
+	var sshKey []byte
+	if keyPath := strings.TrimSpace(opts.SSHKeyPath); keyPath != "" {
+		if sshKey, err = os.ReadFile(keyPath); err != nil {
+			return nil, fmt.Errorf("app: --ssh-key: %w", err)
+		}
 	}
 	_ = stream.Emit("phase", "mission_run", "Running multi-agent defense mission", map[string]any{
 		"target_id": resolvedSpec.TargetID,
 		"kind":      string(resolvedSpec.Kind),
 	})
 
-	effCfg, stateDir, err := bootstrapOrLoadV4StateConfig(g, resolvedSpec, opts.StateDir, opts.ExplicitConfig, "defend")
+	effCfg, stateDir, err := missionConfig(shared, resolvedSpec, opts.StateDir, "defend")
 	if err != nil {
 		return nil, err
 	}
@@ -192,11 +205,9 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 	}
 
 	sshKeyVaultRef := ""
-	if keyPath := strings.TrimSpace(opts.SSHKeyPath); keyPath != "" && vault != nil {
-		if pemBytes, rErr := os.ReadFile(keyPath); rErr == nil && len(pemBytes) > 0 {
-			if sErr := vault.Set(ephemeralDefendSSHKeyRef, string(pemBytes)); sErr == nil {
+	if vault != nil && len(sshKey) > 0 {
+		if err := vault.Set(ephemeralDefendSSHKeyRef, string(sshKey)); err == nil {
 				sshKeyVaultRef = ephemeralDefendSSHKeyRef
-			}
 		}
 	}
 
@@ -279,7 +290,6 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 				Ledger:                 ledger,
 				DefaultTTL:             defTTL,
 				MaxTTL:                 maxTTL,
-				NoNotify:               true,
 			})
 			if err != nil {
 				return nil, err
@@ -293,6 +303,19 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		if fwProv == nil {
 			fwProv = NewHotDeployFirewallProvider(ctrl)
 		}
+	}
+
+	// With records of its own the mission would leave a block that neither kyuu enforce nor kyuu serve finds.
+	var enforcer *containment.Enforcer
+	if containMode == containment.ModeAutoContain && shared != nil && strings.TrimSpace(opts.StateDir) == "" {
+		rt, err := newEnforcementRuntime(g, effCfg, enforcementOptions{
+			Mode: core.EnforcementModeAuto, Vault: vault, Ledger: ledger, Host: opts.EnforcementChannel,
+		})
+		if err != nil {
+			return nil, err
+		}
+		defer rt.Close()
+		enforcer = rt.enforcer
 	}
 
 	suite, err := NewV4Providers(V4ProviderOptions{
@@ -317,8 +340,7 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		SSHRunner:          opts.SSHRunner,
 		ContainmentMode:    containMode,
 		ContainmentPolicy:  opts.ContainmentPolicy,
-		ContainmentDrivers: opts.ContainmentDrivers,
-		CommandRunner:      opts.CommandRunner,
+		Enforcer:           enforcer,
 		WAF:                wafProv,
 		Firewall:           fwProv,
 	})
@@ -355,23 +377,24 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		return nil, err
 	}
 
-	// A mission covers one target: merge its findings and leave every other stored finding as is.
 	var storeErr error
-	if len(report.Findings) > 0 {
-		keepUnseen := func(core.Finding) bool { return true }
-		if _, err := st.UpsertPartialScanFindings(ctx, report.Findings, g.nowUTC(), keepUnseen); err != nil {
-			storeErr = fmt.Errorf("app: store mission findings: %w", err)
-		}
+	if err := storeMissionFindings(ctx, st, suite.Rules, report, opts.FastTriage, g.versionString(), g.nowUTC()); err != nil {
+		storeErr = fmt.Errorf("app: store mission findings: %w", err)
+	}
+	if err := storeMissionCoverage(ctx, st, report); err != nil {
+		storeErr = errors.Join(storeErr, fmt.Errorf("app: store mission coverage: %w", err))
+	}
+	if err := suite.Rules.StoreFacts(ctx); err != nil {
+		storeErr = errors.Join(storeErr, fmt.Errorf("app: store mission facts: %w", err))
 	}
 
 	result := &DefendResult{
-		Report:            report,
-		StateDir:          stateDir,
-		ForensicsDir:      forensicsDir,
-		ContainmentDir:    containmentDir,
-		ContainmentEngine: suite.ContainmentEngine,
-		LedgerPath:        effCfg.Storage.LedgerPath,
-		VaultPath:         effCfg.Storage.VaultPath,
+		Report:         report,
+		StateDir:       stateDir,
+		ForensicsDir:   forensicsDir,
+		ContainmentDir: containmentDir,
+		LedgerPath:     effCfg.Storage.LedgerPath,
+		VaultPath:      effCfg.Storage.VaultPath,
 	}
 
 	if !opts.Quiet {
@@ -394,7 +417,7 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 			for _, fa := range report.FirewallActions {
 				_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
 			}
-			_ = stream.Emit("result", "complete", fmt.Sprintf("Defense mission complete · mode=%s · Zero Trust %s", report.FinalMode, report.ZeroTrust.Summary()), report)
+			_ = stream.Emit("result", "complete", fmt.Sprintf("%s · mode=%s · Zero Trust %s", streamOutcome("Defense mission", len(report.SourceFailures)), report.FinalMode, report.ZeroTrust.Summary()), report)
 		case opts.JSON || g.JSON:
 			if err := writeIndentedJSON(g.stdout(), report); err != nil {
 				return result, errors.Join(storeErr, err)
@@ -404,32 +427,98 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 		}
 	}
 
+	if len(report.SourceFailures) > 0 {
+		return result, errors.Join(storeErr, &PartialAuditError{Failed: report.SourceFailures})
+	}
 	return result, storeErr
 }
 
-func bootstrapOrLoadV4StateConfig(
-	g GlobalOptions,
-	spec target.Spec,
-	explicitStateDir string,
-	explicitConfig bool,
-	defaultSubdir string,
-) (*core.Config, string, error) {
-	cfgPath := strings.TrimSpace(g.ConfigPath)
-	useConfigFile := explicitConfig || (cfgPath != "" && cfgPath != DefaultConfigPath)
-	if !useConfigFile && cfgPath == DefaultConfigPath && strings.TrimSpace(explicitStateDir) == "" {
-		if info, err := os.Stat(DefaultConfigPath); err == nil && !info.IsDir() {
-			useConfigFile = true
+// storeMissionCoverage records whether the mission got into its target, for the views of stored results. An
+// outside view without an answer is in the host.meta fact.
+func storeMissionCoverage(ctx context.Context, st *store.Store, report *agents.MissionReport) error {
+	if !report.Target.SupportsL1() {
+		return nil
+	}
+	i := slices.IndexFunc(report.SourceFailures, func(f core.SourceFailure) bool { return f.Collector == agents.CollectorHost })
+	if i < 0 {
+		return st.SetTargetFailure(ctx, report.Target.TargetID, nil, true)
+	}
+	failure := report.SourceFailures[i]
+	return st.SetTargetFailure(ctx, report.Target.TargetID, &failure, failure.Error == core.ErrSocketsNotRead.Error())
+}
+
+// sharedConfig loads the kyuu.yaml that a mission works with. It is nil for a mission that keeps its own state.
+func sharedConfig(g GlobalOptions, stateDir string, explicit bool) (*core.Config, error) {
+	path := strings.TrimSpace(g.ConfigPath)
+	use := explicit || path != "" && path != DefaultConfigPath
+	if !use && path == DefaultConfigPath && strings.TrimSpace(stateDir) == "" {
+		info, err := os.Stat(path)
+		use = err == nil && !info.IsDir()
+	}
+	if !use {
+		return nil, nil
+	}
+	return core.LoadConfig(firstNonEmpty(path, DefaultConfigPath))
+}
+
+// resolveTarget is target.Resolve, except that a server of cfg keeps its ID there, and that its ID or its address
+// alone stands for the login of cfg.
+func resolveTarget(raw string, cfg *core.Config) (target.Spec, error) {
+	raw = strings.TrimSpace(raw)
+	spec, err := target.Resolve(raw)
+	if cfg == nil {
+		return spec, err
+	}
+	var servers []core.TargetConfig
+	for _, t := range cfg.Targets {
+		if t.Type != core.TargetTypeSSH || t.Host == "" {
+			continue
+		}
+		if raw == t.ID {
+			servers = []core.TargetConfig{t}
+			break
+		}
+		if err != nil || !strings.EqualFold(spec.Host, t.Host) && (spec.IP == "" || spec.IP != t.PublicIP) {
+			continue
+		}
+		switch spec.Kind {
+		case target.KindSSH:
+			if spec.Alias == "" && spec.Port == cmp.Or(t.SSHPort, 22) {
+				spec.TargetID, spec.Name = t.ID, firstNonEmpty(t.Name, t.ID)
+				if !strings.Contains(raw, "@") {
+					spec.SSHUser = firstNonEmpty(t.SSHUser, spec.SSHUser)
+				}
+				return spec, nil
+			}
+		case target.KindIP, target.KindDomain:
+			if spec.Port == 0 {
+				servers = append(servers, t)
+			}
 		}
 	}
-
-	var cfg *core.Config
-	if useConfigFile {
-		loaded, err := core.LoadConfig(firstNonEmpty(cfgPath, DefaultConfigPath))
-		if err != nil {
-			return nil, "", err
+	switch len(servers) {
+	case 0:
+		return spec, err
+	case 1:
+		t := servers[0]
+		user, port := firstNonEmpty(t.SSHUser, collectors.DefaultSSHCollectorUser), strconv.Itoa(cmp.Or(t.SSHPort, 22))
+		if spec, err = target.Resolve(user + "@" + net.JoinHostPort(t.Host, port)); err != nil {
+			return target.Spec{}, err
 		}
-		cfg = loaded
-	} else {
+		spec.TargetID, spec.Name, spec.Raw = t.ID, firstNonEmpty(t.Name, t.ID), raw
+		return spec, nil
+	}
+	ids := make([]string, len(servers))
+	for i, t := range servers {
+		ids[i] = t.ID
+	}
+	return target.Spec{}, fmt.Errorf("app: %s is the address of %s: name one of them instead", raw, strings.Join(ids, " and "))
+}
+
+// missionConfig returns the configuration of a mission against spec and the directory of its state. cfg is that of
+// sharedConfig.
+func missionConfig(cfg *core.Config, spec target.Spec, explicitStateDir, defaultSubdir string) (*core.Config, string, error) {
+	if cfg == nil {
 		boot, err := spec.BootstrapConfig(filepath.Join(".kyuu", defaultSubdir))
 		if err != nil {
 			return nil, "", err
@@ -493,6 +582,9 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		modeLine = fmt.Sprintf("%s -> %s [AUTO-ESCALATED]", r.InitialMode, r.FinalMode)
 	}
 
+	// A wake answers an anomaly without a look at the host.
+	hostChecked := r.FactsCount > 0 || len(r.SourceFailures) > 0
+
 	llmLabel := "deterministic (--no-llm / playbook)"
 	if r.LLMUsed {
 		llmLabel = fmt.Sprintf("active (%d calls, %d tokens)", r.TokenUsage.LLMCalls, r.TokenUsage.TotalTokens)
@@ -500,9 +592,15 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 
 	fmt.Fprintf(&b, " KYUU defend · %s (%s)\n", ui.SanitizeCopy(firstNonEmpty(r.Target.Raw, r.Target.TargetID)), r.Target.Kind)
 	fmt.Fprintf(&b, "   Target ID     %s\n", r.Target.TargetID)
-	fmt.Fprintf(&b, "   Levels        %s · %d facts\n", strings.Join(caps, ", "), r.FactsCount)
+	if hostChecked {
+		fmt.Fprintf(&b, "   Levels        %s · %d facts\n", strings.Join(caps, ", "), r.FactsCount)
+	} else {
+		b.WriteString("   Host state    not checked\n")
+	}
 	fmt.Fprintf(&b, "   Mission mode  %s\n", modeLine)
-	fmt.Fprintf(&b, "   Zero trust    %s\n", r.ZeroTrust.Summary())
+	if hostChecked {
+		fmt.Fprintf(&b, "   Zero trust    %s\n", r.ZeroTrust.Summary())
+	}
 	fmt.Fprintf(&b, "   Reasoning     %s\n", llmLabel)
 
 	if len(r.DAGs) > 0 {
@@ -524,7 +622,26 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		}
 	}
 
-	fmt.Fprintf(&b, "\n Ranked findings · %d detected\n", len(r.Findings))
+	outsideOnly := r.FactsCount > 0 && !r.Target.SupportsL1()
+	if outsideOnly || len(r.SourceFailures)+len(r.Unread) > 0 {
+		b.WriteString("\n Not checked\n")
+		for _, f := range r.SourceFailures {
+			fmt.Fprintf(&b, "   - %s: %s\n", ui.SanitizeCopy(f.Label()), ui.SanitizeCopy(f.Error))
+		}
+		for _, u := range r.Unread {
+			fmt.Fprintf(&b, "   - %s\n", ui.SanitizeCopy(u.Part))
+		}
+		if outsideOnly && len(r.Unread) == 0 {
+			fmt.Fprintf(&b, "   - %s\n", target.UnreadInside)
+		}
+	}
+
+	switch {
+	case len(r.Findings) > 0 || hostChecked && len(r.SourceFailures) == 0:
+		fmt.Fprintf(&b, "\n Ranked findings · %d detected\n", len(r.Findings))
+	case hostChecked:
+		b.WriteString("\n No findings in what was checked\n")
+	}
 	for i, f := range r.Findings {
 		kevTag := ""
 		if f.IsPublicKEV() {
@@ -571,15 +688,18 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 		fmt.Fprintf(&b, "\n Trap plan · %s · %s\n", ui.SanitizeCopy(r.TrapBundle.ID), placementCount(len(r.TrapBundle.Traps)))
 	}
 	if r.TrapBundleError != "" {
-		fmt.Fprintf(&b, "\n Trap plan failed · %s\n", ui.SanitizeCopy(r.TrapBundleError))
+		fmt.Fprintf(&b, "\n No trap plan · %s\n", ui.SanitizeCopy(r.TrapBundleError))
 	}
 
 	if len(r.Hardening.Steps) > 0 {
 		fmt.Fprintf(&b, "\n Hardening plan · %d prioritized step(s)\n", len(r.Hardening.Steps))
 		for _, step := range r.Hardening.Steps {
 			fmt.Fprintf(&b, "   %d. [%s] %s\n", step.Order, step.Severity, ui.SanitizeCopy(step.Title))
-			for _, cmd := range step.Commands {
-				fmt.Fprintf(&b, "      $ %s\n", ui.SanitizeCopy(cmd))
+			for _, l := range ui.PlanLines(step.RemediationPlan) {
+				if l.Command {
+					l.Text = "$ " + l.Text
+				}
+				fmt.Fprintf(&b, "      %s\n", l.Text)
 			}
 		}
 	}
@@ -626,11 +746,13 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 			fmt.Fprintf(&b, "   Rollback script   %s\n", cs.RollbackScriptPath)
 		}
 		for _, act := range cs.Actions {
-			tok := ""
-			if act.RollbackToken != "" {
-				tok = " · rollback_token=" + act.RollbackToken
+			more := ""
+			if act.Status == string(containment.StatusExecuted) {
+				more = " · undo: kyuu enforce rollback " + act.RollbackToken
+			} else if cs.Mode == string(containment.ModeAutoContain) {
+				more = " · " + ui.SanitizeCopy(act.Reason)
 			}
-			fmt.Fprintf(&b, "   - %-24s %-22s status=%s%s\n", act.Kind, ui.SanitizeCopy(act.Target), act.Status, tok)
+			fmt.Fprintf(&b, "   - %-24s %-22s status=%s%s\n", act.Kind, ui.SanitizeCopy(act.Target), act.Status, more)
 		}
 	}
 

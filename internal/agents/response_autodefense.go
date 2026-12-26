@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -91,7 +92,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 	reg.MustRegister(ToolSpec{
 		Name:        "preview_waf_rule",
 		Description: "Compile and safety-validate a structured WAF rule expression (Cloudflare or local Nginx/Caddy) without applying it.",
-		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional existing rule id to update","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string"}`,
+		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional rule that KYUU created, to change it","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string"}`,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			if providers.WAF == nil {
 				return nil, errors.New("agents: no WAF provider configured")
@@ -106,8 +107,8 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 
 	reg.MustRegister(ToolSpec{
 		Name:        "upsert_waf_rule",
-		Description: "Create or modify (PATCH when rule_id is set) a policy-gated, TTL-bounded WAF rule on Cloudflare or local Nginx/Caddy.",
-		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional string","description":"optional string","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string","dry_run":false,"anomaly_id":"optional string"}`,
+		Description: "Create a policy-gated, TTL-bounded WAF rule on Cloudflare or local Nginx/Caddy, or change one that KYUU created.",
+		ArgsSchema:  `{"backend":"cloudflare|local_nginx|local_caddy|auto","zone_id":"optional string","target_id":"optional string","rule_id":"optional rule that KYUU created","description":"optional string","action":"managed_challenge|js_challenge|block|rate_limit|log","source_cidrs":[],"hostnames":[],"path_prefixes":[],"path_contains":[],"methods":[],"user_agent_contains":[],"header_matches":{},"header_exists":[],"rate_limit":{"requests_per_period":20,"period_seconds":60,"mitigation_seconds":600},"ttl":"1h","reason":"string","dry_run":false,"anomaly_id":"optional string"}`,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
 			if providers.WAF == nil {
 				return nil, errors.New("agents: no WAF provider configured")
@@ -128,9 +129,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 			if mode == core.AutoDefenseModeObserve || mode == core.AutoDefenseModeDryRun {
 				spec.DryRun = true
 			}
-			if mode == core.AutoDefenseModeApproveOnly && !spec.DryRun {
-				spec.ApproveOnly = true
-			}
+			spec.ApproveOnly = mode == core.AutoDefenseModeApproveOnly && !spec.DryRun
 
 			res, err := providers.WAF.UpsertWAFRule(ctx, spec)
 			if err != nil {
@@ -165,9 +164,7 @@ func registerAutoDefenseTools(reg *ToolRegistry, bb *Blackboard, providers Provi
 			if mode == core.AutoDefenseModeObserve || mode == core.AutoDefenseModeDryRun {
 				spec.DryRun = true
 			}
-			if mode == core.AutoDefenseModeApproveOnly && !spec.DryRun {
-				spec.ApproveOnly = true
-			}
+			spec.ApproveOnly = mode == core.AutoDefenseModeApproveOnly && !spec.DryRun
 
 			res, err := providers.Firewall.HotDeployFirewallRule(ctx, target, spec)
 			if err != nil {
@@ -361,7 +358,8 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 	var out []map[string]any
 
 	hasProxyBypass := sliceContainsString(a.Signals, "proxy_bypass_header_probe") || len(a.ProxyBypassHeaders) > 0
-	if hasProxyBypass {
+	// A program in front of the site can send these headers with the request of every visitor, so the rule names the source.
+	if sources := sourceCIDRs(a); hasProxyBypass && len(sources) > 0 {
 		hdrs := sanitizeHeaderNameSlice(a.ProxyBypassHeaders)
 		if len(hdrs) == 0 {
 			hdrs = []string{"X-Original-URL", "X-Rewrite-URL"}
@@ -373,9 +371,10 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		bypassArgs := map[string]any{
 			"backend":       firstNonEmpty(policy.WAFBackend, "auto"),
 			"action":        bypassAction,
+			"source_cidrs":  sources,
 			"header_exists": hdrs,
 			"ttl":           ttlStr,
-			"reason":        fmt.Sprintf("Anti-ARTEX proxy-bypass header defense (%s, confidence=%d, bundle=%s)", a.Category, a.Confidence, a.BundleID),
+			"reason":        whatFor(a),
 			"description":   fmt.Sprintf("kyuu anti-artex proxy-bypass: %s", a.BundleID),
 			"anomaly_id":    a.BundleID,
 		}
@@ -396,7 +395,59 @@ func buildDeterministicWAFPlan(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 	return out
 }
 
-func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlStr string) map[string]any {
+// ruleEvidence returns what the anomalies say about a rule against these sources. A person decides when every anomaly about
+// them asks for one. A rule without a source is judged by all of the anomalies, and is no part of an attack.
+func ruleEvidence(anomalies []AnomalySummary, sources []string) RuleEvidence {
+	ev := RuleEvidence{Confirmed: len(sources) > 0}
+	for _, source := range sources {
+		shows := func(a AnomalySummary) bool { return a.SourceVerified && a.names(source) }
+		ev.Confirmed = ev.Confirmed && slices.ContainsFunc(anomalies, shows)
+	}
+	asks := true
+	for _, a := range anomalies {
+		if len(sources) > 0 && !slices.ContainsFunc(sources, a.names) {
+			continue
+		}
+		if len(sources) > 0 && a.Deed.Worse(ev.Deed) {
+			ev.Deed = a.Deed
+		}
+		ev.Ask = core.AskReason(firstNonEmpty(string(ev.Ask), string(a.AskFirst)))
+		asks = asks && a.AskFirst != ""
+	}
+	if !asks {
+		ev.Ask = ""
+	}
+	return ev
+}
+
+// names reports whether the anomaly is about this source.
+func (a AnomalySummary) names(source string) bool {
+	p, err := core.ParseAddrOrPrefix(source)
+	return err == nil && slices.ContainsFunc(slices.Concat(a.SourceIPs, a.SourceCIDRs), func(s string) bool {
+		seen, err := core.ParseAddrOrPrefix(s)
+		return err == nil && (seen == p || core.OneClient(p) && core.ClientNetwork(seen.Addr()) == p)
+	})
+}
+
+// whatFor says what an action is for, in words that the owner of the server knows.
+func whatFor(a AnomalySummary) string {
+	what := a.Deed.String()
+	if cameOnce(a) || what == "" {
+		return firstNonEmpty(a.Summary, "Signs of an attack: "+a.Category)
+	}
+	return strings.ToUpper(what[:1]) + what[1:]
+}
+
+// cameOnce reports an anomaly about many clients that sent a request or two each. Its summary says what they did.
+func cameOnce(a AnomalySummary) bool { return sliceContainsString(a.Signals, "one_shot_sources") }
+
+// onlySSH reports an anomaly that sshd saw and no website did.
+func onlySSH(a AnomalySummary) bool {
+	return len(a.Signals) > 0 && len(a.Paths) == 0 && !slices.ContainsFunc(a.Signals, func(s string) bool { return !strings.HasPrefix(s, "ssh_") })
+}
+
+// sourceCIDRs returns the networks that an anomaly came from, for a rule of a web firewall.
+func sourceCIDRs(a AnomalySummary) []string {
 	var cidrs []string
 	seenCIDR := make(map[string]bool)
 	addCIDR := func(raw string) {
@@ -410,9 +461,19 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		addCIDR(c)
 	}
 	for _, ip := range a.SourceIPs {
+		if addr, err := netip.ParseAddr(ip); err == nil {
+			ip = core.ClientNetwork(addr).String() // the rule leaves out the addresses that are never blocked
+		}
 		addCIDR(ip)
 	}
+	return cidrs
+}
 
+func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlStr string) map[string]any {
+	if onlySSH(a) {
+		return nil // SSH does not pass a web firewall.
+	}
+	cidrs := sourceCIDRs(a)
 	uaMatches := extractSpecificUAMarkers(a.UserAgents)
 	var pathPrefixes []string
 	for _, p := range a.Paths {
@@ -459,6 +520,7 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 			"period_seconds":      60,
 			"mitigation_seconds":  600,
 		}
+	case cameOnce(a): // which a limit for each address does not notice
 	case a.Category == "auth_bruteforce" || a.Category == "distributed_replay":
 		action = "rate_limit"
 		rateLimit = map[string]any{
@@ -472,7 +534,7 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 		"backend":     firstNonEmpty(policy.WAFBackend, "auto"),
 		"action":      action,
 		"ttl":         ttlStr,
-		"reason":      fmt.Sprintf("Autonomous mitigation for %s (%s, confidence=%d, bundle=%s)", a.Category, a.Severity, a.Confidence, a.BundleID),
+		"reason":      whatFor(a),
 		"description": fmt.Sprintf("kyuu auto-defense: %s (%s)", a.Category, a.BundleID),
 		"anomaly_id":  a.BundleID,
 	}
@@ -508,7 +570,7 @@ func buildDeterministicWAFArgs(a AnomalySummary, policy AutoDefensePolicy, ttlSt
 func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy AutoDefensePolicy, ttlStr string) []map[string]any {
 	var out []map[string]any
 	targetID := firstNonEmpty(a.TargetID, target.TargetID, target.Host)
-	reason := fmt.Sprintf("Autonomous firewall hot-deploy for %s (%s, bundle=%s)", a.Category, a.Severity, a.BundleID)
+	reason := whatFor(a)
 
 	// Host compromise with OOB exfiltration domain -> block_oob_egress.
 	if a.Category == "host_compromise" && sliceContainsString(a.Signals, "oob_exfiltration_endpoint") && a.Hostname != "" {
@@ -530,7 +592,7 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 			sources = append(sources, norm)
 		}
 	}
-	if len(sources) == 0 && a.SourceVerified {
+	if len(sources) == 0 && a.SourceVerified && a.Category != "distributed_replay" { // none of those did much
 		for _, ip := range a.SourceIPs {
 			if addr, err := netip.ParseAddr(strings.TrimSpace(ip)); err == nil && addr.Zone() == "" {
 				sources = append(sources, addr.Unmap().String())
@@ -548,6 +610,9 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 		sliceContainsString(a.Signals, "credential_bridge_path_hunt") ||
 		sliceContainsString(a.Signals, "captcha_ocr_burst") ||
 		sliceContainsString(a.Signals, "cross_content_type_schema_fuzz")
+	// Guesses and scans of the website. A limit on the port slows down the visitors, and a guesser needs a request now and then.
+	onWeb := (a.Category == "auth_bruteforce" || a.Category == "automated_scanner") && !onlySSH(a)
+	shouldBlockSource = shouldBlockSource || (onWeb && a.Severity.Weight() >= core.RiskHigh.Weight())
 
 	if shouldBlockSource && len(sources) > 0 {
 		lim := len(sources)
@@ -567,8 +632,9 @@ func buildDeterministicFirewallArgs(a AnomalySummary, target TargetSpec, policy 
 		return out
 	}
 
-	// Auth brute-force or automated scanner without critical source block -> rate_limit_port.
-	if a.Category == "auth_bruteforce" || a.Category == "automated_scanner" {
+	// Without a verified source, or below HIGH -> rate_limit_port. The port of SSH is never limited, and a limit on the website
+	// does not slow down somebody who guesses SSH passwords.
+	if onWeb {
 		port := target.Port
 		if port <= 0 {
 			port = 443
@@ -629,6 +695,13 @@ func parseWAFRuleSpecArgs(bb *Blackboard, args map[string]any, previewOnly bool)
 	if pred.IsEmpty() {
 		return WAFRuleSpec{}, errors.New("agents: WAF rule predicate cannot be empty (provide source_cidrs, path_prefixes, path_contains, user_agent_contains, hostnames, methods, header_matches, or header_exists)")
 	}
+	if len(pred.SourceCIDRs)+len(pred.PathPrefixes)+len(pred.PathContains)+len(pred.HeaderMatches)+len(pred.HeaderExists) == 0 {
+		for _, text := range pred.UserAgentContains {
+			if ofEveryBrowser(text) {
+				return WAFRuleSpec{}, fmt.Errorf("agents: ordinary browsers have %q in their User-Agent, so the rule would be about every visitor: name the sources in source_cidrs, or a text that only the attacker sends", core.SanitizeUntrustedText(text, 80))
+			}
+		}
+	}
 
 	var rl *WAFRateLimitSpec
 	if rlRaw, ok := args["rate_limit"].(map[string]any); ok && len(rlRaw) > 0 {
@@ -680,6 +753,8 @@ func parseWAFRuleSpecArgs(bb *Blackboard, args map[string]any, previewOnly bool)
 		Reason:      core.SanitizeUntrustedText(firstNonEmpty(strArg(args, "reason"), "autonomous anomaly mitigation"), 240),
 		DryRun:      dryRun,
 		AnomalyID:   strArg(args, "anomaly_id"),
+
+		RuleEvidence: ruleEvidence(bb.Anomalies(), pred.SourceCIDRs),
 	}, nil
 }
 
@@ -744,7 +819,13 @@ func parseFirewallRuleSpecArgs(bb *Blackboard, args map[string]any) (FirewallRul
 	target := bb.Target()
 	targetID := firstNonEmpty(strArg(args, "target_id"), target.TargetID)
 	target.TargetID = targetID
-	confirmed, severity := deriveFirewallEvidenceAttributes(bb.Anomalies(), kind, source, domains)
+	var sources []string
+	if kind == "block_source" {
+		sources = []string{source}
+	}
+	evidence := ruleEvidence(bb.Anomalies(), sources)
+	var severity core.RiskLevel
+	evidence.Confirmed, severity = deriveFirewallEvidenceAttributes(bb.Anomalies(), kind, source, domains)
 
 	return FirewallRuleSpec{
 		TargetID:   targetID,
@@ -760,8 +841,9 @@ func parseFirewallRuleSpecArgs(bb *Blackboard, args map[string]any) (FirewallRul
 		Reason:     core.SanitizeUntrustedText(firstNonEmpty(strArg(args, "reason"), "autonomous firewall hot-deploy"), 240),
 		DryRun:     boolArg(args, "dry_run"),
 		AnomalyID:  strArg(args, "anomaly_id"),
-		Confirmed:  confirmed,
 		Severity:   severity,
+
+		RuleEvidence: evidence,
 	}, target, nil
 }
 
@@ -805,7 +887,7 @@ func deriveFirewallEvidenceAttributes(anomalies []AnomalySummary, kind, source s
 			if a.Severity.Weight() > matchedSev.Weight() {
 				matchedSev = a.Severity
 			}
-			if a.SourceVerified {
+			if a.SourceVerified && (a.Category != "distributed_replay" || !core.OneClient(reqPfx)) {
 				matchedConfirmed = true
 			}
 		}
@@ -862,6 +944,33 @@ func normalizeToCIDRString(raw string) string {
 	return ""
 }
 
+var reNumbers = regexp.MustCompile(`\d+`)
+
+// anyVersion makes the User-Agents of all versions of a program the same.
+func anyVersion(userAgent string) string {
+	return reNumbers.ReplaceAllString(strings.ToLower(userAgent), "0")
+}
+
+var browserUserAgents = anyVersion(`
+Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36 Edg/138.0.0.0
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36 OPR/120.0.0.0
+Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36
+Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/28.0 Chrome/130.0.0.0 Mobile Safari/537.36
+Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36
+Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15
+Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1
+Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/138.0.7204.119 Mobile/15E148 Safari/604.1
+Mozilla/5.0 (iPad; CPU OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/140.0 Mobile/15E148 Safari/605.1.15
+Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0
+Mozilla/5.0 (X11; Ubuntu; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0
+Mozilla/5.0 (Android 15; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0
+`)
+
+// ofEveryBrowser reports whether a text is part of the User-Agent of ordinary visitors.
+func ofEveryBrowser(text string) bool {
+	return strings.Contains(browserUserAgents, anyVersion(strings.TrimSpace(text)))
+}
+
 func extractSpecificUAMarkers(uas []string) []string {
 	var out []string
 	seen := make(map[string]bool)
@@ -898,7 +1007,7 @@ func normalizePathPrefix(raw string) string {
 		return ""
 	}
 	lower := strings.ToLower(trimmed)
-	for _, protected := range []string{"/_kyuu", "/canary", "/api/v1/traps/callback", "/healthz"} {
+	for _, protected := range []string{"/_kyuu", "/relay", "/canary", "/api/v1/traps/callback", "/healthz"} {
 		if lower == protected || strings.HasPrefix(lower, protected+"/") {
 			return ""
 		}

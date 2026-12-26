@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -51,6 +52,11 @@ func (s *Server) resolveExpectedToken() string {
 	return strings.TrimSpace(s.cfg.AuthToken)
 }
 
+// tokenUnreadable reports whether a token is configured that cannot be read. Nobody is let in then.
+func (s *Server) tokenUnreadable() bool {
+	return strings.TrimSpace(s.cfg.AuthTokenVaultRef) != "" && s.resolveExpectedToken() == ""
+}
+
 // computeSessionDigest derives an HMAC-SHA256 session cookie token so the raw bearer token need not sit in cookies.
 func computeSessionDigest(secret string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -71,30 +77,29 @@ func constantTimeTokenEqual(candidate, expected string) bool {
 // isDirectLoopbackRequest reports whether r originated directly from a loopback IP (127.0.0.1 / ::1)
 // AND carries zero reverse-proxy forwarding headers (preventing X-Forwarded-For loopback bypass).
 func isDirectLoopbackRequest(r *http.Request) bool {
+	return directAddr(r).IsLoopback()
+}
+
+// directAddr returns the address that r came from, or none when it carries the header of a proxy. What such a header says
+// about the client is not used, because a client can send it too.
+func directAddr(r *http.Request) netip.Addr {
 	if r == nil {
-		return false
+		return netip.Addr{}
 	}
 	for _, proxyHdr := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "CF-Connecting-IP"} {
 		if strings.TrimSpace(r.Header.Get(proxyHdr)) != "" {
-			return false
+			return netip.Addr{}
 		}
 	}
-
-	rawAddr := strings.TrimSpace(r.RemoteAddr)
-	if rawAddr == "" {
-		return false
+	host := strings.TrimSpace(r.RemoteAddr)
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
 	}
-	host := rawAddr
-	if parsedHost, _, err := net.SplitHostPort(rawAddr); err == nil {
-		host = parsedHost
-	} else {
-		host = strings.Trim(host, "[]")
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return netip.Addr{}
 	}
-	if idx := strings.IndexByte(host, '%'); idx > 0 {
-		host = host[:idx]
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return addr.Unmap().WithZone("")
 }
 
 // extractRequestCredential extracts a candidate bearer token or session cookie value from r.
@@ -116,6 +121,9 @@ func extractRequestCredential(r *http.Request) (token string, fromHeader bool) {
 
 // checkAuthorized evaluates loopback safety and optional Vault/Bearer/session token authentication.
 func (s *Server) checkAuthorized(w http.ResponseWriter, r *http.Request) bool {
+	if s.tokenUnreadable() {
+		return false
+	}
 	expected := s.resolveExpectedToken()
 	if expected == "" {
 		// No token configured: permit ONLY direct unproxied loopback connections (127.0.0.1 / ::1).

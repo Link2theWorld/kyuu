@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"sort"
@@ -228,7 +229,7 @@ func (c *AWSCollector) doReadOnlyQuery(ctx context.Context, creds awsResolvedCre
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Accept", "application/json, application/xml, text/xml")
+	req.Header.Set("Accept", "application/xml, text/xml")
 	req.Header.Set("User-Agent", "kyuu-readonly-collector/0.3")
 
 	now := c.cfg.Now().UTC()
@@ -249,9 +250,18 @@ func (c *AWSCollector) doReadOnlyQuery(ctx context.Context, creds awsResolvedCre
 		return nil, fmt.Errorf("cloud: read aws %s response: %w", service, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("cloud: aws %s action %s returned status %d", service, params.Get("Action"), resp.StatusCode)
+		return nil, awsStatusError{service, params.Get("Action"), resp.StatusCode}
 	}
 	return body, nil
+}
+
+type awsStatusError struct {
+	service, action string
+	status          int
+}
+
+func (e awsStatusError) Error() string {
+	return fmt.Sprintf("cloud: aws %s action %s returned status %d", e.service, e.action, e.status)
 }
 
 // signAWSSigV4GET signs a read-only GET request with AWS Signature Version 4 using stdlib crypto/hmac.
@@ -368,11 +378,13 @@ type awsIPPermJSON struct {
 }
 
 type awsIPRangeJSON struct {
-	CidrIp string `json:"CidrIp"`
+	CidrIp      string `json:"CidrIp"`
+	Description string `json:"Description"`
 }
 
 type awsIPv6JSON struct {
-	CidrIpv6 string `json:"CidrIpv6"`
+	CidrIpv6    string `json:"CidrIpv6"`
+	Description string `json:"Description"`
 }
 
 type awsDescribeSecurityGroupsXML struct {
@@ -389,11 +401,17 @@ type awsSecurityGroupXML struct {
 }
 
 type awsIPPermXML struct {
-	IpProtocol string   `xml:"ipProtocol"`
-	FromPort   int      `xml:"fromPort"`
-	ToPort     int      `xml:"toPort"`
-	IPv4CIDRs  []string `xml:"ipRanges>item>cidrIp"`
-	IPv6CIDRs  []string `xml:"ipv6Ranges>item>cidrIpv6"`
+	IpProtocol string `xml:"ipProtocol"`
+	FromPort   int    `xml:"fromPort"`
+	ToPort     int    `xml:"toPort"`
+	V4         []struct {
+		CIDR        string `xml:"cidrIp"`
+		Description string `xml:"description"`
+	} `xml:"ipRanges>item"`
+	V6 []struct {
+		CIDR        string `xml:"cidrIpv6"`
+		Description string `xml:"description"`
+	} `xml:"ipv6Ranges>item"`
 }
 
 func (c *AWSCollector) collectEC2SecurityGroups(
@@ -455,11 +473,11 @@ func convertXMLPerms(in []awsIPPermXML) []awsIPPermJSON {
 			FromPort:   p.FromPort,
 			ToPort:     p.ToPort,
 		}
-		for _, c4 := range p.IPv4CIDRs {
-			item.IpRanges = append(item.IpRanges, awsIPRangeJSON{CidrIp: c4})
+		for _, r := range p.V4 {
+			item.IpRanges = append(item.IpRanges, awsIPRangeJSON{CidrIp: r.CIDR, Description: r.Description})
 		}
-		for _, c6 := range p.IPv6CIDRs {
-			item.Ipv6Ranges = append(item.Ipv6Ranges, awsIPv6JSON{CidrIpv6: c6})
+		for _, r := range p.V6 {
+			item.Ipv6Ranges = append(item.Ipv6Ranges, awsIPv6JSON{CidrIpv6: r.CIDR, Description: r.Description})
 		}
 		out = append(out, item)
 	}
@@ -474,15 +492,15 @@ func buildAWSFirewallFacts(
 	var facts []core.Fact
 	for idx, p := range perms {
 		proto, fromPort, toPort := normalizeAWSProtocolPorts(p.IpProtocol, p.FromPort, p.ToPort)
-		var cidrs []string
+		var cidrs, about []string
 		for _, r := range p.IpRanges {
 			if c := strings.TrimSpace(r.CidrIp); c != "" {
-				cidrs = append(cidrs, c)
+				cidrs, about = append(cidrs, c), append(about, r.Description)
 			}
 		}
 		for _, r := range p.Ipv6Ranges {
 			if c := strings.TrimSpace(r.CidrIpv6); c != "" {
-				cidrs = append(cidrs, c)
+				cidrs, about = append(cidrs, c), append(about, r.Description)
 			}
 		}
 		for cIdx, cidr := range cidrs {
@@ -499,6 +517,7 @@ func buildAWSFirewallFacts(
 				"to_port":          toPort,
 				"cidr":             cidr,
 				"open_to_world":    IsWorldOpenCIDR(cidr),
+				"rule_description": about[cIdx],
 				"action":           "allow",
 				"attached_targets": attached,
 			}))
@@ -667,8 +686,6 @@ type awsIAMJSONEnvelope struct {
 		CreateDate       string `json:"CreateDate,omitempty"`
 		PasswordLastUsed string `json:"PasswordLastUsed,omitempty"`
 		ConsoleAccess    *bool  `json:"ConsoleAccess,omitempty"`
-		MFAEnabled       *bool  `json:"MFAEnabled,omitempty"`
-		Privileged       *bool  `json:"Privileged,omitempty"`
 	} `json:"Users"`
 	AccessKeyMetadata []struct {
 		UserName     string `json:"UserName"`
@@ -733,12 +750,57 @@ type awsListRolesXML struct {
 	} `xml:"ListRolesResult>Roles>member"`
 }
 
+type awsKeyLastUsedXML struct {
+	Date    string `xml:"GetAccessKeyLastUsedResult>AccessKeyLastUsed>LastUsedDate"`
+	Service string `xml:"GetAccessKeyLastUsedResult>AccessKeyLastUsed>ServiceName"`
+}
+
 type awsIAMUserMeta struct {
 	username      string
 	email         string
 	consoleAccess bool
-	mfaEnabled    bool
-	privileged    bool
+}
+
+// hasSecondFactor reports whether a user signs in to the console with a second factor. known is false when AWS does not
+// say.
+func (c *AWSCollector) hasSecondFactor(ctx context.Context, creds awsResolvedCreds, user string) (has, known bool) {
+	raw, err := c.doReadOnlyQuery(ctx, creds, c.cfg.IAMBaseURL, "iam", url.Values{"Action": {"ListMFADevices"}, "UserName": {user}, "Version": {"2010-05-08"}})
+	if err != nil {
+		return false, false
+	}
+	if strings.HasPrefix(strings.TrimSpace(string(raw)), "<") {
+		var parsed awsListMFADevicesXML
+		err = xml.Unmarshal(raw, &parsed)
+		return len(parsed.Devices) > 0, err == nil
+	}
+	var parsed awsIAMJSONEnvelope
+	err = json.Unmarshal(raw, &parsed)
+	return len(parsed.MFADevices) > 0, err == nil
+}
+
+// hasPassword reports whether a user can sign in to the console. The day of the last sign-in stays when the password is
+// gone, so it only counts when AWS refuses to say more.
+func (c *AWSCollector) hasPassword(ctx context.Context, creds awsResolvedCreds, u awsIAMUserMeta) bool {
+	_, err := c.doReadOnlyQuery(ctx, creds, c.cfg.IAMBaseURL, "iam", url.Values{"Action": {"GetLoginProfile"}, "UserName": {u.username}, "Version": {"2010-05-08"}})
+	var refused awsStatusError
+	if errors.As(err, &refused) && refused.status == http.StatusNotFound {
+		return false
+	}
+	return err == nil || u.consoleAccess
+}
+
+// keyUse adds to the data of a key when something last used it, as far as AWS says.
+func (c *AWSCollector) keyUse(ctx context.Context, creds awsResolvedCreds, keyID string, now time.Time, data map[string]any) {
+	raw, err := c.doReadOnlyQuery(ctx, creds, c.cfg.IAMBaseURL, "iam", url.Values{"Action": {"GetAccessKeyLastUsed"}, "AccessKeyId": {keyID}, "Version": {"2010-05-08"}})
+	var used awsKeyLastUsedXML
+	if err != nil || xml.Unmarshal(raw, &used) != nil {
+		return
+	}
+	if used.Date == "" {
+		data["never_used"] = true
+		return
+	}
+	data["last_used_days"], data["last_used_at"], data["last_used_service"] = computeAgeDays(used.Date, now), used.Date, used.Service
 }
 
 func (c *AWSCollector) collectIAMMetadata(
@@ -827,7 +889,6 @@ func (c *AWSCollector) collectIAMMetadata(
 			users = append(users, awsIAMUserMeta{
 				username:      strings.TrimSpace(u.UserName),
 				consoleAccess: strings.TrimSpace(u.PasswordLastUsed) != "",
-				privileged:    looksPrivilegedIAMName(u.UserName),
 			})
 		}
 	} else {
@@ -843,16 +904,9 @@ func (c *AWSCollector) collectIAMMetadata(
 				username:      strings.TrimSpace(u.UserName),
 				email:         strings.TrimSpace(u.Email),
 				consoleAccess: strings.TrimSpace(u.PasswordLastUsed) != "",
-				privileged:    looksPrivilegedIAMName(u.UserName),
 			}
 			if u.ConsoleAccess != nil {
 				meta.consoleAccess = *u.ConsoleAccess
-			}
-			if u.MFAEnabled != nil {
-				meta.mfaEnabled = *u.MFAEnabled
-			}
-			if u.Privileged != nil {
-				meta.privileged = *u.Privileged
 			}
 			users = append(users, meta)
 		}
@@ -862,34 +916,28 @@ func (c *AWSCollector) collectIAMMetadata(
 	activeLongLivedKeys := 0
 
 	// 3. Per-user MFA devices & AccessKeyMetadata (ONLY key ID, status, age; NEVER secret key).
+	admins, adminsKnown := c.administrators(ctx, creds)
 	for i := range users {
 		u := &users[i]
 
-		qMFA := url.Values{"Action": {"ListMFADevices"}, "UserName": {u.username}, "Version": {"2010-05-08"}}
-		if rawMFA, err := c.doReadOnlyQuery(ctx, creds, c.cfg.IAMBaseURL, "iam", qMFA); err == nil {
-			if strings.HasPrefix(strings.TrimSpace(string(rawMFA)), "<") {
-				var parsed awsListMFADevicesXML
-				if xml.Unmarshal(rawMFA, &parsed) == nil && len(parsed.Devices) > 0 {
-					u.mfaEnabled = true
-				}
-			} else {
-				var parsed awsIAMJSONEnvelope
-				if json.Unmarshal(rawMFA, &parsed) == nil && len(parsed.MFADevices) > 0 {
-					u.mfaEnabled = true
-				}
-			}
+		// What AWS does not say stays out, so that no rule takes it for a no.
+		rights := map[string]any{}
+		if adminsKnown {
+			rights["privileged"] = admins[u.username]
 		}
-
-		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudIAMUser, fmt.Sprintf("aws:%s:%s", accountID, u.username), map[string]any{
+		data := map[string]any{
 			"provider":       "aws",
 			"account_id":     accountID,
 			"username":       u.username,
 			"email":          u.email,
 			"active":         true,
-			"console_access": u.consoleAccess,
-			"privileged":     u.privileged,
-			"mfa_enabled":    u.mfaEnabled,
-		}))
+			"console_access": c.hasPassword(ctx, creds, *u),
+		}
+		maps.Copy(data, rights)
+		if has, known := c.hasSecondFactor(ctx, creds, u.username); known {
+			data["mfa_enabled"] = has
+		}
+		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudIAMUser, fmt.Sprintf("aws:%s:%s", accountID, u.username), data))
 
 		qKeys := url.Values{"Action": {"ListAccessKeys"}, "UserName": {u.username}, "Version": {"2010-05-08"}}
 		rawKeys, err := c.doReadOnlyQuery(ctx, creds, c.cfg.IAMBaseURL, "iam", qKeys)
@@ -955,7 +1003,7 @@ func (c *AWSCollector) collectIAMMetadata(
 			fp := KeyIDFingerprint(km.keyID)
 			factKey := fmt.Sprintf("aws:%s:%s:%s", accountID, u.username, fp[:16])
 
-			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudIAMAccessKey, factKey, map[string]any{
+			data := map[string]any{
 				"provider":         "aws",
 				"account_id":       accountID,
 				"username":         u.username,
@@ -966,10 +1014,16 @@ func (c *AWSCollector) collectIAMMetadata(
 				"created_at":       strings.TrimSpace(km.createDate),
 				"age_days":         ageDays,
 				"last_used_days":   lastUsedDays,
-				"mfa_enabled":      u.mfaEnabled,
-				"privileged":       u.privileged,
 				"sts_oidc_enabled": stsOIDCEnabled,
-			}))
+			}
+			maps.Copy(data, rights)
+			if active {
+				c.keyUse(ctx, creds, km.keyID, now, data)
+			}
+			if km.keyID == creds.accessKeyID {
+				data["vault_names"] = []string{c.cfg.AccessKeyIDVaultRef, c.cfg.SecretKeyVaultRef}
+			}
+			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindCloudIAMAccessKey, factKey, data))
 		}
 	}
 
@@ -983,16 +1037,6 @@ func (c *AWSCollector) collectIAMMetadata(
 	}))
 
 	return facts, nil
-}
-
-func looksPrivilegedIAMName(username string) bool {
-	lower := strings.ToLower(strings.TrimSpace(username))
-	for _, kw := range []string{"admin", "root", "owner", "ops", "infra", "secops", "platform", "deploy"} {
-		if strings.Contains(lower, kw) {
-			return true
-		}
-	}
-	return false
 }
 
 func computeAgeDays(ts string, now time.Time) int {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +29,7 @@ type ReadOnlyStore interface {
 	ListFindings(ctx context.Context, filter store.FindingFilter) ([]core.Finding, error)
 	ListFacts(ctx context.Context, targetID, kind string) ([]core.Fact, error)
 	ListTrapEvents(ctx context.Context, filter store.TrapEventFilter) ([]core.TrapTriggerEvent, error)
+	Coverage(ctx context.Context) (core.Coverage, error)
 }
 
 // BudgetTracker exposes ONLY token budget checks and token usage counters for optional LLM filter translation.
@@ -81,6 +84,12 @@ type AskResult struct {
 	Summary      string         `json:"summary"`
 	LLMUsed      bool           `json:"llm_used"`
 	ReadOnly     bool           `json:"read_only"`
+
+	// Audited is false when no audit stored results yet.
+	Audited bool `json:"audited"`
+	// FailedSources and Unread list what the answer does not cover.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
+	Unread        []core.UnreadPart    `json:"unread,omitempty"`
 }
 
 // AskEngine executes strictly read-only natural language queries (`kyuu ask "..."`) with full `--no-llm` support.
@@ -146,6 +155,17 @@ func (a *AskEngine) Ask(ctx context.Context, query string, now time.Time) (AskRe
 		}
 	}
 
+	allFacts, err := a.ro.ListFacts(ctx, "", "")
+	if err != nil {
+		return AskResult{ReadOnly: true}, err
+	}
+	matchedFacts := filterFactsByPlan(allFacts, plan)
+
+	cov, err := a.ro.Coverage(ctx)
+	if err != nil {
+		return AskResult{ReadOnly: true}, err
+	}
+
 	allFindings, err := a.ro.ListFindings(ctx, store.FindingFilter{})
 	if err != nil {
 		return AskResult{ReadOnly: true}, err
@@ -153,34 +173,68 @@ func (a *AskEngine) Ask(ctx context.Context, query string, now time.Time) (AskRe
 
 	matched := FilterFindingsByPlan(allFindings, plan)
 	ranked := core.RankFindings(matched)
-
-	allFacts, err := a.ro.ListFacts(ctx, "", "")
-	if err != nil {
-		return AskResult{ReadOnly: true}, err
-	}
-	matchedFacts := filterFactsByPlan(allFacts, plan)
+	cov = coverageOfPlan(cov, plan, allFindings, allFacts)
 
 	cat := i18n.Default()
 	var summary string
-	switch len(ranked) {
-	case 0:
-		summary = cat.T(i18n.KeyAskNoMatches)
-	case 1:
+	switch {
+	case len(ranked) == 1:
 		summary = cat.T(i18n.KeyAskHeaderOne)
-	default:
+	case len(ranked) > 1:
 		summary = cat.T(i18n.KeyAskHeaderMany, len(ranked))
+	case !cov.Audited:
+		summary = cat.T(i18n.KeyAskNotAudited)
+	case len(cov.FailedSources) > 0:
+		summary = cat.T(i18n.KeyAskNoMatchesChecked)
+	default:
+		summary = cat.T(i18n.KeyAskNoMatches)
 	}
 	summary = ui.SanitizeCopy(summary)
 
 	return AskResult{
-		Query:        trimmed,
-		Plan:         plan,
-		Findings:     ranked,
-		MatchedFacts: matchedFacts,
-		Summary:      summary,
-		LLMUsed:      llmUsed,
-		ReadOnly:     true,
+		Query:         trimmed,
+		Plan:          plan,
+		Findings:      ranked,
+		MatchedFacts:  matchedFacts,
+		Summary:       summary,
+		LLMUsed:       llmUsed,
+		ReadOnly:      true,
+		Audited:       cov.Audited,
+		FailedSources: cov.FailedSources,
+		Unread:        cov.Unread,
 	}, nil
+}
+
+// coverageOfPlan narrows cov to the hosts a query names. A clause without hosts asks about every source.
+func coverageOfPlan(cov core.Coverage, plan AskFilterPlan, findings []core.Finding, facts []core.Fact) core.Coverage {
+	stored := make(map[string]bool)
+	for _, f := range facts {
+		stored[strings.ToLower(f.TargetID)] = true
+	}
+	for _, f := range findings {
+		stored[strings.ToLower(f.Asset.Host)] = true
+	}
+	isStored := func(host string) bool { return stored[strings.ToLower(host)] }
+	isFailed := func(host string) bool {
+		return slices.ContainsFunc(cov.FailedSources, func(f core.SourceFailure) bool {
+			return f.Kind == core.SourceKindTarget && strings.EqualFold(f.ID, host)
+		})
+	}
+
+	var hosts []string
+	for _, cl := range plan.Clauses {
+		named := len(hosts)
+		hosts = append(hosts, cl.Hosts...)
+		for _, kw := range cl.Keywords {
+			if isStored(kw) || isFailed(kw) {
+				hosts = append(hosts, kw)
+			}
+		}
+		if len(hosts) == named {
+			return cov
+		}
+	}
+	return cov.ForHosts(hosts, isStored)
 }
 
 func (a *AskEngine) translateWithLLM(ctx context.Context, query string, now time.Time) (AskFilterPlan, bool) {
@@ -634,8 +688,9 @@ func matchesAskClause(f core.Finding, cl AskClause) bool {
 			return false
 		}
 		cveMatch := false
+		others := strings.Fields(strings.Trim(fmt.Sprint(f.Evidence["holes"]), "[]"))
 		for _, want := range cl.CVEs {
-			if strings.EqualFold(f.Vuln.CVE, want) || strings.EqualFold(f.Vuln.ID, want) || containsCI(f.Vuln.Aliases, want) {
+			if strings.EqualFold(f.Vuln.CVE, want) || strings.EqualFold(f.Vuln.ID, want) || containsCI(f.Vuln.Aliases, want) || containsCI(others, want) {
 				cveMatch = true
 				break
 			}

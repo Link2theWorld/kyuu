@@ -30,10 +30,12 @@ type CorrelatorConfig struct {
 
 // Signals with special treatment in the correlator.
 const (
+	signalSSHProbe          = "ssh_preauth_probe" // any failed sign-in; the other SSH signals name what sets it apart
 	signalSSHAuthSuccess    = "ssh_auth_success_after_failures"
 	signalSSHMultiAccount   = "ssh_multi_account_attempt"
 	signalSSHLoginAfterWeb  = "ssh_login_after_web_probe"
 	signalForgedOAuth       = "forged_oauth_callback"
+	signalErrorBurst        = "high_rate_recon_burst"
 	signalMultiPort         = "multi_port_stage_progression"
 	signalMultiStage        = "multi_stage_ai_campaign"
 	maxCorrelatedSignals    = 24
@@ -63,17 +65,21 @@ func (s timeSpan) activeBefore(ts time.Time, window time.Duration) bool {
 }
 
 type sourceChainState struct {
-	sourceIP string
-	stages   map[killChainStage]timeSpan
+	client string
+	stages map[killChainStage]timeSpan
 	// webExploit covers stageExploitOrCanary observations other than an SSH sign-in, which stays on port 22.
 	webExploit timeSpan
 	// webHigh covers web-side events that were HIGH or above on their own.
 	webHigh timeSpan
 	// webCategory is the category of the latest web-side event, or of the latest one at HIGH or above if any.
 	webCategory ThreatCategory
-	signals     map[string]timeSpan
-	lastSeen    time.Time
-	lruElem     *list.Element
+	// maybeOwner covers web-side events with core.AskMaybeOwner, and maybeOwnerSignals are theirs. They count as a stage
+	// once the source does what the owner does not do.
+	maybeOwner        timeSpan
+	maybeOwnerSignals []string
+	signals           map[string]timeSpan
+	lastSeen          time.Time
+	lruElem           *list.Element
 }
 
 func (st *sourceChainState) markStage(sg killChainStage, ts time.Time) {
@@ -98,9 +104,23 @@ func (st *sourceChainState) hasWebStage() bool {
 	return recon || api || !st.webExploit.last.IsZero()
 }
 
+// ownerLike reports a source that shows nothing but a burst of errors on the web side and a few failed sign-ins on port 22.
+// The owner of a site leaves both after opening a broken release and mistyping the SSH password.
+func (st *sourceChainState) ownerLike() bool {
+	if _, burst := st.signals[signalErrorBurst]; !burst || !st.webHigh.last.IsZero() || !st.webExploit.last.IsZero() {
+		return false
+	}
+	for s := range st.signals {
+		if s != signalErrorBurst && s != signalSSHProbe && s != "generic_http_client_ua" && !weakSignal(s) {
+			return false
+		}
+	}
+	return true
+}
+
 // MultiStageCorrelator correlates low-and-slow cross-port and multi-stage probing activity
 // (e.g., SSH preauth/backoff -> web vhost/credential/method sweeps -> API schema fuzz / captcha OCR / exploit)
-// per source IP over a bounded 2-hour LRU window.
+// per client over a bounded 2-hour LRU window.
 type MultiStageCorrelator struct {
 	mu         sync.Mutex
 	window     time.Duration
@@ -128,7 +148,7 @@ func NewMultiStageCorrelator(cfg CorrelatorConfig) *MultiStageCorrelator {
 }
 
 // ObserveSSHProbe records an OpenSSH preauth/auth/banner probe from sourceIP so later web/API
-// probes from the same IP immediately trigger cross-port multi_port_stage_progression even if
+// probes from the same client immediately trigger cross-port multi_port_stage_progression even if
 // the SSH stage alone stayed slow and below standalone brute-force thresholds.
 func (c *MultiStageCorrelator) ObserveSSHProbe(sourceIP string, ts time.Time, signals []string) {
 	ip := normalizeSourceIP(sourceIP)
@@ -162,12 +182,25 @@ func (c *MultiStageCorrelator) HasWebStage(sourceIP string, now time.Time) bool 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st, ok := c.sources[ip]
+	st, ok := c.sources[core.ClientKey(ip)]
 	if !ok {
 		return false
 	}
 	c.pruneStateLocked(st, now)
 	return st.hasWebStage()
+}
+
+// followsWebProbe reports whether a failed SSH sign-in of sourceIP adds to web activity that the owner of the site does not
+// cause.
+func (c *MultiStageCorrelator) followsWebProbe(sourceIP string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st, ok := c.sources[core.ClientKey(normalizeSourceIP(sourceIP))]
+	if !ok {
+		return false
+	}
+	c.pruneStateLocked(st, now)
+	return st.hasWebStage() && !st.ownerLike()
 }
 
 // webHistory describes web-side activity from one source before a given time.
@@ -176,6 +209,7 @@ type webHistory struct {
 	first    time.Time
 	category ThreatCategory
 	signals  []string
+	ask      core.AskReason
 }
 
 type webHistoryLevel int
@@ -186,7 +220,7 @@ const (
 	// broken release that somebody looks at before connecting over SSH to repair it.
 	webHistoryMinor
 	// webHistoryWeak is one stage at HIGH that the owner of the site can also produce: a scan of their own site,
-	// or a run of failed sign-ins on their own login page.
+	// a run of failed sign-ins on their own login page, or a look at files that the site should not give away.
 	webHistoryWeak
 	// webHistoryStrong is an exploit or decoy event, an API or auth signal that ordinary sign-in trouble does
 	// not produce, or two different web stages.
@@ -197,7 +231,7 @@ const (
 func (c *MultiStageCorrelator) webHistoryBefore(sourceIP string, ts time.Time) webHistory {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st, ok := c.sources[normalizeSourceIP(sourceIP)]
+	st, ok := c.sources[core.ClientKey(normalizeSourceIP(sourceIP))]
 	if !ok {
 		return webHistory{}
 	}
@@ -216,6 +250,10 @@ func (c *MultiStageCorrelator) webHistoryBefore(sourceIP string, ts time.Time) w
 	add(st.stages[stageWebRecon])
 	add(st.stages[stageAPIAuthFuzz])
 	strong := add(st.webExploit)
+	if add(st.maybeOwner) {
+		h.ask = core.AskMaybeOwner
+		h.signals = append(h.signals, st.maybeOwnerSignals...)
+	}
 	if stages == 0 {
 		return webHistory{}
 	}
@@ -232,6 +270,8 @@ func (c *MultiStageCorrelator) webHistoryBefore(sourceIP string, ts time.Time) w
 	h.signals = dedupeSortedStrings(h.signals, 8)
 	h.category = st.webCategory
 	switch {
+	case h.ask != "":
+		h.level = webHistoryWeak
 	case strong || stages >= 2:
 		h.level = webHistoryStrong
 	case st.webHigh.activeBefore(ts, c.window):
@@ -246,8 +286,8 @@ func (c *MultiStageCorrelator) webHistoryBefore(sourceIP string, ts time.Time) w
 // whenever the source IP progresses across >= 2 distinct stages (including cross-port SSH -> web/API).
 func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	ip := normalizeSourceIP(ev.SourceIP)
-	if ip == "" {
-		return ev
+	if ip == "" || ev.AskFirst == core.AskUnsureSource || ev.AskFirst == core.AskManyPeople {
+		return ev // what several people do makes no chain
 	}
 	now := ev.ObservedAt.UTC()
 	if now.IsZero() {
@@ -262,6 +302,18 @@ func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	c.mu.Lock()
 	st := c.getOrCreateLocked(ip, now)
 	c.pruneStateLocked(st, now)
+	if ev.AskFirst == core.AskMaybeOwner {
+		if !st.hasWebStage() || st.ownerLike() {
+			st.maybeOwner, st.maybeOwnerSignals = st.maybeOwner.extend(now), ev.Signals
+			if st.webHigh.last.IsZero() {
+				st.webCategory = ev.Category
+			}
+			st.lastSeen = now
+			c.mu.Unlock()
+			return ev
+		}
+		ev.AskFirst = "" // the owner does not try out the site first
+	}
 	unconfirmedOAuth := onlyForgedOAuthEvidence(ev)
 	for _, sg := range stages {
 		switch {
@@ -288,6 +340,12 @@ func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	}
 	st.lastSeen = now
 	st.markSignals(ev.Signals, now)
+	if !st.maybeOwner.last.IsZero() && st.hasWebStage() && !st.ownerLike() {
+		st.webExploit = st.webExploit.extend(st.maybeOwner.last)
+		st.markStage(stageExploitOrCanary, st.maybeOwner.last)
+		st.markSignals(st.maybeOwnerSignals, st.maybeOwner.last)
+		st.maybeOwner = timeSpan{}
+	}
 
 	stageCount := len(st.stages)
 	_, hasSSH := st.stages[stageSSHProbe]
@@ -295,6 +353,7 @@ func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	_, hasExp := st.stages[stageExploitOrCanary]
 	hasSSH = hasSSH || (hasExp && st.webExploit.last.IsZero())
 	hasWebOrAPI := st.hasWebStage()
+	ownerLike := st.ownerLike()
 
 	accumulatedSignals := make([]string, 0, len(st.signals)+1)
 	for sig := range st.signals {
@@ -303,7 +362,7 @@ func (c *MultiStageCorrelator) Correlate(ev AnomalyEvent) AnomalyEvent {
 	c.mu.Unlock()
 
 	// Failures and a sign-in on port 22 alone are one plane, not a progression across stages.
-	if stageCount < 2 || (hasSSH && !hasWebOrAPI) {
+	if stageCount < 2 || (hasSSH && !hasWebOrAPI) || ownerLike {
 		return ev
 	}
 
@@ -366,7 +425,8 @@ func mergeSignals(own, extra []string, limit int) []string {
 }
 
 func (c *MultiStageCorrelator) getOrCreateLocked(ip string, now time.Time) *sourceChainState {
-	if existing, ok := c.sources[ip]; ok {
+	client := core.ClientKey(ip)
+	if existing, ok := c.sources[client]; ok {
 		c.lru.MoveToFront(existing.lruElem)
 		return existing
 	}
@@ -374,17 +434,17 @@ func (c *MultiStageCorrelator) getOrCreateLocked(ip string, now time.Time) *sour
 		if tail := c.lru.Back(); tail != nil {
 			evicted := tail.Value.(*sourceChainState)
 			c.lru.Remove(tail)
-			delete(c.sources, evicted.sourceIP)
+			delete(c.sources, evicted.client)
 		}
 	}
 	st := &sourceChainState{
-		sourceIP: ip,
+		client:   client,
 		stages:   make(map[killChainStage]timeSpan, 4),
 		signals:  make(map[string]timeSpan, 8),
 		lastSeen: now,
 	}
 	st.lruElem = c.lru.PushFront(st)
-	c.sources[ip] = st
+	c.sources[client] = st
 	return st
 }
 
@@ -401,6 +461,9 @@ func (c *MultiStageCorrelator) pruneStateLocked(st *sourceChainState, now time.T
 	if st.webHigh.last.Before(cutoff) {
 		st.webHigh = timeSpan{}
 	}
+	if st.maybeOwner.last.Before(cutoff) {
+		st.maybeOwner = timeSpan{}
+	}
 	for sig, span := range st.signals {
 		if span.last.Before(cutoff) {
 			delete(st.signals, sig)
@@ -411,12 +474,12 @@ func (c *MultiStageCorrelator) pruneStateLocked(st *sourceChainState, now time.T
 // signalStage maps a signal name to the kill-chain stage it is evidence for.
 func signalStage(signal string) (killChainStage, bool) {
 	switch signal {
-	case "ssh_preauth_probe", "ssh_auth_bruteforce", "ssh_adaptive_backoff", "ssh_banner_probe",
+	case signalSSHProbe, "ssh_auth_bruteforce", "ssh_adaptive_backoff", "ssh_banner_probe",
 		signalSSHMultiAccount:
 		return stageSSHProbe, true
 	case "vhost_header_enumeration", "proxy_bypass_header_probe", "credential_bridge_path_hunt",
 		"low_and_slow_enum", "http_method_matrix_probe", "sequential_discovery_chain",
-		"ai_api_discovery", "high_rate_recon_burst", "adaptive_backoff_cadence",
+		"ai_api_discovery", signalErrorBurst, "adaptive_backoff_cadence",
 		"nonexistent_path_probe", "forbidden_diff_fuzz", "path_normalization_probe",
 		"client_bundle_recon_chain":
 		return stageWebRecon, true
@@ -429,7 +492,7 @@ func signalStage(signal string) (killChainStage, bool) {
 		"active_host_compromise", "oob_exfiltration_endpoint",
 		"auth_success_after_failures", signalSSHAuthSuccess, "oob_callback_in_request",
 		"offensive_tool_header", "decoy_console_login", "decoy_console_data_read",
-		"decoy_inference_used":
+		"decoy_inference_used", "secret_files_taken", "gateway_test_burst":
 		return stageExploitOrCanary, true
 	}
 	return "", false

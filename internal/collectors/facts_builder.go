@@ -2,6 +2,8 @@ package collectors
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +24,10 @@ const (
 	FactRepoDependency   = "repo.dependency"
 	FactSecretMetadata   = "secret.metadata"
 	FactExternalExposure = "external.exposure"
+	FactHostFirewall     = "host.firewall"
+	FactHostSSHD         = "host.sshd"
+	FactHostNetwork      = "host.network"
+	FactHostServices     = "host.services"
 )
 
 func stampFact(f core.Fact, collectedAt time.Time) core.Fact {
@@ -55,7 +61,7 @@ func buildHostMetaFact(collector, targetID, hostname, publicIP, osID, osVersion,
 	return stampFact(core.NewFact(collector, targetID, FactHostMeta, targetID, data), collectedAt)
 }
 
-func buildHostUserFact(collector, targetID string, username string, uid, gid int, home, shell string, groups []string, interactive, forcedOnly, nopasswd bool, lastLoginAt any, inactiveDays, historyDays *int, collectedAt time.Time) core.Fact {
+func buildHostUserFact(collector, targetID string, username string, uid, gid int, home, shell string, groups []string, interactive, forcedOnly bool, lastLoginAt any, inactiveDays, historyDays *int, collectedAt time.Time) core.Fact {
 	if groups == nil {
 		groups = []string{}
 	}
@@ -76,7 +82,6 @@ func buildHostUserFact(collector, targetID string, username string, uid, gid int
 		"groups":              groups,
 		"interactive_shell":   interactive,
 		"forced_command_only": forcedOnly,
-		"nopasswd":            nopasswd,
 		"last_login_at":       lastLoginAt,
 		"inactive_days":       inactVal,
 		"history_days":        histVal,
@@ -94,6 +99,11 @@ func buildAuthorizedKeyFact(collector, targetID string, k AuthorizedKeyEntry, co
 		"fingerprint":    k.Fingerprint,
 		"comment":        k.Comment,
 		"forced_command": k.ForcedCommand,
+	}
+	for name, v := range map[string]string{"file_attributes": k.Attributes, "dir_attributes": k.DirAttributes} {
+		if v != "" {
+			data[name] = v
+		}
 	}
 	return stampFact(core.NewFact(collector, targetID, FactHostAuthKey, key, data), collectedAt)
 }
@@ -132,6 +142,19 @@ func buildPackageFact(collector, targetID string, p PackageEntry, collectedAt ti
 		"running":        p.Running,
 		"listening_port": portVal,
 	}
+	for k, v := range map[string]string{"source_version": p.SourceVersion, "module": p.Module, "offered": p.Offered} {
+		if v != "" {
+			data[k] = v
+		}
+	}
+	for k, v := range map[string]bool{"held": p.Held, "third_party": p.ThirdParty} {
+		if v {
+			data[k] = true
+		}
+	}
+	if len(p.Services) > 0 {
+		data["services"] = p.Services
+	}
 	return stampFact(core.NewFact(collector, targetID, FactHostPackage, key, data), collectedAt)
 }
 
@@ -155,6 +178,49 @@ func buildSocketFact(collector, targetID string, s SocketEntry, collectedAt time
 		"tunnel":            s.Tunnel,
 		"firewall_allowed":  s.FirewallAllowed,
 		"external_verified": s.ExternalVerified,
+	}
+	for k, v := range map[string]string{
+		"unit": s.Unit, "socket_unit": s.SocketUnit, "exe": s.Exe, "config_path": s.ConfigPath, "container": s.Container,
+		"firewall_rule": s.FirewallRule, "dnat": s.DNAT,
+	} {
+		if v != "" {
+			data[k] = v
+		}
+	}
+	if s.Published {
+		data["published"] = true
+	}
+	if s.ContainerPort > 0 {
+		data["container_port"] = s.ContainerPort
+	}
+	if s.ServiceGuess {
+		data["service_guess"] = true
+	}
+	if s.BehindNAT {
+		data[core.SocketBehindNAT] = true
+	}
+	if s.PrivateClosed {
+		data["private_closed"] = true
+	}
+	if len(s.FirewallLimited) > 0 {
+		data["firewall_limited_to"] = s.FirewallLimited
+	}
+	if len(s.FirewallSpecs) > 0 {
+		data["firewall_specs"] = s.FirewallSpecs
+	}
+	if len(s.Clients) > 0 {
+		clients := make([]string, 0, len(s.Clients))
+		for _, c := range s.Clients {
+			peer := c.Peer
+			if c.Local != "" {
+				peer += " via " + c.Local
+			}
+			clients = append(clients, peer)
+		}
+		data["clients"] = clients
+	}
+	if s.ClientsRead {
+		data["clients_read"] = true
 	}
 	return stampFact(core.NewFact(collector, targetID, FactHostSocket, key, data), collectedAt)
 }
@@ -227,6 +293,15 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 	if c.NetworkMode != "" {
 		data["network_mode"] = c.NetworkMode
 	}
+	if c.PIDMode != "" {
+		data["pid_mode"] = c.PIDMode
+	}
+	if c.Confined {
+		data["confined"] = true
+	}
+	if c.AutoRemove {
+		data["auto_remove"] = true
+	}
 	if c.AIConfig != nil {
 		cfg := make(map[string]any, len(c.AIConfig))
 		for k, v := range c.AIConfig {
@@ -234,6 +309,36 @@ func buildContainerRuntimeFact(collector, targetID string, c ContainerRuntimeEnt
 		}
 		data["ai_config"] = cfg
 		data["ai_env_complete"] = c.AIEnvComplete
+	}
+	for k, v := range map[string]string{
+		"engine": c.Engine, "container_id": c.ID, "compose_project": c.ComposeProject, "compose_service": c.ComposeService, "compose_dir": c.ComposeDir,
+		"service_unit": c.ServiceUnit, "service_file": c.ServiceFile, "ai_settings_file": c.AISettingsFile,
+	} {
+		if v != "" {
+			data[k] = v
+		}
+	}
+	for k, v := range map[string][]string{
+		"read_only_mounts": c.ReadOnlyMounts, "writable_mounts": c.WritableMounts, "mount_points": c.MountPoints, "compose_files": c.ComposeFiles, "compose_env_files": c.EnvFiles,
+		"compose_unset": c.ComposeUnset, "uses": c.Uses, "env_names": c.EnvNames, "settings": c.Settings, "flags": c.Flags,
+		"addresses": c.Addresses,
+	} {
+		if len(v) > 0 {
+			data[k] = v
+		}
+	}
+	if len(c.KnownValues) > 0 {
+		data["known_value_names"] = c.KnownValues
+	}
+	if len(c.UIDs) > 0 {
+		data["uids"] = c.UIDs
+	}
+	if len(c.ComposeLines) > 0 {
+		lines := make([]string, 0, len(c.ComposeLines))
+		for _, l := range c.ComposeLines {
+			lines = append(lines, fmt.Sprintf("%s:%d:%s", l.File, l.Line, l.Text))
+		}
+		data["compose_lines"] = lines
 	}
 	return stampFact(core.NewFact(collector, targetID, FactContainerRuntime, c.Name, data), collectedAt)
 }
@@ -251,6 +356,7 @@ func buildRepoDependencyFact(collector, targetID string, d DependencyEntry, coll
 		"package":       d.Package,
 		"version":       d.Version,
 	}
+	maps.Copy(data, d.Installation())
 	return stampFact(core.NewFact(collector, targetID, FactRepoDependency, key, data), collectedAt)
 }
 
@@ -285,4 +391,71 @@ func buildExternalExposureFact(collector, targetID, publicIP, source string, ope
 		"verified_at": verifiedAt,
 	}
 	return stampFact(core.NewFact(collector, targetID, FactExternalExposure, key, data), collectedAt)
+}
+
+// buildLiveFacts turns the sections of the running system other than sockets, containers and tunnels
+// into facts, and marks on meta how much is known about the packages and what could not be read.
+func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.Fact, collectedAt time.Time) []core.Fact {
+	stamp := func(kind string, data map[string]any) core.Fact {
+		return stampFact(core.NewFact(collector, targetID, kind, targetID, data), collectedAt)
+	}
+	out := []core.Fact{stamp(FactHostFirewall, buildFirewallFactData(live.Firewall, live.firewallUnread()))}
+	if live.SSHD != nil {
+		out = append(out, stamp(FactHostSSHD, live.SSHD.data()))
+	}
+	if len(live.Network.Interfaces) > 0 {
+		var addrs []string
+		for _, i := range live.Network.Interfaces {
+			for _, p := range i.Prefixes {
+				addrs = append(addrs, i.Name+" "+p.String())
+			}
+		}
+		data := map[string]any{"addresses": addrs, "uplinks": live.Network.Uplinks}
+		for k, v := range map[string]string{"login_address": live.Network.Login, "address": live.Network.Address} {
+			if v != "" {
+				data[k] = v
+			}
+		}
+		out = append(out, stamp(FactHostNetwork, data))
+	}
+	if live.Services.Read {
+		data := map[string]any{"init": live.Services.Init, "paths": live.Services.Paths}
+		if len(live.Services.Tools) > 0 {
+			data["tools"] = live.Services.Tools
+		}
+		if live.ProgramsRead {
+			data["programs_read"] = true
+		}
+		if live.SudoersDir {
+			data["sudoers_dir"] = true
+		}
+		out = append(out, stamp(FactHostServices, data))
+	}
+	out = append(out, live.webServerFacts(collector, targetID, collectedAt)...)
+	if live.Kernel != "" {
+		meta.Data["kernel"] = live.Kernel
+	}
+	if live.Loaded != nil {
+		meta.Data["package_services_read"] = true
+	}
+	if !live.Updates.Lists.IsZero() {
+		meta.Data["package_lists_at"] = live.Updates.Lists.Format(time.RFC3339)
+	}
+	if len(live.Unread) > 0 {
+		meta.Data[core.HostMetaUnread] = summarizeUnread(live.Unread)
+		if slices.ContainsFunc(live.Unread, func(u UnreadItem) bool { return u.What == allAppFiles }) {
+			meta.Data[core.HostMetaFilesUncollected] = true
+		}
+		var gone []string
+		for _, u := range live.Unread {
+			if u.Reason == noDrive {
+				gone = appendUniqueString(gone, u.What)
+			}
+		}
+		if gone != nil {
+			meta.Data[core.HostMetaDrivesGone] = gone
+		}
+	}
+	meta.ContentHash = core.ComputeContentHash(meta.Kind, meta.Key, meta.Data)
+	return out
 }

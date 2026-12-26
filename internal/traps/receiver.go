@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -399,7 +400,7 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 				rawCredPrefix = raw.CredentialUsed.Prefix
 			}
 			if tok, _, found := strings.Cut(ev.TokenID, "/"); found && tok != "" && !strings.HasPrefix(ev.TokenID, "route:") {
-				ev.TokenID = tok // /canary/<tier>/<token>/v1/... API paths
+				ev.TokenID = tok // /relay/<kind>/<token>/v1/... API paths
 			}
 			matchedTrap, active, credKind := r.resolveIssuedTrapKind(req.Context(), ev.TokenID, rawCredSHA)
 			ec := eventContext{valueKind: credKind}
@@ -600,13 +601,11 @@ func (r *Receiver) parseDirectCanaryHTTPRequest(req *http.Request, rawBody []byt
 	var tokenID string
 	routePath := req.URL.Path
 
-	segments := strings.Split(strings.Trim(req.URL.Path, "/"), "/")
-	if len(segments) >= 2 && segments[0] == "canary" {
-		sub := segments[1]
-		if len(segments) >= 3 {
-			tokenID = segments[2]
-		}
-		switch sub {
+	rest, isCallback := CutCallbackPath(req.URL.Path)
+	kind, after, _ := strings.Cut(rest, "/")
+	if isCallback {
+		tokenID, _, _ = strings.Cut(after, "/")
+		switch kind {
 		case "internal", "doc", "aws", "thinkst":
 			tier = core.TrapTierInternal
 		case "external":
@@ -637,7 +636,7 @@ func (r *Receiver) parseDirectCanaryHTTPRequest(req *http.Request, rawBody []byt
 		routePath = explicitRoute
 	} else if qRoute := strings.TrimSpace(req.URL.Query().Get("route")); qRoute != "" {
 		routePath = qRoute
-	} else if replaced := strings.TrimSpace(req.Header.Get("X-Replaced-Path")); replaced != "" && len(segments) >= 2 && segments[0] == "canary" && segments[1] == "external" {
+	} else if replaced := strings.TrimSpace(req.Header.Get("X-Replaced-Path")); replaced != "" && isCallback && kind == "external" {
 		// Traefik replacePathRegex keeps the original decoy route in X-Replaced-Path.
 		routePath = replaced
 	}
@@ -905,6 +904,8 @@ type SelfTestResult struct {
 	EventRecorded bool          `json:"event_recorded"`
 	EventID       string        `json:"event_id,omitempty"`
 	Latency       time.Duration `json:"latency"`
+	// NotTested says why DefangedURL was not contacted. The probe then went to a receiver in this process.
+	NotTested string `json:"not_tested,omitempty"`
 }
 
 // BuildSelfTestRequest constructs an authenticated HTTP self-test probe for `kyuu trap test`.
@@ -961,6 +962,16 @@ func RunSelfTest(ctx context.Context, client *http.Client, st *store.Store, trap
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
+	earlier := make(map[string]bool)
+	if st != nil {
+		events, err := selfTestEvents(ctx, st, trap, started)
+		if err != nil {
+			return SelfTestResult{}, err
+		}
+		for _, ev := range events {
+			earlier[ev.ID] = true
+		}
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -986,15 +997,12 @@ func RunSelfTest(ctx context.Context, client *http.Client, st *store.Store, trap
 	}
 
 	if st != nil {
-		events, err := st.ListTrapEvents(ctx, store.TrapEventFilter{
-			Kind:  core.TrapEventSelfTest,
-			Since: started.Add(-1 * time.Minute),
-		})
+		events, err := selfTestEvents(ctx, st, trap, started)
 		if err != nil {
 			return res, err
 		}
 		for _, ev := range events {
-			if (trap.ID != "" && ev.TrapID == trap.ID) || (trap.TokenID != "" && ev.TokenID == trap.TokenID) {
+			if !earlier[ev.ID] {
 				res.EventRecorded = true
 				res.EventID = ev.ID
 				break
@@ -1006,4 +1014,15 @@ func RunSelfTest(ctx context.Context, client *http.Client, st *store.Store, trap
 	}
 
 	return res, nil
+}
+
+// selfTestEvents lists the self_test events of trap since the minute before started.
+func selfTestEvents(ctx context.Context, st *store.Store, trap core.IssuedTrap, started time.Time) ([]core.TrapTriggerEvent, error) {
+	events, err := st.ListTrapEvents(ctx, store.TrapEventFilter{
+		Kind:  core.TrapEventSelfTest,
+		Since: started.Add(-1 * time.Minute),
+	})
+	return slices.DeleteFunc(events, func(ev core.TrapTriggerEvent) bool {
+		return (trap.ID == "" || ev.TrapID != trap.ID) && (trap.TokenID == "" || ev.TokenID != trap.TokenID)
+	}), err
 }

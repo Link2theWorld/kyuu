@@ -2,7 +2,9 @@ package containment
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +20,7 @@ func reuseController(t *testing.T, h *enforceHarness, mode Mode, st EnforcementS
 	ctrl, err := NewHotDeployController(HotDeployConfig{
 		Mode: mode, AllowWAFModify: true, AllowFirewallHotDeploy: true, Enforcer: h.e,
 		WAFGuard: BuildWAFGuardFromPolicy(DefaultPolicy(), nil, nil), Store: st, Ledger: h.ledger,
-		DefaultTTL: time.Hour, ApprovalTTL: 24 * time.Hour, Clock: func() time.Time { return h.now },
+		DefaultTTL: time.Hour, ApprovalTTL: 24 * time.Hour, Clock: h.clock,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +37,7 @@ func blockRequest(src string, sev core.RiskLevel, reason string) FirewallHotDepl
 func openRecords(t *testing.T, st EnforcementStore) []core.EnforcementRecord {
 	t.Helper()
 	recs, err := st.ListEnforcementRecords(context.Background(), core.EnforcementFilter{
-		Statuses: []core.EnforcementStatus{core.EnforcementPending, core.EnforcementActive},
+		Statuses: []core.EnforcementStatus{core.EnforcementPending, core.EnforcementApplying, core.EnforcementActive},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +102,7 @@ func TestHotDeployFirewallReusesTheOpenAction(t *testing.T) {
 	}
 
 	// Once it has ended, the block is proposed again.
-	if _, err := h.e.Rollback(ctx, first.ActionID, "operator"); err != nil {
+	if _, err := h.e.Rollback(ctx, first.ActionID, "operator", ""); err != nil {
 		t.Fatal(err)
 	}
 	again, err := ctrl.HotDeployFirewallRule(ctx, blockRequest("203.0.113.44", core.RiskHigh, ""))
@@ -157,8 +159,8 @@ func TestHotDeployAutoModeReusesOnlyForAutomaticDefense(t *testing.T) {
 	if err != nil || second.Status != "applied" || !second.Reused || second.ActionID != first.ActionID {
 		t.Fatalf("second: %+v %v", second, err)
 	}
-	if len(h.host.reqs) != 1 {
-		t.Fatalf("the host got the same block %d times: %v", len(h.host.reqs), h.host.reqs)
+	if n := strings.Count(strings.Join(h.reqs, ","), "apply"); n != 1 {
+		t.Fatalf("the host got the same block %d times: %v", n, h.reqs)
 	}
 	req.Actor, req.TTL = "cli:operator", 48*time.Hour
 	person, err := ctrl.HotDeployFirewallRule(ctx, req)
@@ -230,6 +232,7 @@ func TestHotDeployConcurrentWakesQueueOneAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	h.e.cfg.Store = st
 	ctrl := reuseController(t, h, ModeApproveOnly, st)
 
 	const wakes = 12
@@ -264,5 +267,144 @@ func TestHotDeployConcurrentWakesQueueOneAction(t *testing.T) {
 	}
 	if open := openRecords(t, st); len(open) != 2 {
 		t.Fatalf("%d open actions, want one firewall block and one WAF rule", len(open))
+	}
+}
+
+// What a person undid or refused does not come back with the next line of a log.
+func TestAttackWhileAPersonUndoesTheBlock(t *testing.T) {
+	ctx := context.Background()
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	ctrl, req := reuseController(t, h, ModeAuto, h.store), blockRequest("203.0.113.44", core.RiskHigh, "")
+	req.Confirmed = true
+	first, err := ctrl.HotDeployFirewallRule(ctx, req)
+	if err != nil || first.Status != "applied" {
+		t.Fatalf("%+v %v", first, err)
+	}
+	var again FirewallHotDeployResult
+	h.servers["web-1"].during = map[EnforceOp]func(){EnforceRollback: func() { again, err = ctrl.HotDeployFirewallRule(ctx, req) }}
+	if _, uerr := h.e.Rollback(ctx, first.ActionID, "web:operator", ""); uerr != nil || err != nil {
+		t.Fatal(uerr, err)
+	}
+	if rec := h.get(again.ActionID); again.Status != "queued_approval" || rec.Reason != string(core.AskUndoneBefore) || h.blocks("web-1", "203.0.113.44") {
+		t.Fatalf("%+v\n%+v", again, rec)
+	}
+}
+
+func TestAutomaticDefenceKeepsToTheDecisionOfAPerson(t *testing.T) {
+	ctx := context.Background()
+	type side struct {
+		again    func() (status, id, why string) // KYUU sees the same attack again
+		undo     func(id string) error
+		deny     func(id string) error
+		inEffect func() bool
+		later    func(time.Duration)
+		store    *memEnforcementStore
+	}
+	sides := map[string]func(t *testing.T) side{
+		"firewall": func(t *testing.T) side {
+			h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+			ctrl := reuseController(t, h, ModeAuto, h.store)
+			req := blockRequest("203.0.113.44", core.RiskHigh, "")
+			req.Confirmed = true
+			return side{
+				store: h.store,
+				again: func() (string, string, string) {
+					res, err := ctrl.HotDeployFirewallRule(ctx, req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return res.Status, res.ActionID, res.RefusalReason + res.Summary
+				},
+				undo:     func(id string) error { _, err := h.e.Rollback(ctx, id, "web:operator", ""); return err },
+				deny:     func(id string) error { _, err := h.e.Reject(ctx, id, "web:operator", "web"); return err },
+				inEffect: func() bool { return h.blocks("web-1", "203.0.113.44") },
+				later:    func(d time.Duration) { h.now = h.now.Add(d); h.minute() },
+			}
+		},
+		"cloudflare": func(t *testing.T) side {
+			h, e, _ := ownWAFHarness(t, nil)
+			return side{
+				store: h.store.memEnforcementStore,
+				again: func() (string, string, string) {
+					res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
+						Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionManagedChallenge, TTL: 2 * time.Hour,
+						Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.44"}}, Reason: "scans for backups",
+					}, Confirmed: true})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return res.Status, res.ActionID, res.RefusalReason + res.Summary
+				},
+				undo:     func(id string) error { _, err := h.ctrl.RollbackAction(ctx, id, "web:operator", ""); return err },
+				deny:     func(id string) error { _, err := e.Reject(ctx, id, "web:operator", "web"); return err },
+				inEffect: func() bool { return len(h.zone.live()) > 0 },
+				later: func(d time.Duration) {
+					h.now = h.now.Add(d)
+					if _, err := e.ExpireDue(ctx); err != nil {
+						t.Fatal(err)
+					}
+				},
+			}
+		},
+	}
+	for name, open := range sides {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			status, id, _ := s.again()
+			if status != "applied" || !s.inEffect() {
+				t.Fatalf("first time: %s", status)
+			}
+			if err := s.undo(id); err != nil || s.inEffect() {
+				t.Fatal(err)
+			}
+			s.later(time.Minute)
+			status, asked, why := s.again()
+			if status != "queued_approval" || s.inEffect() {
+				t.Fatalf("a minute after a person undid it: %s %s", status, why)
+			}
+			if rec, err := s.store.GetEnforcementRecord(ctx, asked); err != nil || rec.Reason != "undone_before" {
+				t.Fatalf("the request does not say why it asks: %q %v", rec.Reason, err)
+			}
+			if err := s.deny(asked); err != nil {
+				t.Fatal(err)
+			}
+			s.later(time.Minute)
+			if status, _, why := s.again(); status != "refused" || s.inEffect() || !strings.Contains(why, "web:operator") {
+				t.Fatalf("a minute after a person refused it: %s %s", status, why)
+			}
+			s.later(MaxBlockTTL)
+			if status, _, why := s.again(); status != "applied" || !s.inEffect() {
+				t.Fatalf("after the quiet time: %s %s", status, why)
+			}
+		})
+	}
+}
+
+// The configuration changed while the request waited, so another rule waits now. It asks for the same reason.
+func TestRequeuedRuleSaysWhyItAsks(t *testing.T) {
+	ctx := context.Background()
+	h, _, _ := ownWAFHarness(t, func(c *HotDeployConfig) {
+		c.RecheckWAF = func(_ context.Context, _ core.EnforcementRecord, spec cloudflare.WAFRuleSpec) (cloudflare.WAFRuleSpec, error) {
+			spec.TTL /= 2
+			return spec, nil
+		}
+	})
+	deploy := func() WAFRuleDeployResult {
+		res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
+			Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionManagedChallenge, TTL: 2 * time.Hour,
+			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"203.0.113.44"}},
+		}, Confirmed: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if _, err := h.ctrl.RollbackAction(ctx, deploy().ActionID, "web:operator", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(time.Minute)
+	res, err := h.ctrl.ApproveWAFRule(ctx, deploy().ActionID, "cli:operator", "cli")
+	if !errors.Is(err, ErrWAFRuleRequeued) || res.Requeued == nil || res.Requeued.Reason != "undone_before" {
+		t.Fatalf("%+v %v", res.Requeued, err)
 	}
 }

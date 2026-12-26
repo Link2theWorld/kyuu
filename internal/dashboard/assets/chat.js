@@ -1,5 +1,7 @@
 // Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
+import { addresses, because, ending, lines, requests, unsettled } from './blocking.js';
 import { html, put } from './html.js';
+import { COPY_KEYS } from './i18n.js';
 
 export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response'];
 const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse' };
@@ -7,18 +9,18 @@ const DOING = { lead: 'gLead', surface: 'gSurface', identity: 'gIdentity', decep
 const ICON = { surface: 'globe', identity: 'person', deception: 'file', forensics: 'box', response: 'wrench' };
 const STATUS = { idle: ['sIdle', ''], work: ['sWork', 'work'], done: ['sDone', 'good'], ask: ['sAsk', 'soon'], fail: ['sFail', 'soon'] };
 const QUESTIONS = { q1: 'check', q2: 'top', q3: 'intrusion', q4: 'fix' };
-const LINK = { alerts: 'seeAlerts', intrusions: 'steps', protection: 'protection' };
+const LINK = { alerts: 'seeAlerts', assets: 'seeFix', intrusions: 'steps', protection: 'protection' };
 const ACT = {
-  block_source: 'acSource', restrict_service_port: 'acPort', rate_limit_port: 'acRate', block_oob_egress: 'acEgress',
+  block_source: 'acSource', block_sources: 'acSources', restrict_service_port: 'acPort', rate_limit_port: 'acRate', block_oob_egress: 'acEgress',
   disable_chat_ui_item: 'acChat', block_gateway_key: 'acKey', waf_rule: 'acWaf',
 };
-// Enforcement states other than pending and active.
+// Enforcement states of actions that are over.
 const ENDED = {
   rejected: 'rejected', rolled_back: 'undone', expired: 'xExpired', approval_expired: 'xLate',
   drafted: 'xDraft', simulated: 'xDry', refused: 'xRefused', failed: 'xFailed',
 };
 
-export function createChat({ api, icon, mark, copy, alertById, when, reason, onChange }) {
+export function createChat({ api, icon, mark, copy, alertById, plan, again, when, reason, onChange }) {
   let t;
   let d;
   let list = [];
@@ -32,7 +34,7 @@ export function createChat({ api, icon, mark, copy, alertById, when, reason, onC
     return { id: '', title: '', running: false, agents: {}, messages: [] };
   }
   const actionById = (id) => d.actions.find((a) => a.id === id);
-  const line = (x) => x.raw ?? t(x.k, x.vars);
+  const line = (x) => x.raw ?? t(x.k, COPY_KEYS.includes(`w:${x.vars?.code}`) ? { ...x.vars, why: t(`w:${x.vars.code}`) } : x.vars);
 
   c.bind = (nextT, nextD) => { t = nextT; d = nextD; };
 
@@ -64,13 +66,15 @@ export function createChat({ api, icon, mark, copy, alertById, when, reason, onC
   };
   async function send(text, topic, chatID) {
     await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID }));
-    await loadList();
+    // The message is sent even when the list does not load. The next chat event loads it again.
+    await loadList().catch(() => {});
   }
   c.waiting = () => list.filter(asking).length;
   // Actions that wait outside every chat. The Protection page lists them.
   c.waitingElsewhere = () => {
     const inChats = new Set(list.flatMap((v) => v.actions || []));
-    return d.actions.filter((a) => a.status === 'pending' && !inChats.has(a.id)).length;
+    const { attacks, alone } = requests(d);
+    return attacks.length + alone.filter((a) => !inChats.has(a.id)).length;
   };
   // Hands an alert, an intrusion or the whole list to the team. An unfinished chat on the same topic is reopened.
   c.hand = async (what) => {
@@ -82,10 +86,11 @@ export function createChat({ api, icon, mark, copy, alertById, when, reason, onC
     return send(alert ? `${alert.host} · ${copy(alert).title}` : intr ? t('cIntrAsk', { host: intr.host }) : t('q4'), topic);
   };
   c.send = async () => {
-    const text = c.draft.trim();
-    if (!text || current.running) return;
-    await send(text, '', current.id);
-    c.draft = '';
+    const sent = c.draft;
+    if (!sent.trim() || current.running) return;
+    await send(sent.trim(), '', current.id);
+    // The person can type during the wait. Only what was sent leaves the draft.
+    if (c.draft.startsWith(sent)) c.draft = c.draft.slice(sent.length);
   };
   // Returns true when the page has something new to draw, false when the server refused, and nothing
   // when the click was for another page.
@@ -108,7 +113,7 @@ export function createChat({ api, icon, mark, copy, alertById, when, reason, onC
     const port = a.subject.match(/[:/](\d+)/)?.[1];
     const x = a.kind === 'restrict_service_port' || a.kind === 'rate_limit_port' ? port || a.subject : a.subject;
     if (a.kind === 'waf_rule' && !x) return t('acWafAny');
-    return key ? t(key, { host: a.target_id, x }) : a.subject || a.kind;
+    return key ? t(key, { host: a.target_id, x, n: a.count }) : a.subject || a.kind;
   }
   const verb = (a, v, label, cls) => html`<button class="${cls}" data-verb="${v}" data-id="${a.id}">${t(label)}</button>`;
   // One enforcement action, always in its latest state.
@@ -116,22 +121,23 @@ export function createChat({ api, icon, mark, copy, alertById, when, reason, onC
     if (!a) return '';
     const title = actionTitle(a);
     if (a.status === 'pending') {
-      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b><p>${a.approve_blocked ? reason(a.approve_blocked, a) : t('canUndo')}</p>${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
+      const why = because(t, a);
+      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b>${why ? html`<span>${why}</span>` : ''}${addresses(t, a)}<p>${a.approve_blocked ? reason(a.approve_blocked, a) : a.reason !== 'irreversible' && t('canUndo')}</p>${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
     }
-    if (a.status === 'active') {
-      return html`<div class="did">${icon('okRing', 22)}<span><b>${title}</b>${a.expires_at ? html`<small>${t('lifts', { time: when(a.expires_at) })}</small>` : ''}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;
+    if (a.status === 'active' || a.status === 'applying') {
+      return html`<div class="did${unsettled(a) ? ' soon' : ''}">${icon(unsettled(a) ? 'again' : 'okRing', 22)}<span><b>${title}</b>${lines(t, a, when)}${addresses(t, a)}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;
     }
-    return html`<div class="did off">${icon(a.status === 'rolled_back' ? 'undo' : 'block', 20)}<span>${t(ENDED[a.status] || 'xFailed')} · ${title}</span></div>`;
+    return html`<div class="did off">${icon(a.status === 'rolled_back' ? 'undo' : 'block', 20)}<span>${ending(t, a) || t(ENDED[a.status] || 'xFailed')} · ${title}</span></div>`;
   };
 
   /* ---------- Views ---------- */
   const pill = (s) => html`<span class="pill ${STATUS[s][1]}">${t(STATUS[s][0])}</span>`;
   const asking = (v) => (v.actions || []).some((id) => actionById(id)?.status === 'pending');
-  const stateOf = (v) => (v.running ? 'work' : asking(v) ? 'ask' : 'done');
-  const dot = { work: 'work', ask: 'soon', done: 'good' };
-  const cmd = (id) => {
+  const stateOf = (v) => (v.running ? 'work' : asking(v) ? 'ask' : v.failed ? 'fail' : 'done');
+  const dot = { work: 'work', ask: 'soon', fail: 'soon', done: 'good' };
+  const fix = (id) => {
     const a = alertById(id);
-    return a?.cmd.length ? html`<div class="cmd"><h3>${a.host}</h3><pre class="mono">${a.cmd.join('\n')}</pre><button data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>` : '';
+    return a ? plan(a, a.host) : '';
   };
 
   function message(m) {
@@ -142,7 +148,7 @@ export function createChat({ api, icon, mark, copy, alertById, when, reason, onC
     if (m.k === 'action') return c.action(actionById(m.action));
     const alert = alertById(m.alert);
     const title = alert && m.text.k === 'lTop' ? copy(alert).title : line(m.text);
-    return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? cmd(m.alert) : ''}${m.to ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
+    return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? fix(m.alert) : ''}${m.text.k === 'lFailed' ? again() : ''}${m.to ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
   }
   const log = () => (current.messages.length
     ? current.messages.map(message)

@@ -72,7 +72,7 @@ func TestCleanPartialScopesAndActiveDirectoryMonotonicity(t *testing.T) {
 	}, nil, now)
 	hostZT := ztv2.EvaluateAllLaws(context.Background(), hostEval, nil)
 	l1 := ztLaw(t, hostZT, core.LawZT01)
-	if l1.Status != core.ZTPass || l1.ResolvedScore() != 100 || l1.Summary != "No static credentials detected on hosts or repositories (partial scope)" {
+	if l1.Status != core.ZTPass || l1.ResolvedScore() != 100 || l1.Summary != "No exposed passwords or keys found on hosts or in repositories (partial scope)" {
 		t.Fatalf("clean host-only ZT-01 = %+v", l1)
 	}
 
@@ -148,12 +148,7 @@ func TestZT03ZT04ZT06RoundingSuppressionDedupAndFilterParity(t *testing.T) {
 			}),
 			core.NewFact("k8s.cluster", "k3s-1", k8s.FactKindK8sPod, fmt.Sprintf("pod-%03d", i), map[string]any{
 				"cluster": "k3s-1", "namespace": "prod", "name": fmt.Sprintf("api-%03d", i), "is_system_namespace": false,
-				"privileged_containers": func() []string {
-					if !ok {
-						return []string{"worker"}
-					}
-					return nil
-				}(),
+				"container_rights": []map[string]any{{"name": "worker", "privileged": !ok}},
 			}),
 		)
 	}
@@ -175,7 +170,7 @@ func TestZT03ZT04ZT06RoundingSuppressionDedupAndFilterParity(t *testing.T) {
 		}),
 		core.NewFact("k8s.cluster", "k3s-1", k8s.FactKindK8sPod, "pod1", map[string]any{
 			"cluster": "k3s-1", "namespace": "prod", "name": "priv-worker", "is_system_namespace": false,
-			"privileged_containers": []string{"worker"},
+			"container_rights": []map[string]any{{"name": "worker", "privileged": true}},
 		}),
 	}
 	supFindings := []core.Finding{
@@ -213,8 +208,7 @@ func TestZT03ZT04ZT06RoundingSuppressionDedupAndFilterParity(t *testing.T) {
 	multiViolPod := []core.Fact{
 		core.NewFact("k8s.cluster", "k3s-1", k8s.FactKindK8sPod, "pod2", map[string]any{
 			"cluster": "k3s-1", "namespace": "prod", "name": "dual", "is_system_namespace": false,
-			"privileged_containers": []string{"app"},
-			"root_containers":       []string{"app"},
+			"container_rights": []map[string]any{{"name": "app", "root": true, "privileged": true, "caps": []string{"SYS_ADMIN"}}},
 		}),
 	}
 	partialSup := []core.Finding{
@@ -231,15 +225,35 @@ func TestZT03ZT04ZT06RoundingSuppressionDedupAndFilterParity(t *testing.T) {
 		t.Fatalf("partially suppressed dual-violation pod ZT-06 = (%s, %d), want (fail, 0)", l.Status, l.ResolvedScore())
 	}
 
-	// 4. Unknown MFA on org.member is NOT assumed enabled.
+	// 4. When a service does not say whether an administrator has a second factor, it counts neither as on nor as off.
 	unknownMFAFacts := []core.Fact{
 		core.NewFact("cloud.github_org", "gh:acme", cloud.FactKindOrgMember, "gh:unknown", map[string]any{
 			"provider": "github", "org": "acme", "username": "mystery", "role": "admin", "privileged": true, "active": true,
 		}),
+		core.NewFact("idp.okta", "okta", cloud.FactKindIdPUser, "okta:unknown", map[string]any{
+			"provider": "okta", "email": "mystery@acme.example", "privileged": true,
+		}),
+		core.NewFact("cloud.aws", "aws:1", cloud.FactKindCloudIAMUser, "aws:unknown", map[string]any{
+			"provider": "aws", "account_id": "1", "username": "mystery", "active": true, "privileged": true, "console_access": true,
+		}),
 	}
 	unknownZT := ztv2.EvaluateAllLaws(context.Background(), core.NewEvalContext(unknownMFAFacts, nil, now), nil)
 	if l := ztLaw(t, unknownZT, core.LawZT03); l.Status != core.ZTNotAssessed {
-		t.Fatalf("org.member with unknown MFA state must be Not assessed, got %+v", l)
+		t.Fatalf("administrators with unknown MFA state must be Not assessed, got %+v", l)
+	}
+
+	// Somebody who is no administrator of a cloud account does not count for the law about administrators.
+	ordinaryUser := []core.Fact{
+		core.NewFact("cloud.aws", "aws:1", cloud.FactKindCloudIAMUser, "aws:admin", map[string]any{
+			"provider": "aws", "account_id": "1", "username": "ann", "active": true, "privileged": true, "console_access": true, "mfa_enabled": true,
+		}),
+		core.NewFact("cloud.aws", "aws:1", cloud.FactKindCloudIAMUser, "aws:reader", map[string]any{
+			"provider": "aws", "account_id": "1", "username": "bo", "active": true, "privileged": false, "console_access": true, "mfa_enabled": false,
+		}),
+	}
+	ordinaryZT := ztv2.EvaluateAllLaws(context.Background(), core.NewEvalContext(ordinaryUser, nil, now), nil)
+	if l := ztLaw(t, ordinaryZT, core.LawZT03); l.Status != core.ZTPass || l.Summary != "1 of 1 privileged accounts enforce MFA" {
+		t.Fatalf("an account that is no administrator changed the score: %+v", l)
 	}
 
 	// 5. Duplicate facts in ZT-03 and ZT-04 do not distort denominators.
@@ -281,7 +295,7 @@ func TestZT03ZT04ZT06RoundingSuppressionDedupAndFilterParity(t *testing.T) {
 		}),
 		core.NewFact("k8s.cluster", "k3s-1", k8s.FactKindK8sPod, "web-pod", map[string]any{
 			"cluster": "k3s-1", "namespace": "prod", "name": "web-0", "is_system_namespace": false,
-			"dangerous_caps": []string{"CAP_NET_BIND_SERVICE"},
+			"container_rights": []map[string]any{{"name": "web", "root": true, "caps": []string{"NET_BIND_SERVICE"}}},
 		}),
 	}
 	benignZT := ztv2.EvaluateAllLaws(context.Background(), core.NewEvalContext(benignFacts, nil, now), nil)

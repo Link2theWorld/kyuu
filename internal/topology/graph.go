@@ -504,7 +504,7 @@ func BuildAssetGraphFromInput(in GraphInput) AssetGraph {
 				}
 			}
 
-		case core.FactKindL0AIReconMetadata, core.FactKindL0ErrorFingerprintDiff:
+		case core.FactKindL0AIReconMetadata:
 			tid := cleanIDToken(f.TargetID)
 			rawHost := strings.TrimSpace(strVal(f.Data, "host"))
 			if tid == "" {
@@ -514,17 +514,11 @@ func BuildAssetGraphFromInput(in GraphInput) AssetGraph {
 				continue
 			}
 			meta := map[string]string{}
-			if f.Kind == core.FactKindL0AIReconMetadata {
-				if hasLeak, _ := boolVal(f.Data, "has_leak"); hasLeak {
-					meta["ai_recon_leak"] = "true"
-				}
-				if oa := strSliceVal(f.Data, "exposed_openapi_paths"); len(oa) > 0 {
-					meta["exposed_openapi"] = strconv.Itoa(len(oa))
-				}
-			} else {
-				if diff, _ := boolVal(f.Data, "different"); diff {
-					meta["error_fingerprint_diff"] = "true"
-				}
+			if hasLeak, _ := boolVal(f.Data, "has_leak"); hasLeak {
+				meta["ai_recon_leak"] = "true"
+			}
+			if oa := strSliceVal(f.Data, "exposed_openapi_paths"); len(oa) > 0 {
+				meta["exposed_openapi"] = strconv.Itoa(len(oa))
 			}
 			hostID := b.ensureHost(tid, meta)
 			if dom := normalizeDomainToken(rawHost); dom != "" {
@@ -550,7 +544,7 @@ func BuildAssetGraphFromInput(in GraphInput) AssetGraph {
 			proc := strings.TrimSpace(strVal(f.Data, "process"))
 			svc := strings.TrimSpace(strVal(f.Data, "service"))
 			fwAllowed, hasFW := boolVal(f.Data, "firewall_allowed")
-			exposure := classifySocketExposure(bind, fwAllowed, hasFW)
+			exposure := classifySocketExposure(core.SocketAddress(f.Data), fwAllowed, hasFW)
 
 			kind := NodePortService
 			label := fmt.Sprintf("%s:%d", proto, port)
@@ -730,18 +724,6 @@ func BuildAssetGraphFromInput(in GraphInput) AssetGraph {
 					}
 				}
 			}
-
-		case core.FactKindHostProxyHardening:
-			tid := cleanIDToken(f.TargetID)
-			if tid == "" {
-				continue
-			}
-			reject, _ := boolVal(f.Data, "has_ssl_reject_handshake")
-			intercept, _ := boolVal(f.Data, "has_proxy_intercept_errors")
-			b.ensureHost(tid, map[string]string{
-				"ssl_reject_handshake":   strconv.FormatBool(reject),
-				"proxy_intercept_errors": strconv.FormatBool(intercept),
-			})
 
 		case "ad.domain":
 			domName := normalizeDomainToken(strVal(f.Data, "domain"))
@@ -1415,7 +1397,7 @@ func (b *builder) attachAction(nodeID, actionID string, status core.EnforcementS
 		n.ActionIDs = append(n.ActionIDs, actionID)
 		sort.Strings(n.ActionIDs)
 		switch status {
-		case core.EnforcementActive:
+		case core.EnforcementActive, core.EnforcementApplying:
 			n.ActiveActions++
 		case core.EnforcementPending:
 			n.PendingActions++

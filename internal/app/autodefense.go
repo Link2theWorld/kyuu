@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"bytes"
 	"context"
 	"crypto/subtle"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/agents"
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/llm"
@@ -127,6 +130,9 @@ func (a *HotDeployWAFAdapter) UpsertWAFRule(ctx context.Context, spec agents.WAF
 	req := containment.WAFRuleDeployRequest{
 		Spec:        cfSpec,
 		ForceDryRun: spec.DryRun,
+		Confirmed:   spec.Confirmed,
+		Deed:        spec.Deed,
+		Ask:         spec.Ask,
 	}
 	if spec.ApproveOnly && !spec.DryRun {
 		req.ModeOverride = containment.ModeApproveOnly
@@ -242,6 +248,8 @@ func (a *HotDeployFirewallAdapter) HotDeployFirewallRule(ctx context.Context, tg
 		Reason:     spec.Reason,
 		AnomalyID:  spec.AnomalyID,
 		Actor:      cloudflare.AutoDefenseApproverID,
+		Deed:       spec.Deed,
+		Ask:        spec.Ask,
 	}
 	if spec.ApproveOnly && !spec.DryRun {
 		req.ModeOverride = containment.ModeApproveOnly
@@ -434,6 +442,8 @@ func anomalyBundleToAgentSummary(b anomaly.AnomalyEvidenceBundle) agents.Anomaly
 		FirstSeen:          b.FirstSeen,
 		LastSeen:           b.LastSeen,
 		Summary:            b.Summary,
+		Deed:               anomaly.DeedOf(b.Category, b.Signals),
+		AskFirst:           b.AskFirst,
 	}
 }
 
@@ -466,6 +476,11 @@ type AutoDefenseServiceConfig struct {
 	BehaviorAccessLogs []string
 	Out                func(string)
 	OnWakeCompleted    func(anomaly.WakeRecord)
+	// Notify hears what auto-defense wants to do and has done.
+	Notify func(context.Context, core.EnforcementNotice)
+	// TellLive tells the owner about something that the logs show, see liveBoard. It returns errNobodyToTell without a
+	// notification channel.
+	TellLive func(context.Context, core.Finding) error
 }
 
 // AutoDefenseService orchestrates continuous anomaly ingestion (tarpit snapshots, canary events,
@@ -490,6 +505,10 @@ type AutoDefenseService struct {
 	wakeCtrl      *anomaly.WakeController
 	tarpitWatcher *anomaly.TarpitSnapshotWatcher
 	logWatcher    *anomaly.LogTailWatcher
+	live          *liveBoard // of the logs, nil without a store
+	blocked       map[string]bool
+	blockedAt     time.Time      // when that was read
+	lists         *attackerLists // nil when KYUU blocks nothing on servers
 
 	replayMu     sync.Mutex
 	seenWebhooks map[string]time.Time
@@ -513,6 +532,13 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		return nil, errors.New("app: nil config for AutoDefenseService")
 	}
 	cfg := opts.Config
+	if limit := strings.TrimSpace(cfg.Enforcement.Mode); limit != "" {
+		mode, err := containment.ParseEnforcementMode(limit)
+		if err != nil {
+			return nil, err
+		}
+		opts.Policy.Mode = string(containment.Stricter(containmentModeFromAutoDefense(opts.Policy.Mode), mode))
+	}
 	ledger := opts.Ledger
 	if ledger == nil {
 		var err error
@@ -535,7 +561,8 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		hdOpts.DefaultTTL = opts.Policy.DefaultTTL
 		hdOpts.MaxTTL = opts.Policy.MaxTTL
 		hdOpts.Actor = cloudflare.AutoDefenseApproverID
-		hdOpts.NoNotify = true
+		hdOpts.Notify = opts.Notify
+		hdOpts.WAFApprovers = cfg.Cloudflare.WAF.AllowedApprovers
 		rt, err := NewHotDeployRuntime(opts.Global, cfg, hdOpts)
 		if err != nil {
 			return nil, err
@@ -574,7 +601,17 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		behaviorLogs:   mergeNonEmptyPaths(opts.AccessLogPaths, opts.BehaviorAccessLogs, cfg.AutoDefense.AccessLogPaths),
 	}
 
+	var onLimit func(anomaly.AnomalyEvent)
+	if _, acts := svc.acts(); acts && ctrl != nil && opts.Policy.AllowFirewallHotDeploy {
+		svc.lists = newAttackerLists(ctrl.BlockAttackers, func(err error) {
+			if svc.out != nil {
+				svc.out(" KYUU auto-defense · error · sources of an attack are not blocked: " + core.SanitizeUntrustedText(err.Error(), 240))
+			}
+		})
+		onLimit = svc.noteOverLimit
+	}
 	wc, err := anomaly.NewWakeController(anomaly.WakeControllerConfig{
+		OnLimit:    onLimit,
 		Policy:     opts.Policy,
 		Correlator: correlator,
 		Ledger:     ledger,
@@ -611,6 +648,7 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
 				_ = svc.SubmitAnomaly(wCtx, ev)
 			},
+			OnUnread: func(err error) { svc.reportUnread(core.SourceKindTarpit, snapPath, err) },
 		})
 		if err != nil {
 			if ownedRT != nil {
@@ -622,6 +660,26 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 	}
 
 	if len(opts.AccessLogPaths) > 0 || len(opts.SSHLogPaths) > 0 {
+		var (
+			onNotice func(context.Context, anomaly.Notice)
+			onFlood  func(context.Context, anomaly.Flooder)
+			decoys   func(context.Context) ([]string, error)
+			blocked  func(context.Context) (map[string]bool, error)
+		)
+		if opts.Store != nil {
+			if svc.live, err = svc.newLiveBoard(opts.TellLive); err != nil {
+				if ownedRT != nil {
+					_ = ownedRT.Close()
+				}
+				return nil, err
+			}
+			onNotice = func(_ context.Context, n anomaly.Notice) { svc.live.add(n) }
+			decoys = func(ctx context.Context) ([]string, error) { return decoyPaths(ctx, opts.Store) }
+			blocked = svc.blockedBefore
+		}
+		if svc.lists != nil {
+			onFlood = svc.noteFlooder
+		}
 		lw, err := anomaly.NewLogTailWatcher(anomaly.LogTailWatcherConfig{
 			AccessLogPaths: opts.AccessLogPaths,
 			SSHLogPaths:    opts.SSHLogPaths,
@@ -632,7 +690,18 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 			Clock:          opts.Global.nowUTC,
 			OnAnomaly: func(wCtx context.Context, ev anomaly.AnomalyEvent) {
 				_ = svc.SubmitAnomaly(wCtx, ev)
+				if n, ok := fromOwnServer(opts.Config.Targets, ev); ok && onNotice != nil {
+					onNotice(wCtx, n)
+				}
 			},
+			OnKeyLogin:    svc.noteKeyLogin,
+			OnVisitors:    svc.noteVisitors,
+			OnNotice:      onNotice,
+			OnFlooder:     onFlood,
+			OnOwnVisit:    svc.noteOwnVisit,
+			DecoyPaths:    decoys,
+			BlockedBefore: blocked,
+			OnUnread:      func(e anomaly.LogError) { svc.reportUnread(core.SourceKindLog, e.Path, e.Err) },
 		})
 		if err != nil {
 			if ownedRT != nil {
@@ -644,6 +713,33 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 	}
 
 	return svc, nil
+}
+
+// acts returns whether auto-defense blocks, or asks to, and the mode for that.
+func (s *AutoDefenseService) acts() (string, bool) {
+	mode := s.policy.Mode
+	return mode, s.policy.Enabled && (s.policy.AllowWAFModify || s.policy.AllowFirewallHotDeploy) &&
+		(mode == core.AutoDefenseModeAuto || mode == core.AutoDefenseModeApproveOnly)
+}
+
+// coverage is cov with the logs that the watcher cannot read now.
+func (s *AutoDefenseService) coverage(of func(context.Context) (core.Coverage, error)) func(context.Context) (core.Coverage, error) {
+	return func(ctx context.Context) (core.Coverage, error) {
+		cov, err := of(ctx)
+		if err == nil && s != nil && s.logWatcher != nil {
+			for _, e := range s.logWatcher.Unread() {
+				cov.FailedSources = append(cov.FailedSources, core.NewSourceFailure(core.SourceKindLog, e.Path, "", e.Err))
+			}
+		}
+		return cov, err
+	}
+}
+
+// reportUnread logs an anomaly source that a watcher cannot read.
+func (s *AutoDefenseService) reportUnread(kind, id string, err error) {
+	if s.out != nil {
+		s.out(serveSourceFailedLine(core.NewSourceFailure(kind, id, "", err)))
+	}
 }
 
 // Start launches the wake worker pool and optional tarpit/production-log watchers.
@@ -668,11 +764,17 @@ func (s *AutoDefenseService) Start(ctx context.Context) {
 			}()
 		}
 		if s.logWatcher != nil {
+			if s.live != nil {
+				s.live.start(ctx)
+			}
 			s.watcherWG.Add(1)
 			go func() {
 				defer s.watcherWG.Done()
 				_ = s.logWatcher.Run(wCtx)
 			}()
+			if s.lists != nil && s.st != nil {
+				s.watcherWG.Go(func() { s.visitSites(wCtx) })
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -693,12 +795,18 @@ func (s *AutoDefenseService) Stop(ctx context.Context) error {
 		cancel()
 	}
 	s.watcherWG.Wait()
+	if s.live != nil {
+		s.live.close(ctx)
+	}
 
 	var firstErr error
 	if s.wakeCtrl != nil {
 		if err := s.wakeCtrl.Stop(ctx); err != nil {
 			firstErr = err
 		}
+	}
+	if s.lists != nil {
+		s.lists.close()
 	}
 	if s.hotDeployRT != nil {
 		if err := s.hotDeployRT.Close(); err != nil && firstErr == nil {
@@ -759,12 +867,16 @@ func (s *AutoDefenseService) SubmitFacts(ctx context.Context, facts []core.Fact)
 	}
 }
 
-// ExpireDue sweeps expired WAF and firewall rules via HotDeployController.
-func (s *AutoDefenseService) ExpireDue(ctx context.Context) (containment.ExpiryReport, error) {
+// ExpireWAF ends the WAF rules that are over. The rules on the servers belong to the enforcement runtime of kyuu serve:
+// two parts of KYUU with different modes must not both decide about them.
+func (s *AutoDefenseService) ExpireWAF(ctx context.Context) error {
 	if s.hotDeployCtrl == nil {
-		return containment.ExpiryReport{}, nil
+		return nil
 	}
-	return s.hotDeployCtrl.ExpireDue(ctx, s.g.nowUTC())
+	if rep := s.hotDeployCtrl.ExpireWAF(ctx, s.g.nowUTC()); len(rep.Errors) > 0 {
+		return errors.New(strings.Join(rep.Errors, "; "))
+	}
+	return nil
 }
 
 // Stats returns a thread-safe snapshot of WakeController telemetry.
@@ -790,27 +902,116 @@ func (s *AutoDefenseService) MissionReportForBundle(bundleID string) (*agents.Mi
 	return r, ok
 }
 
-func (s *AutoDefenseService) resolveWakeTarget(bundle anomaly.AnomalyEvidenceBundle) string {
-	if t := strings.TrimSpace(bundle.TargetID); t != "" {
-		return t
+// resolveWakeTarget returns the server that a bundle is about. A log names the site of a request or the computer that wrote
+// the line. Neither has to be the ID of a server, and a block for any other name has nowhere to go.
+func (s *AutoDefenseService) resolveWakeTarget(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) string {
+	server, _ := s.wakeTarget(ctx, bundle)
+	return server
+}
+
+// wakeTarget is resolveWakeTarget. It also reports whether that is the server for sure, and not the first of several.
+func (s *AutoDefenseService) wakeTarget(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) (server string, sure bool) {
+	servers := make(map[string]string) // by name
+	worst := 0
+	for _, ev := range append(slices.Clip(bundle.Events), anomaly.AnomalyEvent{TargetID: bundle.TargetID, Hostname: bundle.Hostname}) {
+		name := firstNonEmpty(ev.TargetID, ev.Metadata[anomaly.MetaLogHost], ev.Hostname)
+		if _, looked := servers[name]; !looked {
+			servers[name] = s.serverNamed(ctx, name)
+		}
+		if weight := ev.Severity.Weight(); servers[name] != "" && (server == "" || weight >= worst) {
+			server, worst = servers[name], weight
+		}
 	}
-	if h := strings.TrimSpace(bundle.Hostname); h != "" {
-		return h
+	if server != "" {
+		return server, true
 	}
-	if s.defaultTarget != "" {
-		return s.defaultTarget
+	if id := firstNonEmpty(bundle.TargetID, s.defaultTarget); id != "" {
+		return id, true
 	}
 	if len(s.policy.TargetIDs) > 0 && strings.TrimSpace(s.policy.TargetIDs[0]) != "" {
-		return strings.TrimSpace(s.policy.TargetIDs[0])
+		return strings.TrimSpace(s.policy.TargetIDs[0]), len(s.policy.TargetIDs) == 1
+	}
+	// The logs are files on this computer.
+	for _, t := range s.cfg.Targets {
+		if t.Type == core.TargetTypeLocal {
+			return t.ID, true
+		}
 	}
 	if len(s.cfg.Targets) > 0 {
-		return firstNonEmpty(s.cfg.Targets[0].ID, s.cfg.Targets[0].Host, "local")
+		return firstNonEmpty(s.cfg.Targets[0].ID, s.cfg.Targets[0].Host, "local"), len(s.cfg.Targets) == 1
 	}
-	return "local"
+	return firstNonEmpty(bundle.Hostname, "local"), true
+}
+
+// newLiveBoard returns a board for the notices of the logs that the service reads.
+func (s *AutoDefenseService) newLiveBoard(tell func(context.Context, core.Finding) error) (*liveBoard, error) {
+	own, err := ownAddressesOf(s.cfg, s.policy)
+	if err != nil {
+		return nil, err
+	}
+	if tell == nil {
+		tell = func(context.Context, core.Finding) error { return errNobodyToTell }
+	}
+	return &liveBoard{
+		st: s.st, now: s.g.nowUTC, own: own, tell: tell,
+		server: s.serverOfNotice,
+		failed: func(err error) {
+			if s.out != nil {
+				s.out(" KYUU serve · error · " + core.SanitizeUntrustedText(err.Error(), 240))
+			}
+		},
+	}, nil
+}
+
+// serverOfNotice returns the server that a notice is about.
+func (s *AutoDefenseService) serverOfNotice(ctx context.Context, n anomaly.Notice) string {
+	return s.resolveWakeTarget(ctx, anomaly.AnomalyEvidenceBundle{Events: []anomaly.AnomalyEvent{{
+		TargetID: n.TargetID, Hostname: n.Hostname, Metadata: map[string]string{anomaly.MetaLogHost: n.LogHost},
+	}}})
+}
+
+// serverNamed returns the registered server with this ID or address, or else the only one that the last audit saw go by
+// this name or answer for this site.
+func (s *AutoDefenseService) serverNamed(ctx context.Context, name string) string {
+	if host, _, err := net.SplitHostPort(name); err == nil {
+		name = host
+	}
+	known := configuredTargetFor(s.cfg.Targets, name, name)
+	if name == "" || known != "" || s.st == nil {
+		return known
+	}
+	for _, by := range []struct{ kind, field string }{{collectors.FactHostMeta, "hostname"}, {collectors.FactHostProxyRoute, "host"}} {
+		facts, _ := s.st.ListFacts(ctx, "", by.kind)
+		var servers []string
+		for _, f := range facts {
+			names, _ := f.Data[by.field].(string)
+			id := configuredTargetFor(s.cfg.Targets, f.TargetID, "")
+			if id != "" && !slices.Contains(servers, id) && slices.ContainsFunc(strings.Fields(names), func(n string) bool { return sameName(n, name) }) {
+				servers = append(servers, id)
+			}
+		}
+		if len(servers) == 1 {
+			return servers[0]
+		}
+	}
+	return ""
+}
+
+// sameName reports whether a host is meant by name: in full, by its first label as syslog writes it, or by a wildcard.
+func sameName(host, name string) bool {
+	host, name = strings.ToLower(host), strings.ToLower(name)
+	label, _, _ := strings.Cut(host, ".")
+	domain, wildcard := strings.CutPrefix(host, "*")
+	return host == name || label == name || wildcard && domain != "" && strings.HasSuffix(name, domain)
 }
 
 func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomaly.AnomalyEvidenceBundle) (anomaly.WakeExecutionResult, error) {
-	targetRef := s.resolveWakeTarget(bundle)
+	targetRef, sure := s.wakeTarget(ctx, bundle)
+	evidence := anomalyBundleToAgentSummary(bundle)
+	evidence.AskFirst = cmp.Or(evidence.AskFirst, askWhere(sure))
+	if evidence.TargetID != "" {
+		evidence.TargetID = targetRef
+	}
 	initMode := agents.ModeIntrusionHunt
 	if bundle.Severity == core.RiskIntrusion || bundle.Category == anomaly.CategoryCanaryIntrusion || bundle.Category == anomaly.CategoryHostCompromise {
 		initMode = agents.ModeEmergencyIR
@@ -828,7 +1029,7 @@ func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomal
 	}
 
 	llmCfg := s.cfg.LLM
-	if s.g.NoLLM {
+	if s.g.NoLLM || bundle.FollowUp { // the rules do for the next source what they did for the first one
 		llmCfg.NoLLM = true
 	}
 
@@ -850,7 +1051,7 @@ func (s *AutoDefenseService) handleWakeBundle(ctx context.Context, bundle anomal
 		Target:             targetRef,
 		Goal:               fmt.Sprintf("Autonomous anomaly response for %s (%s): %s", bundle.Category, bundle.Severity, bundle.Summary),
 		InitialMode:        initMode,
-		Anomalies:          []agents.AnomalySummary{anomalyBundleToAgentSummary(bundle)},
+		Anomalies:          []agents.AnomalySummary{evidence},
 		FastTriage:         true,
 		AutoDefense:        adPolicy,
 		CallbackURL:        s.cfg.Serve.CanaryCallbackURL,
@@ -1121,14 +1322,35 @@ type WakeOptions struct {
 
 // WakeCommandResult packages the WakeRecord and full MissionReport from `kyuu wake`.
 type WakeCommandResult struct {
-	Record *anomaly.WakeRecord   `json:"record"`
+	Record *anomaly.WakeRecord   `json:"record"` // null when only Notices were found
 	Report *agents.MissionReport `json:"report,omitempty"`
 
 	BehaviorRules *BehaviorRuleReport `json:"behavior_rules,omitempty"`
+
+	// Notices are what else the logs show that the owner should know. They did not wake the defense.
+	Notices []core.Finding `json:"notices,omitempty"`
+
+	// FailedSources lists the anomaly sources that could not be read, Unread the rest of those that are too long.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
+	Unread        []core.UnreadPart    `json:"unread,omitempty"`
+}
+
+// maxWakeTarpitRows is the number of rows that a wake reads from a tarpit snapshot.
+const maxWakeTarpitRows = 256
+
+// wakeInput is what a wake read from its anomaly sources.
+type wakeInput struct {
+	events    []anomaly.AnomalyEvent
+	keyLogins map[string]anomaly.KeyLogin // the last one from each address
+	visitors  map[string]anomaly.Visitors // the same
+	notices   []anomaly.Notice
+	failed    []core.SourceFailure
+	unread    []core.UnreadPart
 }
 
 // RunWake evaluates incoming anomalies from a tarpit SQLite snapshot, JSON payload, or CLI flags,
 // wakes Kyuu autonomously, and executes policy-gated WAF modification & firewall hot-deployment.
+// When a source could not be read, it acts on the others and returns the result with a *PartialAuditError.
 func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeCommandResult, error) {
 	mode, err := ParseAutoDefenseMode(opts.Mode)
 	if err != nil {
@@ -1143,24 +1365,56 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		})
 	}
 
-	events, err := loadWakeEvents(ctx, g, opts)
+	shared, err := sharedConfig(g, opts.StateDir, opts.ExplicitConfig)
 	if err != nil {
 		return nil, err
 	}
-	if len(events) == 0 {
-		return nil, errors.New("app: no actionable anomaly events found (provide --from-tarpit, --from-access-log, --from-ssh-log, --anomaly-json, or --source-ip/--user-agent/--path/--signal)")
+	decoys, err := storedDecoyPaths(ctx, shared)
+	if err != nil {
+		return nil, err
+	}
+	in, err := loadWakeEvents(ctx, g, opts, decoys)
+	if err != nil {
+		return nil, err
+	}
+	events := in.events
+	if shared != nil {
+		for _, ev := range events {
+			if n, ok := fromOwnServer(shared.Targets, ev); ok {
+				in.notices = append(in.notices, n)
+			}
+		}
+	}
+	var incomplete error
+	if len(in.failed) > 0 {
+		incomplete = &PartialAuditError{Task: "wake", Failed: in.failed}
+	}
+	nothing := func() error {
+		const none = "app: no actionable anomaly events found"
+		switch {
+		case incomplete != nil:
+			return fmt.Errorf("%s: %w", none, incomplete)
+		case len(in.unread) > 0:
+			return fmt.Errorf("%s in what was read; %s: %s", none, in.unread[0].TargetID, in.unread[0].Part)
+		}
+		return errors.New(none + " (provide --from-tarpit, --from-access-log, --from-ssh-log, --anomaly-json, or --source-ip/--user-agent/--path/--signal)")
+	}
+	if len(events)+len(in.notices) == 0 {
+		return nil, nothing()
 	}
 	_ = stream.Emit("phase", "correlate_and_gate", "Correlating anomaly evidence and preparing defense mission", map[string]any{
 		"events_ingested": len(events),
 	})
 
 	rawTarget := strings.TrimSpace(opts.Target)
-	if rawTarget == "" {
-		for _, ev := range events {
-			if rawTarget = firstNonEmpty(ev.TargetID, ev.Hostname); rawTarget != "" {
-				break
-			}
-		}
+	if rawTarget == "" && shared != nil && len(shared.Targets) > 0 {
+		rawTarget = shared.Targets[0].ID // resolveWakeTarget looks for the right one of them.
+	}
+	for _, ev := range events {
+		rawTarget = firstNonEmpty(rawTarget, ev.TargetID, ev.Hostname)
+	}
+	for _, n := range in.notices {
+		rawTarget = firstNonEmpty(rawTarget, noticeSite(n))
 	}
 	if rawTarget == "" {
 		rawTarget = "local"
@@ -1181,7 +1435,7 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		}
 	}
 
-	effCfg, stateDir, err := bootstrapOrLoadV4StateConfig(g, resolvedSpec, opts.StateDir, opts.ExplicitConfig, "wake")
+	effCfg, stateDir, err := missionConfig(shared, resolvedSpec, opts.StateDir, "wake")
 	if err != nil {
 		return nil, err
 	}
@@ -1278,16 +1532,35 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		HotDeployController: opts.HotDeployController,
 		HotDeployOptions:    opts.HotDeployOptions,
 		LLMClient:           opts.LLMClient,
-		DefaultTarget:       rawTarget,
+		DefaultTarget:       strings.TrimSpace(opts.Target),
 		BehaviorAccessLogs:  opts.FromAccessLogs,
 	})
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = svc.Stop(context.Background()) }()
+	for _, l := range in.keyLogins {
+		svc.noteKeyLogin(ctx, l)
+	}
+	for _, v := range in.visitors {
+		svc.noteVisitors(ctx, v)
+	}
+
+	own, err := ownAddressesOf(effCfg, policy)
+	if err != nil {
+		return nil, err
+	}
+	notices := noticeFindings(slices.DeleteFunc(in.notices, own.cause), func(n anomaly.Notice) string { return svc.serverOfNotice(ctx, n) })
+	if len(events) == 0 {
+		if len(notices) == 0 {
+			return nil, nothing()
+		}
+		res := &WakeCommandResult{Notices: notices, FailedSources: in.failed, Unread: in.unread}
+		return res, errors.Join(showWake(g, opts, stream, res), incomplete)
+	}
 
 	_ = stream.Emit("phase", "mission_execute", "Executing autonomous defense mission", map[string]any{
-		"target":                    rawTarget,
+		"target":                    svc.resolveWakeTarget(ctx, anomaly.AnomalyEvidenceBundle{Events: events}),
 		"mode":                      policy.Mode,
 		"allow_waf_modify":          policy.AllowWAFModify,
 		"allow_firewall_hot_deploy": policy.AllowFirewallHotDeploy,
@@ -1299,40 +1572,64 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		Report: report,
 
 		BehaviorRules: svc.behaviorReportForBundle(rec.Bundle.BundleID),
+		Notices:       notices,
+		FailedSources: in.failed,
+		Unread:        in.unread,
 	}
-
-	if !opts.Quiet {
-		switch {
-		case stream != nil:
-			if report != nil {
-				for _, wa := range report.WAFActions {
-					_ = stream.Emit("action", "waf", fmt.Sprintf("WAF %s (%s)", wa.Action, wa.Status), wa)
-				}
-				for _, fa := range report.FirewallActions {
-					_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
-				}
-			}
-			_ = stream.Emit("result", "complete", fmt.Sprintf("Wake complete · status=%s · severity=%s", rec.Outcome(), rec.Bundle.Severity), res)
-		case opts.JSON || g.JSON:
-			if jErr := writeIndentedJSON(g.stdout(), res); jErr != nil {
-				return res, errors.Join(err, jErr)
-			}
-		default:
-			_, _ = fmt.Fprint(g.stdout(), RenderWakeSummary(g, res, opts.Trace))
-		}
-	}
-	return res, err
+	return res, errors.Join(err, showWake(g, opts, stream, res), incomplete)
 }
 
-func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]anomaly.AnomalyEvent, error) {
+// showWake prints the result of a wake in the format that was asked for.
+func showWake(g GlobalOptions, opts WakeOptions, stream *JSONLStream, res *WakeCommandResult) error {
+	switch {
+	case opts.Quiet:
+	case stream != nil:
+		outcome := streamOutcome("Wake", len(res.FailedSources))
+		if rec := res.Record; rec != nil {
+			outcome += fmt.Sprintf(" · status=%s · severity=%s", rec.Outcome(), rec.Bundle.Severity)
+		}
+		if res.Report != nil {
+			for _, wa := range res.Report.WAFActions {
+				_ = stream.Emit("action", "waf", fmt.Sprintf("WAF %s (%s)", wa.Action, wa.Status), wa)
+			}
+			for _, fa := range res.Report.FirewallActions {
+				_ = stream.Emit("action", "firewall", fmt.Sprintf("Firewall %s (%s)", fa.Kind, fa.Status), fa)
+			}
+		}
+		for _, f := range res.Notices {
+			_ = stream.Emit("notice", f.RuleID, f.Title, f)
+		}
+		_ = stream.Emit("result", "complete", outcome, res)
+	case opts.JSON || g.JSON:
+		return writeIndentedJSON(g.stdout(), res)
+	default:
+		_, _ = fmt.Fprint(g.stdout(), RenderWakeSummary(g, res, opts.Trace))
+	}
+	return nil
+}
+
+// readTarpitSnapshot reads up to limit rows of a tarpit snapshot, oldest first, and lists the rest as unread.
+func readTarpitSnapshot(ctx context.Context, path string, limit int) ([]tarpit.TelemetryRecord, []core.UnreadPart, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, nil, err
+	}
+	recs, err := tarpit.ReadTelemetrySince(ctx, path, time.Time{}, "", limit+1)
+	if err != nil || len(recs) <= limit {
+		return recs, nil, err
+	}
+	return recs[:limit], []core.UnreadPart{{TargetID: path, Part: fmt.Sprintf("rows after the first %d", limit)}}, nil
+}
+
+func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions, decoys []string) (wakeInput, error) {
 	now := g.nowUTC()
-	var events []anomaly.AnomalyEvent
+	in := wakeInput{keyLogins: make(map[string]anomaly.KeyLogin), visitors: make(map[string]anomaly.Visitors)}
 
 	if dbPath := strings.TrimSpace(opts.FromTarpitDB); dbPath != "" {
-		recs, err := tarpit.ReadTelemetrySince(ctx, dbPath, time.Time{}, "", 256)
+		recs, unread, err := readTarpitSnapshot(ctx, dbPath, maxWakeTarpitRows)
 		if err != nil {
-			return nil, fmt.Errorf("app: read tarpit snapshot %q: %w", dbPath, err)
+			in.failed = append(in.failed, core.NewSourceFailure(core.SourceKindTarpit, dbPath, "", err))
 		}
+		in.unread = unread
 		for _, r := range recs {
 			if ev, ok := anomaly.FromTarpitObservation(r, nil); ok {
 				if opts.Target != "" && ev.TargetID == "" {
@@ -1341,7 +1638,7 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 				if opts.ZoneID != "" && ev.ZoneID == "" {
 					ev.ZoneID = strings.TrimSpace(opts.ZoneID)
 				}
-				events = append(events, ev)
+				in.events = append(in.events, ev)
 			}
 		}
 	}
@@ -1360,14 +1657,26 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 				if opts.ZoneID != "" && ev.ZoneID == "" {
 					ev.ZoneID = strings.TrimSpace(opts.ZoneID)
 				}
-				events = append(events, ev)
+				in.events = append(in.events, ev)
 			},
+			OnKeyLogin: func(_ context.Context, l anomaly.KeyLogin) { in.keyLogins[l.IP] = l },
+			OnVisitors: func(_ context.Context, v anomaly.Visitors) { in.visitors[v.IP] = v },
+			OnNotice:   func(_ context.Context, n anomaly.Notice) { in.notices = append(in.notices, n) },
+			DecoyPaths: func(context.Context) ([]string, error) { return decoys, nil },
 		})
 		if err != nil {
-			return nil, fmt.Errorf("app: initialize log replay watcher: %w", err)
+			return in, fmt.Errorf("app: initialize log replay watcher: %w", err)
 		}
-		if _, err := lw.Drain(ctx); err != nil {
-			return nil, fmt.Errorf("app: drain production logs: %w", err)
+		var unread anomaly.LogErrors
+		if _, err := lw.Drain(ctx); err != nil && !errors.As(err, &unread) {
+			return in, fmt.Errorf("app: drain production logs: %w", err)
+		}
+		for _, e := range unread {
+			if errors.Is(e.Err, anomaly.ErrLogTooLong) {
+				in.unread = append(in.unread, core.UnreadPart{TargetID: e.Path, Part: strings.TrimPrefix(e.Err.Error(), "anomaly: ")})
+			} else {
+				in.failed = append(in.failed, core.NewSourceFailure(core.SourceKindLog, e.Path, "", e.Err))
+			}
 		}
 	}
 
@@ -1383,16 +1692,16 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 		} else {
 			f, oErr := os.Open(filepath.Clean(jsonPath))
 			if oErr != nil {
-				return nil, fmt.Errorf("app: open anomaly json %q: %w", jsonPath, oErr)
+				return in, fmt.Errorf("app: open anomaly json %q: %w", jsonPath, oErr)
 			}
 			raw, err = io.ReadAll(io.LimitReader(f, maxAnomalyJSONFileBytes+1))
 			_ = f.Close()
 		}
 		if err != nil {
-			return nil, fmt.Errorf("app: read anomaly json %q: %w", jsonPath, err)
+			return in, fmt.Errorf("app: read anomaly json %q: %w", jsonPath, err)
 		}
 		if len(raw) > maxAnomalyJSONFileBytes {
-			return nil, fmt.Errorf("app: anomaly json %q exceeds %d byte limit", jsonPath, maxAnomalyJSONFileBytes)
+			return in, fmt.Errorf("app: anomaly json %q exceeds %d byte limit", jsonPath, maxAnomalyJSONFileBytes)
 		}
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) > 0 && trimmed[0] == '[' {
@@ -1400,37 +1709,37 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 			dec := json.NewDecoder(bytes.NewReader(trimmed))
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&payloads); err != nil {
-				return nil, fmt.Errorf("app: decode anomaly json array: %w", err)
+				return in, fmt.Errorf("app: decode anomaly json array: %w", err)
 			}
 			var trailing any
 			if err := dec.Decode(&trailing); err != io.EOF {
-				return nil, errors.New("app: unexpected trailing data in anomaly json array")
+				return in, errors.New("app: unexpected trailing data in anomaly json array")
 			}
 			for _, p := range payloads {
 				ev, err := anomalyEventFromPayload(p, true, now)
 				if err != nil {
-					return nil, err
+					return in, err
 				}
 				ev.Source = anomaly.SourceManual
-				events = append(events, ev)
+				in.events = append(in.events, ev)
 			}
 		} else {
 			var p anomaly.WebhookAnomalyPayload
 			dec := json.NewDecoder(bytes.NewReader(trimmed))
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&p); err != nil {
-				return nil, fmt.Errorf("app: decode anomaly json: %w", err)
+				return in, fmt.Errorf("app: decode anomaly json: %w", err)
 			}
 			var trailing any
 			if err := dec.Decode(&trailing); err != io.EOF {
-				return nil, errors.New("app: unexpected trailing data in anomaly json")
+				return in, errors.New("app: unexpected trailing data in anomaly json")
 			}
 			ev, err := anomalyEventFromPayload(p, true, now)
 			if err != nil {
-				return nil, err
+				return in, err
 			}
 			ev.Source = anomaly.SourceManual
-			events = append(events, ev)
+			in.events = append(in.events, ev)
 		}
 	}
 
@@ -1462,22 +1771,34 @@ func loadWakeEvents(ctx context.Context, g GlobalOptions, opts WakeOptions) ([]a
 		}
 		ev, err := anomalyEventFromPayload(p, true, now)
 		if err != nil {
-			return nil, err
+			return in, err
 		}
 		ev.Source = anomaly.SourceManual
-		events = append(events, ev)
+		in.events = append(in.events, ev)
 	}
 
-	return events, nil
+	return in, nil
 }
 
 // RenderWakeSummary renders a restrained, scannable terminal report for `kyuu wake`.
 func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) string {
-	if res == nil || res.Record == nil {
+	if res == nil {
 		return ""
 	}
 	rec := res.Record
 	var b strings.Builder
+	coverage := func() {
+		if len(res.FailedSources)+len(res.Unread) > 0 {
+			r := NewRenderer(g, false)
+			b.WriteString("\n" + r.RenderSourceFailures(res.FailedSources) + r.RenderUnread(res.Unread))
+		}
+	}
+	if rec == nil {
+		b.WriteString(" KYUU wake · nothing to block\n")
+		coverage()
+		b.WriteString(renderNotices(res.Notices))
+		return b.String()
+	}
 
 	fmt.Fprintf(&b, " KYUU wake · %s · %s (%s · confidence %d)\n",
 		rec.WakeID, rec.Bundle.Category, rec.Bundle.Severity, rec.Bundle.Confidence)
@@ -1486,6 +1807,9 @@ func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) 
 		fmt.Fprintf(&b, "   Sources       %s\n", strings.Join(rec.Bundle.SourceIPs, ", "))
 	} else if len(rec.Bundle.SourceCIDRs) > 0 {
 		fmt.Fprintf(&b, "   Source CIDRs  %s\n", strings.Join(rec.Bundle.SourceCIDRs, ", "))
+	}
+	if ask := rec.Bundle.AskFirst; ask != "" {
+		fmt.Fprintf(&b, "   Asks first    %s\n", ask)
 	}
 	if len(rec.Bundle.Signals) > 0 {
 		fmt.Fprintf(&b, "   Signals       %s\n", strings.Join(rec.Bundle.Signals, ", "))
@@ -1499,6 +1823,8 @@ func RenderWakeSummary(g GlobalOptions, res *WakeCommandResult, showTrace bool) 
 	if rec.Error != "" {
 		fmt.Fprintf(&b, "   Error         %s\n", ui.SanitizeCopy(rec.Error))
 	}
+	coverage()
+	b.WriteString(renderNotices(res.Notices))
 
 	if res.Report != nil {
 		b.WriteString("\n")

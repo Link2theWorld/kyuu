@@ -75,7 +75,16 @@ func TestReadOnlyExposureCollectorAndReachabilityEnrichment(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"success": true,
 				"result": []map[string]any{
-					{"id": "zone_1", "name": "example.com", "status": "active"},
+					{"id": "zone_1", "name": "example.com", "status": "active", "account": map[string]any{"id": "acc_1"}},
+				},
+				"result_info": map[string]int{"page": 1, "total_pages": 1},
+			})
+		case "/accounts/acc_1/access/apps":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"result": []map[string]any{
+					{"type": "self_hosted", "domain": "app.example.com"},
+					{"type": "self_hosted", "domain": "direct.example.com"},
 				},
 				"result_info": map[string]int{"page": 1, "total_pages": 1},
 			})
@@ -161,6 +170,10 @@ func TestReadOnlyExposureCollectorAndReachabilityEnrichment(t *testing.T) {
 		switch f.Kind {
 		case FactCloudflareDNSRecord:
 			dnsCount++
+			// Access only sees what goes through Cloudflare.
+			if want := f.Data["name"] == "app.example.com"; f.Data["access_protected"] != want {
+				t.Errorf("%v: access_protected is %v", f.Data["name"], f.Data["access_protected"])
+			}
 		case FactCloudflareZoneSecurity:
 			zoneSecCount++
 			if f.Data["ssl_mode"] != "strict" || f.Data["waf_enabled"] != true || f.Data["managed_ruleset_enabled"] != true {
@@ -364,6 +377,14 @@ func TestApprovedWAFActionDefaultOffTokenSeparationApproversAndLedgerOrder(t *te
 	// 3. Mock Cloudflare Rulesets API server that verifies `security.Ledger` ALREADY holds
 	// request, approval, AND execution entries BEFORE the HTTP server even responds.
 	var deletedRuleID atomic.Value
+	rules := []map[string]any{}
+	writeRules := func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"success": true,
+			"result":  map[string]any{"id": "rs_custom_1", "phase": "http_request_firewall_custom", "rules": rules},
+		})
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		apiCalls.Add(1)
 		if r.Header.Get("Authorization") != "Bearer "+wafToken {
@@ -372,7 +393,11 @@ func TestApprovedWAFActionDefaultOffTokenSeparationApproversAndLedgerOrder(t *te
 			return
 		}
 
-		if r.Method == http.MethodPost && r.URL.Path == "/zones/zone_1/rulesets/phases/http_request_firewall_custom/entrypoint/rules" {
+		if r.Method == http.MethodGet && r.URL.Path == "/zones/zone_1/rulesets/phases/http_request_firewall_custom/entrypoint" {
+			writeRules(w)
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/zones/zone_1/rulesets/rs_custom_1/rules" {
 			// Verify pre-execution Ledger entries exist ON DISK at the moment Cloudflare receives the API request.
 			if err := ledger.Verify(); err != nil {
 				t.Errorf("ledger.Verify failed during HTTP call: %v", err)
@@ -407,17 +432,8 @@ func TestApprovedWAFActionDefaultOffTokenSeparationApproversAndLedgerOrder(t *te
 				t.Errorf("unexpected expression: %q", payload.Expression)
 			}
 
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"success": true,
-				"result": map[string]any{
-					"id":    "rs_custom_1",
-					"phase": "http_request_firewall_custom",
-					"rules": []map[string]any{
-						{"id": "cf_rule_77", "action": payload.Action, "enabled": true},
-					},
-				},
-			})
+			rules = append(rules, map[string]any{"id": "cf_rule_77", "action": payload.Action, "description": payload.Description, "enabled": true})
+			writeRules(w)
 			return
 		}
 
@@ -498,8 +514,8 @@ func TestApprovedWAFActionDefaultOffTokenSeparationApproversAndLedgerOrder(t *te
 	if applied.Action != WAFActionManagedChallenge || !applied.ExpiresAt.Equal(wantExpiry) || applied.RuleID != "cf_rule_77" {
 		t.Fatalf("unexpected applied rule: %+v", applied)
 	}
-	if apiCalls.Load() != 1 {
-		t.Fatalf("expected 1 Cloudflare API call, got %d", apiCalls.Load())
+	if apiCalls.Load() != 2 {
+		t.Fatalf("expected one read and one write at Cloudflare, got %d calls", apiCalls.Load())
 	}
 
 	// Verify automatic 7-day expiration revocation: before 7d -> 0 revoked; at/after 7d -> revoked!
@@ -663,25 +679,26 @@ func TestEdgeCasesEntrypointBootstrapCIDRMitigationAndNoHackBackGuard(t *testing
 	}
 	assertCFRestrainedCopy(t, "CIDR.Notes", draft.Notes)
 
-	// 2. WAFApprovalGate direct ApproveAndExecute (without prior CreateRequest) + 404 entrypoint PUT bootstrap
-	var sawPut atomic.Bool
+	// 2. WAFApprovalGate direct ApproveAndExecute (without prior CreateRequest) in a zone without a ruleset
+	var created atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/entrypoint/rules") {
-			http.NotFound(w, r)
-			return
-		}
-		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/entrypoint") {
-			sawPut.Store(true)
+		if r.Method == http.MethodPost && r.URL.Path == "/zones/zone_bootstrap/rulesets" {
+			created.Store(true)
 			entries, err := ledger.List()
 			if err != nil || len(entries) < 3 {
-				t.Errorf("expected request+approval+execution in ledger before PUT entrypoint, got %d (%v)", len(entries), err)
+				t.Errorf("expected request+approval+execution in ledger before the ruleset is created, got %d (%v)", len(entries), err)
+			}
+			var in cfNewRuleset
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || len(in.Rules) != 1 {
+				t.Errorf("new ruleset: %+v (%v)", in, err)
+				return
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"success": true,
 				"result": map[string]any{
 					"id":    "rs_bootstrapped",
-					"rules": []map[string]any{{"id": "rule_boot_1", "action": "managed_challenge", "enabled": true}},
+					"rules": []map[string]any{{"id": "rule_boot_1", "action": "managed_challenge", "description": in.Rules[0].Description, "enabled": true}},
 				},
 			})
 			return
@@ -712,8 +729,8 @@ func TestEdgeCasesEntrypointBootstrapCIDRMitigationAndNoHackBackGuard(t *testing
 		ApproverID: "U_LEAD",
 		ApprovedAt: now,
 	})
-	if err != nil || !sawPut.Load() || applied.RuleID != "rule_boot_1" {
-		t.Fatalf("expected PUT entrypoint bootstrap to succeed, applied=%+v err=%v", applied, err)
+	if err != nil || !created.Load() || applied.RuleID != "rule_boot_1" {
+		t.Fatalf("expected a new ruleset with the rule, applied=%+v err=%v", applied, err)
 	}
 
 	// 3. CrowdSec direct TokenVaultRef + No-Hack-Back check refusing LAPIURL pointing at attacker IP!
@@ -760,6 +777,12 @@ func TestWAFApprovalGate_TrackAppliedRules_CrossProcessRevoke(t *testing.T) {
 
 	var deletedRules []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"rs_1","rules":[
+				{"id":"rule_expired_1","description":"KYUU approved mitigation req=wafreq_expired expires=2026-12-15T12:00:00Z"},
+				{"id":"rule_active_2","description":"KYUU approved mitigation req=wafreq_active expires=2026-12-16T12:00:00Z"}]}}`))
+			return
+		}
 		if r.Method == http.MethodDelete {
 			deletedRules = append(deletedRules, r.URL.Path)
 			w.Header().Set("Content-Type", "application/json")

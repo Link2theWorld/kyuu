@@ -33,10 +33,19 @@ func (s *memEnforcementStore) SwapEnforcementRecord(_ context.Context, rec, prev
 	return true, nil
 }
 
-// hookedStore fails or observes single swaps.
+// hookedStore fails or observes single writes.
 type hookedStore struct {
 	*memEnforcementStore
-	onSwap func(rec core.EnforcementRecord) error
+	onPut, onSwap func(rec core.EnforcementRecord) error
+}
+
+func (s *hookedStore) PutEnforcementRecord(ctx context.Context, rec core.EnforcementRecord) error {
+	if s.onPut != nil {
+		if err := s.onPut(rec); err != nil {
+			return err
+		}
+	}
+	return s.memEnforcementStore.PutEnforcementRecord(ctx, rec)
 }
 
 func (s *hookedStore) SwapEnforcementRecord(ctx context.Context, rec, prev core.EnforcementRecord) (bool, error) {
@@ -54,6 +63,9 @@ type wafZone struct {
 	rules      []map[string]any
 	denyDelete bool
 	omitID     bool
+	// lose drops the connection on a new rule, which goes to late instead of the zone.
+	lose bool
+	late map[string]any
 }
 
 func (z *wafZone) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +88,10 @@ func (z *wafZone) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		body["id"] = "rule_1"
+		if z.lose {
+			z.late = body
+			panic(http.ErrAbortHandler)
+		}
 		z.rules = append(z.rules, body)
 		if z.omitID {
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": "rs_1"}})
@@ -280,9 +296,62 @@ func TestApproveWAFRuleWithoutRuleIDInTheAnswer(t *testing.T) {
 	}
 }
 
+// The automatic mode wrote a rule and the answer was lost. The rule can still arrive, so the action stays on record
+// until the rules of the zone tell what became of it.
+func TestAutomaticRuleWithoutAnswerStaysOnRecord(t *testing.T) {
+	for _, arrives := range []bool{true, false} {
+		h := newApproveHarness(t, func(c *HotDeployConfig) { c.Mode, c.WAFApproverID = ModeAuto, "operator" })
+		h.zone.lose = true
+		res, err := h.ctrl.DeployWAFRule(context.Background(), WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
+			Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionBlock, TTL: 2 * time.Hour,
+			Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"198.51.100.77"}},
+		}})
+		if !errors.Is(err, ErrWAFRuleUnconfirmed) || res.Status != "failed" {
+			t.Fatalf("deploy: %+v %v", res, err)
+		}
+		if got := h.status(res.ActionID); got != core.EnforcementApplying {
+			t.Fatalf("the action is %s", got)
+		}
+		want := core.EnforcementFailed
+		if arrives {
+			h.zone.rules, want = append(h.zone.rules, h.zone.late), core.EnforcementActive
+		}
+		h.now = h.now.Add(wafSettleAfter)
+		if _, err := h.ctrl.ExpireWAFRules(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.status(res.ActionID); got != want {
+			t.Fatalf("arrives %t: the action is %s", arrives, got)
+		}
+		if !arrives {
+			continue
+		}
+		if _, err := h.ctrl.RollbackAction(context.Background(), res.ActionID, "cli:operator", ""); err != nil || len(h.zone.live()) != 0 {
+			t.Fatalf("rollback: %v, %d live rules", err, len(h.zone.live()))
+		}
+	}
+}
+
+// The same as in TestStopBetweenDecisionAndRecord, for a rule at Cloudflare.
+func TestStopBetweenDecisionAndRule(t *testing.T) {
+	ctx := context.Background()
+	h := newApproveHarness(t, func(c *HotDeployConfig) { c.Mode, c.WAFApproverID = ModeAuto, "operator" })
+	h.store.onPut = func(core.EnforcementRecord) error {
+		return h.store.SetEnforcementState(ctx, EnforcementStateModeOverride, string(ModeObserve))
+	}
+	res, err := h.ctrl.DeployWAFRule(ctx, WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
+		Backend: cloudflare.WAFBackendCloudflare, Action: cloudflare.WAFActionBlock, TTL: 2 * time.Hour,
+		Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"198.51.100.77"}},
+	}})
+	if !errors.Is(err, ErrEnforcementPaused) || len(h.zone.live()) != 0 || h.status(res.ActionID) != core.EnforcementFailed {
+		t.Fatalf("%+v %v, %d live rules, the action is %s", res, err, len(h.zone.live()), h.status(res.ActionID))
+	}
+}
+
 func TestApprovedUpdateRestoresThePreviousRule(t *testing.T) {
+	const earlier = "KYUU earlier rule req=enf_0 expires=2026-12-30T14:00:00Z origin=kyuu"
 	h := newApproveHarness(t, nil)
-	h.zone.rules = []map[string]any{{"id": "own_rule", "action": "log", "expression": `http.host eq "www.example.test"`, "description": "written by a person", "enabled": true}}
+	h.zone.rules = []map[string]any{{"id": "own_rule", "action": "log", "expression": `http.host eq "www.example.test"`, "description": earlier, "enabled": true}}
 	id := h.queue(func(s *cloudflare.WAFRuleSpec) { s.RuleID = "own_rule" })
 	if _, err := h.ctrl.ApproveWAFRule(context.Background(), id, "cli:operator", "cli"); err != nil {
 		t.Fatal(err)
@@ -293,7 +362,7 @@ func TestApprovedUpdateRestoresThePreviousRule(t *testing.T) {
 	if _, err := h.ctrl.RollbackAction(context.Background(), id, "cli:operator", ""); err != nil {
 		t.Fatal(err)
 	}
-	if live := h.zone.live(); len(live) != 1 || live[0]["action"] != "log" || live[0]["description"] != "written by a person" {
+	if live := h.zone.live(); len(live) != 1 || live[0]["action"] != "log" || live[0]["description"] != earlier {
 		t.Fatalf("the previous rule was not restored: %v", live)
 	}
 
@@ -311,7 +380,7 @@ func TestApproveLocalWAFRule(t *testing.T) {
 	dir := t.TempDir()
 	h := newApproveHarness(t, func(c *HotDeployConfig) {
 		local, err := cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
-			Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: &stubLocalWAFRunner{}, Ledger: c.Ledger, Clock: c.Clock,
+			Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: &stubLocalWAFRunner{}, Ledger: c.Ledger.(*security.Ledger), Clock: c.Clock,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -335,6 +404,45 @@ func TestApproveLocalWAFRule(t *testing.T) {
 	snippets, _ = filepath.Glob(filepath.Join(dir, "*.conf"))
 	if h.status(id) != core.EnforcementRolledBack || len(snippets) != 0 {
 		t.Fatalf("record %s, snippets %v", h.status(id), snippets)
+	}
+}
+
+// KYUU can die between the snippet that it writes and its own record of it. After the restart it knows the rule.
+func TestAutomaticLocalRuleIsOnRecordBeforeItIsWritten(t *testing.T) {
+	dir, runner := t.TempDir(), &stubLocalWAFRunner{}
+	h := newApproveHarness(t, func(c *HotDeployConfig) {
+		local, err := cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
+			Enabled: true, Engine: "nginx", SnippetDir: dir, Runner: runner, Ledger: c.Ledger.(*security.Ledger), Clock: c.Clock,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Mode, c.LocalWAF = ModeAuto, local
+	})
+	var stored []core.EnforcementRecord
+	runner.during = func() { stored = openRecords(t, h.store) }
+	res, err := h.ctrl.DeployWAFRule(context.Background(), WAFRuleDeployRequest{Spec: cloudflare.WAFRuleSpec{
+		Backend: cloudflare.WAFBackendLocalNginx, Action: cloudflare.WAFActionBlock, TTL: 2 * time.Hour,
+		Predicate: cloudflare.WAFRulePredicate{SourceIPs: []string{"198.51.100.77"}},
+	}})
+	if err != nil || res.Status != "applied" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(stored) != 1 || stored[0].ID != res.ActionID || stored[0].Status != core.EnforcementApplying {
+		t.Fatalf("while nginx loads the rule, KYUU has on record %+v", stored)
+	}
+
+	runner.during = nil
+	h.store.recs = map[string]core.EnforcementRecord{res.ActionID: stored[0]}
+	h.now = h.now.Add(wafSettleAfter)
+	if _, err := h.ctrl.ExpireWAFRules(context.Background()); err != nil || h.status(res.ActionID) != core.EnforcementActive {
+		t.Fatalf("%v, the action is %s", err, h.status(res.ActionID))
+	}
+	if _, err := h.ctrl.RollbackAction(context.Background(), res.ActionID, "cli:operator", ""); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.conf")); len(left) != 0 || h.status(res.ActionID) != core.EnforcementRolledBack {
+		t.Fatalf("%v, the action is %s", left, h.status(res.ActionID))
 	}
 }
 

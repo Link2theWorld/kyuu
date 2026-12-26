@@ -67,7 +67,7 @@ func CandidatesFromFindings(findings []core.Finding, cc CandidateContext) []Cand
 		}
 		slug := strings.ToLower(evStr(f.Evidence, "service"))
 		for _, issue := range evStrings(f.Evidence, "issues") {
-			if issue == "login_off" || issue == "proxy_auth_off" {
+			if issue == "login_off" || issue == "no_key" || issue == "proxy_auth_off" {
 				authOff[f.Asset.Host+"|"+slug] = true
 			}
 		}
@@ -366,6 +366,7 @@ func CandidateFromIntrusion(alert core.IntrusionAlert, cc CandidateContext) (Can
 		SourceRef: alert.ID,
 		Summary:   "Internal decoy used",
 		Confirmed: alert.Event.SourceVerified,
+		Deed:      core.DeedDecoy,
 		Block:     &SourceBlockSpec{TargetID: target, Source: src, Edge: edge},
 	}
 	if c.Validate() != nil {

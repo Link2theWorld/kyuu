@@ -13,7 +13,9 @@ import (
 
 // TestExistingWAFRuleOutputUnchanged compares compiled output with a golden file generated from the
 // code before behavior rules existed (origin/main 5798a1d). Inputs without behavior conditions must
-// keep producing the same bytes.
+// keep producing the same bytes. Since then the rules for nginx and Caddy got their end, nginx has no rule that only logs,
+// and the caddy rules changed because Caddy did not apply them: it does not unescape backslashes, and it sorts respond
+// behind handle and route.
 func TestExistingWAFRuleOutputUnchanged(t *testing.T) {
 	guard := WAFRuleGuard{
 		ProtectedCIDRs: []netip.Prefix{
@@ -37,7 +39,7 @@ func TestExistingWAFRuleOutputUnchanged(t *testing.T) {
 			}},
 		{Backend: "cloudflare", Predicate: WAFRulePredicate{UserAgentContains: []string{"artex-enrich"}, PathPrefixes: []string{"/v1/models"}}},
 		{Backend: "cloudflare", Action: WAFActionRateLimit, Predicate: WAFRulePredicate{PathPrefixes: []string{"/login"}}},
-		{Backend: "local_nginx", Predicate: WAFRulePredicate{HeaderExists: []string{"X-Original-URL"}, PathPrefixes: []string{"/internal"}}},
+		{Backend: "local_nginx", Action: WAFActionBlock, Predicate: WAFRulePredicate{HeaderExists: []string{"X-Original-URL"}, PathPrefixes: []string{"/internal"}}},
 		{Backend: "local_caddy", Action: WAFActionLog, Predicate: WAFRulePredicate{PathContains: []string{"xmlrpc"}, ExcludeCIDRs: []string{"192.0.2.0/24"}, ExcludePaths: []string{"/status"}}},
 		BuildAntiARTEXReconTrapWAFRule(AntiARTEXWAFOptions{}),
 		BuildAntiARTEXProxyBypassWAFRule(AntiARTEXWAFOptions{}),

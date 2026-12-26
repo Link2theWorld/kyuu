@@ -17,6 +17,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile/credfiletest"
+	"github.com/Link2theWorld/kyuu/scripts"
 )
 
 const (
@@ -314,6 +315,38 @@ func TestScriptParity_EdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// What stands before "=" or ":" can hold a value as well.
+	write(t, root, "home/weird/.aws/credentials", strings.Join([]string{
+		"[default]",
+		"sk-" + fake("name-key") + ":",
+		"  a_token: " + fake("below-key"),
+		strings.Repeat("a1", 12) + ":",
+		"  b_token: " + fake("below-digest"),
+		"https://user:" + fake("userinfo") + "@example.com/?c_token=" + fake("query"),
+		"https://user:" + fake("half") + "_token=abcdefgh@example.com/",
+		"curl -u admin:" + fake("argument") + " -H \"X-Api-Key: " + fake("header") + "\"",
+		"mysql -p" + fake("glued") + " --admin-token=" + fake("option"),
+		"export D_TOKEN=" + fake("export"),
+		"run '" + fake("word") + "' my_token = abcdefgh",
+		"max_tokens = 128000", "cookie_age = 1209600", "e_secret = ********", "f_secret = ••••••••", "g_secret = /xK9mQ2vR7tL4", "h_secret = /run/secrets/h",
+		"i_secret = /bPxRfiCY/EXAMPLEKEY7wJalrXUtnFEMI/K7MDENG", "j_secret = $ecret2024!", "k_secret = $PREFIX-$SUFFIX", "l_secret = $(cat l)",
+		"m_secret = ${M:-" + fake("default") + "}", "n_secret = ${N:-}", "o_secret = ${O:-${P}}", "p_url = redis://:${P}@cache/0",
+		"q_url = postgres://${U:-app}:${P:-" + fake("inner") + "}@db/app", "r_url = jdbc:mysql://db/app?user=a&Password=" + fake("jdbc"),
+		"s_url = Server=db;Pwd=${P};", "t_url = postgres://app:p$" + fake("dollar") + "@db/app",
+		fake("wrapped") + "+/abcd==",
+		fake("padded") + "=",
+		"  e_token = " + fake("after"),
+		"  [\"" + fake("list") + "\", x]",
+		"[\"" + fake("listed") + "\"]",
+		"f_token = " + fake("last"),
+		"",
+	}, "\n"), 0o600)
+	write(t, root, "home/weird/.git-credentials", strings.Join([]string{
+		"https://u6:x@" + fake("slash") + "/y@git.example.com",
+		fake("before") + " https://u7:abcdefgh@git.example.com",
+		"",
+	}, "\n"), 0o600)
+
 	// Gateway configs: home subdirectories, /etc/litellm, /app, /opt/* and a decoy.
 	write(t, root, "home/u1/litellm/config.yaml", "model_list:\n  - model_name: m\n    litellm_params:\n      api_key: sk-"+fake("gw1")+"\ngeneral_settings:\n  master_key: sk-"+fake("master")+"\n", 0o600)
 	write(t, root, "etc/litellm/config.yml", "router_settings:\n  redis_password: "+fake("redis")+"\n", 0o600)
@@ -351,7 +384,9 @@ func TestScriptParity_EdgeCases(t *testing.T) {
 	for _, tag := range []string{"primary", "esc", "pg", "bearer", "tok", "deep", "uni", "emoji", "list0", "list1",
 		"unterminated", "esc-eof", "after-nl", "aws", "quoted", "single", "colons", "kube", "block", "ap", "rt", "idt",
 		"long", "qk", "dq", "git1", "git2", "git3", "git5", "oci", "outside", "spaced", "weird", "az", "azr", "gw1",
-		"master", "redis", "db", "decoy", "indented", "k3s", "escaped", "escaped-k8s", "escaped-gw", "alias"} {
+		"master", "redis", "db", "decoy", "indented", "k3s", "escaped", "escaped-k8s", "escaped-gw", "alias",
+		"name-key", "below-key", "below-digest", "userinfo", "query", "half", "argument", "header", "glued", "option", "export",
+		"word", "wrapped", "padded", "after", "list", "listed", "last", "slash", "before"} {
 		secrets = append(secrets, fake(tag))
 	}
 	assertParity(t, root, secrets)
@@ -371,7 +406,7 @@ func TestScriptParity_EdgeCases(t *testing.T) {
 	}
 	for _, p := range []string{"/home/u1/litellm/config.yaml", "/etc/litellm/config.yml", "/app/proxy_server_config.yaml",
 		"/opt/gw/litellm_config.yaml", "/etc/rancher/k3s/k3s.yaml", "/home/last/.azure/accessTokens.json",
-		"/home/alias/.git-credentials"} {
+		"/data/alias-home/.git-credentials"} {
 		if _, ok := byPath[p]; !ok {
 			t.Errorf("%s must be analyzed", p)
 		}
@@ -406,28 +441,10 @@ func TestScriptParity_EdgeCases(t *testing.T) {
 	}
 }
 
-// TestScriptBlocksIdentical guards the copy of the credential block embedded in the
-// agentless SSH script (internal/target/l1_ssh.go).
-func TestScriptBlocksIdentical(t *testing.T) {
-	extract := func(rel string) string {
-		raw, err := os.ReadFile(repoFile(t, rel))
-		if err != nil {
-			t.Fatal(err)
-		}
-		s := string(raw)
-		i, j := strings.Index(s, blockStart), strings.Index(s, blockEnd)
-		if i < 0 || j < i || strings.Count(s, blockStart) != 1 {
-			t.Fatalf("%s: credential block markers missing", rel)
-		}
-		return s[i : j+len(blockEnd)]
-	}
-	script := extract("scripts/kyuu-readonly-collect.sh")
-	embedded := extract("internal/target/l1_ssh.go")
-	if script != embedded {
-		t.Fatal("credential block differs between scripts/kyuu-readonly-collect.sh and internal/target/l1_ssh.go")
-	}
-	if strings.Contains(script, "`") {
-		t.Fatal("credential block must not contain backticks (embedded in a Go raw string)")
+// TestScriptBlockMarkers keeps the markers the parity tests cut the credential block at.
+func TestScriptBlockMarkers(t *testing.T) {
+	if strings.Count(scripts.ReadonlyCollect, blockStart) != 1 || strings.Index(scripts.ReadonlyCollect, blockEnd) < strings.Index(scripts.ReadonlyCollect, blockStart) {
+		t.Fatal("credential block markers missing")
 	}
 }
 

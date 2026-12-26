@@ -3,6 +3,7 @@ package egress
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,7 +37,6 @@ func assertFindingInvariants(t *testing.T, f core.Finding) {
 	}
 	assertRestrainedCopy(t, f.RuleID+".Title", f.Title)
 	assertRestrainedCopy(t, f.RuleID+".Explanation", f.Explanation)
-	assertRestrainedCopy(t, f.RuleID+".Remediation.Notes", f.Remediation.Notes)
 	if err := core.ValidateEvidence(f.Evidence); err != nil {
 		t.Errorf("finding %s failed ValidateEvidence: %v", f.RuleID, err)
 	}
@@ -587,6 +587,13 @@ func TestGenerateAllowlistScriptsShValidAndLedgerLogged(t *testing.T) {
 		t.Fatal("expected configured webhook domain in both ufw and nftables scripts")
 	}
 
+	// A name cannot be looked up once everything else is refused.
+	for script, refuses := range map[string]string{bundle.UFWScript: "ufw default deny outgoing", bundle.NFTablesScript: "nft -f -"} {
+		if before, _, ok := strings.Cut(script, refuses); !ok || !strings.Contains(before, "$(resolvers)") || !strings.Contains(before, "'hooks.partner-webhook.example'") || !strings.Contains(before, "systemd-run") {
+			t.Errorf("not all is looked up before %q:\n%s", refuses, script)
+		}
+	}
+
 	// Verify `sh -n` syntax validity on every generated script on disk.
 	scriptFiles := []string{
 		"ufw_allowlist.sh",
@@ -719,4 +726,167 @@ func itoaTest(n int) string {
 		b, _ := json.Marshal(n)
 		return string(b)
 	}())).String()
+}
+
+// auditOf returns what the rules say about the connections of in, on a host whose packet filter has the given tables.
+func auditOf(t *testing.T, in OutboundInput, opts RuleOptions, tables ...string) []core.Finding {
+	t.Helper()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for i := range in.SSSnapshots {
+		in.SSSnapshots[i].CapturedAt = now
+	}
+	recs, dns := AnalyzeOutbound(in, AnalysisOptions{TargetID: "host-01", Now: now})
+	facts := append(BuildOutboundFacts(CollectorConnectionsID, "host-01", recs, dns, now),
+		core.NewFact("ssh", "host-01", collectors.FactHostFirewall, "host-01", map[string]any{"kyuu_tables": tables}))
+	reg := core.NewRegistry()
+	if err := RegisterRules(reg, opts); err != nil {
+		t.Fatal(err)
+	}
+	var out []core.Finding
+	for _, rule := range reg.Rules() {
+		found, err := rule.Evaluate(context.Background(), core.NewEvalContext(facts, nil, now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range found {
+			assertFindingInvariants(t, f)
+		}
+		out = append(out, found...)
+	}
+	return out
+}
+
+func TestSessionsThatOthersOpenedAreNotOutbound(t *testing.T) {
+	const login = `tcp ESTAB 0 0 203.0.113.10:22 198.51.100.50:51000 users:(("sshd",pid=812,fd=4)) duration=2h
+tcp ESTAB 0 0 203.0.113.10:51515 198.51.100.60:443 users:(("worker",pid=900,fd=4)) duration=2h
+`
+	const visitor = "ipv4 2 tcp 6 431999 ESTABLISHED src=198.51.100.50 dst=203.0.113.10 sport=51001 dport=443 src=203.0.113.10 dst=198.51.100.50 sport=443 dport=51001 delta-time=7200\n"
+	for name, snapshot := range map[string]string{
+		"with listening ports":    "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=700,fd=3))\n" + login,
+		"without listening ports": login,
+		"on an unusual port":      "tcp LISTEN 0 128 0.0.0.0:40022 0.0.0.0:*\n" + strings.ReplaceAll(login, "203.0.113.10:22", "203.0.113.10:40022"),
+	} {
+		found := auditOf(t, OutboundInput{SSSnapshots: []TimedSnapshot{{Raw: snapshot}}, ConntrackSnapshots: []TimedSnapshot{{Raw: visitor}}}, DefaultRuleOptions())
+		if len(found) != 1 || found[0].Evidence["destination_ip"] != "198.51.100.60" {
+			t.Errorf("%s: %d findings, want the connection of worker alone: %+v", name, len(found), found)
+		}
+	}
+}
+
+// The children of a program hold its connections as well, and each audit sees others of them.
+func TestAConnectionBelongsToTheProgramThatOpenedIt(t *testing.T) {
+	const line = `tcp ESTAB 0 0 203.0.113.10:51515 198.51.100.60:4444 users:(("sleep",pid=1901,fd=3),("updater",pid=900,fd=3)) duration=2h` + "\n"
+	found := auditOf(t, OutboundInput{SSSnapshots: []TimedSnapshot{{Raw: line}}}, DefaultRuleOptions())
+	if len(found) != 1 || found[0].Asset.Name != "updater" {
+		t.Errorf("%+v, want one finding about updater", found)
+	}
+}
+
+func TestBareAddressNeedsALogOfLookups(t *testing.T) {
+	in := OutboundInput{SSSnapshots: []TimedSnapshot{{Raw: "tcp ESTAB 0 0 172.18.0.5:51515 198.51.100.60:443 container=shop\n"}}}
+	if found := auditOf(t, in, DefaultRuleOptions()); len(found) != 0 {
+		t.Errorf("without a log of lookups: %+v, want nothing", found)
+	}
+	in.DNSAndProxyLogs = `{"type":"dns","query":"www.example.com","answers":["198.51.100.1"]}`
+	if found := auditOf(t, in, DefaultRuleOptions()); len(found) != 1 || found[0].RuleID != RuleBarePublicIPID {
+		t.Errorf("with a log that does not name the address: %+v, want %s", found, RuleBarePublicIPID)
+	}
+	in.DNSAndProxyLogs = `{"process":"updater","url":"http://198.51.100.70:8081/run.sh"}`
+	if found := auditOf(t, in, DefaultRuleOptions()); len(found) != 1 || found[0].Evidence["script_download"] != true {
+		t.Errorf("a script from a bare address, without a log of lookups: %+v, want the download", found)
+	}
+}
+
+// Two rules report a container that uses a bare address and such a port. Both have to say so, or one plan asks what the
+// other one answers.
+func TestEveryFindingNamesTheSuspiciousPort(t *testing.T) {
+	found := auditOf(t, OutboundInput{
+		SSSnapshots:     []TimedSnapshot{{Raw: "tcp ESTAB 0 0 172.18.0.5:51515 198.51.100.60:4444 container=jobs\n"}},
+		DNSAndProxyLogs: `{"type":"dns","query":"www.example.com","answers":["198.51.100.1"]}`,
+	}, DefaultRuleOptions())
+	if len(found) != 2 {
+		t.Fatalf("%+v, want two findings", found)
+	}
+	for _, f := range found {
+		if reason, _ := f.Evidence["reason"].(string); !strings.Contains(reason, "port") {
+			t.Errorf("%s: reason %q does not name the port", f.RuleID, reason)
+		}
+	}
+}
+
+func TestLongSessionToAKnownNameIsLessUrgent(t *testing.T) {
+	line := func(name string, port int) string {
+		return fmt.Sprintf(`{"process":"worker","dst_ip":"198.51.100.60","domain":"%s","dst_port":%d,"duration_sec":7200}`, name, port)
+	}
+	for log, want := range map[string]core.RiskLevel{
+		line("api.example.com", 443):  core.RiskMedium,
+		line("", 443):                 core.RiskHigh,
+		line("api.example.com", 4444): core.RiskHigh,
+	} {
+		found := auditOf(t, OutboundInput{DNSAndProxyLogs: log}, DefaultRuleOptions())
+		if len(found) != 1 || found[0].RuleID != RuleSuspiciousLongConnID || found[0].Severity != want {
+			t.Errorf("%s: %+v, want one finding, %s", log, found, want)
+		}
+	}
+}
+
+func TestRefusedConnectionsAreNotReportedAgain(t *testing.T) {
+	opts := DefaultRuleOptions()
+	opts.MaliciousIPs = []string{"198.51.100.60"}
+	in := OutboundInput{SSSnapshots: []TimedSnapshot{{Raw: `tcp ESTAB 0 0 203.0.113.10:51515 198.51.100.60:443 users:(("updater",pid=900,fd=4))
+tcp ESTAB 0 0 203.0.113.10:51516 198.51.100.70:4444 users:(("updater",pid=900,fd=5))
+`}}, DNSAndProxyLogs: `{"process":"updater","url":"http://198.51.100.80:8081/run.sh"}`}
+	if found := auditOf(t, in, opts); len(found) != 3 {
+		t.Fatalf("%d findings, want 3: %+v", len(found), found)
+	}
+	refused := []string{"kyuu_close_5432_tcp", "kyuu_block_198_51_100_60", "kyuu_block_198_51_100_70_4444_tcp", "kyuu_block_198_51_100_80"}
+	if found := auditOf(t, in, opts, refused...); len(found) != 0 {
+		t.Errorf("after the host refuses them: %+v, want nothing", found)
+	}
+	if found := auditOf(t, in, opts, "kyuu_block_198_51_100_70_443_tcp"); len(found) != 3 {
+		t.Errorf("after the host refuses another port: %d findings, want 3", len(found))
+	}
+}
+
+func TestEachAddressOfAMaliciousNameHasItsOwnFinding(t *testing.T) {
+	found := auditOf(t, OutboundInput{DNSAndProxyLogs: `{"process":"updater","dst_ip":"198.51.100.60","domain":"pool.minexmr.com","dst_port":443}
+{"process":"updater","dst_ip":"198.51.100.61","domain":"pool.minexmr.com","dst_port":443}`}, DefaultRuleOptions())
+	if len(found) != 2 || found[0].Fingerprint == found[1].Fingerprint {
+		t.Errorf("%+v, want two findings", found)
+	}
+}
+
+func TestApprovedNewDomainsAreNotReported(t *testing.T) {
+	const log = `{"type":"dns","container":"shop","query":"api.new.example","answers":["198.51.100.60"]}
+{"process":"worker","dst_ip":"198.51.100.60","domain":"www.new.example","dst_port":443}`
+	for _, approved := range []string{"", "new.example", "new.example:443"} {
+		opts := DefaultRuleOptions()
+		opts.ApprovedEndpoints = []string{approved}
+		opts.NewlyRegisteredDomain = NewlyRegisteredDomainOptions{
+			Enabled:     true,
+			RDAPBaseURL: "http://127.0.0.1:1",
+			WHOISFetcher: func(context.Context, string) (string, error) {
+				return "Creation Date: 2026-12-01T09:00:00Z\n", nil
+			},
+		}
+		found := auditOf(t, OutboundInput{DNSAndProxyLogs: log}, opts)
+		if (len(found) == 0) != (approved != "") {
+			t.Errorf("with %q approved: %+v", approved, found)
+		}
+		if len(found) == 1 && fmt.Sprint(found[0].Evidence["workloads"]) != "[shop worker]" {
+			t.Errorf("workloads %v, want both that use the domain", found[0].Evidence["workloads"])
+		}
+	}
+}
+
+// What the owner approves is not reported, even when a list of others names it.
+func TestApprovedEndpointsAreNotReported(t *testing.T) {
+	line := `{"process":"worker","dst_ip":"198.51.100.60","domain":"api.example.com","dst_port":443,"duration_sec":7200}`
+	for _, approved := range []string{"", "198.51.100.60", "198.51.100.60:443", "api.example.com"} {
+		opts := DefaultRuleOptions()
+		opts.MaliciousIPs, opts.MaliciousDomains, opts.ApprovedEndpoints = []string{"198.51.100.0/24"}, []string{"example.com"}, []string{approved}
+		if found := auditOf(t, OutboundInput{DNSAndProxyLogs: line}, opts); (len(found) == 0) != (approved != "") {
+			t.Errorf("with %q approved: %+v", approved, found)
+		}
+	}
 }

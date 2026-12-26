@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,9 +16,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
@@ -49,6 +52,8 @@ type TrapPlanResult struct {
 	OutputDir    string
 	CallbackPlan traps.CallbackEndpointPlan
 	Candidates   []core.TrapCandidate
+	// FailedSources lists what the plan does not cover.
+	FailedSources []core.SourceFailure `json:"failed_sources,omitempty"`
 }
 
 // TrapTestOptions configures `kyuu trap test`.
@@ -69,7 +74,6 @@ type ServeOptions struct {
 	ChatOps              bool
 	AutoContain          string
 	ForensicsDir         string
-	ContainmentDrivers   *containment.Drivers
 	OnAutoResponse       func(IntrusionResponseSummary)
 	ReadyCh              chan<- string
 	DashboardReadyCh     chan<- string
@@ -121,10 +125,15 @@ type DemoResult struct {
 // RunTrapPlan recommends decoy placements from stored findings/facts, writes the deployment bundle
 // (deploy and rollback scripts, diff.patch, manifest.json, and decoy files), renders the Myntra DiffPreview,
 // prints zero-stored-token Cloudflare Worker deploy commands, saves traps in SQLite, and logs to Ledger.
+// A plan that misses sources comes with a *PartialAuditError.
 func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*TrapPlanResult, error) {
 	cfg, err := LoadEffectiveConfig(g)
 	if err != nil {
 		return nil, err
+	}
+	cbURL := cmp.Or(strings.TrimSpace(opts.CallbackURL), strings.TrimSpace(cfg.Serve.CanaryCallbackURL))
+	if cbURL == "" {
+		return nil, errNoCallbackAddress
 	}
 
 	st, err := store.Open(cfg.Storage.DBPath)
@@ -144,13 +153,10 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 
 	if len(findings) == 0 && len(facts) == 0 && hasAuditSources(cfg) {
 		_ = st.Close()
-		// A round that missed some sources stored the rest: list the failed ones and plan from the rest.
+		// A round that missed some sources stored the rest.
 		var partial *PartialAuditError
-		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true}); err != nil {
-			if !errors.As(err, &partial) {
-				return nil, err
-			}
-			_, _ = fmt.Fprintln(g.stdout(), NewRenderer(g, false).RenderSourceFailures(partial.Failed))
+		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true}); err != nil && !errors.As(err, &partial) {
+			return nil, err
 		}
 		st, err = store.Open(cfg.Storage.DBPath)
 		if err != nil {
@@ -167,12 +173,22 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		}
 	}
 
+	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	incomplete := coverageError(cov.Audited, cov.FailedSources)
+
 	candidates := traps.RecommendTraps(findings, facts)
 	if len(candidates) == 0 {
+		reason := "app: no active findings available for trap placement"
 		if len(findings) > 0 {
-			return nil, errors.New("app: no active findings on host targets available for trap placement")
+			reason = "app: no active findings on host targets available for trap placement"
 		}
-		return nil, errors.New("app: no active findings available for trap placement; run kyuu audit first")
+		if incomplete != nil {
+			return nil, fmt.Errorf("%s: %w", reason, incomplete)
+		}
+		return nil, errors.New(reason)
 	}
 	if dir := strings.TrimSpace(opts.OutputDir); dir != "" {
 		if err := traps.CheckBundleDir(dir, trapPlanHostDirs(candidates)); err != nil {
@@ -180,42 +196,24 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		}
 	}
 
+	// Without --callback-url the decoys call kyuu serve itself, at serve.canary_callback_url.
+	own := strings.TrimSpace(opts.CallbackURL) == ""
 	mode := traps.CallbackMode(strings.ToLower(strings.TrimSpace(opts.CallbackMode)))
-	if mode == "" {
+	switch {
+	case mode == "" && own:
+		mode = traps.CallbackModeDirectServe
+	case mode == "":
 		mode = traps.CallbackModeCloudflareWorker
-	}
-	if !mode.Valid() {
+	case !mode.Valid():
 		return nil, fmt.Errorf("app: unsupported --callback-mode %q (want cloudflare_worker, thinkst_canarytokens, direct_serve, or protocol_listener)", opts.CallbackMode)
-	}
-
-	cbURL := strings.TrimSpace(opts.CallbackURL)
-	if cbURL == "" {
-		cbURL = strings.TrimSpace(cfg.Serve.CanaryCallbackURL)
-	}
-	if cbURL == "" {
-		switch mode {
-		case traps.CallbackModeDirectServe, traps.CallbackModeProtocolListener:
-			addr := strings.TrimSpace(cfg.Serve.ListenAddr)
-			if addr == "" {
-				addr = "127.0.0.1:8787"
-			}
-			cbURL = "http://" + addr
-		case traps.CallbackModeThinkstCanarytokens:
-			cbURL = "https://canarytokens.example.internal"
-		default:
-			cbURL = "https://kyuu-canary.workers.dev"
-		}
-	}
-
-	kyuuWebhookURL := strings.TrimSpace(cfg.Serve.CanaryCallbackURL)
-	if kyuuWebhookURL == "" {
-		kyuuWebhookURL = "https://kyuu.example.internal/_kyuu/webhook"
+	case mode == traps.CallbackModeCloudflareWorker && own:
+		return nil, errors.New("app: --callback-mode cloudflare_worker needs --callback-url, the address of the Worker")
 	}
 
 	cbPlan, err := traps.BuildCallbackEndpoint(traps.CallbackEndpointConfig{
 		Mode:              mode,
 		PublicCallbackURL: cbURL,
-		KyuuWebhookURL:    kyuuWebhookURL,
+		KyuuWebhookURL:    workerWebhookURL(cfg.Serve.CanaryCallbackURL),
 	})
 	if err != nil {
 		return nil, err
@@ -262,6 +260,9 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 
 	renderer := NewRenderer(g, false)
 	out := g.stdout()
+	if len(cov.FailedSources) > 0 {
+		_, _ = fmt.Fprintln(out, renderer.RenderSourceFailures(cov.FailedSources))
+	}
 	if len(bundle.Hosts) == 0 {
 		_, _ = fmt.Fprintf(out, " Trap plan · %s · %s\n\n", bundle.ID, placementCount(len(bundle.Traps)))
 		for i, t := range bundle.Traps {
@@ -278,6 +279,12 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		for _, cmd := range cbPlan.DeployCommands {
 			_, _ = fmt.Fprintf(out, "   %s\n", cmd)
 		}
+		if strings.TrimSpace(cfg.Serve.CanaryCallbackURL) == "" {
+			_, _ = fmt.Fprintf(out, "   %s stands for the public address of kyuu serve.\n", exampleServeHost)
+		}
+	}
+	if word := traps.Telltale(cbPlan.CallbackURL); word != "" {
+		_, _ = fmt.Fprintf(out, " The address contains %q · an intruder who reads a decoy sees it\n", word)
 	}
 
 	if len(bundle.Hosts) == 0 {
@@ -290,11 +297,29 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 	}
 
 	return &TrapPlanResult{
-		Bundle:       bundle,
-		OutputDir:    outDir,
-		CallbackPlan: cbPlan,
-		Candidates:   candidates,
-	}, nil
+		Bundle:        bundle,
+		OutputDir:     outDir,
+		CallbackPlan:  cbPlan,
+		Candidates:    candidates,
+		FailedSources: cov.FailedSources,
+	}, incomplete
+}
+
+var errNoCallbackAddress = errors.New("app: decoys need an address that receives their requests: set --callback-url or serve.canary_callback_url")
+
+const exampleServeHost = "kyuu.example.com"
+
+// workerWebhookURL is where the Cloudflare Worker sends what it receives. An address of kyuu serve without a
+// path gets the one of the callbacks: the dashboard answers every other path.
+func workerWebhookURL(serveURL string) string {
+	u, err := url.Parse(cmp.Or(strings.TrimSpace(serveURL), "https://"+exampleServeHost))
+	if err != nil {
+		return serveURL
+	}
+	if strings.Trim(u.Path, "/") == "" {
+		u.Path = "/api/v1/traps/callback"
+	}
+	return u.String()
 }
 
 func printTrapPlacement(out io.Writer, n int, t core.IssuedTrap) {
@@ -400,8 +425,9 @@ func writeFullTrapBundle(outDir string, bundle *core.TrapBundle) error {
 	return os.WriteFile(filepath.Join(outDir, "manifest.json"), manifestBytes, 0o600)
 }
 
-// RunTrapTest executes an authenticated self-test probe via traps.RunSelfTest against the configured
-// callback endpoint or an ephemeral local traps.Receiver handler, confirming recording as self_test.
+// RunTrapTest executes an authenticated self-test probe via traps.RunSelfTest against the callback address
+// of each trap, confirming recording as self_test. A trap whose address was not contacted is tested against
+// an ephemeral local traps.Receiver handler, and the results come with a *PartialAuditError.
 func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]traps.SelfTestResult, error) {
 	cfg, err := LoadEffectiveConfig(g)
 	if err != nil {
@@ -412,7 +438,10 @@ func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]
 	if err != nil {
 		return nil, err
 	}
-	hmacSecret := resolveCanaryHMACSecret(cfg, vault)
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
+	if err != nil {
+		return nil, err
+	}
 
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
@@ -468,43 +497,63 @@ func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]
 	}()
 
 	results := make([]traps.SelfTestResult, 0, len(targetTraps))
+	var missed []core.SourceFailure // one per callback address
+	listed := make(map[string]bool)
+	listNotTested := func(address, reason string) {
+		line := " Not tested · " + address + " · " + ui.SanitizeCopy(reason)
+		if !listed[line] {
+			listed[line] = true
+			_, _ = fmt.Fprintln(g.stdout(), line)
+		}
+	}
 	for _, trap := range targetTraps {
+		base := explicitURL
+		var skipped error
+		if base == "" {
+			if skipped = callbackNotContacted(trap.CallbackURL); skipped != nil {
+				if base, err = ensureLocalReceiver(); err != nil {
+					return results, err
+				}
+			}
+		}
 		probeTrap := trap
-		if explicitURL != "" {
-			rewritten, err := rewriteTrapCallbackBase(trap.CallbackURL, explicitURL, trap)
-			if err != nil {
-				return nil, err
+		if base != "" {
+			if probeTrap.CallbackURL, err = rewriteTrapCallbackBase(trap.CallbackURL, base, trap); err != nil {
+				return results, err
 			}
-			probeTrap.CallbackURL = rewritten
-		} else if shouldUseLocalReceiverFallback(trap.CallbackURL) {
-			localBase, err := ensureLocalReceiver()
-			if err != nil {
-				return nil, err
-			}
-			rewritten, err := rewriteTrapCallbackBase(trap.CallbackURL, localBase, trap)
-			if err != nil {
-				return nil, err
-			}
-			probeTrap.CallbackURL = rewritten
 		}
 
 		res, err := traps.RunSelfTest(ctx, g.HTTPClient, st, probeTrap, hmacSecret)
 		if err != nil {
-			return nil, err
+			return results, err
+		}
+		if skipped != nil {
+			f := core.NewSourceFailure(core.SourceKindCallback, callbackAddress(trap.CallbackURL), "", skipped)
+			if !slices.Contains(missed, f) {
+				missed = append(missed, f)
+			}
+			res.DefangedURL, res.NotTested = core.DefangURL(trap.CallbackURL), f.Error
+			listNotTested(f.ID, f.Error)
+			_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · local receiver · recorded as self_test\n", res.TrapID)
+		} else {
+			_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · HTTP %d · recorded as self_test (%s)\n",
+				res.TrapID, res.StatusCode, res.DefangedURL)
 		}
 		results = append(results, res)
-		_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · HTTP %d · recorded as self_test (%s)\n",
-			res.TrapID, res.StatusCode, res.DefangedURL)
 
 		protoResults, err := traps.RunProtocolSelfTest(ctx, st, trap, hmacSecret)
 		if err != nil {
-			return nil, err
+			return results, err
 		}
 		for _, pr := range protoResults {
 			results = append(results, pr)
-			_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · %s login · local listener · recorded as self_test (%s)\n",
-				pr.TrapID, pr.Kind, pr.DefangedURL)
+			listNotTested(pr.DefangedURL, pr.NotTested)
+			_, _ = fmt.Fprintf(g.stdout(), " Self-test passed · %s · %s login · local listener · recorded as self_test\n",
+				pr.TrapID, pr.Kind)
 		}
+	}
+	if len(missed) > 0 {
+		return results, &PartialAuditError{Task: "self-test", Failed: missed}
 	}
 	return results, nil
 }
@@ -541,7 +590,7 @@ func rewriteTrapCallbackBase(existingURL, newBase string, trap core.IssuedTrap) 
 	if err != nil || (nb.Scheme != "http" && nb.Scheme != "https") || nb.Host == "" {
 		return "", fmt.Errorf("app: invalid --callback-url %q", newBase)
 	}
-	if strings.Contains(nb.Path, "/canary/") {
+	if _, ok := traps.CutCallbackPath(nb.Path); ok {
 		return nb.String(), nil
 	}
 	if ex, err := url.Parse(strings.TrimSpace(existingURL)); err == nil && ex.Path != "" && ex.Path != "/" {
@@ -552,45 +601,54 @@ func rewriteTrapCallbackBase(existingURL, newBase string, trap core.IssuedTrap) 
 	if trap.Tier == core.TrapTierExternal {
 		sub = "external"
 	}
-	nb.Path = strings.TrimRight(nb.Path, "/") + "/canary/" + sub + "/" + trap.TokenID
+	nb.Path = strings.TrimRight(nb.Path, "/") + traps.CallbackPath(sub, trap.TokenID)
 	return nb.String(), nil
 }
 
-func shouldUseLocalReceiverFallback(rawURL string) bool {
+// callbackNotContacted returns why the self-test does not send its probe to rawURL, or nil when it does.
+func callbackNotContacted(rawURL string) error {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Host == "" {
-		return true
+		return errors.New("the trap has no callback address")
 	}
 	hostLower := strings.ToLower(u.Hostname())
-	if strings.HasSuffix(hostLower, ".workers.dev") ||
-		strings.HasSuffix(hostLower, ".example") ||
-		strings.HasSuffix(hostLower, ".internal") ||
-		strings.Contains(hostLower, ".example.") {
-		return true
+	if hostLower == "kyuu-canary.workers.dev" { // what v0.7.1 and before planned with when no address was set
+		return errors.New("planned without an address of yours; run kyuu trap plan with --callback-url")
 	}
-	// Check if a local TCP listener is currently accepting connections; if not, use in-process Receiver.
+	if strings.HasSuffix(hostLower, ".example") || strings.Contains(hostLower, ".example.") {
+		return errors.New("contacted only with --callback-url")
+	}
 	if hostLower == "127.0.0.1" || hostLower == "localhost" || hostLower == "::1" {
 		conn, err := net.DialTimeout("tcp", u.Host, 150*time.Millisecond)
 		if err != nil {
-			return true
+			return fmt.Errorf("%w; start kyuu serve", err)
 		}
 		_ = conn.Close()
 	}
-	return false
+	return nil
 }
 
-func resolveCanaryHMACSecret(cfg *core.Config, vault *security.Vault) []byte {
-	if cfg == nil || vault == nil {
-		return nil
+// callbackAddress is the defanged scheme and host of a callback URL.
+func callbackAddress(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" {
+		return ""
 	}
+	return core.DefangURL(u.Scheme + "://" + u.Host)
+}
+
+// canaryHMACSecret returns the secret that signs the reports of the decoys, or nil when kyuu.yaml names none. Without
+// it a receiver takes any report for a signed one.
+func canaryHMACSecret(cfg *core.Config, vault *security.Vault) ([]byte, error) {
 	ref := strings.TrimSpace(cfg.Serve.CanaryHMACVaultRef)
 	if ref == "" {
-		return nil
+		return nil, nil
 	}
-	if val, err := vault.Get(ref); err == nil && strings.TrimSpace(val) != "" {
-		return []byte(strings.TrimSpace(val))
+	val, err := vault.Get(ref)
+	if err != nil {
+		return nil, fmt.Errorf("app: serve.canary_hmac_vault_ref: %w (kyuu vault set %s)", err, ref)
 	}
-	return nil
+	return []byte(strings.TrimSpace(val)), nil
 }
 
 type intrusionEnrichingNotifier struct {
@@ -634,13 +692,42 @@ func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.Notific
 	return errors.Join(errs...)
 }
 
-// RunServe starts the scheduled audit loop, canary callback HTTP server (traps.Receiver),
-// daily external ReconDigest push, and 90-day retention pruning with graceful shutdown.
+// RunServe serves until ctx is done. When kyuu.yaml names other servers or trusted login keys, it starts again with
+// that file at the same address, or goes on with the old one when the new one does not work.
 func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
-	cfg, err := LoadEffectiveConfig(g)
+	load := LoadEffectiveConfig
+	if opts.Dashboard && !opts.Once {
+		load = loadOptionalConfig // the console explains KYUU and how to connect the first server
+	}
+	cfg, err := load(g)
 	if err != nil {
 		return err
 	}
+	var works *core.Config // the last config that serve got to run with
+	run := &serveRun{watch: &configWatch{load: load}, ready: func(addr, consoleAddr string) {
+		works = cfg
+		opts.ListenAddr, opts.DashboardAddr, opts.FlushRecon = addr, consoleAddr, false
+	}}
+	for {
+		run.watch.uses, run.next = auditsOf(cfg), nil
+		err := serve(ctx, g, cfg, opts, run)
+		switch {
+		case run.next != nil:
+			cfg, g.Passphrase = run.next.cfg, run.next.passphrase
+		case err != nil && works != nil && cfg != works:
+			_, _ = fmt.Fprintln(g.stdout(), configNotUsed(g, err))
+			cfg = works
+		default:
+			return err
+		}
+	}
+}
+
+// serve starts an audit now and at every interval, the canary callback HTTP server (traps.Receiver),
+// daily external ReconDigest push, and 90-day retention pruning with graceful shutdown.
+func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOptions, run *serveRun) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if strings.TrimSpace(opts.ListenAddr) != "" {
 		cfg.Serve.ListenAddr = strings.TrimSpace(opts.ListenAddr)
 	}
@@ -653,11 +740,15 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return fmt.Errorf("app: invalid --interval duration %q", cfg.Serve.AuditInterval)
 	}
 
-	vault, err := OpenVaultIfNeeded(g, cfg, false)
+	vault, passphrase, err := openVaultIfNeeded(g, cfg, false)
 	if err != nil {
 		return err
 	}
-	hmacSecret := resolveCanaryHMACSecret(cfg, vault)
+	g.Passphrase = firstNonEmpty(passphrase, g.Passphrase) // every audit opens the vault again
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
+	if err != nil {
+		return err
+	}
 
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
@@ -706,10 +797,25 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 
-	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+	// With a broken ledger, KYUU still ends what is in effect and puts nothing new there.
+	ledger := security.OpenLedgerForRemoval(cfg.Storage.LedgerPath)
+	if line := brokenLedger(ledger); line != "" {
+		writeOut(strings.TrimSuffix(line, "\n"))
+	}
+
+	// checkRT compares the servers with the records. The actions of `kyuu enforce apply` need that without any
+	// enforcement in kyuu.yaml too.
+	blocks := newBlockBoard(g.nowUTC, reg.Notifiers(), cfg.Notifiers.MinimalDetail, func(err error) {
+		writeOut(" KYUU enforce · notification not sent · " + core.SanitizeUntrustedText(err.Error(), 240))
+	})
+	enforceOpts := enforcementOptions{Vault: vault, Ledger: ledger, Notify: blocks.add, Host: opts.EnforcementChannel}
+	checkRT, err := newEnforcementRuntime(g, cfg, enforceOpts)
 	if err != nil {
 		return err
 	}
+	defer checkRT.Close()
+	blocks.start(ctx, checkRT.enforcer)
+	defer blocks.close() // after everything that acts has stopped
 
 	var autoResponder *IntrusionAutoResponder
 	if strings.TrimSpace(opts.AutoContain) != "" || strings.TrimSpace(opts.ForensicsDir) != "" || opts.OnAutoResponse != nil {
@@ -717,17 +823,24 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		if respVault == nil {
 			respVault, _ = OpenVaultIfNeeded(g, cfg, true)
 		}
+		// --auto-contain auto is about whoever broke in. What the audits find still waits for a person.
+		enforceOpts.Mode = core.EnforcementModeAuto
+		intrusionRT, err := newEnforcementRuntime(g, cfg, enforceOpts)
+		if err != nil {
+			return err
+		}
+		defer intrusionRT.Close()
 		autoResponder, err = NewIntrusionAutoResponder(IntrusionAutoResponderConfig{
-			AutoContainMode:    opts.AutoContain,
-			ForensicsDir:       opts.ForensicsDir,
-			AppConfig:          cfg,
-			Vault:              respVault,
-			Ledger:             ledger,
-			HTTPClient:         g.HTTPClient,
-			ContainmentDrivers: opts.ContainmentDrivers,
-			Clock:              g.nowUTC,
-			Out:                writeOut,
-			OnCompleted:        opts.OnAutoResponse,
+			AutoContainMode: opts.AutoContain,
+			ForensicsDir:    opts.ForensicsDir,
+			AppConfig:       cfg,
+			Vault:           respVault,
+			Ledger:          ledger,
+			HTTPClient:      g.HTTPClient,
+			Enforcer:        intrusionRT.enforcer,
+			Clock:           g.nowUTC,
+			Out:             writeOut,
+			OnCompleted:     opts.OnAutoResponse,
 		})
 		if err != nil {
 			return err
@@ -736,16 +849,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 
 	var enforceRT *enforcementRuntime
 	if cfg.EnforcementEnabled() {
-		enforceRT, err = newEnforcementRuntime(g, cfg, enforcementOptions{
-			Vault:     vault,
-			Ledger:    ledger,
-			Notifiers: reg.Notifiers(),
-			Host:      opts.EnforcementChannel,
-		})
-		if err != nil {
-			return err
-		}
-		defer enforceRT.Close()
+		enforceRT = checkRT
 	}
 	var (
 		dashMu  sync.RWMutex
@@ -783,10 +887,13 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			writeOut(" KYUU enforce · error · " + core.SanitizeUntrustedText(err.Error(), 240))
 		}
 	}
-	sweepEnforcement := func() {
-		if enforceRT != nil {
+	sweepEnforcement := func(ctx context.Context, findings bool) {
+		if findings && enforceRT != nil {
 			logEnforcement(enforceRT.sweep(ctx))
+		} else {
+			logEnforcement(checkRT.enforcer.ExpireDue(ctx))
 		}
+		logEnforcement(containment.EnforcementReport{}, checkRT.enforcer.SettleAttacks(ctx))
 	}
 
 	var autoDefSvc *AutoDefenseService
@@ -796,14 +903,20 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		opts.AllowWAFModify ||
 		opts.AllowFirewallHotDeploy ||
 		strings.TrimSpace(opts.AutoDefenseMode) != ""
-	wantAutoDefense := autoDefEnabled || webhookOptIn
+	// The logs that the command line names are read in any case. Without auto-defense KYUU only looks.
+	onlyLooks := !autoDefEnabled && len(mergeNonEmptyPaths(opts.AccessLogPaths, opts.SSHLogPaths)) > 0
+	wantAutoDefense := autoDefEnabled || webhookOptIn || onlyLooks
 	if wantAutoDefense {
 		adPolicy, err := anomaly.PolicyFromConfig(cfg.AutoDefense)
 		if err != nil {
 			return err
 		}
-		if autoDefEnabled {
+		switch {
+		case autoDefEnabled:
 			adPolicy.Enabled = true
+		case onlyLooks:
+			adPolicy.Enabled, adPolicy.Mode = true, core.AutoDefenseModeObserve
+			adPolicy.AllowWAFModify, adPolicy.AllowFirewallHotDeploy = false, false
 		}
 		if strings.TrimSpace(opts.AutoDefenseMode) != "" {
 			parsedMode, err := ParseAutoDefenseMode(opts.AutoDefenseMode)
@@ -860,6 +973,16 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			HotDeployOptions:   hdOpts,
 			LLMClient:          opts.AutoDefenseLLMClient,
 			Out:                writeOut,
+			Notify:             blocks.add,
+			TellLive: func(ctx context.Context, f core.Finding) error {
+				writeOut(liveFindingLine(f))
+				publishDashEvent(dashboard.StreamEvent{Kind: "info", Target: f.Asset.Host, Severity: string(f.Severity), Summary: f.Title})
+				if len(reg.Notifiers()) == 0 {
+					return errNobodyToTell
+				}
+				disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
+				return disp.Dispatch(ctx, core.NotificationEvent{Kind: core.NotifyLiveFinding, MinimalDetail: cfg.Notifiers.MinimalDetail, Finding: &f})
+			},
 			OnWakeCompleted: func(rec anomaly.WakeRecord) {
 				publishDashEvent(dashboard.StreamEvent{
 					Kind:     "anomaly_wake",
@@ -885,6 +1008,21 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			defer cancel()
 			_ = autoDefSvc.Stop(stopCtx)
 		}()
+	}
+
+	// ownerRT carries out what a person decides in the console and in chat, about the blocks of auto-defense too.
+	ownerRT := enforceRT
+	if autoDefSvc != nil {
+		if mode, acts := autoDefSvc.acts(); acts {
+			ownerRT = checkRT
+			if mode == core.AutoDefenseModeAuto && strings.TrimSpace(cfg.Enforcement.Mode) == "" {
+				enforceOpts.Mode = mode // for a person who wants to be asked, and changes the mind
+				if ownerRT, err = newEnforcementRuntime(g, cfg, enforceOpts); err != nil {
+					return err
+				}
+				defer ownerRT.Close()
+			}
+		}
 	}
 
 	dashboardAddr := firstNonEmpty(opts.DashboardAddr, cfg.Dashboard.ListenAddr)
@@ -929,7 +1067,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		OnIntrusion:   onIntrusionHook,
 
 		InferenceBaseURL: cfg.Traps.InferenceDecoy.KeyBaseURL(),
-		OnEvent:          inferenceEventHook(ctx, cfg, autoDefSvc),
+		OnEvent:          externalUseHook(ctx, autoDefSvc),
 	})
 	if err != nil {
 		return err
@@ -994,9 +1132,46 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	if err != nil {
 		return err
 	}
-	if _, err := revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC()); err != nil {
-		return err
+	var wafSwept time.Time
+	sweepWAF := func() {
+		now := g.nowUTC()
+		_, err := revokeExpiredWAFRules(ctx, cfg, wafGate, now)
+		if wafGate.CanRemove() && now.Sub(wafSwept) >= time.Hour {
+			wafSwept = now
+			_, sweepErr := wafGate.RemoveForgotten(ctx, now)
+			err = errors.Join(err, sweepErr)
+		}
+		if err != nil {
+			_, _ = fmt.Fprintf(g.stderr(), "Cloudflare expiry: %v\n", err)
+		}
 	}
+	sweepWAF()
+
+	auditCtx, stopAudit := context.WithCancel(ctx)
+	defer stopAudit()
+	hasSources := hasAuditSources(cfg)
+	audits := &serveAudits{ctx: auditCtx, now: g.nowUTC, done: make(chan error, 1), run: func(ctx context.Context) error {
+		if !hasSources {
+			return nil
+		}
+		report, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+		if err != nil && report == nil && ctx.Err() == nil {
+			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
+			err = errors.Join(err, recordStoppedAudit(ctx, st, disp, g.nowUTC(), err))
+		}
+		return err
+	}}
+	var locked atomic.Bool             // the terminal asks for the passphrase of a vault
+	var consoleAudits dashboard.Audits // stays nil without sources: the console then offers no audit
+	if hasSources {
+		audits.state.First = true
+		consoleAudits = audits
+	}
+
+	abuseSvc := newAbuseService(ctx, g, cfg, st, AbuseOptions{AccessLogs: opts.AccessLogPaths, SSHLogs: opts.SSHLogPaths}, writeOut, func() {
+		publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Abuse reports changed"})
+	})
+	defer abuseSvc.Close()
 
 	var dashConsole *dashboardConsoleController
 	if enableDashboard {
@@ -1007,7 +1182,8 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			Config:      cfg,
 			Store:       st,
 			Ledger:      ledger,
-			EnforceRT:   enforceRT,
+			EnforceRT:   ownerRT,
+			Enforcer:    checkRT.enforcer,
 			AutoDefSvc:  autoDefSvc,
 			Interactive: dashboardInteractive,
 			Publish:     publishDashEvent,
@@ -1025,7 +1201,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 				Store:     st,
 				Vault:     vault,
 				Ledger:    ledger,
-				EnforceRT: enforceRT,
+				EnforceRT: ownerRT,
 				Publish:   publishDashEvent,
 				Home:      func(ctx context.Context) (dashboard.HomeResponse, error) { return builtDash.Home(ctx) },
 			})
@@ -1051,6 +1227,12 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			EnableInteractive: dashboardInteractive,
 			Console:           dashConsole,
 			Chat:              chat,
+			Audits:            consoleAudits,
+			Abuse:             abuseSvc,
+			Locked:            locked.Load,
+			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),
+			OnUse:             noteConsoleUse(ctx, st, g.nowUTC),
+			Command:           g.commandLine,
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
 			},
@@ -1069,7 +1251,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		if err != nil {
 			return err
 		}
-		attachEnforcementCallbacks(chatRuntime, g, cfg, vault, ledger, enforceRT)
+		attachEnforcementCallbacks(chatRuntime, g, cfg, vault, ledger, ownerRT)
 	}
 
 	if opts.Once {
@@ -1120,7 +1302,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 			}
 			defer st.Close()
 		}
-		sweepEnforcement()
+		sweepEnforcement(ctx, true)
 		if opts.FlushRecon {
 			if err := flushRecon(true); err != nil {
 				return err
@@ -1161,6 +1343,9 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		}
 	}
 	writeOut(fmt.Sprintf(" KYUU serve · listening on %s · interval %s", boundAddr, cfg.Serve.AuditInterval))
+	if ownerRT != nil {
+		writeOut(enforceModeLine(ctx, cfg, ownerRT))
+	}
 	if decoyListener != nil {
 		for _, line := range decoyListenLines(ctx, " KYUU serve · decoy logins", decoys.addrs(), st, hmacSecret) {
 			writeOut(line)
@@ -1184,6 +1369,8 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		autoDefSvc.Start(ctx)
 		writeOut(fmt.Sprintf(" KYUU auto-defense · enabled=%t · mode=%s · waf_modify=%t · firewall_hot_deploy=%t",
 			autoDefSvc.Stats().Enabled, autoDefSvc.Stats().Mode, autoDefSvc.Stats().AllowWAFModify, autoDefSvc.Stats().AllowFirewallDeploy))
+	} else if len(mergeNonEmptyPaths(cfg.AutoDefense.AccessLogPaths, cfg.AutoDefense.SSHLogPaths)) > 0 {
+		writeOut(" KYUU auto-defense · off, logs not read · set auto_defense.enabled to true")
 	}
 
 	separateDashboard := enableDashboard && dashboardAddr != "" && dashboardAddr != cfg.Serve.ListenAddr
@@ -1209,8 +1396,10 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	serveInferenceDecoy(decoyCtx, &decoyWG, inferenceSvc, inferenceLn, errCh)
 
 	var dashHTTPSrv *http.Server
+	var activeDashAddr string
 	if enableDashboard {
-		activeDashAddr := boundAddr
+		activeDashAddr = boundAddr
+		httpSrv.RegisterOnShutdown(dashSrv.CloseStreams)
 		if separateDashboard {
 			dLn, dErr := net.Listen("tcp", dashboardAddr)
 			if dErr != nil {
@@ -1239,6 +1428,9 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		} else {
 			writeOut(fmt.Sprintf(" KYUU dashboard · http://%s", activeDashAddr))
 		}
+		if !hasSources {
+			writeOut(" KYUU serve · no servers yet · " + g.commandLine("init") + " connects one")
+		}
 	}
 
 	if chatRuntime != nil {
@@ -1266,89 +1458,154 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	defer dailyTicker.Stop()
 	wafExpiryTicker := time.NewTicker(time.Minute)
 	defer wafExpiryTicker.Stop()
-	var enforceTick <-chan time.Time
-	if enforceRT != nil {
-		enforceTicker := time.NewTicker(enforceRT.sweepInterval())
-		defer enforceTicker.Stop()
-		enforceTick = enforceTicker.C
-		sweepEnforcement()
+
+	// The servers are read beside this loop, one round at a time: one that does not answer holds up nothing else.
+	sweepCtx, stopSweeps := context.WithCancel(ctx)
+	defer stopSweeps()
+	audited := make(chan struct{}, 1)
+	enforceWG.Go(func() {
+		minute := time.NewTicker(time.Minute)
+		defer minute.Stop()
+		renewals := time.NewTicker(checkRT.sweepInterval())
+		defer renewals.Stop()
+		sweepEnforcement(sweepCtx, true)
+		for {
+			select {
+			case <-sweepCtx.Done():
+				return
+			case <-minute.C:
+				sweepEnforcement(sweepCtx, false)
+			case <-renewals.C:
+				sweepEnforcement(sweepCtx, true)
+			case <-audited:
+				sweepEnforcement(sweepCtx, true)
+			}
+		}
+	})
+
+	finishAudit := func(err error) {
+		if err != nil {
+			for _, line := range serveAuditErrorLines(err) {
+				writeOut(line)
+			}
+			publishDashEvent(dashboard.StreamEvent{
+				Kind:     "info",
+				Severity: string(core.RiskMedium),
+				Summary:  "Delta audit incomplete",
+			})
+		} else if hasSources {
+			publishDashEvent(dashboard.StreamEvent{
+				Kind:     "audit_complete",
+				Severity: string(core.RiskPass),
+				Summary:  "Delta audit completed",
+			})
+		}
+		if autoDefSvc != nil {
+			if fs, fErr := st.ListFindings(ctx, store.FindingFilter{ActiveOnly: true}); fErr == nil {
+				autoDefSvc.SubmitFindings(ctx, fs)
+			}
+			if cfFacts, cErr := st.ListFacts(ctx, "", "cloudflare.security_event_correlation"); cErr == nil {
+				autoDefSvc.SubmitFacts(ctx, cfFacts)
+			}
+		}
+		select {
+		case audited <- struct{}{}:
+		default:
+		}
 	}
 
 	shutdownAll := func() {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		stopAudit()
 		if autoDefSvc != nil {
 			_ = autoDefSvc.Stop(shutCtx)
 		}
-		_ = httpSrv.Shutdown(shutCtx)
-		if dashHTTPSrv != nil {
-			_ = dashHTTPSrv.Shutdown(shutCtx)
+		for _, srv := range []*http.Server{httpSrv, dashHTTPSrv} {
+			if srv != nil && srv.Shutdown(shutCtx) != nil {
+				_ = srv.Close()
+			}
 		}
+		audits.wait(shutCtx)
 	}
+
+	run.ready(boundAddr, activeDashAddr)
+	audits.start()
+	next := make(chan *serveConfig, 1)
+	go func() {
+		next <- run.watch.next(ctx, g, writeOut, func(asks bool) {
+			locked.Store(asks)
+			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Passphrase prompt in the terminal"})
+		})
+	}()
 
 	for {
 		select {
 		case <-ctx.Done():
 			shutdownAll()
 			return nil
+		case run.next = <-next:
+			shutdownAll()
+			return nil
 		case sErr := <-errCh:
 			shutdownAll()
 			return sErr
 		case <-auditTicker.C:
-			if hasAuditSources(cfg) {
-				if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true}); err != nil && ctx.Err() == nil {
-					for _, line := range serveAuditErrorLines(err) {
-						writeOut(line)
-					}
-				} else if err == nil {
-					publishDashEvent(dashboard.StreamEvent{
-						Kind:     "audit_complete",
-						Severity: string(core.RiskPass),
-						Summary:  "Periodic delta audit completed",
-					})
-				}
+			audits.start()
+		case err := <-audits.done:
+			audits.finish()
+			if ctx.Err() == nil {
+				finishAudit(err)
 			}
-			if autoDefSvc != nil {
-				if fs, fErr := st.ListFindings(ctx, store.FindingFilter{ActiveOnly: true}); fErr == nil {
-					autoDefSvc.SubmitFindings(ctx, fs)
-				}
-				if cfFacts, cErr := st.ListFacts(ctx, "", "cloudflare.security_event_correlation"); cErr == nil {
-					autoDefSvc.SubmitFacts(ctx, cfFacts)
-				}
-			}
-			sweepEnforcement()
-		case <-enforceTick:
-			sweepEnforcement()
 		case <-wafExpiryTicker.C:
-			if _, err := revokeExpiredWAFRules(ctx, cfg, wafGate, g.nowUTC()); err != nil {
-				_, _ = fmt.Fprintf(g.stderr(), "Cloudflare expiry: %v\n", err)
-			}
+			sweepWAF()
 			if autoDefSvc != nil {
-				_, _ = autoDefSvc.ExpireDue(ctx)
+				_ = autoDefSvc.ExpireWAF(ctx)
 			}
 		case <-dailyTicker.C:
 			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
 			_ = purgeInferenceCaptures(ctx, cfg, st, g.nowUTC())
-			if autoResponder != nil {
-				_, _ = autoResponder.Engine().RevokeExpired(ctx, g.nowUTC())
-			}
 			_ = flushRecon(false)
 		}
 	}
 }
 
-// serveAuditErrorLines renders a periodic audit error for the serve log: one line per failed
+// recordStoppedAudit records that an audit stopped with err, and sends one message per outage. The store still has the
+// results of an earlier audit, which must not pass for those of this one.
+func recordStoppedAudit(ctx context.Context, st *store.Store, disp *notifiers.Dispatcher, now time.Time, err error) error {
+	stopped := []core.SourceFailure{core.NewSourceFailure(core.SourceKindAudit, "", "", err)}
+	if err := st.ReplaceFailedSources(ctx, stopped, nil); err != nil {
+		return err
+	}
+	if due, err := st.FailedSourcesToNotify(ctx); err != nil || !due || len(disp.Notifiers) == 0 {
+		return err
+	}
+	if err := disp.Dispatch(ctx, core.NotificationEvent{
+		Kind:          core.NotifyAuditSummary,
+		MinimalDetail: disp.MinimalDetail,
+		Report:        &core.AuditReport{GeneratedAt: now, FailedSources: stopped},
+	}); err != nil {
+		return err
+	}
+	return st.MarkFailedSourcesNotified(ctx)
+}
+
+// serveAuditErrorLines renders an audit error for the serve log: one line per failed
 // source, or one line when the round did not complete.
 func serveAuditErrorLines(err error) []string {
 	var partial *PartialAuditError
 	if errors.As(err, &partial) {
 		lines := make([]string, 0, len(partial.Failed))
 		for _, f := range partial.Failed {
-			lines = append(lines, " KYUU serve · source failed · "+ui.SanitizeCopy(f.Label())+" · "+ui.SanitizeCopy(core.SourceErrorText(f.Error)))
+			lines = append(lines, serveSourceFailedLine(f))
 		}
 		return lines
 	}
 	return []string{" KYUU serve · audit failed · " + ui.SanitizeCopy(core.SourceErrorText(err.Error()))}
+}
+
+func serveSourceFailedLine(f core.SourceFailure) string {
+	return " KYUU serve · source failed · " + ui.SanitizeCopy(f.Label()) + " · " + ui.SanitizeCopy(core.SourceErrorText(f.Error))
 }
 
 func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mountDashboard bool, chatRuntime *chatopsRuntime, autoDefSvc *AutoDefenseService) http.Handler {
@@ -1373,7 +1630,7 @@ func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mou
 			chatRuntime.handler.ServeHTTP(w, r)
 			return
 		}
-		if strings.HasPrefix(p, "/_kyuu/") || strings.HasPrefix(p, "/canary/") || p == "/api/v1/traps/callback" {
+		if _, isCallback := traps.CutCallbackPath(p); isCallback || strings.HasPrefix(p, "/_kyuu/") || p == "/api/v1/traps/callback" {
 			receiver.ServeHTTP(w, r)
 			return
 		}
@@ -1558,15 +1815,12 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 		return nil, err
 	}
 
-	// Render Audit Summary (3 hosts, Zero trust 55/100 · 3/6, Top 5 push slice + +9).
+	// Render Audit Summary (3 hosts, Zero trust 47/100 · 3/6, Top 5 push slice + +10).
 	_, _ = fmt.Fprintln(out, renderer.RenderAuditSummary(*report))
 
-	// Render full 14-finding ranked inventory.
+	// Render full 15-finding ranked inventory.
 	_, _ = fmt.Fprintf(out, "\n Findings · %d detected\n", len(report.Findings))
-	for i, f := range report.Findings {
-		_, _ = fmt.Fprintf(out, " %2d. %s  %-8s  %-56s  %-7s  %s\n",
-			i+1, f.ShortID(), f.Severity, ui.TruncateTitle(f.Title, 56), f.Asset.Host, f.Asset.Scope)
-	}
+	printFindings(out, report.Findings)
 
 	// Render 3 recommended trap placements.
 	_, _ = fmt.Fprintf(out, "\n Recommended traps · %s\n", placementCount(len(report.TrapCandidates)))
@@ -1757,7 +2011,7 @@ func RunDemo(ctx context.Context, g GlobalOptions, opts DemoOptions) (*DemoResul
 		},
 		"request_summary": map[string]any{
 			"method": "POST",
-			"path":   "/canary/internal/" + internalTrap.TokenID + "/sync",
+			"path":   traps.CallbackPath("internal", internalTrap.TokenID) + "/sync",
 			"host":   "vault.acme.internal",
 		},
 	})

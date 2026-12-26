@@ -3,13 +3,16 @@ package collectors
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
 )
 
 type externalViewCtxKey struct{}
@@ -59,12 +62,8 @@ func (c *FixtureCollector) Collect(ctx context.Context, target core.TargetConfig
 	if dir == "" {
 		return nil, fmt.Errorf("collectors: target %q missing fixture_path", target.ID)
 	}
-	info, err := os.Stat(dir)
-	if err != nil {
-		return nil, fmt.Errorf("collectors: stat fixture_path %q: %w", dir, err)
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("collectors: fixture_path %q is not a directory", dir)
+	if err := checkDir("fixture_path", dir); err != nil {
+		return nil, err
 	}
 
 	extCfg := c.effectiveExternalView(ctx)
@@ -73,22 +72,35 @@ func (c *FixtureCollector) Collect(ctx context.Context, target core.TargetConfig
 	var extView *fixtureExternalViewDoc
 	openExtPorts := make(map[int]bool)
 	if extEnabled {
-		if ev, err := readFixtureExternalView(filepath.Join(dir, "external_view.json")); err == nil && ev != nil {
-			extView = ev
-			for _, p := range ev.OpenTCPPorts {
+		raw, err := readFixtureFile(dir, "external_view.json")
+		if err != nil {
+			return nil, err
+		}
+		if len(raw) > 0 {
+			extView = &fixtureExternalViewDoc{}
+			if err := json.Unmarshal(raw, extView); err != nil {
+				return nil, fmt.Errorf("collectors: parse external_view.json: %w", err)
+			}
+			for _, p := range extView.OpenTCPPorts {
 				openExtPorts[p] = true
 			}
 		}
 	}
 
-	snapPath := filepath.Join(dir, "host_snapshot.json")
-	if snapBytes, err := os.ReadFile(snapPath); err == nil && len(snapBytes) > 0 {
-		return c.collectFromSnapshot(target, dir, snapBytes, extEnabled, extView, openExtPorts)
+	snapBytes, err := readFixtureFile(dir, "host_snapshot.json")
+	if err != nil {
+		return nil, err
+	}
+	if len(snapBytes) > 0 {
+		return c.collectFromSnapshot(ctx, target, dir, snapBytes, extEnabled, extView, openExtPorts)
 	}
 
-	outPath := filepath.Join(dir, "collector_output.txt")
-	if outBytes, err := os.ReadFile(outPath); err == nil && len(outBytes) > 0 {
-		return c.collectFromCollectorOutput(target, dir, string(outBytes), extEnabled, extView, openExtPorts)
+	outBytes, err := readFixtureFile(dir, "collector_output.txt")
+	if err != nil {
+		return nil, err
+	}
+	if len(outBytes) > 0 {
+		return c.collectFromCollectorOutput(ctx, target, dir, string(outBytes), extEnabled, extView, openExtPorts)
 	}
 
 	// Fallback: raw rootfs tree inside fixture directory
@@ -103,24 +115,21 @@ func (c *FixtureCollector) Collect(ctx context.Context, target core.TargetConfig
 	return c.finalizeFallbackFacts(target, facts, extEnabled, extView, openExtPorts), nil
 }
 
+// readFixtureFile returns nil for a file that is not there.
+func readFixtureFile(dir, name string) ([]byte, error) {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("collectors: read %s: %w", name, err)
+	}
+	return b, nil
+}
+
 type fixtureExternalViewDoc struct {
 	Host         string `json:"host"`
 	PublicIP     string `json:"public_ip"`
 	Source       string `json:"source"`
 	CheckedAt    string `json:"checked_at"`
 	OpenTCPPorts []int  `json:"open_tcp_ports"`
-}
-
-func readFixtureExternalView(path string) (*fixtureExternalViewDoc, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var doc fixtureExternalViewDoc
-	if err := json.Unmarshal(b, &doc); err != nil {
-		return nil, err
-	}
-	return &doc, nil
 }
 
 type hostSnapshotDoc struct {
@@ -245,9 +254,15 @@ type hostSnapshotDoc struct {
 		DangerousCaps       []string `json:"dangerous_caps"`
 		Ports               []string `json:"ports"`
 	} `json:"containers"`
+	// Facts holds facts about the running system the way the collector reports them, such as host.services.
+	Facts []struct {
+		Kind string         `json:"kind"`
+		Data map[string]any `json:"data"`
+	} `json:"facts"`
 }
 
 func (c *FixtureCollector) collectFromSnapshot(
+	ctx context.Context,
 	target core.TargetConfig,
 	dir string,
 	snapBytes []byte,
@@ -294,13 +309,17 @@ func (c *FixtureCollector) collectFromSnapshot(
 		sudoEntries = append(sudoEntries, SudoerEntry{
 			File:      s.File,
 			Principal: s.Principal,
+			AsRoot:    true,
 			NoPasswd:  s.Nopasswd,
 			Commands:  s.Commands,
 		})
 	}
 
 	for _, u := range snap.Users {
-		nopasswd := u.NopasswdSudo || u.Nopasswd || UserHasNoPasswdSudo(u.Username, u.Groups, sudoEntries)
+		rules := sudoEntries
+		if u.NopasswdSudo || u.Nopasswd {
+			rules = append([]SudoerEntry{{Principal: u.Username, AsRoot: true, NoPasswd: true, Commands: []string{"ALL"}}}, rules...)
+		}
 		var lastLoginVal any
 		if u.LastLoginAt != nil && *u.LastLoginAt != "" {
 			lastLoginVal = *u.LastLoginAt
@@ -309,10 +328,12 @@ func (c *FixtureCollector) collectFromSnapshot(
 		if histDays == nil {
 			histDays = snap.LoginHistoryWindow.HistoryDays
 		}
-		facts = append(facts, buildHostUserFact(
+		userFact := buildHostUserFact(
 			c.ID(), targetID, u.Username, u.UID, u.GID, u.Home, u.Shell, u.Groups,
-			u.InteractiveShell, u.ForcedCommandOnly, nopasswd, lastLoginVal, u.InactiveDays, histDays, collectedAt,
-		))
+			u.InteractiveShell, u.ForcedCommandOnly, lastLoginVal, u.InactiveDays, histDays, collectedAt,
+		)
+		(&liveSections{}).describeAccount(&userFact, u.Username, u.Groups, rules)
+		facts = append(facts, userFact)
 	}
 
 	for _, ak := range snap.AuthorizedKeys {
@@ -419,6 +440,7 @@ func (c *FixtureCollector) collectFromSnapshot(
 	}
 
 	// Reverse proxies: load from snapshot, falling back to raw config files in fixture dir.
+	files := &hostFiles{root: dir}
 	if len(snap.ReverseProxies) > 0 {
 		routeIdx := 0
 		for _, rp := range snap.ReverseProxies {
@@ -437,13 +459,13 @@ func (c *FixtureCollector) collectFromSnapshot(
 			}
 		}
 	} else {
-		for i, r := range scanLocalProxyConfigs(dir, target.ProxyConfigPaths) {
+		for i, r := range scanLocalProxyConfigs(files, target.ProxyConfigPaths) {
 			facts = append(facts, buildProxyRouteFact(c.ID(), targetID, i, r, collectedAt))
 		}
 	}
 
 	// Containers: correlate snapshot containers with raw Compose files & containers_inspect.json in fixture dir.
-	localContainers := scanLocalContainers(dir, target.ComposePaths)
+	localContainers := scanLocalContainers(files, target.ComposePaths)
 	localByName := make(map[string]ContainerRuntimeEntry, len(localContainers))
 	for _, lc := range localContainers {
 		localByName[lc.Name] = lc
@@ -454,6 +476,7 @@ func (c *FixtureCollector) collectFromSnapshot(
 			platform := ""
 			netMode := ""
 			ports := cnt.Ports
+			var readOnly []string
 			var aiConfig map[string]string
 			aiEnvComplete := false
 			if lc, ok := localByName[cnt.Name]; ok {
@@ -462,6 +485,7 @@ func (c *FixtureCollector) collectFromSnapshot(
 				}
 				platform = lc.Platform
 				netMode = lc.NetworkMode
+				readOnly = lc.ReadOnlyMounts
 				aiConfig, aiEnvComplete = lc.AIConfig, lc.AIEnvComplete
 				if len(ports) == 0 {
 					ports = lc.Ports
@@ -476,6 +500,7 @@ func (c *FixtureCollector) collectFromSnapshot(
 				Privileged:          cnt.Privileged,
 				DockerSockMounted:   cnt.DockerSockMounted,
 				SensitiveHostMounts: cnt.SensitiveHostMounts,
+				ReadOnlyMounts:      readOnly,
 				DangerousCaps:       cnt.DangerousCaps,
 				Ports:               ports,
 				Platform:            platform,
@@ -516,24 +541,48 @@ func (c *FixtureCollector) collectFromSnapshot(
 				relPath = dm.EmbedSafeRelPath
 			}
 			if relPath != "" {
-				if raw, err := readOptionalFile(filepath.Join(dir, relPath)); err == nil {
-					for _, dep := range parseRawManifestByEcosystem(dm.Path, dm.Ecosystem, raw) {
+				if raw, err := files.read("dependencies", filepath.Join(dir, relPath)); err == nil {
+					for _, dep := range InstalledDependencies(dir, filepath.Join(dir, relPath), dm.Path, raw) {
 						facts = append(facts, buildRepoDependencyFact(c.ID(), targetID, dep, collectedAt))
 					}
 				}
 			}
 		}
 	} else {
-		for _, dep := range scanLocalDependencyManifests(dir, target.RepoPaths) {
+		for _, dep := range scanLocalDependencyManifests(ctx, files, target.RepoPaths, nil) {
 			facts = append(facts, buildRepoDependencyFact(c.ID(), targetID, dep, collectedAt))
 		}
 	}
+	files.markUnread(facts)
 
 	// Static secret metadata (SHA-256 digests only — never plaintext values).
+	apps := map[string]*credfile.FileRecord{}
+	var appOrder []string
 	for _, sm := range snap.StaticSecretMetadata {
-		facts = append(facts, buildSecretMetadataFact(
-			c.ID(), targetID, sm.Location, sm.Line, sm.KeyName, sm.SecretKind, sm.Scope, sm.ValueSHA256, sm.EstimatedAgeDays, collectedAt,
-		))
+		class := credfile.AppFileClass(sm.Location)
+		if class == "" {
+			facts = append(facts, buildSecretMetadataFact(
+				c.ID(), targetID, sm.Location, sm.Line, sm.KeyName, sm.SecretKind, sm.Scope, sm.ValueSHA256, sm.EstimatedAgeDays, collectedAt,
+			))
+			continue
+		}
+		f := apps[sm.Location]
+		if f == nil {
+			f = &credfile.FileRecord{
+				Path: sm.Location, Class: class, Mode: "0644",
+				MTimeUnix: collectedAt.AddDate(0, 0, -sm.EstimatedAgeDays).Unix(),
+			}
+			apps[sm.Location] = f
+			appOrder = append(appOrder, sm.Location)
+		}
+		f.Entries = append(f.Entries, credfile.Entry{KeyName: sm.KeyName, Line: sm.Line, Status: credfile.StatusInline, ValueKind: credfile.ValueKindOf(sm.SecretKind)})
+	}
+	for _, location := range appOrder {
+		facts = append(facts, core.NewFact(c.ID(), targetID, credfile.FactKindAppFile, location, credfile.AppFileData(*apps[location], collectedAt)))
+	}
+
+	for _, f := range snap.Facts {
+		facts = append(facts, stampFact(core.NewFact(c.ID(), targetID, f.Kind, targetID, f.Data), collectedAt))
 	}
 
 	if extEnabled && extView != nil {
@@ -549,22 +598,8 @@ func (c *FixtureCollector) collectFromSnapshot(
 	return facts, nil
 }
 
-func parseRawManifestByEcosystem(manifestPath, ecosystem, raw string) []DependencyEntry {
-	switch strings.ToLower(ecosystem) {
-	case "npm":
-		return ParsePackageJSON(manifestPath, raw)
-	case "go", "golang":
-		return ParseGoMod(manifestPath, raw)
-	case "pypi", "python":
-		return ParseRequirementsTxt(manifestPath, raw)
-	case "docker":
-		return ParseDockerfile(manifestPath, raw)
-	default:
-		return nil
-	}
-}
-
 func (c *FixtureCollector) collectFromCollectorOutput(
+	ctx context.Context,
 	target core.TargetConfig,
 	dir string,
 	rawOutput string,
@@ -585,12 +620,14 @@ func (c *FixtureCollector) collectFromCollectorOutput(
 		targetID = facts[0].TargetID
 	}
 
-	for _, cnt := range scanLocalContainers(dir, target.ComposePaths) {
+	files := &hostFiles{root: dir}
+	for _, cnt := range scanLocalContainers(files, target.ComposePaths) {
 		facts = append(facts, buildContainerRuntimeFact(c.ID(), targetID, cnt, now))
 	}
-	for _, dep := range scanLocalDependencyManifests(dir, target.RepoPaths) {
+	for _, dep := range scanLocalDependencyManifests(ctx, files, target.RepoPaths, nil) {
 		facts = append(facts, buildRepoDependencyFact(c.ID(), targetID, dep, now))
 	}
+	files.markUnread(facts)
 
 	return c.finalizeFallbackFacts(target, facts, extEnabled, extView, openExtPorts), nil
 }

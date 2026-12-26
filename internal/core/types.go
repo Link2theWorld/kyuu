@@ -237,20 +237,13 @@ type VulnIntel struct {
 	KEV              bool        `json:"kev" yaml:"kev"`
 	EPSS             float64     `json:"epss" yaml:"epss"`
 	CVSS             float64     `json:"cvss" yaml:"cvss"`
+	Local            bool        `json:"local,omitempty" yaml:"local,omitempty"` // only somebody on the host can use it
 	Impact           ImpactLevel `json:"impact" yaml:"impact"`
 	Package          string      `json:"package,omitempty" yaml:"package,omitempty"`
 	Ecosystem        string      `json:"ecosystem,omitempty" yaml:"ecosystem,omitempty"`
 	InstalledVersion string      `json:"installed_version,omitempty" yaml:"installed_version,omitempty"`
 	FixedVersion     string      `json:"fixed_version,omitempty" yaml:"fixed_version,omitempty"`
 	DistroBackported bool        `json:"distro_backported,omitempty" yaml:"distro_backported,omitempty"`
-}
-
-// RemediationPlan holds deterministic remediation template output (never LLM-generated commands).
-type RemediationPlan struct {
-	TemplateID string            `json:"template_id" yaml:"template_id"`
-	Params     map[string]string `json:"params,omitempty" yaml:"params,omitempty"`
-	Commands   []string          `json:"commands,omitempty" yaml:"commands,omitempty"`
-	Notes      string            `json:"notes,omitempty" yaml:"notes,omitempty"`
 }
 
 // Finding represents a single deterministic security finding across KYUU modules.
@@ -659,12 +652,11 @@ func sanitizeEvidenceValue(v any) any {
 	}
 }
 
-// Canonical Fact.Kind constants for L0 AI recon surface probes and host reverse-proxy hardening posture.
+// Canonical Fact.Kind constants for L0 AI recon surface probes and for the web servers that run on a host.
 const (
-	FactKindL0TLSIPCertLeak        = "l0.tls_ip_cert_leak"
-	FactKindL0AIReconMetadata      = "l0.ai_recon_metadata"
-	FactKindL0ErrorFingerprintDiff = "l0.error_fingerprint_diff"
-	FactKindHostProxyHardening     = "host.proxy_hardening"
+	FactKindL0TLSIPCertLeak   = "l0.tls_ip_cert_leak"
+	FactKindL0AIReconMetadata = "l0.ai_recon_metadata"
+	FactKindHostWebServer     = "host.web_server"
 )
 
 // Fact represents a structured read-only observation emitted by a Collector.
@@ -1085,6 +1077,8 @@ type AuditReport struct {
 	IntelUpdatedAt time.Time `json:"intel_updated_at,omitempty" yaml:"intel_updated_at,omitempty"`
 	// FailedSources lists the sources that could not be collected; the report covers the rest.
 	FailedSources []SourceFailure `json:"failed_sources,omitempty" yaml:"failed_sources,omitempty"`
+	// Unread lists the parts of collected hosts that were not read.
+	Unread []UnreadPart `json:"unread,omitempty" yaml:"unread,omitempty"`
 }
 
 // DefangURL neutralizes HTTP(S) URLs so chat link previewers never accidentally trigger decoys.

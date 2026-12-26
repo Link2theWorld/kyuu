@@ -30,7 +30,7 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 	for _, argv := range [][]string{{"version"}, {"--version"}, {"-v"}} {
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), argv, strings.NewReader(""), &out, &errBuf)
-		if code != 0 || strings.TrimSpace(out.String()) != "kyuu 0.7.1" {
+		if code != 0 || strings.TrimSpace(out.String()) != "kyuu 0.8.0" {
 			t.Fatalf("Execute(%v) code=%d out=%q err=%q", argv, code, out.String(), errBuf.String())
 		}
 		assertCleanCopy(t, "version", out.String())
@@ -40,7 +40,7 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 	helpExpectations := map[string][]string{
 		"":        {"--config", "--no-llm", "--no-color", "--passphrase", "demo", "init", "audit", "show", "trap plan", "trap test", "trap listen", "trap inference", "egress", "approve", "chatops", "ci", "serve", "mcp", "tarpit", "ask", "version", "help"},
 		"demo":    {"--work-dir", "--simulate-intrusion", "--team", "--docker"},
-		"init":    {"--non-interactive", "--host", "--known-hosts", "--fixture-dir", "--github-user", "--trusted-key", "--ntfy-url", "--discord-webhook", "--slack-webhook", "--telegram-token", "--telegram-chat", "--llm-provider", "--llm-url", "--llm-model", "--llm-api-key", "--external-view", "--probe-endpoint", "--write-target-script"},
+		"init":    {"--non-interactive", "--host", "--ssh-key", "--ssh-key-only", "--known-hosts", "--fixture-dir", "--github-user", "--trusted-key", "--ntfy-url", "--discord-webhook", "--slack-webhook", "--telegram-token", "--telegram-chat", "--llm-provider", "--llm-url", "--llm-model", "--llm-api-key", "--external-view", "--probe-endpoint", "--write-target-script"},
 		"audit":   {"--only-new", "--notify", "--no-notify", "--export-jsonl", "--export-sarif", "--export-html", "--create-github-issue", "--github-repo", "--sync-linear", "--create-gitlab-issue", "--gitlab-project", "--create-jira-issue", "--jira-project", "--mitigation-draft"},
 		"show":    {"--ai", "--json", "--accept", "--allowlist", "--expires"},
 		"trap":    {"trap plan", "trap test", "trap listen", "trap inference", "--output-dir", "--callback-mode", "--callback-url", "--trap-id", "--postgres", "--smtp", "--max-conns", "--daily-bytes"},
@@ -113,8 +113,8 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 		t.Fatalf("audit with trailing global flags failed (%d): %s", code, errBuf.String())
 	}
 	assertCleanCopy(t, "audit stdout", out.String())
-	if !strings.Contains(out.String(), "Zero trust 55/100 · 3/6") {
-		t.Fatalf("missing Zero trust 55/100 · 3/6 in:\n%s", out.String())
+	if !strings.Contains(out.String(), "Zero trust 47/100 · 3/6") {
+		t.Fatalf("missing Zero trust 47/100 · 3/6 in:\n%s", out.String())
 	}
 
 	// Positional argument BEFORE subcommand & global flags: `kyuu ask "Find stale SSH keys and any public databases" --limit 1 --json --config ... --no-llm`
@@ -179,7 +179,7 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 		t.Fatalf("resolve fixtures: %v", err)
 	}
 
-	runBin := func(extraEnv []string, args ...string) string {
+	runBinCode := func(wantCode int, extraEnv []string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command(binPath, args...)
 		cmd.Dir = workDir
@@ -188,10 +188,14 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("kyuu %v failed (%v):\nSTDOUT:\n%s\nSTDERR:\n%s", args, err, stdout.String(), stderr.String())
+		if err := cmd.Run(); cmd.ProcessState.ExitCode() != wantCode {
+			t.Fatalf("kyuu %v failed (%v), want exit %d:\nSTDOUT:\n%s\nSTDERR:\n%s", args, err, wantCode, stdout.String(), stderr.String())
 		}
 		return stdout.String()
+	}
+	runBin := func(extraEnv []string, args ...string) string {
+		t.Helper()
+		return runBinCode(0, extraEnv, args...)
 	}
 
 	// 1. Standalone `kyuu demo --simulate-intrusion --no-llm` with NO_COLOR=1 (even with -trimpath outside repo!).
@@ -205,8 +209,8 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 	assertCleanCopy(t, "binary demo --simulate-intrusion", demoOut)
 	for _, want := range []string{
 		"KYUU · 3 hosts · 2026-12-08",
-		"Zero trust 55/100 · 3/6",
-		"Findings · 14 detected",
+		"Zero trust 47/100 · 3/6",
+		"Findings · 15 detected",
 		"Recommended traps · 3 placements",
 		"self_test excluded from alerts and recon",
 		"RECON  Recon digest",
@@ -233,6 +237,9 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 		"--external-view", "external_probe",
 	)
 	assertCleanCopy(t, "binary init", initOut)
+	if !strings.Contains(initOut, "      "+binPath+" audit\n") {
+		t.Errorf("init does not print the next command for this binary %s:\n%s", binPath, initOut)
+	}
 
 	sarifPath := filepath.Join(workDir, "out.sarif")
 	jsonlPath := filepath.Join(workDir, "out.jsonl")
@@ -263,19 +270,23 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 		t.Fatalf("read JSONL: %v", err)
 	}
 	findings, err := exporters.ReadFindingsJSONL(bytes.NewReader(rawJSONL))
-	if err != nil || len(findings) != 14 {
-		t.Fatalf("expected 14 JSONL findings, got %d (err=%v)", len(findings), err)
+	if err != nil || len(findings) != 15 {
+		t.Fatalf("expected 15 JSONL findings, got %d (err=%v)", len(findings), err)
 	}
 
 	// 3. `kyuu show <short-id> --accept --expires 24h` + `kyuu trap plan` + `kyuu trap test` + `kyuu serve --once` + `kyuu ask`.
 	showOut := runBin([]string{"NO_COLOR=1"}, "show", findings[0].ShortID(), "--accept", "--expires", "24h")
 	assertCleanCopy(t, "binary show --accept", showOut)
 
-	planOut := runBin([]string{"NO_COLOR=1"}, "trap", "plan")
+	planOut := runBin([]string{"NO_COLOR=1"}, "trap", "plan", "--callback-url", "https://sync.example.com")
 	assertCleanCopy(t, "binary trap plan", planOut)
 
-	testOut := runBin([]string{"NO_COLOR=1"}, "trap", "test")
+	// The address of the plan above is an example, which nothing is sent to.
+	testOut := runBinCode(1, []string{"NO_COLOR=1"}, "trap", "test")
 	assertCleanCopy(t, "binary trap test", testOut)
+	if !strings.Contains(testOut, " Not tested · hxxps[://]sync[.]example[.]com · ") {
+		t.Fatalf("trap test output does not name the callback address:\n%s", testOut)
+	}
 
 	serveOut := runBin([]string{"NO_COLOR=1"}, "serve", "--once", "--listen", "127.0.0.1:0", "--flush-recon")
 	assertCleanCopy(t, "binary serve --once", serveOut)
@@ -304,7 +315,7 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 	}
 	assertCleanCopy(t, "binary demo --team", teamOut)
 	for _, want := range []string{
-		"Zero trust 76/100 · 6/6",
+		"Zero trust 77/100 · 6/6",
 		"Unrotated AWS IAM key (214 d)",
 		"Offboarded user SSH key active · dave@acme-saas.example",
 		"Privileged pod · prod/metrics-collector",
@@ -339,7 +350,7 @@ func TestCLI_CompiledStaticBinary_StandaloneTempDirAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ciOut := runBin([]string{"NO_COLOR=1"}, "ci", "--repo", repoRoot, "--exclude", "demo,testdata")
+	ciOut := runBin([]string{"NO_COLOR=1"}, "ci", "--repo", repoRoot, "--exclude", "demo,testdata,internal/fixlab/testdata")
 	assertCleanCopy(t, "binary ci gate", ciOut)
 	if !strings.Contains(ciOut, "PASS") {
 		t.Fatalf("expected CI gate PASS, got:\n%s", ciOut)

@@ -585,3 +585,26 @@ func TestBuildIntelBrief_ReadNetworkRelationAndDelay(t *testing.T) {
 // pinnedOpenAIValueSHA256 is the SHA-256 of the openai value for testValuesHMAC, testExternalToken,
 // and 203.0.113.0/24.
 const pinnedOpenAIValueSHA256 = "b2ce895716504d2d0dc4bb726003de016430a0ccb3f5198b23d9636324c80e7a"
+
+func TestIsExternalValueUse(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind             core.TrapEventKind
+		valueKind, stage string
+		want             bool
+	}{
+		"prompt with a per-source key":       {core.TrapEventExternalValueUsed, ValueKindOpenAI, core.InferenceStageUsed, true},
+		"gateway call with a per-source key": {core.TrapEventExternalValueUsed, ValueKindLLMGateway, core.InferenceStageCall, true},
+		"check of a per-source key":          {core.TrapEventExternalValueUsed, ValueKindOpenAI, core.InferenceStageProbe, false},
+		"key sent to the callback":           {core.TrapEventExternalValueUsed, ValueKindLLMGateway, "", true},
+		"database sign-in":                   {core.TrapEventExternalValueUsed, ValueKindPostgres, "", true},
+		"key from the backup archive":        {core.TrapEventExternalValueUsed, valueKindArchiveKey, "", true},
+		"backup link":                        {core.TrapEventExternalValueUsed, valueKindBackup, "", false},
+		"prompt without a key":               {core.TrapEventRecon, "", core.InferenceStageUsed, false},
+		"internal key, sent as an alert":     {core.TrapEventIntrusion, ValueKindOpenAI, core.InferenceStageUsed, false},
+	} {
+		ev := core.TrapTriggerEvent{Kind: tc.kind, Headers: map[string]string{intelValueKind: tc.valueKind, core.InferenceEventHeader: tc.stage}}
+		if got := IsExternalValueUse(ev); got != tc.want {
+			t.Errorf("%s = %v", name, got)
+		}
+	}
+}

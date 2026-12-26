@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -681,6 +682,26 @@ func TestEvents_InternalKey(t *testing.T) {
 	h.do("POST", "/v1/chat/completions", h.openAIKey, chatBody("gpt-4o", "hi", ""))
 	if _, intrusions = h.seen(); len(intrusions) != 4 {
 		t.Errorf("%d intrusions, want 4", len(intrusions))
+	}
+}
+
+// A key check does not hide the calls to the gateway's management API that follow it.
+func TestEvents_GatewayCall(t *testing.T) {
+	h := newHarness(t, fullConfig(), nil)
+	h.do("GET", "/v1/models", h.gatewayKey, "")
+	for _, path := range []string{"/key/list", "/model/info"} {
+		if status, _, _ := h.do("GET", path, h.gatewayKey, ""); status != 404 {
+			t.Errorf("%s = %d", path, status)
+		}
+	}
+	h.do("GET", "/key/list", "sk-unknown", "")
+	var stages []string
+	events, _ := h.seen()
+	for _, e := range events {
+		stages = append(stages, e.Headers[core.InferenceEventHeader])
+	}
+	if want := []string{core.InferenceStageProbe, core.InferenceStageCall, core.InferenceStageProbe}; !slices.Equal(stages, want) {
+		t.Errorf("stages = %v, want %v", stages, want)
 	}
 }
 

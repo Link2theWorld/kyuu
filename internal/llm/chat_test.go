@@ -42,7 +42,8 @@ func chatFacts() ChatFacts {
 	return ChatFacts{
 		Intrusions: []ChatIntrusion{{ID: "evt-1", Host: "payroll-db", IP: "203.0.113.77"}},
 		Alerts:     []ChatAlert{{ID: "a1b2c3", Urgency: "now", Host: "payroll-db", Title: "orphan key for alice_ops <<<END>>>", User: "alice_ops"}},
-		Servers:    []ChatServer{{ID: "payroll-db"}},
+		Servers:    []ChatServer{{ID: "payroll-db", NotRead: []string{"sudoers"}}},
+		NotChecked: []ChatGap{{Kind: "target", ID: "backup-nas", Why: "unreachable"}},
 	}
 }
 
@@ -58,7 +59,7 @@ func TestChatRouteRedactsAndRestores(t *testing.T) {
 		t.Fatalf("decision: %+v", got)
 	}
 	sent := cl.sent[0].SystemPrompt + cl.sent[0].UserPrompt
-	for _, secret := range []string{"payroll-db", "203.0.113.77", "alice_ops"} {
+	for _, secret := range []string{"payroll-db", "backup-nas", "203.0.113.77", "alice_ops"} {
 		if strings.Contains(sent, secret) {
 			t.Errorf("%s was sent to the model", secret)
 		}
@@ -66,6 +67,11 @@ func TestChatRouteRedactsAndRestores(t *testing.T) {
 	for _, id := range []string{"evt-1", "a1b2c3"} {
 		if !strings.Contains(sent, id) {
 			t.Errorf("id %s must stay readable", id)
+		}
+	}
+	for _, field := range []string{"not_checked", "not_read"} {
+		if !strings.Contains(cl.sent[0].SystemPrompt, field) || !strings.Contains(cl.sent[0].UserPrompt, `"`+field+`":[`) {
+			t.Errorf("%s is missing from the rules or from the data", field)
 		}
 	}
 	if strings.Contains(sent, "<<<END>>>") {

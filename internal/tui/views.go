@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/i18n"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
@@ -288,6 +290,7 @@ func (m *Model) renderOverview(width, height int) []linePair {
 		rows = append(rows, linePair{plain: banner, styled: m.Theme.StyleIntrusion(banner)})
 	}
 
+	rows = append(rows, m.coverageRows(width)...)
 	rows = append(rows, m.makeSectionTitle(" Zero Trust 6 Laws · "+m.Snap.ZeroTrust.Summary(), width))
 
 	// 6-segment bar + law rows.
@@ -315,7 +318,14 @@ func (m *Model) renderOverview(width, height int) []linePair {
 		return rows
 	}
 	if len(topFindings) == 0 {
-		rows = append(rows, m.makeMutedLine("  No active findings recorded.", width))
+		empty := "  No active findings recorded."
+		switch {
+		case !m.Snap.Audited:
+			empty = "  No audit results."
+		case len(m.Snap.FailedSources) > 0:
+			empty = "  No findings in what was checked."
+		}
+		rows = append(rows, m.makeMutedLine(empty, width))
 		return rows
 	}
 	for i := 0; i < len(topFindings) && i < rem; i++ {
@@ -323,6 +333,34 @@ func (m *Model) renderOverview(width, height int) []linePair {
 		line := fmt.Sprintf("  %-9s %-10s %-16s %s", f.Severity, safeCopy(f.ShortID(), "-"), truncPlain(safeCopy(f.Asset.Host, "-"), 16), safeCopy(f.Title, f.RuleID))
 		plain := fitPlain(line, width)
 		rows = append(rows, linePair{plain: plain, styled: m.Theme.StyleRisk(f.Severity, plain)})
+	}
+	return rows
+}
+
+// coverageRows lists what the last audit did not check, at most maxCoverageItems of each kind.
+func (m *Model) coverageRows(width int) []linePair {
+	const maxCoverageItems = 3
+	cat := i18n.Default()
+	var rows []linePair
+	add := func(text string) {
+		for _, line := range wrapText(ui.SanitizeCopy(text), width-2) {
+			p := fitPlain(" "+line, width)
+			rows = append(rows, linePair{plain: p, styled: m.Theme.StyleWarning(p, false)})
+		}
+	}
+	for i, f := range m.Snap.FailedSources {
+		if i == maxCoverageItems {
+			add(fmt.Sprintf("Source failed · +%d", len(m.Snap.FailedSources)-i))
+			break
+		}
+		add(cat.T(i18n.KeyAuditSourceFailed, f.Label(), f.Error))
+	}
+	for i, u := range m.Snap.Unread {
+		if i == maxCoverageItems {
+			add(fmt.Sprintf("Not read · +%d", len(m.Snap.Unread)-i))
+			break
+		}
+		add(cat.T(i18n.KeyAuditNotRead, u.TargetID, u.Part))
 	}
 	return rows
 }
@@ -601,25 +639,50 @@ func (m *Model) renderFindingInspector(items []core.Finding, width, height int) 
 			out = append(out, m.makeMutedLine(fmt.Sprintf(" %d. %s", idx+1, safeCopy(step, "")), width))
 		}
 	}
-	if len(f.Remediation.Commands) > 0 && len(out) < height-2 {
-		out = append(out, m.makeSectionTitle("Remediation ("+f.Remediation.TemplateID+")", width))
-		for _, cmd := range f.Remediation.Commands {
-			if len(out) >= height {
-				break
-			}
-			p := fitPlain(" $ "+safeCopy(cmd, ""), width)
-			out = append(out, linePair{plain: p, styled: m.Theme.StyleSuccess(p, false)})
+	if plan := m.planRows(f.Remediation, width); len(plan) > 0 && len(out) < height-2 {
+		title := "Remediation"
+		if id := f.Remediation.TemplateID; id != "" {
+			title += " (" + id + ")"
 		}
-	} else if notes := safeCopy(f.Remediation.Notes, ""); notes != "" && len(out) < height {
-		out = append(out, m.makeSectionTitle("Remediation", width))
-		for _, wLine := range wrapText(notes, width-2) {
-			if len(out) >= height {
-				break
-			}
-			out = append(out, m.makeMutedLine(" "+wLine, width))
+		out = append(out, m.makeSectionTitle(title, width))
+		if room := height - len(out); len(plan) > room {
+			plan = append(plan[:room-1], m.makeMutedLine("Rest of the fix: kyuu show "+f.ShortID(), width))
 		}
+		out = append(out, plan...)
 	}
 	return out
+}
+
+// planRows lays out a plan. Commands wrap in the middle of a word, so no character is lost or added.
+func (m *Model) planRows(p core.RemediationPlan, width int) []linePair {
+	var rows []linePair
+	for _, l := range ui.PlanLines(p) {
+		if !l.Command {
+			for _, w := range wrapText(l.Text, width-2) {
+				rows = append(rows, m.makeMutedLine(" "+w, width))
+			}
+			continue
+		}
+		mark := " $ "
+		for _, line := range strings.Split(l.Text, "\n") {
+			line = strings.Map(func(r rune) rune {
+				if unicode.IsControl(r) {
+					return -1
+				}
+				return r
+			}, line)
+			for rest := []rune(line); ; {
+				n := min(len(rest), max(width-3, 1))
+				row := fitPlain(mark+string(rest[:n]), width)
+				rows = append(rows, linePair{plain: row, styled: m.Theme.StyleSuccess(row, false)})
+				mark = "   "
+				if rest = rest[n:]; len(rest) == 0 {
+					break
+				}
+			}
+		}
+	}
+	return rows
 }
 
 // --- Tab 4: Live Defense & Telemetry ---
@@ -784,7 +847,7 @@ func (m *Model) renderEnforcementView(width, height int) []linePair {
 				s = m.Theme.StyleSelectedRow(p)
 			case rec.Status == core.EnforcementActive:
 				s = m.Theme.StyleSuccess(p, false)
-			case rec.Status == core.EnforcementPending:
+			case rec.Status == core.EnforcementPending, rec.Status == core.EnforcementApplying:
 				s = m.Theme.StyleWarning(p, false)
 			default:
 				s = m.Theme.StyleMuted(p)

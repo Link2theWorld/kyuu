@@ -169,7 +169,7 @@ func TestAuditLedgerHashChainAndTamperDetection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e3, err := ledger.Append("remediation.rendered", "cli", "host-02", map[string]string{"template": "ZT-02/redis-bind-localhost"})
+	e3, err := ledger.Append("remediation.rendered", "cli", "host-02", map[string]string{"template": "ZT-02/close-port"})
 	if err != nil {
 		t.Fatal(err)
 	}

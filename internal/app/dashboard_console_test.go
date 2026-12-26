@@ -204,9 +204,12 @@ func TestDashboardConsoleControllerEndToEnd(t *testing.T) {
 	}
 
 	// POST rollback -> becomes rolled_back!
-	rr = postLoopback("/api/v1/enforcement/"+pendingID+"/rollback", `{"reason":"verified safe"}`)
+	rr = postLoopback("/api/v1/enforcement/"+pendingID+"/rollback", `{"reason":"mistake"}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST rollback status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if undone, err := st.GetEnforcementRecord(ctx, pendingID); err != nil || undone.Ended != core.EndedMistake {
+		t.Fatalf("the reason of the person is lost: %+v %v", undone, err)
 	}
 
 	// POST enforcement off -> observe mode, then on -> resumes
@@ -568,13 +571,24 @@ func TestDashboardConsoleMissionPolicyCeilingsAndDryRunWakeIsolation(t *testing.
 		Storage:     core.StorageConfig{DBPath: dbPath, LedgerPath: ledgerPath},
 		Enforcement: core.EnforcementConfig{Mode: core.EnforcementModeAuto},
 	}
+	fullAutoDef, err := NewAutoDefenseService(AutoDefenseServiceConfig{
+		Global: g, Config: autoEnfCfg, Store: st, Ledger: ledger,
+		Policy: anomaly.WakePolicy{
+			Enabled: true, Mode: core.AutoDefenseModeAuto, AllowWAFModify: true, AllowFirewallHotDeploy: true,
+			MinSeverity: core.RiskHigh, MinConfidence: 70,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fullAutoDef.Stop(ctx) }()
 	ctrlFullAuto := newDashboardConsoleController(dashboardConsoleConfig{
 		ParentCtx:   ctx,
 		Global:      g,
 		Config:      autoEnfCfg,
 		Store:       st,
 		Ledger:      ledger,
-		AutoDefSvc:  liveAutoDef,
+		AutoDefSvc:  fullAutoDef,
 		Interactive: true,
 		RunDefendFn: func(_ context.Context, _ dashboard.MissionDefendRequest) (string, error) {
 			return "live auto defend ok", nil

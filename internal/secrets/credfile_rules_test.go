@@ -114,14 +114,10 @@ func TestCredentialFilesFixtureHost(t *testing.T) {
 
 	findings := evaluateSecrets(t, facts, nil)
 	assertNoSecrets(t, "findings", findings, m.Secrets)
+	// The other files are closed to other accounts, which is how these tools keep their keys.
 	byPath := credFindingsByPath(findings)
-	if len(byPath) != 14 {
-		var got []string
-		for p := range byPath {
-			got = append(got, p)
-		}
-		sort.Strings(got)
-		t.Fatalf("credential findings = %d, want 14: %v", len(byPath), got)
+	if _, cursor := byPath["/home/deploy/.cursor/mcp.json"]; !cursor || len(byPath) != 2 {
+		t.Fatalf("credential findings: %+v", byPath)
 	}
 	for _, f := range findings {
 		if err := core.ValidateEvidence(f.Evidence); err != nil {
@@ -131,12 +127,6 @@ func TestCredentialFilesFixtureHost(t *testing.T) {
 			t.Fatalf("finding not mapped to ZT-01 / remediation: %+v", f)
 		}
 	}
-	for _, p := range []string{"/home/deploy/.vscode/mcp.json", "/home/deploy/.ssh/id_rsa", "/root/.oci/config"} {
-		if _, ok := byPath[p]; ok {
-			t.Errorf("%s holds only references, encrypted keys or no secrets and must not be a finding", p)
-		}
-	}
-
 	gw := byPath["/opt/litellm/config.yaml"]
 	if gw.RuleID != secrets.RuleLLMGatewayKey || gw.Title != "LLM gateway uses the default master key · /opt/litellm/config.yaml" ||
 		gw.Severity != core.RiskCritical || gw.Reachability.Level != core.ReachPublicInferred || gw.Evidence["exposure_basis"] != "gateway_service" {
@@ -146,13 +136,6 @@ func TestCredentialFilesFixtureHost(t *testing.T) {
 		t.Errorf("gateway keys: %v", keys)
 	}
 
-	aws := byPath["/root/.aws/credentials"]
-	if aws.Title != "Plaintext AWS CLI credentials · /root/.aws/credentials" || aws.Severity != core.RiskHigh || aws.Reachability.Level != core.ReachLocalOnly {
-		t.Errorf("aws finding: %s %s %s", aws.Title, aws.Severity, aws.Reachability.Level)
-	}
-	if ssh := byPath["/home/deploy/.ssh/id_ed25519"]; ssh.Title != "Unencrypted SSH private key · /home/deploy/.ssh/id_ed25519" {
-		t.Errorf("ssh finding: %s", ssh.Title)
-	}
 	cursor := byPath["/home/deploy/.cursor/mcp.json"]
 	if cursor.Evidence["world_accessible"] != true || cursor.Reachability.Level != core.ReachPublicInferred ||
 		!strings.HasPrefix(cursor.Title, "MCP server secrets readable by ") || cursor.Severity != core.RiskHigh {
@@ -267,7 +250,7 @@ func TestCredentialExposureHook(t *testing.T) {
 		name      string
 		facts     []core.Fact
 		cfg       func(*core.Config)
-		wantLevel core.ReachabilityLevel
+		wantLevel core.ReachabilityLevel // "" when only its owner can read the file
 		wantBasis string
 		wantSev   core.RiskLevel
 		wantTitle string
@@ -289,8 +272,6 @@ func TestCredentialExposureHook(t *testing.T) {
 				userFact("h", "ollama", 998, 998),
 				credFact("ssh", "h", "/home/deploy/.aws/credentials", credfile.ClassAWSCLI, "0600", 1000, 1000, home("/home/deploy", 1000, "0755"), inline),
 			},
-			wantLevel: core.ReachLocalOnly, wantSev: core.RiskHigh,
-			wantTitle: "Plaintext AWS CLI credentials · /home/deploy/.aws/credentials",
 		},
 		{
 			name: "uid reported on the socket, verified exposure",
@@ -357,6 +338,9 @@ func TestCredentialExposureHook(t *testing.T) {
 					got = append(got, f)
 				}
 			}
+			if c.wantLevel == "" && len(got) == 0 {
+				return
+			}
 			if len(got) != 1 {
 				t.Fatalf("findings = %d", len(got))
 			}
@@ -381,27 +365,39 @@ func TestCredentialFileDedupAndGatewayTitles(t *testing.T) {
 	master := credfile.Entry{KeyName: "general_settings.master_key", Line: 2, Status: credfile.StatusInline, ValueKind: credfile.ValueSK, Fingerprint: credfile.Fingerprint([]byte("kyuu-unit-fake-master"))}
 	provider := credfile.Entry{KeyName: "model_list.litellm_params.api_key", Line: 5, Status: credfile.StatusInline, ValueKind: credfile.ValueOther, Fingerprint: "sha256:0123456789abcdef"}
 	ref := credfile.Entry{KeyName: "general_settings.database_url", Line: 3, Status: credfile.StatusRef}
-	dirs := []credfile.DirInfo{{Path: "/etc/litellm", Mode: "0750", UID: 0, GID: 0}}
+	dirs := []credfile.DirInfo{{Path: "/etc/litellm", Mode: "0755", UID: 0, GID: 0}}
 
-	user := credfile.BuildFacts("secrets.scanner", "h", "user", []credfile.FileRecord{{Path: "/etc/litellm/config.yaml", Class: credfile.ClassLLMGateway, Mode: "0640", Parents: dirs, Entries: []credfile.Entry{provider}}}, credNow)[0]
-	prot := credFact("ssh", "h", "/etc/litellm/config.yaml", credfile.ClassLLMGateway, "0640", 0, 0, dirs, master, provider, ref)
+	user := credfile.BuildFacts("secrets.scanner", "h", "user", []credfile.FileRecord{{Path: "/etc/litellm/config.yaml", Class: credfile.ClassLLMGateway, Mode: "0644", Parents: dirs, Entries: []credfile.Entry{provider}}}, credNow)[0]
+	prot := credFact("ssh", "h", "/etc/litellm/config.yaml", credfile.ClassLLMGateway, "0644", 0, 0, dirs, master, provider, ref)
 	findings := evaluateSecrets(t, []core.Fact{user, prot}, nil)
 	if len(findings) != 1 {
 		t.Fatalf("findings = %d, want 1 (deduplicated by path)", len(findings))
 	}
 	f := findings[0]
-	if f.RuleID != secrets.RuleLLMGatewayKey || f.Title != "LLM gateway master key in plaintext · /etc/litellm/config.yaml" ||
+	if f.RuleID != secrets.RuleLLMGatewayKey || f.Title != "World-readable LLM gateway secrets · /etc/litellm/config.yaml" ||
 		f.Severity != core.RiskHigh || f.Evidence["scan_mode"] != "protected" || f.Evidence["ref_count"] != 1 || f.Evidence["default_master_key"] != false {
 		t.Fatalf("gateway finding: %s %s %+v", f.Title, f.Severity, f.Evidence)
 	}
 
-	onlyRefs := credFact("ssh", "h2", "/etc/litellm/config.yaml", credfile.ClassLLMGateway, "0640", 0, 0, dirs, ref)
-	if fs := evaluateSecrets(t, []core.Fact{onlyRefs}, nil); len(fs) != 0 {
-		t.Fatalf("references only must not produce findings: %+v", fs)
-	}
-	providerOnly := credFact("ssh", "h3", "/app/config.yaml", credfile.ClassLLMGateway, "0644", 0, 0, nil, provider)
-	if fs := evaluateSecrets(t, []core.Fact{providerOnly}, nil); len(fs) != 1 || fs[0].Title != "LLM provider keys in plaintext gateway config · /app/config.yaml" {
-		t.Fatalf("provider-only gateway: %+v", fs)
+	published := master
+	published.Fingerprint = credfile.Fingerprint([]byte("sk-" + "1234"))
+	for name, c := range map[string]struct {
+		mode    string
+		entries []credfile.Entry
+		want    string // title
+	}{
+		"references only":                   {"0644", []credfile.Entry{ref}, ""},
+		"closed to other accounts":          {"0640", []credfile.Entry{master, provider}, ""},
+		"closed, key from the manual":       {"0640", []credfile.Entry{published}, "LLM gateway uses the default master key · /etc/litellm/config.yaml"},
+		"provider keys every account reads": {"0644", []credfile.Entry{provider}, "World-readable LLM gateway secrets · /etc/litellm/config.yaml"},
+	} {
+		got := ""
+		for _, f := range evaluateSecrets(t, []core.Fact{credFact("ssh", "h", "/etc/litellm/config.yaml", credfile.ClassLLMGateway, c.mode, 0, 0, dirs, c.entries...)}, nil) {
+			got += f.Title
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
 	}
 }
 

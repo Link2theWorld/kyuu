@@ -9,30 +9,27 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/Link2theWorld/kyuu/scripts"
 )
 
 // The commands LocalCollector runs on the live root. localRunner starts no other argv.
 var (
 	lastlogCommand = []string{"lastlog"}
-	rpmCommand     = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n"}
-	// socketCommands are tried in order until one output is understood.
-	socketCommands = [][]string{
-		{"ss", "-tulnp"},
-		{"netstat", "-tulnpW"},
-		{"netstat", "-tulnp"},
-		{"netstat", "-an"},
-	}
-	// firewallCommands are tried in order until one reports an active firewall. They need root.
-	firewallCommands = [][]string{
-		{"ufw", "status", "verbose"},
-		{"iptables", "-S"},
-	}
+	rpmCommand     = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\t%{VENDOR}\n"}
+	// rpm of Red Hat 7 does not know modules.
+	rpmCommandOld  = []string{"rpm", "-qa", "--qf", "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\n"}
+	rpmDirsCommand = []string{"rpm", "-qa", "--qf", "[%{DIRNAMES}\n]"}
+	// liveCommand prints the sections of the running system. It reads the script from its standard input: Linux takes no
+	// argument of more than 128 KB.
+	liveCommand = []string{"sh", "-s", "--", "--live"}
 )
 
 var errLocalOutputTooLarge = errors.New("collectors: local command output exceeds the limit")
 
-// localRunner runs the commands above from fixed directories, without a shell or the caller's environment.
+// localRunner runs the commands above from fixed directories, without the caller's environment.
 type localRunner struct {
 	dirs      []string
 	timeout   time.Duration
@@ -42,15 +39,15 @@ type localRunner struct {
 // systemRunner is the default CommandRunner of LocalCollector.
 var systemRunner = localRunner{
 	dirs:      []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"},
-	timeout:   10 * time.Second,
+	timeout:   2 * time.Minute, // the limits of the sections of the script add up to one
 	maxOutput: maxSSHOutputBytes,
 }
 
 func (r localRunner) run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	argv := append([]string{name}, args...)
-	allowed := slices.Concat([][]string{lastlogCommand, rpmCommand}, socketCommands, firewallCommands)
+	allowed := [][]string{lastlogCommand, rpmCommand, rpmCommandOld, rpmDirsCommand, liveCommand}
 	if !slices.ContainsFunc(allowed, func(a []string) bool { return slices.Equal(a, argv) }) {
-		return nil, fmt.Errorf("collectors: local command %q is not allowed", argv)
+		return nil, fmt.Errorf("collectors: local command %.80q is not allowed", argv)
 	}
 	bin, err := r.find(name)
 	if err != nil {
@@ -62,6 +59,9 @@ func (r localRunner) run(ctx context.Context, name string, args ...string) ([]by
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = "/"
 	cmd.Env = []string{"LC_ALL=C"}
+	if slices.Equal(argv, liveCommand) {
+		cmd.Stdin = strings.NewReader(scripts.ReadonlyCollect)
+	}
 	cmd.Stdout = &out
 	cmd.WaitDelay = time.Second
 	if err := cmd.Run(); err != nil {

@@ -1,15 +1,20 @@
 package ci
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,6 +28,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/secrets"
 	"github.com/Link2theWorld/kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 const (
@@ -39,7 +45,10 @@ const (
 	RuleCIK8sHostNamespace        = "ci.k8s_host_namespace"
 
 	maxCIScanFileBytes = 2 << 20 // 2 MiB per file cap
+	maxReportLines     = 10      // lines per list of paths that were not read
 )
+
+var errOverSizeLimit = errors.New("over the 2 MB limit")
 
 // GateOptions configures deterministic pre-merge repository inspection.
 type GateOptions struct {
@@ -67,18 +76,31 @@ func DefaultGateOptions(repoRoot string) GateOptions {
 
 // GateResult summarizes the deterministic CI pre-merge gate evaluation.
 type GateResult struct {
-	Passed             bool                `json:"passed"`
-	ExitCode           int                 `json:"exit_code"`
-	FilesScanned       int                 `json:"files_scanned"`
-	Findings           []core.Finding      `json:"findings"`
-	BlockingFindings   []core.Finding      `json:"blocking_findings"`
-	BaselineSuppressed int                 `json:"baseline_suppressed"`
-	SARIF              *exporters.SARIFLog `json:"sarif"`
+	Passed             bool                 `json:"passed"`
+	ExitCode           int                  `json:"exit_code"`
+	FilesScanned       int                  `json:"files_scanned"`
+	Findings           []core.Finding       `json:"findings"`
+	BlockingFindings   []core.Finding       `json:"blocking_findings"`
+	BaselineSuppressed int                  `json:"baseline_suppressed"`
+	FailedSources      []core.SourceFailure `json:"failed_sources,omitempty"` // the gate does not pass with any
+	Unread             []core.UnreadPart    `json:"unread,omitempty"`         // files checked in part or not at all
+	SARIF              *exporters.SARIFLog  `json:"sarif"`
+}
+
+// Block sets the findings that block the merge and decides whether the gate passes.
+func (r *GateResult) Block(findings []core.Finding) {
+	r.BlockingFindings = findings
+	r.Passed = len(findings) == 0 && len(r.FailedSources) == 0
+	r.ExitCode = 0
+	if !r.Passed {
+		r.ExitCode = 1
+	}
 }
 
 // EvaluateGate inspects repository files for newly introduced plaintext long-lived secrets,
 // KEV / high-severity dependency vulnerabilities, and privileged / root / docker.sock container
-// configurations, producing SARIF v2.1.0 and a deterministic pass/fail exit code.
+// configurations, producing SARIF v2.1.0 and a deterministic pass/fail exit code. Paths it has no
+// access to and missing vulnerability intelligence fail the gate.
 func EvaluateGate(ctx context.Context, opts GateOptions) (*GateResult, error) {
 	root := strings.TrimSpace(opts.RepoRoot)
 	if root == "" {
@@ -105,96 +127,119 @@ func EvaluateGate(ctx context.Context, opts GateOptions) (*GateResult, error) {
 		toolVer = "0.2.0"
 	}
 
-	intelDB := opts.IntelDB
+	intelDB, intelErr := opts.IntelDB, error(nil)
 	if intelDB == nil {
-		dir := strings.TrimSpace(opts.IntelDir)
-		if dir == "" {
-			dir = nday.ResolveIntelDir(nil)
-		}
-		if dir != "" {
-			if loaded, loadErr := nday.LoadIntelDB(dir); loadErr == nil {
-				intelDB = loaded
-			}
+		if dir := strings.TrimSpace(opts.IntelDir); dir != "" {
+			intelDB, intelErr = nday.LoadIntelDB(dir)
+		} else {
+			intelDB, intelErr = nday.LoadDefaultIntelDB(nil)
 		}
 	}
 
 	includeSet := normalizeRelPathSet(opts.IncludePaths, absRoot)
-	files, err := collectCandidateFiles(ctx, absRoot, includeSet, opts.ExcludePrefixes)
+	found, err := collectCandidateFiles(ctx, absRoot, includeSet, opts.ExcludePrefixes)
 	if err != nil {
 		return nil, err
 	}
 
+	res := &GateResult{FailedSources: found.failed, Unread: found.unread}
+	notRead := func(relPath, part string) {
+		res.Unread = append(res.Unread, core.UnreadPart{TargetID: relPath, Part: part})
+	}
 	var allNewFindings []core.Finding
-	baselineSuppressed := 0
-	filesScanned := 0
+	hasDependencies := false
 
-	for _, relPath := range files {
+	for _, relPath := range found.files {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		fullPath := filepath.Join(absRoot, filepath.FromSlash(relPath))
-		raw, err := readBoundedFile(fullPath, maxCIScanFileBytes)
-		if err != nil || len(raw) == 0 || bytes.IndexByte(raw, 0) >= 0 {
+		raw, err := readTextFile(filepath.Join(absRoot, filepath.FromSlash(relPath)))
+		switch {
+		case errors.Is(err, errOverSizeLimit):
+			notRead(relPath, err.Error())
+			continue
+		case errors.Is(err, fs.ErrNotExist): // removed after the directory was listed
+			continue
+		case err != nil:
+			res.FailedSources = append(res.FailedSources, pathFailure(relPath, err))
+			continue
+		case len(raw) == 0:
 			continue
 		}
-		filesScanned++
+		res.FilesScanned++
 
 		var fileFindings []core.Finding
 		if opts.IncludeTestFiles || !isGoTestFilename(relPath) {
 			fileFindings = append(fileFindings, evaluateFileSecrets(relPath, raw, now)...)
 		}
-		fileFindings = append(fileFindings, evaluateFileDependencies(relPath, raw, intelDB, now)...)
-		fileFindings = append(fileFindings, evaluateFileContainers(relPath, raw, opts.FailOnRootContainer, now)...)
+		deps, err := parseFileDependencies(absRoot, relPath, raw)
+		if err != nil {
+			notRead(relPath, "dependencies: "+err.Error())
+		}
+		hasDependencies = hasDependencies || len(deps) > 0
+		vulnerable, unknown := evaluateDependencies(relPath, raw, deps, intelDB, now)
+		if n := len(unknown) - 5; n > 0 {
+			unknown = append(unknown[:5], fmt.Sprintf("+%d", n))
+		}
+		if len(unknown) > 0 {
+			notRead(relPath, "dependencies: version unknown ("+strings.Join(unknown, ", ")+")")
+		}
+		fileFindings = append(fileFindings, vulnerable...)
+		containers, err := evaluateFileContainers(relPath, raw, opts.FailOnRootContainer, now)
+		if err != nil {
+			notRead(relPath, "container rules: "+yamlErrorText(err))
+		}
+		fileFindings = append(fileFindings, containers...)
 
 		for _, f := range fileFindings {
 			f.EnsureFingerprint("")
 			if opts.BaselineFingerprints != nil && opts.BaselineFingerprints[f.Fingerprint] {
-				baselineSuppressed++
+				res.BaselineSuppressed++
 				continue
 			}
 			allNewFindings = append(allNewFindings, f)
 		}
 	}
+	if hasDependencies {
+		if intelErr != nil {
+			res.FailedSources = append(res.FailedSources, core.NewSourceFailure(core.SourceKindIntel, "", "", intelErr))
+		}
+		res.FailedSources = append(res.FailedSources, intelDB.FailedFeeds()...)
+	}
+	if res.FilesScanned == 0 && len(res.FailedSources) == 0 && len(includeSet) == 0 {
+		res.FailedSources = append(res.FailedSources, core.NewSourceFailure(core.SourceKindPath, absRoot, "", errors.New("no files to check")))
+	}
+	slices.SortStableFunc(res.FailedSources, func(a, b core.SourceFailure) int { return strings.Compare(a.Label(), b.Label()) })
+	slices.SortStableFunc(res.Unread, func(a, b core.UnreadPart) int { return strings.Compare(a.TargetID, b.TargetID) })
 
-	ranked := core.RankFindings(allNewFindings)
+	res.Findings = core.RankFindings(allNewFindings)
 	var blocking []core.Finding
-	for _, f := range ranked {
+	for _, f := range res.Findings {
 		if isBlockingCIFinding(f) {
 			blocking = append(blocking, f)
 		}
 	}
+	res.Block(blocking)
 
-	sarifDoc := exporters.BuildSARIF(
-		ranked,
+	var failed, unread []string
+	for _, f := range res.FailedSources {
+		failed = append(failed, f.Label()+": "+f.Error)
+	}
+	for _, u := range res.Unread {
+		unread = append(unread, u.TargetID+": "+u.Part)
+	}
+	sarifOpts := []exporters.SARIFOption{
 		exporters.WithSARIFRepoRoot(absRoot),
 		exporters.WithSARIFToolVersion(toolVer),
-	)
+		exporters.WithSARIFNotRead(failed, unread),
+	}
+	res.SARIF = exporters.BuildSARIF(res.Findings, sarifOpts...)
 	if strings.TrimSpace(opts.SARIFOutputPath) != "" {
-		if err := exporters.ExportSARIFFile(
-			opts.SARIFOutputPath,
-			ranked,
-			exporters.WithSARIFRepoRoot(absRoot),
-			exporters.WithSARIFToolVersion(toolVer),
-		); err != nil {
+		if err := exporters.ExportSARIFFile(opts.SARIFOutputPath, res.Findings, sarifOpts...); err != nil {
 			return nil, fmt.Errorf("ci: write sarif output: %w", err)
 		}
 	}
-
-	passed := len(blocking) == 0
-	exitCode := 0
-	if !passed {
-		exitCode = 1
-	}
-
-	return &GateResult{
-		Passed:             passed,
-		ExitCode:           exitCode,
-		FilesScanned:       filesScanned,
-		Findings:           ranked,
-		BlockingFindings:   blocking,
-		BaselineSuppressed: baselineSuppressed,
-		SARIF:              sarifDoc,
-	}, nil
+	return res, nil
 }
 
 func isBlockingCIFinding(f core.Finding) bool {
@@ -218,10 +263,8 @@ func RenderTerminalReport(w io.Writer, res *GateResult, mode ui.ColorMode) strin
 	if mode == ui.ColorModeAuto {
 		mode = ui.DetectColorMode(w)
 	}
-	styler := ui.NewStyler(mode, ui.LightPalette())
-	if res == nil {
-		res = &GateResult{Passed: true, ExitCode: 0}
-	}
+	palette := ui.LightPalette()
+	styler := ui.NewStyler(mode, palette)
 
 	var b strings.Builder
 	header := fmt.Sprintf("KYUU CI gate · %d files", res.FilesScanned)
@@ -230,15 +273,30 @@ func RenderTerminalReport(w io.Writer, res *GateResult, mode ui.ColorMode) strin
 	}
 	b.WriteString(" " + styler.Primary(ui.SanitizeCopy(header)) + "\n")
 
-	if res.Passed {
-		statusLine := fmt.Sprintf(" %s %s  No blocking findings",
+	switch {
+	case len(res.BlockingFindings) > 0:
+		b.WriteString(styler.Warning(fmt.Sprintf(" Gate blocked · %d actionable", len(res.BlockingFindings))) + "\n")
+	case len(res.FailedSources) > 0:
+		b.WriteString(styler.Warning(fmt.Sprintf(" Gate incomplete · sources failed %d", len(res.FailedSources))) + "\n")
+	case res.FilesScanned == 0:
+		b.WriteString(" No changed files to check\n")
+	default:
+		status := "No blocking findings"
+		if len(res.Unread) > 0 {
+			status += " in what was checked"
+		}
+		fmt.Fprintf(&b, " %s %s  %s\n",
 			styler.Success(core.RiskPass.TerminalSymbol()),
 			styler.RiskLabel(core.RiskPass, string(core.RiskPass)),
+			status,
 		)
-		b.WriteString(statusLine + "\n")
-	} else {
-		summaryLine := fmt.Sprintf(" Gate blocked · %d actionable", len(res.BlockingFindings))
-		b.WriteString(styler.Warning(ui.SanitizeCopy(summaryLine)) + "\n\n")
+	}
+	renderer := ui.NewRenderer(ui.Options{ColorMode: mode, Palette: &palette})
+	failed, moreFailed := firstLines(res.FailedSources)
+	unread, moreUnread := firstLines(res.Unread)
+	b.WriteString(renderer.RenderSourceFailures(failed) + moreFailed + renderer.RenderUnread(unread) + moreUnread)
+	if !res.Passed && len(res.Findings) > 0 {
+		b.WriteString("\n")
 	}
 
 	for _, f := range res.Findings {
@@ -251,13 +309,12 @@ func RenderTerminalReport(w io.Writer, res *GateResult, mode ui.ColorMode) strin
 			loc = fmt.Sprintf("%s:%d", loc, line)
 		}
 		fmt.Fprintf(&b, " %s %s  %-44s %s\n", styledSym, sevLabel, title, styler.Secondary(loc))
-		if len(f.Remediation.Commands) > 0 || f.Remediation.TemplateID != "" {
-			tpl := ui.SanitizeCopy(f.Remediation.TemplateID)
-			if tpl != "" {
+		if !f.Remediation.Empty() {
+			if tpl := ui.SanitizeCopy(f.Remediation.TemplateID); tpl != "" {
 				fmt.Fprintf(&b, "   %s\n", styler.Secondary("Fix · "+tpl))
 			}
-			for _, cmd := range f.Remediation.Commands {
-				fmt.Fprintf(&b, "     %s\n", ui.SanitizeCopy(cmd))
+			for _, l := range ui.PlanLines(f.Remediation) {
+				fmt.Fprintf(&b, "     %s\n", l.Text)
 			}
 		}
 	}
@@ -267,6 +324,14 @@ func RenderTerminalReport(w io.Writer, res *GateResult, mode ui.ColorMode) strin
 		_, _ = io.WriteString(w, out)
 	}
 	return out
+}
+
+// firstLines returns the items a report lists and a line with the number of the others.
+func firstLines[T any](items []T) ([]T, string) {
+	if len(items) <= maxReportLines {
+		return items, ""
+	}
+	return items[:maxReportLines], fmt.Sprintf(" %d more\n", len(items)-maxReportLines)
 }
 
 var sourceDeclPrefixPattern = regexp.MustCompile(`^(\s*)(?:const|var|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.+)$`)
@@ -323,23 +388,20 @@ func evaluateFileSecrets(relPath string, raw []byte, now time.Time) []core.Findi
 			},
 			Reachability: core.Reachability{Level: core.ReachUnknown},
 			Explanation:  fmt.Sprintf("Plaintext %s detected in %s line %d", strings.ReplaceAll(h.SecretKind, "_", " "), relPath, h.Line),
-			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT01EnvTokenRotate,
-				Commands: []string{
-					fmt.Sprintf("Remove plaintext %s from %s and rotate the exposed credential", h.KeyName, relPath),
-				},
-			},
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
+			Status:       core.StatusNew,
+			FirstSeenAt:  now,
+			LastSeenAt:   now,
 		}
 		f.SetEvidence(map[string]any{
+			"path":            relPath,
 			"file":            relPath,
 			"line":            h.Line,
 			"secret_kind":     h.SecretKind,
+			"key_name":        h.KeyName,
 			"secret_key_name": h.KeyName,
 			"secret_sha256":   h.ValueSHA256,
 		})
+		f.Remediation = remediation.Plan(nil, f)
 		f.EnsureFingerprint(fmt.Sprintf("%s:%d:%s:%s", relPath, h.Line, h.KeyName, h.ValueSHA256))
 		out = append(out, f)
 	}
@@ -377,7 +439,7 @@ func isFalsePositiveCISecretHit(relPath string, lines []string, h secrets.Secret
 		return true
 	}
 	for _, pfx := range []string{"kind", "rule", "template", "fact", "err", "mutation", "action"} {
-		if strings.HasPrefix(rawKey, strings.ToUpper(pfx[:1])+pfx[1:]) || strings.HasPrefix(lowerKey, pfx+"_") {
+		if rest, ok := strings.CutPrefix(lowerKey, pfx); ok && rest != "" && (rest[0] == '_' || rawKey[len(pfx)] != rest[0]) {
 			return true
 		}
 	}
@@ -492,89 +554,99 @@ func severityForSecretKind(kind string) core.RiskLevel {
 	}
 }
 
-func evaluateFileDependencies(relPath string, raw []byte, intelDB *nday.IntelDB, now time.Time) []core.Finding {
-	if intelDB == nil {
-		return nil
-	}
+// parseFileDependencies lists the packages of a dependency manifest, and nothing for other files.
+func parseFileDependencies(root, relPath string, raw []byte) ([]collectors.DependencyEntry, error) {
 	base := strings.ToLower(filepath.Base(relPath))
-	content := string(raw)
-
-	var deps []collectors.DependencyEntry
 	switch {
-	case base == "go.mod":
-		deps = collectors.ParseGoMod(relPath, content)
-	case base == "package.json":
-		deps = collectors.ParsePackageJSON(relPath, content)
-	case base == "requirements.txt" || (strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt")):
-		deps = collectors.ParseRequirementsTxt(relPath, content)
+	case base == "package.json" && !json.Valid(raw):
+		return nil, errors.New("not valid JSON")
 	case isDockerfileName(base):
-		deps = collectors.ParseDockerfile(relPath, content)
-	default:
-		return nil
+		return collectors.ParseDockerfile(relPath, string(raw)), nil
 	}
+	return collectors.Dependencies(root, filepath.Join(root, filepath.FromSlash(relPath)), relPath, string(raw)), nil
+}
 
-	var out []core.Finding
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+// evaluateDependencies returns the findings about deps, and the packages whose version nobody can tell. One that the
+// manifest allows counts like the one in use: the next installation can bring it.
+func evaluateDependencies(relPath string, raw []byte, deps []collectors.DependencyEntry, intelDB *nday.IntelDB, now time.Time) (out []core.Finding, unknown []string) {
+	if intelDB == nil {
+		return nil, nil
+	}
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 
 	for _, dep := range deps {
-		vulns := intelDB.MatchPackage(dep.Ecosystem, dep.Package, "", dep.Version)
-		if len(vulns) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
-			vulns = intelDB.MatchPackage(dep.Ecosystem, filepath.Base(dep.Package), "", dep.Version)
-		}
-		for _, v := range vulns {
-			vi := v
-			sev := severityForVuln(vi)
-			cveLabel := firstNonEmptyStr(vi.CVE, vi.ID)
-			lineNo := findLineContaining(lines, dep.Package)
-			title := ui.TruncateTitle(fmt.Sprintf("%s %s · %s", dep.Package, dep.Version, cveLabel), 72)
-
-			var cmds []string
-			if vi.FixedVersion != "" {
-				cmds = []string{upgradeCommandForEcosystem(dep.Ecosystem, dep.Package, vi.FixedVersion, relPath)}
+		label := dep.Package + " " + dep.Version
+		if dep.Version == "" {
+			if dep.Version = dep.Allowed(); dep.Version == "" {
+				unknown = append(unknown, dep.Package)
+				continue
 			}
-			f := core.Finding{
-				RuleID:   RuleCIVulnerableDependency,
-				Module:   ModuleID,
-				Title:    title,
-				Severity: sev,
-				Impact:   vi.Impact,
-				Asset: core.Asset{
-					Type:     "dependency",
-					ID:       fmt.Sprintf("repo:%s:%s", relPath, dep.Package),
-					Name:     dep.Package,
-					Location: relPath,
-					Scope:    core.AssetScopeRepo,
-				},
-				Reachability: core.Reachability{Level: core.ReachUnknown},
-				Vuln:         &vi,
-				Explanation:  fmt.Sprintf("Dependency %s %s in %s matches %s", dep.Package, dep.Version, relPath, cveLabel),
-				Remediation: core.RemediationPlan{
-					TemplateID: remediation.TemplateNDAY02UpgradeDependency,
-					Commands:   cmds,
-				},
-				Status:      core.StatusNew,
-				FirstSeenAt: now,
-				LastSeenAt:  now,
+			if label = dep.Spec; dep.Ecosystem == "npm" { // the lines of requirements.txt begin with the name
+				label = dep.Package + " " + dep.Spec
 			}
-			f.SetEvidence(map[string]any{
-				"manifest_path":     relPath,
-				"line":              lineNo,
-				"ecosystem":         dep.Ecosystem,
-				"package":           dep.Package,
-				"installed_version": dep.Version,
-				"fixed_version":     vi.FixedVersion,
-				"cve":               cveLabel,
-				"kev":               vi.KEV,
-			})
-			f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%s", relPath, dep.Package, dep.Version, cveLabel))
-			out = append(out, f)
 		}
+		pkg := nday.Package{Ecosystem: dep.Ecosystem, Name: dep.Package, Version: dep.Version}
+		vi, ids, open := intelDB.DependencyHoles(pkg)
+		if len(ids) == 0 && strings.EqualFold(dep.Ecosystem, "Docker") && strings.Contains(dep.Package, "/") {
+			pkg.Name = filepath.Base(dep.Package)
+			vi, ids, open = intelDB.DependencyHoles(pkg)
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		cveLabel := firstNonEmptyStr(vi.CVE, vi.ID)
+		others := ""
+		if len(ids) > 1 {
+			others = fmt.Sprintf(" +%d", len(ids)-1)
+		}
+		f := core.Finding{
+			RuleID:   RuleCIVulnerableDependency,
+			Module:   ModuleID,
+			Title:    ui.TruncateTitle(fmt.Sprintf("%s · %s%s", label, cveLabel, others), 72),
+			Severity: severityForVuln(vi),
+			Impact:   vi.Impact,
+			Asset: core.Asset{
+				Type:     "dependency",
+				ID:       fmt.Sprintf("repo:%s:%s", relPath, dep.Package),
+				Name:     dep.Package,
+				Location: relPath,
+				Scope:    core.AssetScopeRepo,
+			},
+			Reachability: core.Reachability{Level: core.ReachUnknown},
+			Vuln:         &vi,
+			Explanation:  fmt.Sprintf("Dependency %s in %s matches %s", label, relPath, strings.Join(ids, ", ")),
+			Status:       core.StatusNew,
+			FirstSeenAt:  now,
+			LastSeenAt:   now,
+		}
+		ev := dep.Installation()
+		maps.Copy(ev, map[string]any{
+			"manifest_path":     relPath,
+			"line":              findLineContaining(lines, dep.Package),
+			"ecosystem":         dep.Ecosystem,
+			"package":           dep.Package,
+			"installed_version": dep.Version,
+			"fixed_version":     vi.FixedVersion,
+			"cve":               cveLabel,
+			"osv_id":            vi.ID,
+			"holes":             ids,
+			"kev":               vi.KEV,
+		})
+		if len(open) > 0 {
+			ev["open_holes"] = open
+		}
+		f.SetEvidence(ev)
+		if dep.Ecosystem != "Docker" {
+			f.Remediation = remediation.InRepository(f)
+		}
+		f.EnsureFingerprint(fmt.Sprintf("%s:%s:%s:%s", relPath, dep.Package, dep.Version, cveLabel))
+		out = append(out, f)
 	}
-	return out
+	return out, unknown
 }
 
 func severityForVuln(v core.VulnIntel) core.RiskLevel {
-	if v.KEV || v.CVSS >= 9.0 {
+	if v.KEV || v.CVSS >= 9.0 || nday.IsMalicious(v) {
 		return core.RiskCritical
 	}
 	if v.CVSS >= 7.0 || v.Impact == core.ImpactRootOrEscape || v.Impact == core.ImpactDataExposure {
@@ -586,24 +658,9 @@ func severityForVuln(v core.VulnIntel) core.RiskLevel {
 	return core.RiskLow
 }
 
-func upgradeCommandForEcosystem(eco, pkg, fixedVer, manifestPath string) string {
-	switch strings.ToLower(strings.TrimSpace(eco)) {
-	case "go":
-		v := fixedVer
-		if !strings.HasPrefix(v, "v") {
-			v = "v" + v
-		}
-		return fmt.Sprintf("go get %s@%s && go mod tidy", pkg, v)
-	case "npm":
-		return fmt.Sprintf("npm install %s@%s", pkg, fixedVer)
-	case "pypi":
-		return fmt.Sprintf("pip install '%s>=%s'", pkg, fixedVer)
-	default:
-		return fmt.Sprintf("Update %s to %s in %s", pkg, fixedVer, manifestPath)
-	}
-}
-
-func evaluateFileContainers(relPath string, raw []byte, failOnRoot bool, now time.Time) []core.Finding {
+// evaluateFileContainers checks a Compose file, Dockerfile, or Kubernetes manifest. With an error it
+// returns the findings of the part it could parse.
+func evaluateFileContainers(relPath string, raw []byte, failOnRoot bool, now time.Time) ([]core.Finding, error) {
 	base := strings.ToLower(filepath.Base(relPath))
 	content := string(raw)
 
@@ -611,100 +668,118 @@ func evaluateFileContainers(relPath string, raw []byte, failOnRoot bool, now tim
 		return evaluateComposeContainerRules(relPath, content, failOnRoot, now)
 	}
 	if isDockerfileName(base) {
-		return evaluateDockerfileRules(relPath, content, failOnRoot, now)
+		return evaluateDockerfileRules(relPath, content, failOnRoot, now), nil
 	}
-	if strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml") {
+	if (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")) && strings.Contains(content, "apiVersion") {
 		return evaluateKubernetesManifestRules(relPath, content, failOnRoot, now)
 	}
-	return nil
+	return nil, nil
 }
 
-func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now time.Time) []core.Finding {
-	entries := collectors.ParseComposeFile(relPath, content)
-	if len(entries) == 0 {
-		return nil
+var yamlErrorLine = regexp.MustCompile(`\bline \d+`)
+
+// yamlErrorText says where a YAML file is broken without quoting its content.
+func yamlErrorText(err error) string {
+	if line := yamlErrorLine.FindString(err.Error()); line != "" {
+		return line + " not valid"
 	}
+	return "not valid YAML"
+}
+
+func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now time.Time) ([]core.Finding, error) {
+	entries, parseErr := collectors.ParseComposeFile(relPath, content)
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	var out []core.Finding
-
 	for _, e := range entries {
-		svcLine := findLineContaining(lines, e.Name)
-		if e.Privileged {
-			line := e.PrivilegedLine
-			out = append(out, newContainerFinding(
-				RuleCIContainerPrivileged,
-				fmt.Sprintf("Privileged container %s · %s", e.Name, filepath.Base(relPath)),
-				core.RiskCritical,
-				relPath, e.Name, line,
-				map[string]any{"file": relPath, "line": line, "service": e.Name, "privileged": true},
-				[]string{fmt.Sprintf("Set privileged: false on service %s in %s", e.Name, relPath)},
-				now,
-			))
+		c := containerPlace{
+			file: relPath, lines: lines, name: e.Name, line: findLineContaining(lines, e.Name), privilegedLine: e.PrivilegedLine,
+			evidence: map[string]any{"service": e.Name}, capability: "cap_add: ", mount: "volumes: %s:…", now: now,
 		}
-		if e.DockerSockMounted {
-			line := findLineContaining(lines, "docker.sock")
-			if line <= 1 {
-				line = svcLine
-			}
-			out = append(out, newContainerFinding(
-				RuleCIContainerDockerSock,
-				fmt.Sprintf("Container %s mounts docker.sock · %s", e.Name, filepath.Base(relPath)),
-				core.RiskCritical,
-				relPath, e.Name, line,
-				map[string]any{"file": relPath, "line": line, "service": e.Name, "docker_sock_mounted": true},
-				[]string{fmt.Sprintf("Replace direct docker.sock mount on %s with a read-only docker-socket-proxy", e.Name)},
-				now,
-			))
-		}
-		var nonSockMounts []string
-		for _, m := range e.SensitiveHostMounts {
-			if !strings.Contains(m, "docker.sock") {
-				nonSockMounts = append(nonSockMounts, m)
-			}
-		}
-		if len(nonSockMounts) > 0 {
-			line := findLineContaining(lines, nonSockMounts[0])
-			if line <= 1 {
-				line = svcLine
-			}
-			out = append(out, newContainerFinding(
-				RuleCIContainerSensitiveMount,
-				fmt.Sprintf("Sensitive host path mounted in %s · %s", e.Name, filepath.Base(relPath)),
-				core.RiskHigh,
-				relPath, e.Name, line,
-				map[string]any{"file": relPath, "line": line, "service": e.Name, "mounts": nonSockMounts},
-				[]string{fmt.Sprintf("Remove sensitive host bind mounts (%s) from %s", strings.Join(nonSockMounts, ", "), e.Name)},
-				now,
-			))
-		}
-		if len(e.DangerousCaps) > 0 {
-			line := findLineContaining(lines, e.DangerousCaps[0])
-			if line <= 1 {
-				line = svcLine
-			}
-			out = append(out, newContainerFinding(
-				RuleCIContainerDangerousCap,
-				fmt.Sprintf("Dangerous capabilities on %s · %s", e.Name, filepath.Base(relPath)),
-				core.RiskHigh,
-				relPath, e.Name, line,
-				map[string]any{"file": relPath, "line": line, "service": e.Name, "capabilities": e.DangerousCaps},
-				[]string{fmt.Sprintf("Drop %s from cap_add on service %s", strings.Join(e.DangerousCaps, ", "), e.Name)},
-				now,
-			))
-		}
+		out = append(out, c.rights(remediation.HostContainer{
+			Name: e.Name, Image: e.Image, Privileged: e.Privileged, Root: e.RunningAsRoot, Caps: e.DangerousCaps, Mounts: e.SensitiveHostMounts, ReadOnly: e.ReadOnlyMounts,
+		})...)
 		if failOnRoot && e.RunningAsRoot && !e.Privileged {
-			out = append(out, newContainerFinding(
-				RuleCIContainerRunsAsRoot,
-				fmt.Sprintf("Container %s runs as root · %s", e.Name, filepath.Base(relPath)),
-				core.RiskHigh,
-				relPath, e.Name, svcLine,
-				map[string]any{"file": relPath, "line": svcLine, "service": e.Name, "user": e.User},
-				[]string{fmt.Sprintf("Set non-root user (e.g. user: \"65532:65532\") on service %s in %s", e.Name, relPath)},
-				now,
-			))
+			out = append(out, c.finding(RuleCIContainerRunsAsRoot, core.RiskHigh, fmt.Sprintf("Container %s runs as root", e.Name), c.line, "user", e.User,
+				remediation.Note("repo_not_root", "file", relPath, "name", e.Name, "options", `user: "65532:65532"`)))
 		}
 	}
+	return out, parseErr
+}
+
+// containerPlace is where a container stands in a file of the repository, and what its settings are called there.
+type containerPlace struct {
+	file                 string
+	lines                []string
+	name                 string
+	line, privilegedLine int
+	evidence             map[string]any
+	capability, mount    string
+	now                  time.Time
+}
+
+// rights reports what lets the container take over the server it runs on, by the rule of the audit of a server.
+func (p containerPlace) rights(c remediation.HostContainer) []core.Finding {
+	if zerotrust.RunsContainers(c) {
+		return nil
+	}
+	var out []core.Finding
+	var writable, handedOver, caps []string
+	takeOut := func(options string) core.PlanNote {
+		return remediation.Note("repo_take_out", "file", p.file, "name", p.name, "options", options)
+	}
+	for _, g := range c.Grants() {
+		switch {
+		case g.Kind == remediation.GrantPrivileged:
+			out = append(out, p.finding(RuleCIContainerPrivileged, core.RiskCritical, "Privileged container "+p.name, p.privilegedLine, "privileged", true,
+				takeOut("privileged: true"), remediation.Note("repo_only_needed")))
+		case g.Kind == remediation.GrantCapability:
+			caps = append(caps, g.Name)
+		case strings.HasSuffix(g.Name, "/docker.sock"), strings.HasSuffix(g.Name, "/podman.sock"):
+			out = append(out, p.finding(RuleCIContainerDockerSock, core.RiskCritical, fmt.Sprintf("Container %s mounts %s", p.name, path.Base(g.Name)), p.lineOf(g.Name),
+				"docker_sock_mounted", true, remediation.Note("uses_docker", "name", p.name, "path", g.Name)))
+		case g.Kind == remediation.GrantSocket, g.Kind == remediation.GrantCluster, g.Name == "/": // to read is enough
+			handedOver = append(handedOver, g.Name)
+		default:
+			writable = append(writable, g.Name)
+		}
+	}
+	if mounts := append(slices.Clone(handedOver), writable...); len(mounts) > 0 {
+		var notes []core.PlanNote
+		if len(handedOver) > 0 {
+			options := make([]string, len(handedOver))
+			for i, m := range handedOver {
+				options[i] = fmt.Sprintf(p.mount, m)
+			}
+			notes = append(notes, takeOut(strings.Join(options, ", ")))
+		}
+		if len(writable) > 0 {
+			notes = append(notes, remediation.Note("repo_read_only", "file", p.file, "name", p.name, "paths", strings.Join(writable, ", ")))
+		}
+		out = append(out, p.finding(RuleCIContainerSensitiveMount, core.RiskHigh, fmt.Sprintf("Container %s can take over the host through %s", p.name, mounts[0]),
+			p.lineOf(mounts[0]), "mounts", mounts, notes...))
+	}
+	if len(caps) > 0 {
+		out = append(out, p.finding(RuleCIContainerDangerousCap, core.RiskHigh, "Dangerous capabilities on "+p.name, p.lineOf(caps[0]),
+			"capabilities", caps, takeOut(p.capability+strings.Join(caps, ", "))))
+	}
 	return out
+}
+
+// lineOf returns the line of the container that names a directory or a capability.
+func (p containerPlace) lineOf(word string) int {
+	whole := regexp.MustCompile(`(^|[^A-Za-z0-9_./-])(CAP_)?` + regexp.QuoteMeta(word) + `([^A-Za-z0-9_./-]|$)`)
+	for i := p.line; i <= len(p.lines); i++ {
+		if whole.MatchString(p.lines[i-1]) {
+			return i
+		}
+	}
+	return p.line
+}
+
+func (p containerPlace) finding(ruleID string, severity core.RiskLevel, title string, line int, key string, value any, fix ...core.PlanNote) core.Finding {
+	evidence := map[string]any{"file": p.file, "line": line, key: value}
+	maps.Copy(evidence, p.evidence)
+	return newContainerFinding(ruleID, title+" · "+filepath.Base(p.file), severity, p.file, p.name, line, evidence, fix, p.now)
 }
 
 func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.Time) []core.Finding {
@@ -759,6 +834,7 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 		return nil
 	}
 
+	ordinaryUser := []core.PlanNote{remediation.Note("repo_image_user", "file", relPath, "options", "USER 65532:65532")}
 	effectiveUser := strings.TrimSpace(finalStage.lastUser)
 	if effectiveUser == "" {
 		if strings.Contains(baseLower, ":nonroot") || strings.Contains(baseLower, "-nonroot") {
@@ -774,7 +850,7 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 				core.RiskHigh,
 				relPath, "final-stage", finalStage.fromLine,
 				map[string]any{"file": relPath, "line": finalStage.fromLine, "base_image": finalStage.baseImage},
-				[]string{fmt.Sprintf("Add USER 65532:65532 to the final runtime stage in %s", relPath)},
+				ordinaryUser,
 				now,
 			),
 		}
@@ -789,7 +865,7 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 				core.RiskHigh,
 				relPath, "final-stage", finalStage.userLine,
 				map[string]any{"file": relPath, "line": finalStage.userLine, "user": effectiveUser},
-				[]string{fmt.Sprintf("Replace USER %s with a non-root UID (e.g. USER 65532:65532) in %s", effectiveUser, relPath)},
+				ordinaryUser,
 				now,
 			),
 		}
@@ -837,7 +913,13 @@ type k8sPodSecCtx struct {
 type k8sContainer struct {
 	Name            string              `yaml:"name"`
 	Image           string              `yaml:"image"`
+	RestartPolicy   string              `yaml:"restartPolicy"`
 	SecurityContext *k8sContainerSecCtx `yaml:"securityContext"`
+	VolumeMounts    []struct {
+		Name     string `yaml:"name"`
+		SubPath  string `yaml:"subPath"`
+		ReadOnly bool   `yaml:"readOnly"`
+	} `yaml:"volumeMounts"`
 }
 
 type k8sContainerSecCtx struct {
@@ -867,135 +949,65 @@ var k8sWorkloadKinds = map[string]bool{
 	"cronjob":     true,
 }
 
-func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, now time.Time) []core.Finding {
+func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, now time.Time) ([]core.Finding, error) {
 	dec := yaml.NewDecoder(strings.NewReader(content))
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	var out []core.Finding
+	var workloadErr error
 
 	for {
 		var doc k8sManifestDoc
-		if err := dec.Decode(&doc); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return out
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		var mismatch *yaml.TypeError
+		if err != nil && !errors.As(err, &mismatch) {
+			return out, err
 		}
 		kindLower := strings.ToLower(strings.TrimSpace(doc.Kind))
 		if doc.APIVersion == "" || !k8sWorkloadKinds[kindLower] {
 			continue
 		}
+		if workloadErr == nil {
+			workloadErr = err
+		}
 
 		podSpec := resolveK8sPodSpec(doc.Spec)
 		workloadName := firstNonEmptyStr(doc.Metadata.Name, doc.Kind)
 
-		if podSpec.HostNetwork || podSpec.HostPID || podSpec.HostIPC {
-			line := findLineContaining(lines, "host")
-			out = append(out, newContainerFinding(
-				RuleCIK8sHostNamespace,
-				fmt.Sprintf("K8s %s shares host namespace · %s", workloadName, filepath.Base(relPath)),
-				core.RiskHigh,
-				relPath, workloadName, line,
-				map[string]any{
-					"file":         relPath,
-					"line":         line,
-					"workload":     workloadName,
-					"host_network": podSpec.HostNetwork,
-					"host_pid":     podSpec.HostPID,
-					"host_ipc":     podSpec.HostIPC,
-				},
-				[]string{fmt.Sprintf("Disable hostNetwork/hostPID/hostIPC on %s in %s", workloadName, relPath)},
-				now,
-			))
+		place := containerPlace{
+			file: relPath, lines: lines, name: workloadName, line: 1,
+			evidence: map[string]any{"workload": workloadName}, capability: "capabilities.add: ", mount: "hostPath: %s", now: now,
 		}
-
-		var hostPaths []string
-		for _, v := range podSpec.Volumes {
-			if v.HostPath != nil && strings.TrimSpace(v.HostPath.Path) != "" {
-				hostPaths = append(hostPaths, strings.TrimSpace(v.HostPath.Path))
+		for _, share := range []struct {
+			on  bool
+			key string
+		}{{podSpec.HostPID, "hostPID"}, {podSpec.HostIPC, "hostIPC"}} {
+			// With root and nothing else, its programs see those of the server and do not get into them.
+			if share.on {
+				out = append(out, place.finding(RuleCIK8sHostNamespace, core.RiskLow, fmt.Sprintf("K8s %s shares %s with the host", workloadName, share.key),
+					place.lineOf(share.key), "shares", share.key, remediation.Note("repo_take_out", "file", relPath, "name", workloadName, "options", share.key+": true")))
 			}
 		}
-		dockerSock, sensitive := collectors.ClassifyHostMounts(hostPaths)
-		if dockerSock {
-			line := findLineContaining(lines, "docker.sock")
-			out = append(out, newContainerFinding(
-				RuleCIContainerDockerSock,
-				fmt.Sprintf("K8s %s mounts docker.sock · %s", workloadName, filepath.Base(relPath)),
-				core.RiskCritical,
-				relPath, workloadName, line,
-				map[string]any{"file": relPath, "line": line, "workload": workloadName, "docker_sock_mounted": true},
-				[]string{fmt.Sprintf("Remove hostPath docker.sock volume from %s in %s", workloadName, relPath)},
-				now,
-			))
-		}
-		var otherMounts []string
-		for _, m := range sensitive {
-			if !strings.Contains(m, "docker.sock") {
-				otherMounts = append(otherMounts, m)
+		for i, ctr := range slices.Concat(podSpec.InitContainers, podSpec.Containers) {
+			place.name = workloadName + ":" + firstNonEmptyStr(ctr.Name, workloadName)
+			place.line = findLineContaining(lines, firstNonEmptyStr(ctr.Name, workloadName))
+			place.evidence = map[string]any{"workload": workloadName, "container": ctr.Name}
+			c := podSpec.container(ctr)
+			if ctr.SecurityContext != nil {
+				place.privilegedLine = ctr.SecurityContext.Privileged.Line
 			}
-		}
-		if len(otherMounts) > 0 {
-			line := findLineContaining(lines, otherMounts[0])
-			out = append(out, newContainerFinding(
-				RuleCIContainerSensitiveMount,
-				fmt.Sprintf("K8s %s mounts sensitive hostPath · %s", workloadName, filepath.Base(relPath)),
-				core.RiskHigh,
-				relPath, workloadName, line,
-				map[string]any{"file": relPath, "line": line, "workload": workloadName, "mounts": otherMounts},
-				[]string{fmt.Sprintf("Remove sensitive hostPath mounts (%s) from %s", strings.Join(otherMounts, ", "), workloadName)},
-				now,
-			))
-		}
-
-		allContainers := append([]k8sContainer{}, podSpec.InitContainers...)
-		allContainers = append(allContainers, podSpec.Containers...)
-		for _, ctr := range allContainers {
-			cName := firstNonEmptyStr(ctr.Name, workloadName)
-			cLine := findLineContaining(lines, cName)
-			sc := ctr.SecurityContext
-
-			isPriv := sc != nil && sc.Privileged.Value
-			if isPriv {
-				pLine := sc.Privileged.Line
-				out = append(out, newContainerFinding(
-					RuleCIContainerPrivileged,
-					fmt.Sprintf("Privileged K8s container %s · %s", cName, filepath.Base(relPath)),
-					core.RiskCritical,
-					relPath, workloadName+":"+cName, pLine,
-					map[string]any{"file": relPath, "line": pLine, "workload": workloadName, "container": cName, "privileged": true},
-					[]string{fmt.Sprintf("Set securityContext.privileged: false on container %s in %s", cName, relPath)},
-					now,
-				))
+			if i >= len(podSpec.InitContainers) || ctr.RestartPolicy == "Always" { // the others end before the program starts
+				out = append(out, place.rights(c)...)
 			}
-
-			if sc != nil && sc.Capabilities != nil {
-				caps := collectors.FilterDangerousCaps(sc.Capabilities.Add)
-				if len(caps) > 0 {
-					out = append(out, newContainerFinding(
-						RuleCIContainerDangerousCap,
-						fmt.Sprintf("Dangerous capabilities on K8s container %s · %s", cName, filepath.Base(relPath)),
-						core.RiskHigh,
-						relPath, workloadName+":"+cName, cLine,
-						map[string]any{"file": relPath, "line": cLine, "workload": workloadName, "container": cName, "capabilities": caps},
-						[]string{fmt.Sprintf("Drop %s from capabilities.add on container %s", strings.Join(caps, ", "), cName)},
-						now,
-					))
-				}
-			}
-
-			if failOnRoot && !isPriv && k8sContainerRunsAsRoot(podSpec.SecurityContext, sc, ctr.Image) {
-				out = append(out, newContainerFinding(
-					RuleCIContainerRunsAsRoot,
-					fmt.Sprintf("K8s container %s allows root execution · %s", cName, filepath.Base(relPath)),
-					core.RiskHigh,
-					relPath, workloadName+":"+cName, cLine,
-					map[string]any{"file": relPath, "line": cLine, "workload": workloadName, "container": cName},
-					[]string{fmt.Sprintf("Set securityContext.runAsNonRoot: true and runAsUser: 65532 on %s in %s", cName, relPath)},
-					now,
-				))
+			if failOnRoot && c.Root && !c.Privileged {
+				out = append(out, place.finding(RuleCIContainerRunsAsRoot, core.RiskHigh, fmt.Sprintf("K8s container %s allows root execution", place.name), place.line,
+					"runs_as_root", true, remediation.Note("repo_not_root", "file", relPath, "name", place.name, "options", "securityContext: {runAsUser: 65532}")))
 			}
 		}
 	}
-	return out
+	return out, workloadErr
 }
 
 func resolveK8sPodSpec(spec k8sWorkloadSpec) k8sWorkloadSpec {
@@ -1006,6 +1018,30 @@ func resolveK8sPodSpec(spec k8sWorkloadSpec) k8sWorkloadSpec {
 		return spec.Template.Spec
 	}
 	return spec
+}
+
+// container describes a container of the pod in the words of the audit of a server.
+func (spec k8sWorkloadSpec) container(ctr k8sContainer) remediation.HostContainer {
+	c := remediation.HostContainer{Name: ctr.Name, Image: ctr.Image, Root: k8sContainerRunsAsRoot(spec.SecurityContext, ctr.SecurityContext, ctr.Image)}
+	if sc := ctr.SecurityContext; sc != nil {
+		c.Privileged = sc.Privileged.Value
+		if sc.Capabilities != nil {
+			c.Caps = collectors.FilterDangerousCaps(sc.Capabilities.Add)
+		}
+	}
+	for _, m := range ctr.VolumeMounts {
+		for _, v := range spec.Volumes {
+			if v.Name != m.Name || v.HostPath == nil {
+				continue
+			}
+			dir := path.Join(v.HostPath.Path, m.SubPath)
+			c.Mounts = append(c.Mounts, dir)
+			if m.ReadOnly {
+				c.ReadOnly = append(c.ReadOnly, dir)
+			}
+		}
+	}
+	return c
 }
 
 func k8sContainerRunsAsRoot(podSC *k8sPodSecCtx, ctrSC *k8sContainerSecCtx, image string) bool {
@@ -1028,7 +1064,7 @@ func k8sContainerRunsAsRoot(podSC *k8sPodSecCtx, ctrSC *k8sContainerSecCtx, imag
 	return collectors.IsContainerRunningAsRoot("", image, false)
 }
 
-func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, component string, line int, ev map[string]any, cmds []string, now time.Time) core.Finding {
+func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, component string, line int, ev map[string]any, fix []core.PlanNote, now time.Time) core.Finding {
 	if line <= 0 {
 		line = 1
 	}
@@ -1048,7 +1084,7 @@ func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, comp
 		Reachability: core.Reachability{Level: core.ReachUnknown},
 		Remediation: core.RemediationPlan{
 			TemplateID: remediation.TemplateZT06ContainerLeastPrivilege,
-			Commands:   cmds,
+			Before:     fix, // the author of the file makes the change
 		},
 		Status:      core.StatusNew,
 		FirstSeenAt: now,
@@ -1059,8 +1095,15 @@ func newContainerFinding(ruleID, title string, sev core.RiskLevel, relPath, comp
 	return f
 }
 
-func collectCandidateFiles(ctx context.Context, absRoot string, includeSet map[string]bool, excludePrefixes []string) ([]string, error) {
-	var relFiles []string
+// candidates are the files of a repository to check and the paths that could not be listed.
+type candidates struct {
+	files  []string
+	failed []core.SourceFailure
+	unread []core.UnreadPart // changed files that are not in the repository
+}
+
+func collectCandidateFiles(ctx context.Context, absRoot string, includeSet map[string]bool, excludePrefixes []string) (candidates, error) {
+	var out candidates
 	normExcludes := make([]string, 0, len(excludePrefixes))
 	for _, p := range excludePrefixes {
 		t := strings.Trim(filepath.ToSlash(strings.TrimSpace(p)), "/")
@@ -1069,54 +1112,82 @@ func collectCandidateFiles(ctx context.Context, absRoot string, includeSet map[s
 		}
 	}
 
+	excluded := func(rel string) bool {
+		return slices.ContainsFunc(normExcludes, func(ex string) bool { return isAtOrBelow(rel, ex) })
+	}
+
 	err := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		name := d.Name()
+		// The scan root is always scanned, whatever its name.
+		if path == absRoot {
+			return walkErr
+		}
+		rel, err := filepath.Rel(absRoot, path)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
 		if d.IsDir() {
-			// The scan root is always scanned, whatever its name.
-			if path == absRoot {
-				return nil
-			}
-			switch name {
+			switch d.Name() {
 			case ".git", ".kyuu", "node_modules", "vendor", ".venv", "dist", "build":
 				return filepath.SkipDir
 			}
 			// A directory with its own .git (file or directory) is a nested repository or
 			// linked worktree; skip it as git does.
-			if hasGitEntry(path) {
+			if excluded(relSlash) || hasGitEntry(path) {
 				return filepath.SkipDir
 			}
-			return nil
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		rel, err := filepath.Rel(absRoot, path)
-		if err != nil {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		for _, ex := range normExcludes {
-			if relSlash == ex || strings.HasPrefix(relSlash, ex+"/") {
-				return nil
+			if walkErr != nil && !errors.Is(walkErr, fs.ErrNotExist) && hasPathBelow(includeSet, relSlash) {
+				out.failed = append(out.failed, pathFailure(relSlash, walkErr))
 			}
-		}
-		if len(includeSet) > 0 && !includeSet[relSlash] {
 			return nil
 		}
-		relFiles = append(relFiles, relSlash)
+		if !d.Type().IsRegular() || excluded(relSlash) || len(includeSet) > 0 && !includeSet[relSlash] {
+			return nil
+		}
+		out.files = append(out.files, relSlash)
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return candidates{}, err
 	}
-	sort.Strings(relFiles)
-	return relFiles, nil
+	sort.Strings(out.files)
+
+	for _, rel := range slices.Sorted(maps.Keys(includeSet)) {
+		if _, err := os.Lstat(filepath.Join(absRoot, filepath.FromSlash(rel))); err != nil && !errors.Is(err, fs.ErrPermission) && !excluded(rel) {
+			out.unread = append(out.unread, core.UnreadPart{TargetID: rel, Part: "no such file"})
+		}
+	}
+	return out, nil
+}
+
+func isAtOrBelow(rel, dir string) bool {
+	return rel == dir || strings.HasPrefix(rel, dir+"/")
+}
+
+// hasPathBelow reports whether dir holds one of the changed files. Without a list of changed files
+// every directory counts.
+func hasPathBelow(changed map[string]bool, dir string) bool {
+	if len(changed) == 0 {
+		return true
+	}
+	for rel := range changed {
+		if isAtOrBelow(rel, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// pathFailure records why a repository path was not read, without repeating the path in the reason.
+func pathFailure(rel string, err error) core.SourceFailure {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	return core.NewSourceFailure(core.SourceKindPath, rel, "", err)
 }
 
 // hasGitEntry reports whether dir directly contains a .git entry (file or directory).
@@ -1140,23 +1211,31 @@ func normalizeRelPathSet(paths []string, absRoot string) map[string]bool {
 				p = rel
 			}
 		}
-		clean := strings.TrimLeft(filepath.ToSlash(filepath.Clean(p)), "./")
-		if clean != "" {
-			out[clean] = true
-		}
+		out[filepath.ToSlash(filepath.Clean(p))] = true
 	}
 	return out
 }
 
-func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
-	info, err := os.Stat(path)
+// readTextFile returns the content of a text file, nothing for a binary one, and errOverSizeLimit for a
+// text over maxCIScanFileBytes.
+func readTextFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > maxBytes {
-		return nil, errors.New("file exceeds scan size cap")
+	defer f.Close()
+	r := bufio.NewReader(f)
+	if head, _ := r.Peek(r.Size()); bytes.IndexByte(head, 0) >= 0 {
+		return nil, nil
 	}
-	return os.ReadFile(path)
+	raw, err := io.ReadAll(io.LimitReader(r, maxCIScanFileBytes+1))
+	if err != nil || bytes.IndexByte(raw, 0) >= 0 {
+		return nil, err
+	}
+	if len(raw) > maxCIScanFileBytes {
+		return nil, errOverSizeLimit
+	}
+	return raw, nil
 }
 
 func isDockerfileName(lowerBase string) bool {

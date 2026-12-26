@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -176,6 +177,7 @@ func matchCrawlerIdentity(uaLower string) string {
 // userAgentProfile holds the User-Agent markers of one request.
 type userAgentProfile struct {
 	crawler       string // claimed crawler identity from the embedded catalog
+	declaredBot   bool   // another crawler that names itself and gives the address of its operator
 	scanner       bool   // known scanner tooling
 	agentTooling  bool   // AI SDK or agent framework marker
 	harness       bool   // LLM harness or coding-agent CLI product token
@@ -194,7 +196,7 @@ type userAgentProfile struct {
 const strixFixedUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 var scannerUAMarkers = []string{
-	"nuclei", "sqlmap", "nikto", "ffuf", "gobuster",
+	"nuclei", "sqlmap", "nikto", "ffuf", "fuzz faster u fool", "gobuster",
 	"feroxbuster", "dirbuster", "zgrab", "masscan",
 	"nmap", "wpscan", "acunetix", "nessus",
 }
@@ -233,18 +235,21 @@ var harnessUAProducts = map[string]bool{
 // artexUAProducts lists exact User-Agent product tokens observed in ARTEX and peer autonomous
 // AI pentesting frameworks (PentAGI, HexStrike AI, Cairn, CAI, Strix, XBOW, Burp AI, Nebula, CyberStrikeAI).
 // "HexStrike/7.0" matches the "hexstrike" entry; "cyberstrike" is matched only with a version, see profileUserAgent.
+// isARTEXProduct matches the parts of ARTEX and its offshoots.
 var artexUAProducts = map[string]bool{
-	"artex-pentest":            true,
-	"artex-readonly":           true,
+	"artexverify":      true,
+	"artexfleet-recon": true,
+	"spa-api-recon":    true,
+	"aiscan":           true,
+	"ai-mass-rce":      true,
+	"infra-hunt":       true,
+
 	"reconprobe":               true,
 	"hexstrike-http-framework": true,
 	"hexstrike-browseragent":   true,
 	"cyberstrikeai":            true,
 	"cyberstrikeai-webshell":   true,
 
-	"artex":           true,
-	"artex-enrich":    true,
-	"artex-agent":     true,
 	"norma":           true,
 	"pentagi":         true,
 	"hexstrike":       true,
@@ -280,6 +285,17 @@ var genericClientUAProducts = map[string]bool{
 	"postmanruntime":    true,
 }
 
+// artexNames are the names of ARTEX and its offshoots. Each part and each run of them adds something of its own.
+var artexNames = []string{"artex", "artx", "scopeweaver", "scopesweaver", "antifox"}
+
+// isARTEXProduct matches "artex" and "artex-<part>", not "artexhibition".
+func isARTEXProduct(product string) bool {
+	return slices.ContainsFunc(artexNames, func(name string) bool {
+		part, ok := strings.CutPrefix(product, name)
+		return ok && (part == "" || part[0] < 'a' || part[0] > 'z')
+	})
+}
+
 func profileUserAgent(raw string) userAgentProfile {
 	if len(raw) > maxUserAgentBytes {
 		raw = raw[:maxUserAgentBytes]
@@ -291,7 +307,9 @@ func profileUserAgent(raw string) userAgentProfile {
 	p := userAgentProfile{
 		crawler: matchCrawlerIdentity(uaLower),
 		scanner: containsAnyMarker(uaLower, scannerUAMarkers),
+		artex:   strings.Contains(uaLower, "artex_ua"), // the name of the setting, sent in place of its value
 	}
+	p.declaredBot = p.crawler == "" && !p.scanner && strings.Contains(uaLower, "http") && reDeclaredBot.MatchString(uaLower)
 	p.strixFixed = strings.TrimSpace(raw) == strixFixedUserAgent
 	if p.crawler == "" {
 		p.agentTooling = containsAnyMarker(uaLower, agentUAMarkers)
@@ -301,7 +319,7 @@ func profileUserAgent(raw string) userAgentProfile {
 		switch {
 		case harnessUAProducts[product]:
 			p.harness = true
-		case artexUAProducts[product]:
+		case artexUAProducts[product], isARTEXProduct(product):
 			p.artex = true
 		case product == "cyberstrike":
 			// Also the name of unrelated products; the reported form is cyberstrike/<version>.

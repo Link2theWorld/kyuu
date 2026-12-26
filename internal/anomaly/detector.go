@@ -3,6 +3,7 @@ package anomaly
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,15 +22,18 @@ const (
 // prioritySignals survive the maxEventSignals limit, most important first. The rest is cut in
 // alphabetical order.
 var prioritySignals = []string{
-	"auth_success_after_failures", signalSSHAuthSuccess, "decoy_console_data_read", "decoy_console_login", "decoy_inference_used",
+	"auth_success_after_failures", signalSSHAuthSuccess, "secret_files_taken", "decoy_console_data_read", "decoy_console_login", "decoy_inference_used",
 	"internal_canary_triggered", "decoy_credential_used", "external_decoy_value_used",
 	"multi_port_stage_progression", "multi_stage_ai_campaign",
 	"exploit_payload_detected", "jwt_alg_none_probe", "oob_callback_in_request", "offensive_tool_header",
 	"artex_autonomous_probe", "artex_framework_ua",
 	"path_normalization_probe", "forged_oauth_callback", "auth_path_variant_sweep", "account_recovery_abuse",
 	"forbidden_diff_fuzz", "client_bundle_recon_chain", "nonexistent_path_probe",
-	"proxy_bypass_header_probe", "credential_bridge_path_hunt",
+	"proxy_bypass_header_probe", "credential_bridge_path_hunt", "gateway_test_burst", signalBlockedBefore,
 }
+
+// signalBlockedBefore marks a request that no visitor sends, from a source that was blocked in the last weeks.
+const signalBlockedBefore = "blocked_before"
 
 // boundSignals deduplicates and sorts signals. Over the limit, prioritySignals are kept first.
 func boundSignals(in []string, limit int) []string {
@@ -60,6 +64,12 @@ func boundSignals(in []string, limit int) []string {
 // and emits a scored AnomalyEvent whenever ARTEX/AI-agent, exploit, brute-force, distributed replay,
 // or high-confidence automated scanner behavior is observed. Benign background probes return (_, false).
 func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.DetectionAssessment) (AnomalyEvent, bool) {
+	exploit := tarpit.ContainsExploitMarkers(rec.Path) || tarpit.ContainsExploitMarkers(rec.QuerySummary) || tarpit.ContainsExploitMarkers(rec.BodySummary)
+	return fromObservation(rec, assessment, exploit)
+}
+
+// fromObservation is FromTarpitObservation for a request that was looked through for payloads already.
+func fromObservation(rec tarpit.TelemetryRecord, assessment *tarpit.DetectionAssessment, exploit bool) (AnomalyEvent, bool) {
 	label := rec.Classification
 	agentScore := rec.AgentScore
 	scannerScore := rec.ScannerScore
@@ -82,7 +92,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 	ua := headerCI(rec.Headers, "User-Agent")
 	uaProfile := tarpit.ClassifyUserAgent(ua)
 	signals = append(signals, uaProfile.Signals...)
-	if tarpit.ContainsExploitMarkers(rec.Path) || tarpit.ContainsExploitMarkers(rec.QuerySummary) || tarpit.ContainsExploitMarkers(rec.BodySummary) {
+	if exploit {
 		signals = append(signals, "exploit_payload_detected")
 	}
 	sigSet := toStringSet(signals)
@@ -121,8 +131,9 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 	hasRecoveryAbuse := sigSet["account_recovery_abuse"]
 	hasPathNorm := sigSet["path_normalization_probe"]
 	hasToolHeader := sigSet["offensive_tool_header"]
+	hasGatewayTests := sigSet["gateway_test_burst"]
 	fieldAgentSignals := 0
-	for _, flag := range []bool{hasForbiddenDiff, hasAuthVariants, hasRecoveryAbuse, hasPathNorm, hasToolHeader} {
+	for _, flag := range []bool{hasForbiddenDiff, hasAuthVariants, hasRecoveryAbuse, hasPathNorm, hasToolHeader, hasGatewayTests} {
 		if flag {
 			fieldAgentSignals++
 		}
@@ -200,6 +211,11 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 			sev = core.RiskCritical
 			confidence = maxInt(confidence, 92)
 		}
+	case sigSet["secret_files_taken"]:
+		cat = CategoryExploitAttempt
+		sev = core.RiskHigh
+		confidence = maxInt(84, maxInt(agentScore, scannerScore))
+		mitre = []string{"T1552.001", "T1595.003"}
 	case hasProxyBypass || hasCredBridge:
 		cat = CategoryAIPentestAgent
 		sev = core.RiskHigh
@@ -211,7 +227,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		sev = core.RiskHigh
 		confidence = maxInt(82, maxInt(agentScore, scannerScore))
 		mitre = []string{"T1190", "T1595.002"}
-	case hasToolHeader || hasForbiddenDiff || hasAuthVariants || hasPathNorm:
+	case hasToolHeader || hasForbiddenDiff || hasAuthVariants || hasPathNorm || hasGatewayTests:
 		cat = CategoryAIPentestAgent
 		sev = core.RiskHigh
 		confidence = maxInt(80, maxInt(agentScore, scannerScore))
@@ -234,6 +250,11 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		sev = core.RiskHigh
 		confidence = maxInt(80, scannerScore)
 		mitre = []string{"T1110"}
+	case sigSet[signalBlockedBefore]:
+		cat = CategoryAutomatedScanner
+		sev = core.RiskHigh
+		confidence = maxInt(80, maxInt(agentScore, scannerScore))
+		mitre = []string{"T1595.002"}
 	case label == tarpit.LabelAutomatedScanner || scannerScore >= 35 || hasVhostEnum || hasMethodMatrix || hasLowSlow:
 		cat = CategoryAutomatedScanner
 		confidence = maxInt(60, scannerScore)
@@ -258,12 +279,13 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 	}
 	srcIP := normalizeSourceIP(rec.SourceIP)
 	srcCIDR := ""
-	if hasReplay && srcIP != "" {
+	if cat == CategoryDistributedReplay && srcIP != "" {
 		srcCIDR = sourceNetworkCIDR(srcIP)
 	}
 
 	// A password-reset path can carry a valid token of a third person.
 	path := tarpit.RedactRecoveryToken(rec.Path)
+	var ask core.AskReason
 	metadata := map[string]string{
 		"tarpit_classification": string(label),
 		"template_id":           core.SanitizeUntrustedText(rec.TemplateID, 64),
@@ -276,6 +298,12 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		}
 		if assessment.OffensiveHeader != "" {
 			metadata["offensive_header"] = assessment.OffensiveHeader
+		}
+		switch {
+		case assessment.MaybeOwner:
+			ask = core.AskMaybeOwner
+		case assessment.ManyPeople:
+			ask = core.AskManyPeople
 		}
 	}
 
@@ -299,6 +327,7 @@ func FromTarpitObservation(rec tarpit.TelemetryRecord, assessment *tarpit.Detect
 		Headers:        sanitizeHeaderSubset(rec.Headers),
 		Metadata:       metadata,
 		RawEventID:     rec.ID,
+		AskFirst:       ask,
 	}
 	return ev, true
 }
@@ -779,11 +808,11 @@ func FromWebhookPayload(p WebhookAnomalyPayload, hmacVerified bool, now time.Tim
 // CoalesceKey returns the deterministic grouping key used to merge burst events before waking Kyuu.
 func CoalesceKey(ev AnomalyEvent) string {
 	// Distributed replay coalesces by category + path/signal rather than per-IP since many IPs hit one path.
-	if ev.Category == CategoryDistributedReplay {
-		return fmt.Sprintf("replay|%s|%s", strings.ToLower(ev.TargetID), strings.ToLower(ev.Path))
+	if ev.Category == CategoryDistributedReplay && ev.Path != "" {
+		return fmt.Sprintf("replay|%s|%s|%s", strings.ToLower(ev.TargetID), strings.ToLower(ev.Path), ev.SourceCIDR)
 	}
 	if ev.SourceIP != "" {
-		return fmt.Sprintf("src|%s|%s|%s", ev.SourceIP, strings.ToLower(ev.TargetID), ev.Category)
+		return fmt.Sprintf("src|%s|%s|%s", core.ClientKey(ev.SourceIP), strings.ToLower(ev.TargetID), ev.Category)
 	}
 	if ev.SourceCIDR != "" {
 		return fmt.Sprintf("cidr|%s|%s|%s", ev.SourceCIDR, strings.ToLower(ev.TargetID), ev.Category)
@@ -897,7 +926,7 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 	mitre = dedupeSortedStrings(mitre, 12)
 
 	sig := CoalesceKey(events[0])
-	if len(ips) > 1 && bestCat != CategoryDistributedReplay {
+	if len(ips) > 1 && soleClient(ips) == "" && bestCat != CategoryDistributedReplay {
 		sig = fmt.Sprintf("multi|%s|%s|%s", bestCat, strings.ToLower(targetID), strings.Join(ips[:minInt(len(ips), 3)], ","))
 	}
 
@@ -934,6 +963,9 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 			summary = ev.Summary + " · " + summary
 			break
 		}
+		if slices.Contains(ev.Signals, signalOneShotSources) {
+			summary = ev.Summary // the last one counts the most clients
+		}
 	}
 
 	bundleID := "abnd_" + core.ComputeFingerprint("anomaly.bundle", sig, lastSeen.Format(time.RFC3339Nano))[:16]
@@ -960,7 +992,26 @@ func BuildEvidenceBundle(events []AnomalyEvent, now time.Time) AnomalyEvidenceBu
 		LastSeen:       lastSeen.UTC(),
 		Summary:        summary,
 		Events:         copiedEvents,
+		AskFirst:       askFirst(events),
 	}
+}
+
+// askFirst returns the last reason to ask a person about the events, or none if there is one that KYUU may act on by itself.
+func askFirst(events []AnomalyEvent) core.AskReason {
+	var reason core.AskReason
+	for i := range events {
+		if reason = events[i].asks(); reason == "" {
+			break
+		}
+	}
+	return reason
+}
+
+func (ev *AnomalyEvent) asks() core.AskReason {
+	if ev.AskFirst == "" && ev.Source == SourceTrapExternal {
+		return core.AskOutsideDecoy
+	}
+	return ev.AskFirst
 }
 
 func headerCI(h map[string]string, name string) string {

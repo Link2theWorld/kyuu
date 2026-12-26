@@ -19,17 +19,17 @@
 
 [English](README.md) | **简体中文**
 
-[30 秒上手](#30-秒体验-kyuu) · [CTEM 五个阶段](#kyuu-里的-ctem-五个阶段) · [对抗 ARTEX 等自主攻击](#对抗-artex-等自主渗透代理agentic-攻击) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [知识库](docs/README.md) · [llms.txt](llms.txt) · [官网](https://link2theworld.github.io/kyuu/)
+[30 秒上手](#30-秒体验-kyuu) · [接入服务器](#从安装到第一次体检) · [CTEM 五个阶段](#kyuu-里的-ctem-五个阶段) · [对抗 ARTEX 等自主攻击](#对抗-artex-等自主渗透代理agentic-攻击) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [知识库](docs/README.md) · [llms.txt](llms.txt) · [官网](https://link2theworld.github.io/kyuu/)
 
 </div>
 
 ---
 
-**面向独立开发者、站长、Homelab 玩家与没有专职安全工程师的小团队：用极低运维成本，把攻击者的入侵成本抬高数个数量级。**
+**面向独立开发者、站长、Homelab 玩家与没有专职安全工程师的小团队：只读检查，把攻击者真正碰得到的问题排在前面，并给出修复命令。**
 
-KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能封锁暴露的 AI 服务端口、带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
+KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、宝塔 / 1Panel / Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能封锁暴露的 AI 服务端口、带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
 
-无需 Elasticsearch、无需 Kafka、无需 Neo4j、无需在目标机常驻 Agent。单二进制 + 内置 SQLite，常驻内存低于 150 MB。
+无需 Elasticsearch、无需 Kafka、无需 Neo4j、无需在目标机常驻 Agent。单二进制 + 内置 SQLite，空闲时约占 35 MB 内存。
 
 <div align="center">
 
@@ -53,12 +53,14 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
 
 ```sh
 # Linux (amd64) — 可按需替换为 linux_arm64、darwin_arm64 或 darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1/kyuu_v0.7.1_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.8.0/kyuu_v0.8.0_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # 离线运行内置 3 节点靶场 + 模拟金丝雀入侵（无需连接真实服务器或 Docker）
 ./kyuu demo --simulate-intrusion --no-llm
 ```
+
+没有安全基础，可以从闯关开始：运行 `./kyuu serve --dashboard`，在浏览器打开 <http://127.0.0.1:8787/levels>。五个小关卡，每关讲一件事；最后一关修好自己服务器上的第一个问题。
 
 <details>
 <summary>用 <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> 校验下载的文件</summary>
@@ -66,16 +68,16 @@ chmod +x kyuu
 `SHA256SUMS` 由 KYUU 的发布流程签名。先验证签名，再用它核对二进制：
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.8.0"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.7.1" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.8.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # 平台名要和下载的一致；macOS 上改用 `shasum -a 256 -c -`
-grep ' kyuu_v0.7.1_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v0.8.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 两条命令应分别输出 `Verified OK` 和 `kyuu: OK`。
@@ -103,6 +105,102 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 
 ---
 
+## 从安装到第一次体检
+
+在自己的 Mac 或 Linux 电脑上接入一台 Linux 服务器。把 `203.0.113.10` 换成服务器的地址。登录服务器用的不是 `root` 时，把 `root` 换成那个账号；它要有 `sudo` 权限。
+
+### 1. 下载 KYUU
+
+```sh
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.8.0/kyuu_v0.8.0_linux_amd64" -o kyuu && chmod +x kyuu
+```
+
+把 KYUU 下载到当前目录并允许它运行，后面的命令也在这个目录里运行。苹果芯片的 Mac 把 `linux_amd64` 换成 `darwin_arm64`，英特尔芯片的 Mac 换成 `darwin_amd64`，ARM 芯片的 Linux 换成 `linux_arm64`。
+
+### 2. 初始化
+
+```sh
+./kyuu init
+```
+
+在 `Target SSH host` 后面填服务器的地址（SSH 端口不是 22 时写成 `203.0.113.10:2222`），其余问题直接按回车，最后在 `New vault passphrase` 后面设一个保险箱口令，要输入两遍，屏幕上不显示。记下口令，以后运行 KYUU 时还要输入。以后要加服务器，再运行一次 `kyuu init`，其他设置不变。
+
+KYUU 会生成一对登录钥匙：私钥加密后存进保险箱，公钥写到 `.kyuu/kyuu_ro.pub`。结束时会打印第 3 到第 5 步的命令，地址、端口和公钥都已填好，可以直接复制。
+
+### 3. 在服务器上运行接入脚本
+
+```sh
+scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh root@203.0.113.10:
+```
+
+把接入脚本和采集脚本传到服务器。
+
+```sh
+ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)'"
+```
+
+在服务器上新建只读账号 `kyuu-ro`，KYUU 用它登录时只能运行采集脚本。服务器上没有 `sudo` 时会先装上。不用 `root` 登录时，在 `sh` 前加 `sudo`。看到 `KYUU target onboarding complete` 就完成了。
+
+### 4. 记录并核对服务器的指纹
+
+```sh
+ssh-keyscan -p 22 203.0.113.10 >> ~/.ssh/known_hosts
+```
+
+记录服务器的指纹。KYUU 每次连接都会核对，对不上就不连接。
+
+```sh
+ssh-keygen -l -F 203.0.113.10
+```
+
+显示记录下来的指纹。
+
+```sh
+for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
+```
+
+登录服务器后运行，显示服务器自己的指纹。类型相同的两行，`SHA256:` 后面的内容要一样。
+
+### 5. 第一次体检
+
+```sh
+./kyuu audit
+```
+
+用只读账号检查服务器，列出最要紧的 5 个问题。每行末尾是这个问题的编号。
+
+```sh
+./kyuu show afab9c92
+```
+
+显示一个问题和它的修复命令，把 `afab9c92` 换成你看到的编号。`./kyuu show` 列出全部问题。
+
+```sh
+./kyuu intel sync --inventory && ./kyuu audit
+```
+
+查服务器上的软件有哪些已知漏洞，再体检一次。前一条命令会把系统版本、软件包的名字和版本发给 osv.dev。
+
+### 6. 打开控制台
+
+```sh
+./kyuu serve --dashboard
+```
+
+启动网页控制台，在浏览器打开 <http://127.0.0.1:8787>。启动后先体检一次，之后每 15 分钟一次。没查到的服务器会列在首页，并写明原因。在「告警」页点开一个问题，可以看到修复命令。加上 `--dashboard-interactive`，修完可以在页面上点「再体检一次」。按 Ctrl+C 停止。
+
+控制台开着的时候，用 `kyuu init` 接入了服务器或登记了登录钥匙，KYUU 会自己按新的 `kyuu.yaml` 重新开始；它还没有口令时，会在自己的终端里问。`kyuu.yaml` 的其他改动，下次启动时生效。
+
+KYUU 装在另一台机器上时，先在自己的电脑上运行这条命令（换成那台机器的账号和地址），再打开同一个网址：
+
+```sh
+ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
+```
+
+Windows 服务器、诱饵、告警推送和其他选项见英文版 [Production quick start & reference](README.md#production-quick-start--reference)。
+
+---
+
 ## KYUU 里的 CTEM 五个阶段
 
 KYUU 按持续威胁暴露管理（CTEM）的五个阶段工作。`kyuu serve` 会用增量审计不断重复这五步，新出现的暴露面会及时报出来。
@@ -124,10 +222,11 @@ KYUU 坚持**零反攻（Strictly No Hack-Back）**红线，在暴露面管理�
 | Agentic 攻击阶段 | KYUU 如何抬高攻击成本并阻断链路 |
 |---|---|
 | **机器速度侦察与 AI 服务探测** | 按公网真实可达性排序 N-day 漏洞（OSV + CISA KEV + EPSS），重点审计暴露的 **Ollama、Open WebUI、LiteLLM、vLLM 与 MCP Inspector**（`ZT-02`）及其认证配置（`ENABLE_SIGNUP`、`WEBUI_AUTH`、`DANGEROUSLY_OMIT_AUTH`）。 |
-| **抢占无鉴权端口** | `kyuu serve` 通过独立的 `kyuu-enforce` 写入身份自动收口公网可达的无鉴权 AI 端口，内置防锁死保护、规则到期自动失效与一键回滚（`kyuu enforce rollback`）。 |
+| **抢占无鉴权端口** | `kyuu serve` 通过独立的 `kyuu-enforce` 写入身份收口公网可达的无鉴权 AI 端口，默认先经批准，内置防锁死保护、规则到期自动失效与一键回滚（`kyuu enforce rollback`）。 |
 | **自动化凭据窃取与秒级重放** | 布设两层内部金丝雀（假 `.env`、运维文档、LLM 网关密钥、Postgres `DATABASE_URL`、SMTP 账号）；已验证的外部来源一旦使用内部诱饵，立即在主机与 Cloudflare WAF 边缘双层封锁。 |
 | **自主代理持续试探循环** | 隔离式 DMZ `kyuu tarpit` 无任何出站权限并带每日 LLM Token 硬上限，用假后台、无限分页和 MFA 死循环消耗代理算力，同时识别爬虫 UA 轮换（`crawler_ua_rotation`）、跨网段重放（`distributed_replay`）与 AI API 探测（`ai_api_discovery`）。 |
 | **绕过技巧与口令猜解** | 从访问日志与 SSH 日志识别：先请求不存在的路径做基线、按 200/403 差异探测、批量试登录路径、滥用找回密码、伪造 OAuth 回调、变换路径写法绕过、大量失败后登录成功（[信号列表](docs/AGENTIC_DEFENSE.md#behaviour-signals)）。 |
+| **批量注册、改动网关与流量突增** | 只提醒，不封锁：同一来源接连注册账号、陌生地址改动 AI 网关、访问量突然变大（[清单](docs/AGENTIC_DEFENSE.md#told-not-blocked)）。 |
 | **带外回传与后门持久化** | 识别并阻断 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；停用被植入后门的 Open WebUI 工具与异常 LiteLLM 密钥；审计 AI / 云 CLI 凭据文件与 Active Directory / IdP 离职残留。 |
 | **事件取证与可审计闭环** | 遏制前通过 `kyuu forensics` 封存易失性证据为 Ed25519 + SHA-256 Merkle + OASIS STIX 2.1 取证包，每次封锁动作写入 SHA-256 哈希链审计账本。 |
 
@@ -137,21 +236,21 @@ KYUU 坚持**零反攻（Strictly No Hack-Back）**红线，在暴露面管理�
 
 KYUU 的设计基于对 2024 年以来公开安全事件的分析，以及作者自有传感器收集到的、针对自建 AI 基础设施（LLM 网关、聊天界面、模型服务、MCP 工具链）的攻击，其中包括自动化与类智能体来源。自动化扫描器与自主渗透代理几分钟内就能发现这些服务，泄露的凭据几秒内就会被尝试使用，而且尝试者往往和发现者不在同一个网络。KYUU 的每项能力针对这条链路中的一步，抬高攻击者的成本。实验性 Tarpit 面向自动化与 Agentic 客户端：用假后台、无限分页与 MFA 循环消耗它们，并对 LLM Token 设置每日硬上限。
 
-## 为什么强调「成本不对称」
+## 防守方花多少力气，攻击者多花多少力气
 
 自动化漏洞扫描器与 AI 渗透代理探测公网资产的边际成本已接近于零，而独立开发者与小团队既买不起商业漏洞管理平台，也没有精力维护多节点 ELK / Wazuh / SIEM 集群。
 
-KYUU 借鉴密码学的核心思想（加密极廉价、暴力破解极昂贵），确保每一项防御能力都能用 1 小时投入换取攻击者数天的成本：
+KYUU 挑的是防守方花力气少、攻击者却要绕路的做法。下表说明各自要做什么、会挡住什么，没有折算成时间或倍数：
 
-| 能力模块 | 防御方成本 | 强加给攻击者的成本 |
+| 能力模块 | 防守方要做的 | 对攻击者的影响 |
 |---|---|---|
-| **暴露面收敛** | 跑一次审计，把暴露端口收进 Tailscale 或 Cloudflare Tunnel | 自动化公网扫荡失去直接入口，被迫转向更高成本路径 |
-| **公网可达 N-day 修复** | 仅修复 Top 5 真正公网可达高危漏洞（OSV 发行版补丁 + KEV + EPSS） | 公开的一键利用脚本全部失效 |
+| **暴露面收敛** | 跑一次审计，把暴露端口收进 Tailscale 或 Cloudflare Tunnel | 自动化公网扫描够不到这些端口，要另找入口 |
+| **公网可达 N-day 修复** | 仅修复 Top 5 真正公网可达高危漏洞（OSV 发行版补丁 + KEV + EPSS） | 针对这些漏洞的公开利用脚本不再有效 |
 | **影子账号与密钥审计** | 自动比对 GitHub/GitLab Org、受信密钥与 IdP 离职状态 | 清理遗忘 SSH 公钥、离职残留权限、`NOPASSWD` sudo 与过期云密钥 |
-| **实用零信任（6 大定律）** | 围绕 6 项可量化规则渐进加固 | 单一容器或主机沦陷不再导致内网横向失守 |
-| **出站白名单（Egress）** | 审核生成好的 `ufw` / `nftables` 出站脚本（附回滚脚本） | 反弹 Shell、挖矿木马与数据外传直接撞墙 |
-| **两层金丝雀诱饵** | 在薄弱路径旁放置假 `.env`、假运维文档与反代诱饵路由 | 攻击者进入后的每一次试探都可能瞬间触发高置信 `INTRUSION` 告警 |
-| **隔离式 AI Tarpit 蜜罐** | 单个 DMZ 隔离容器 + 硬性每日 LLM Token 上限 | 让自动化扫描器与 AI 代理困在假后台、无限分页与 MFA 死循环中 |
+| **实用零信任（6 大定律）** | 围绕 6 项可量化规则渐进加固 | 拿下一个容器或一台主机后，更难在内网里继续扩散 |
+| **出站白名单（Egress）** | 审核生成好的 `ufw` / `nftables` 出站脚本（附回滚脚本） | 反弹 Shell、挖矿木马与数据外传连不上白名单以外的地址 |
+| **两层金丝雀诱饵** | 在薄弱路径旁放置假 `.env`、假运维文档与反代诱饵路由 | 攻击者进来后用了诱饵，就会触发 `INTRUSION` 告警 |
+| **隔离式 AI Tarpit 蜜罐** | 单个 DMZ 隔离容器 + 硬性每日 LLM Token 上限 | 把自动化扫描器与 AI 代理引到假后台、无限分页与 MFA 循环里，占用它们的时间和 token |
 | **多智能体加密取证（v0.4）** | 通过临时只读 SSH 运行 `kyuu defend` / `kyuu forensics` | 遏制前先将易失性证据封印为 Ed25519 + Merkle + STIX 2.1 取证包 |
 | **直接抵挡（v0.5）** | 在每台目标机上安装单独的 `kyuu-enforce` 写入身份 | 暴露的 AI 服务端口被收紧，带外出站被丢弃，使用内部诱饵的已验证地址被封锁 |
 
@@ -161,7 +260,7 @@ KYUU 借鉴密码学的核心思想（加密极廉价、暴力破解极昂贵）
 
 | 能力维度 | **KYUU** | Wazuh / ELK SIEM | Trivy / Vuls | Lynis | CrowdSec | OpenCanary / Canarytokens |
 |---|---|---|---|---|---|---|
-| **部署体量** | 单 Go 二进制 + SQLite（`<150 MB` 内存） | 多节点索引集群 + 主机 Agent | CLI / CI 扫描器 | 本机脚本 | 主机 Agent + LAPI | 独立蜜罐/服务端 |
+| **部署体量** | 单 Go 二进制 + SQLite（空闲时约 `35 MB` 内存） | 多节点索引集群 + 主机 Agent | CLI / CI 扫描器 | 本机脚本 | 主机 Agent + LAPI | 独立蜜罐/服务端 |
 | **无 Agent 只读 SSH 审计** | 支持（强制命令 & 内存流式 `sh -s`） | 需装 Agent | Vuls 支持 · Trivy 偏镜像/仓库 | 本地执行 | 需装 Agent | 不支持 |
 | **公网可达 N-day 排序** | 支持（端口+防火墙+反代+云安全组） | 漏洞清点 | 支持（镜像/系统/依赖） | 部分支持 | 不支持 | 不支持 |
 | **孤立 SSH 密钥 + IdP 离职交叉审计** | 原生支持 | 需自写规则 | 不支持 | 仅本机 | 不支持 | 不支持 |
@@ -176,7 +275,7 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 
 ## v0.4 零配置多智能体防御与加密取证
 
-`kyuu defend <target>` 无需预先配置 `kyuu.yaml`，自动完成 **L0 被动外网侦察 → L1 零落盘内存流式只读 SSH（`sh -s`）→ L2 反代与 Docker 拓扑自动发现**。
+`kyuu defend <target>` 无需预先配置 `kyuu.yaml`，自动完成 **L0 被动外网侦察 → L1 零落盘内存流式只读 SSH（`sh -s`）→ L2 反代与 Docker 拓扑自动发现**。写 `kyuu.yaml` 里服务器的编号或地址，就用那里登记的账号登录。
 
 内部由 6 个专职蓝队 Agent 通过线程安全共享黑板协同执行（传入 `--no-llm` 可运行完全等价的确定性剧本）：
 
@@ -208,15 +307,19 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 
 ## v0.5 自建 AI 基础设施防御与直接抵挡
 
-- **直接抵挡**：`kyuu serve` 把发现与诱饵事件转成可回滚的封锁动作：收紧公网可达的自建 AI 服务端口、阻断连往带外回连服务的出站流量、封锁使用内部诱饵的已验证地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥。主机防火墙动作经由运维在每台目标机上安装的 `kyuu-enforce` 写入身份执行；启用 Cloudflare WAF 后，诱饵来源地址也会在边缘被封锁；Open WebUI 与 LiteLLM 动作使用 `enforcement.ai_apps` 中的管理员密钥。确定性分类器逐条决定执行、等待审批或拒绝；防锁死保护不封锁 SSH 端口、KYUU 主机、目标地址与 `allow_cidrs`；防火墙规则默认 24 小时后过期；每个动作执行前先写入审计账本，某一步失败时回滚已执行的步骤。直接抵挡不会先封存证据，`--auto-contain` 会。
+- **直接抵挡**：`kyuu serve` 把发现与诱饵事件转成可回滚的封锁动作：收紧公网可达的自建 AI 服务端口、阻断连往带外回连服务的出站流量、封锁使用内部诱饵的已验证地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥。主机防火墙动作经由运维在每台目标机上安装的 `kyuu-enforce` 写入身份执行；启用 Cloudflare WAF 后，诱饵来源地址也会在边缘被封锁；Open WebUI 与 LiteLLM 动作使用 `enforcement.ai_apps` 中的管理员密钥。默认每条都等你同意；写了 `enforcement.mode: auto` 之后，由确定性分类器逐条决定执行、等待审批或拒绝；防锁死保护不封锁 SSH 端口、KYUU 主机、目标地址与 `allow_cidrs`。你自己的地址（有人用密钥登录过、正登录着，或打开过控制台），以及很多访客共用的地址，KYUU 先问再封，名单见 `kyuu enforce owners`。KYUU 自己动手的封锁先试 5 分钟，登录或网站因此打不开就撤掉。一场攻击一小时内来了 12 个以上的地址时，其余的合成一份名单一起封；访问量突然暴涨时，先问你一次再封。封过的地址 30 天内再来，封 3 天，再来封 7 天。放出某一个地址用 `kyuu enforce rollback <地址>`。防火墙规则默认 24 小时后由系统内核自己结束，KYUU 关着也一样；`kyuu serve` 每分钟核对一次服务器上的规则和账本。每个动作执行前先写入审计账本，某一步失败时回滚已执行的步骤。直接抵挡不会先封存证据，`--auto-contain` 会。
+- **网站后面的面板和数据库**：读取 nginx、Apache 与 Caddy 的配置，找出陌生人经网站能打开的面板（如 Portainer、Grafana），以及不用登录的数据库。修复命令让网站只放行内网和 VPN。
 - **自建 AI 服务**：`ZT-02` 覆盖暴露的 LLM 网关、聊天界面、模型服务与 MCP Inspector，并从容器环境读取 Open WebUI、LiteLLM 与 MCP Inspector 的部分设置（如 `ENABLE_SIGNUP`、`WEBUI_AUTH`、`DANGEROUSLY_OMIT_AUTH`）。
+- **应用的密码文件**：检查 `.env` 与 Compose 文件，不论应用部署在哪个目录。只有属主和用到它的程序能读的文件不报告。报告的是：服务器上每个账号都能读的文件、被 git 仓库收录且仓库在别处有副本的文件、nginx、Apache 或 Caddy 会交给访客的文件，以及用说明书里的默认密码运行的容器。采集脚本只输出键名、属主与权限，不输出值；其他账号读不到的文件，只有 git 仓库里有相同版本时才会打开。
 - **凭证文件**：检查 Claude Code、Codex、MCP 客户端与云 CLI 的凭证文件，以及 LiteLLM 网关 `config.yaml` 中的明文或默认主密钥；键名、文件权限、属主、存在时长与指纹在主机上计算。较早上线的主机需要重新运行 `kyuu-target-init.sh` 安装新版采集脚本。
-- **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
+- **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。加上 `--inventory`，再查体检时读到的软件包，系统版本、软件包的名字和版本会发给 OSV；不加时，软件包只和自带的少量公告比对。哪台服务器的哪些软件还没比对、哪些系统没有公告（如乌班图 20.04、CentOS 9），体检会列在「没读到」里。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
 - **带外出站**：在连接、DNS 与代理日志中识别 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；除非显式豁免，生成的出站白名单不放行这些服务。
+- **本机 nginx 或 Caddy 的规则**（默认关闭）：在 `enforcement.local_waf` 里启用，并让每个站点读取规则目录：nginx 在 `server` 块里写 `include /etc/nginx/kyuu-waf.d/*.conf;`，Caddy 在站点块里写 `import /etc/caddy/kyuu-waf.d/*.caddy`。代理读不到或无法匹配的规则，KYUU 不写。设置见 [Local nginx or Caddy](README.md#local-nginx-or-caddy)。
+- **举报攻击来源**：`kyuu abuse` 从日志里整理证据，查到对方机房的举报邮箱，给每家写好一封信。你看过、点头后才寄出，用自己的邮箱或服务器的 25 端口。控制台“防护”页上也能整理和寄出。设置见 [docs/ABUSE_REPORTS.md](docs/ABUSE_REPORTS.md)。
 - **诱饵与 Tarpit**：诱饵值可以是 LLM 网关主密钥、Postgres `DATABASE_URL` 或 SMTP 凭据；`kyuu serve --postgres <地址> --smtp <地址>` 应答 Postgres 与 SMTP 诱饵登录，不返回数据，也不转发邮件，诱饵登录会进入直接抵挡（单独运行的 `kyuu trap listen` 只告警）。诱饵指向 5432 与 587 端口；以非 root 用户监听 587 需要 `CAP_NET_BIND_SERVICE`（systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`），或把 587 转发到更高的端口。Tarpit 能识别同一来源轮换爬虫 User-Agent、同一路径或诱饵令牌在 5 分钟内被 10 个以上网络重放，以及对 LLM 网关与模型服务 API 的探测。
 - **Windows 与 Active Directory**：只读审计 Windows Server 2019+ 与 Windows 10/11（OpenSSH + Windows PowerShell 5.1）；用普通域用户以只读 LDAP 审计 Active Directory，包括已禁用但仍在主机上持有 SSH 密钥的 AD 账号。
-- **主机指纹**：`kyuu init` 把 SSH 目标的 `known_hosts_path` 设为 `~/.ssh/known_hosts`，也可用 `--known-hosts` 指定文件。首次审计前运行 `ssh-keyscan -p <端口> <主机> >> ~/.ssh/known_hosts`，并与服务器上 `/etc/ssh/ssh_host_*_key.pub` 的指纹（`ssh-keygen -lf <文件>`）比对。
-- **运维**：`kyuu vault set|list|delete` 管理 `*_vault_ref` 引用的密钥；某个数据源采集失败时，`kyuu audit` 仍保存并推送其他来源的发现，最后以退出码 `1` 结束，`kyuu serve` 记录失败后继续运行；诱饵分布在多台主机时，诱饵包按主机分目录生成。
+- **主机指纹**：`kyuu init` 把 SSH 目标的 `known_hosts_path` 设为 `~/.ssh/known_hosts`，也可用 `--known-hosts` 指定文件。第一次体检前要[记录并核对服务器的指纹](#4-记录并核对服务器的指纹)。
+- **运维**：`kyuu vault set|list|delete` 管理 `*_vault_ref` 引用的密钥；某个数据源采集失败时，`kyuu audit` 仍保存并推送其他来源的发现，最后以退出码 `1` 结束，`kyuu serve` 记录失败后继续运行；其他命令同样会列出没读到的来源和原因，并以退出码 `1` 结束；诱饵分布在多台主机时，诱饵包按主机分目录生成。
 
 在 KYUU 主机上生成写入密钥并存入 vault：
 
@@ -225,15 +328,14 @@ ssh-keygen -t ed25519 -f ~/.ssh/kyuu_enforce_ed25519 -N "" -C "kyuu-enforce"
 ./kyuu vault set web_01_enforce_key < ~/.ssh/kyuu_enforce_ed25519
 ```
 
-在每台目标机上带 `--enforce` 运行上线脚本，并在 `kyuu.yaml` 中为该目标设置 `enforce_key_vault_ref: web_01_enforce_key`：
+在每台目标机上带 `--enforce` 运行接入脚本，并在 `kyuu.yaml` 中为该目标设置 `enforce_key_vault_ref: web_01_enforce_key`：
 
 ```sh
-sudo sh ./scripts/kyuu-target-init.sh \
-  --pubkey "$(cat ~/.ssh/kyuu_ro_ed25519.pub)" \
-  --enforce --enforce-pubkey "$(cat ~/.ssh/kyuu_enforce_ed25519.pub)"
+scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh .kyuu/scripts/kyuu-enforce.sh root@203.0.113.10:
+ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)' --enforce --enforce-pubkey '$(cat ~/.ssh/kyuu_enforce_ed25519.pub)'"
 ```
 
-动作的执行条件、`enforcement` 配置与 `kyuu enforce` 命令见英文 README 的 [Direct blocking (v0.5)](README.md#direct-blocking-v05)；Windows 上线步骤、配置项与完整命令见 [Production quick start & reference](README.md#production-quick-start--reference)。
+动作的执行条件、`enforcement` 配置与 `kyuu enforce` 命令见英文 README 的 [Direct blocking (v0.5)](README.md#direct-blocking-v05)；Windows 接入步骤、配置项与完整命令见 [Production quick start & reference](README.md#production-quick-start--reference)。
 
 ---
 
@@ -301,6 +403,7 @@ kyuu ask "列出高危问题" --provider antigravity
 - 对抗 ARTEX 等自主渗透代理防御指南：[docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md)
 - v0.4 多智能体防御与加密取证规范：[docs/MULTI_AGENT_DFIR.md](docs/MULTI_AGENT_DFIR.md)
 - 系统架构文档：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 修复对照表：[docs/FIXES.md](docs/FIXES.md)，每条修复在 Ubuntu、Debian、Rocky Linux 上的实测结果；[docs/FIXLAB.md](docs/FIXLAB.md) 说明怎么重跑
 - `<100 行 Go` 插件开发指南：[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md)
 - 贡献指南（无 CLA）：[CONTRIBUTING.md](CONTRIBUTING.md)
 

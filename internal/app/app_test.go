@@ -42,6 +42,7 @@ func assertCopyRules(t *testing.T, label, text string) {
 
 func TestInit_VaultEncryption_TargetScripts_AndStrictDefaults(t *testing.T) {
 	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
 	cfgPath := filepath.Join(tmpDir, "kyuu.yaml")
 	scriptsDir := filepath.Join(tmpDir, "exported-scripts")
 
@@ -175,10 +176,12 @@ func TestInit_VaultEncryption_TargetScripts_AndStrictDefaults(t *testing.T) {
 
 func TestInit_InteractiveWizardPrompts(t *testing.T) {
 	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
 	cfgPath := filepath.Join(tmpDir, "kyuu.yaml")
 
 	wizardInput := strings.Join([]string{
 		"edge-01=kyuu-ro@198.51.100.10:22", // Target SSH host
+		"",                                 // SSH private key (generate one)
 		"alice",                            // GitHub user
 		"https://ntfy.sh/kyuu-wizard-test", // ntfy URL
 		"",                                 // Discord webhook (skip)
@@ -369,11 +372,11 @@ func TestAudit_NoLLMvsMockOpenAIAndOllamaParity_Webhooks_Exports_AndGitHubIssue(
 	}
 
 	// Verify 100% deterministic parity across --no-llm, OpenAI, and Ollama runs!
-	if len(repNoLLM.Findings) != 14 {
-		t.Fatalf("expected 14 golden findings, got %d", len(repNoLLM.Findings))
+	if len(repNoLLM.Findings) != 15 {
+		t.Fatalf("expected 15 golden findings, got %d", len(repNoLLM.Findings))
 	}
-	if repNoLLM.ZeroTrust.Summary() != "55/100 · 3/6" {
-		t.Fatalf("ZeroTrust = %q, want 55/100 · 3/6", repNoLLM.ZeroTrust.Summary())
+	if repNoLLM.ZeroTrust.Summary() != "47/100 · 3/6" {
+		t.Fatalf("ZeroTrust = %q, want 47/100 · 3/6", repNoLLM.ZeroTrust.Summary())
 	}
 	for _, other := range []*core.AuditReport{repOpenAI, repOllama} {
 		if len(other.Findings) != len(repNoLLM.Findings) {
@@ -422,7 +425,7 @@ func TestAudit_NoLLMvsMockOpenAIAndOllamaParity_Webhooks_Exports_AndGitHubIssue(
 		}
 	}
 
-	// Verify JSONL has all 14 sanitized findings and zero raw secrets.
+	// Verify JSONL has all 15 sanitized findings and zero raw secrets.
 	rawJSONL, err := os.ReadFile(jsonlPath)
 	if err != nil {
 		t.Fatalf("read JSONL: %v", err)
@@ -431,8 +434,8 @@ func TestAudit_NoLLMvsMockOpenAIAndOllamaParity_Webhooks_Exports_AndGitHubIssue(
 		t.Fatalf("raw secret value leaked into JSONL file")
 	}
 	parsedJSONL, err := exporters.ReadFindingsJSONL(bytes.NewReader(rawJSONL))
-	if err != nil || len(parsedJSONL) != 14 {
-		t.Fatalf("JSONL findings = %d (err=%v), want 14", len(parsedJSONL), err)
+	if err != nil || len(parsedJSONL) != 15 {
+		t.Fatalf("JSONL findings = %d (err=%v), want 15", len(parsedJSONL), err)
 	}
 
 	// Verify the self-contained HTML export is written during a normal audit and stays sanitized.
@@ -448,7 +451,6 @@ func TestAudit_NoLLMvsMockOpenAIAndOllamaParity_Webhooks_Exports_AndGitHubIssue(
 		Now:        func() time.Time { return refNow },
 	}
 	if _, err := app.RunAudit(context.Background(), gHTML, app.AuditOptions{
-		NoNotify:       true,
 		Quiet:          true,
 		ExportHTMLPath: htmlPath,
 	}); err != nil {
@@ -593,7 +595,7 @@ func TestShow_TrapPlan_TrapTest_LiveServe_Ask_AndLedgerTamperCheck(t *testing.T)
 		t.Fatalf("RunShow --accept --expires 24h failed: finding=%+v err=%v", acceptedFinding, err)
 	}
 
-	// Allowlist rank-14 finding.
+	// Allowlist the finding of the lowest rank.
 	allowShortID := rep.Findings[len(rep.Findings)-1].ShortID()
 	allowFinding, err := app.RunShow(context.Background(), g, app.ShowOptions{
 		FindingID: allowShortID,

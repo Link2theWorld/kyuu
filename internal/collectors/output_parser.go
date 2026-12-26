@@ -23,6 +23,16 @@ func ParseCollectorOutput(collectorID string, target core.TargetConfig, raw stri
 	return p.Parse(target, raw)
 }
 
+// ParseSSHOutput parses what a login on target printed. The script installed on the host can be older
+// than this program; host.meta then lists the sections it does not print.
+func ParseSSHOutput(collectorID string, target core.TargetConfig, raw string) ([]core.Fact, error) {
+	facts, err := ParseCollectorOutput(collectorID, target, raw)
+	if err == nil {
+		noteOldCollector(facts, raw)
+	}
+	return facts, err
+}
+
 // Parse converts raw section-delimited output into canonical core.Facts.
 func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]core.Fact, error) {
 	cid := p.CollectorID
@@ -36,7 +46,7 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 		return parseWindowsCollectorOutput(cid, target, raw)
 	}
 
-	sections := splitCollectorSections(raw)
+	sections, odd := splitCollectorSections(raw)
 	metaKV := parseKeyValueLines(sections["META"])
 
 	targetID := target.ID
@@ -66,13 +76,14 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 	if len(packages) > 0 && ecosystem == "" && packages[0].Ecosystem != "" {
 		ecosystem = packages[0].Ecosystem
 	}
-	tunnels := ParseTunnels(sections["tunnels"])
-	fw := ParseFirewall(sections["firewall"])
-	socketsRaw, hasSocketSection := sections["listening_sockets"]
-	sockets, socketsRead := parseListeningSockets(socketsRaw)
-	sockets, packages = EnrichSocketsAndPackages(sockets, packages, tunnels, fw, nil)
+	live := parseLiveSections(sections, daysSinceEpoch(collectedAt))
+	live.Unread = append(live.Unread, odd...)
+	live.Network.Address, live.Network.NAT = target.Host, live.natAddress(target)
+	live.addLogins(&lastlog)
+	_, hasSocketSection := sections["listening_sockets"]
+	var sockets []SocketEntry
+	sockets, packages = live.enrich(packages, live.Tunnels, nil)
 	proxyRoutes := ParseProxyConfigsSection(sections["proxy_configs"])
-	envSecrets := ParseEnvMetadataSection(sections["env_metadata"])
 
 	var histDaysPtr *int
 	if lastlog.HasHistoryDays {
@@ -84,10 +95,15 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 	meta := buildHostMetaFact(
 		cid, targetID, hostname, target.PublicIP, osID, osVer, ecosystem, histDaysPtr, lastlog.EarliestObservedAt, collectedAt,
 	)
-	if hasSocketSection && !socketsRead {
+	if hasSocketSection && !live.SocketsRead {
 		meta.Data[core.HostMetaSocketsUncollected] = true
 	}
+	if v := metaKV["collector"]; v != "" {
+		meta.Data["collector_version"] = v
+	}
+	liveFacts := buildLiveFacts(cid, targetID, &live, &meta, collectedAt)
 	facts = append(facts, meta)
+	facts = append(facts, liveFacts...)
 
 	// Index authorized keys by user to recognize forced-command-only accounts (like kyuu-ro).
 	keysByUser := make(map[string][]AuthorizedKeyEntry)
@@ -102,7 +118,6 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 		if forcedOnly {
 			interactive = false
 		}
-		nopasswd := UserHasNoPasswdSudo(u.Username, groups, sudoers)
 
 		var lastLoginVal any
 		var inactivePtr *int
@@ -115,10 +130,12 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 			inactivePtr = &days
 		}
 
-		facts = append(facts, buildHostUserFact(
+		userFact := buildHostUserFact(
 			cid, targetID, u.Username, u.UID, u.GID, u.Home, u.Shell, groups,
-			interactive, forcedOnly, nopasswd, lastLoginVal, inactivePtr, histDaysPtr, collectedAt,
-		))
+			interactive, forcedOnly, lastLoginVal, inactivePtr, histDaysPtr, collectedAt,
+		)
+		live.describeAccount(&userFact, u.Username, groups, sudoers)
+		facts = append(facts, userFact)
 	}
 
 	for _, k := range authKeys {
@@ -133,19 +150,23 @@ func (p CollectorOutputParser) Parse(target core.TargetConfig, raw string) ([]co
 	for _, sock := range sockets {
 		facts = append(facts, buildSocketFact(cid, targetID, sock, collectedAt))
 	}
-	for _, tun := range tunnels {
+	for _, tun := range live.Tunnels {
 		facts = append(facts, buildTunnelFact(cid, targetID, tun, collectedAt))
+	}
+	for _, c := range live.Containers {
+		facts = append(facts, buildContainerRuntimeFact(cid, targetID, c, collectedAt))
+	}
+	if live.ContainersRead {
+		facts = append(facts, buildContainerInventoryFact(cid, targetID, "collector", len(live.Containers), collectedAt))
 	}
 	for i, route := range proxyRoutes {
 		facts = append(facts, buildProxyRouteFact(cid, targetID, i, route, collectedAt))
 	}
-	for _, sec := range envSecrets {
-		facts = append(facts, buildSecretMetadataFact(
-			cid, targetID, sec.Location, sec.Line, sec.KeyName, sec.SecretKind, sec.Scope, sec.SHA256, 0, collectedAt,
-		))
-	}
 	// Credential file metadata computed on the host (key names and fingerprints only).
-	facts = append(facts, credfile.ParseSection(cid, targetID, sections[credfile.SectionName], collectedAt)...)
+	credFiles, scanMode := credfile.ParseRecords(sections[credfile.SectionName])
+	live.addReaders(credFiles, passwdEntries, groupInfo)
+	facts = append(facts, credfile.BuildFacts(cid, targetID, scanMode, credFiles, collectedAt)...)
+	facts = append(facts, live.appFileFacts(cid, targetID, passwdEntries, groupInfo, collectedAt)...)
 
 	return facts, nil
 }
@@ -162,19 +183,25 @@ func isForcedCommandOnlyUser(username string, keys []AuthorizedKeyEntry) bool {
 	return true
 }
 
-func splitCollectorSections(raw string) map[string]string {
+// splitCollectorSections returns the sections of the output, and the ones that cannot be trusted. Every account of a host
+// chooses names that the collector prints, and one that passes for a marker begins a section or ends the output.
+func splitCollectorSections(raw string) (map[string]string, []UnreadItem) {
 	sections := make(map[string]string)
+	var odd []UnreadItem
 	var curName string
 	var buf strings.Builder
 
 	flush := func() {
-		if curName != "" {
+		if _, twice := sections[curName]; twice {
+			odd = append(odd, UnreadItem{Section: curName, What: "the first one counts", Reason: "printed more than once"})
+		} else if curName != "" {
 			sections[curName] = buf.String()
 		}
 		buf.Reset()
 	}
 
-	for _, rawLine := range strings.Split(raw, "\n") {
+	lines := strings.Split(raw, "\n")
+	for i, rawLine := range lines {
 		line := strings.TrimRight(rawLine, "\r")
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "===KYUU_META===" {
@@ -183,8 +210,9 @@ func splitCollectorSections(raw string) map[string]string {
 			continue
 		}
 		if trimmed == "===KYUU_END===" {
-			flush()
-			curName = ""
+			if strings.TrimSpace(strings.Join(lines[i+1:], "")) != "" {
+				odd = append(odd, UnreadItem{Section: "rest of the output", What: trimmed, Reason: "stands after the end"})
+			}
 			break
 		}
 		if strings.HasPrefix(trimmed, "===KYUU_SECTION:") && strings.HasSuffix(trimmed, "===") {
@@ -198,7 +226,7 @@ func splitCollectorSections(raw string) map[string]string {
 		}
 	}
 	flush()
-	return sections
+	return sections, odd
 }
 
 func parseKeyValueLines(block string) map[string]string {

@@ -54,7 +54,7 @@ func applyEdgeFixture(t *testing.T, gate *WAFApprovalGate, action WAFAction, ip 
 
 func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 	var mu sync.Mutex
-	var item edgeListItem
+	var item, late edgeListItem
 	var deletes int
 	var failConfirmation bool
 	const listPath = "/accounts/acct/rules/lists/list"
@@ -103,6 +103,11 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 				fmt.Fprint(w, `{"success":false,"errors":[{"message":"account maximum number of list items reached"}]}`)
 				return
 			}
+			if items[0].IP == "203.0.113.12" { // the answer is lost, and the list does not have the address yet
+				late = items[0]
+				late.ID = "item-id"
+				panic(http.ErrAbortHandler)
+			}
 			item = items[0]
 			item.ID = "item-id"
 			failConfirmation = item.IP == "203.0.113.11"
@@ -142,6 +147,7 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Enabled, cfg.IPList.Enabled = false, false // what is there ends without the switches as well
 	restarted, err := NewWAFApprovalGate(cfg, gate.vault, gate.ledger)
 	if err != nil {
 		t.Fatal(err)
@@ -172,16 +178,32 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 	if ids, err := restarted.RevokeExpired(context.Background(), now.Add(time.Minute)); err != nil || len(ids) != 1 {
 		t.Fatalf("cleanup after uncertain list operation: %v, %v", ids, err)
 	}
+	gate, _ = edgeBackendGate(t, srv)
+	for _, at := range []time.Time{now.Add(-11 * time.Minute), now} {
+		if _, err := applyEdgeFixture(t, gate, WAFActionBlock, "203.0.113.12", at); err == nil {
+			t.Fatal("expected a lost answer to fail approval")
+		}
+		tracked := gate.AppliedRules()
+		if err := gate.Revoke(context.Background(), tracked[len(tracked)-1], "oncall"); (err == nil) != at.Before(now) {
+			t.Errorf("revoked %v after the request: %v", now.Sub(at), err)
+		}
+	}
+	mu.Lock()
+	item = late
+	mu.Unlock()
+	if ids, err := gate.RevokeExpired(context.Background(), now); err != nil || len(ids) != 1 {
+		t.Errorf("cleanup after a lost answer: %v, %v", ids, err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	if item.IP != "" || deletes != 3 {
+	if item.IP != "" || deletes != 4 {
 		t.Fatalf("unexpected final state: %#v, deletes=%d", item, deletes)
 	}
 }
 
 func TestUnderAttackRestoresPriorLevel(t *testing.T) {
 	var mu sync.Mutex
-	level := "high"
+	level, lose := "high", false
 	currentLevel := func() string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -197,6 +219,10 @@ func TestUnderAttackRestoresPriorLevel(t *testing.T) {
 			var setting struct{ Value string }
 			if err := json.NewDecoder(r.Body).Decode(&setting); err != nil {
 				t.Error(err)
+			}
+			if lose {
+				lose = false
+				panic(http.ErrAbortHandler)
 			}
 			level = setting.Value
 		} else if r.Method != http.MethodGet {
@@ -221,6 +247,7 @@ func TestUnderAttackRestoresPriorLevel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cfg.Enabled, cfg.UnderAttack.Enabled = false, false
 	restarted, err := NewWAFApprovalGate(cfg, gate.vault, gate.ledger)
 	if err != nil {
 		t.Fatal(err)
@@ -228,5 +255,23 @@ func TestUnderAttackRestoresPriorLevel(t *testing.T) {
 	restarted.TrackAppliedRules([]WAFAppliedRule{rule})
 	if ids, err := restarted.RevokeExpired(context.Background(), rule.ExpiresAt); err != nil || len(ids) != 1 || currentLevel() != "high" {
 		t.Fatalf("expiry: %v, %v; level=%s", ids, err, currentLevel())
+	}
+
+	// The answer is lost, and the mode starts later.
+	mu.Lock()
+	lose = true
+	mu.Unlock()
+	gate, _ = edgeBackendGate(t, srv)
+	if _, err := applyEdgeFixture(t, gate, WAFActionUnderAttack, "", now); err == nil {
+		t.Fatal("expected a lost answer to fail approval")
+	}
+	if ids, err := gate.RevokeExpired(context.Background(), now); err != nil || len(ids) != 0 {
+		t.Errorf("before the mode starts: %v, %v", ids, err)
+	}
+	mu.Lock()
+	level = "under_attack"
+	mu.Unlock()
+	if ids, err := gate.RevokeExpired(context.Background(), now); err != nil || len(ids) != 1 || currentLevel() != "high" {
+		t.Errorf("after the mode started: %v, %v; level=%s", ids, err, currentLevel())
 	}
 }

@@ -134,23 +134,19 @@ func serveInferenceDecoy(ctx context.Context, wg *sync.WaitGroup, svc *decoyinfe
 	}()
 }
 
-// inferenceEventHook passes the use of a per-source key on the decoy inference service to auto-defense. Use
-// of an internal key reaches it as an INTRUSION. It returns nil when either is off, as before.
-func inferenceEventHook(ctx context.Context, cfg *core.Config, autoDefSvc *AutoDefenseService) func(core.TrapTriggerEvent) {
-	if autoDefSvc == nil || !cfg.Traps.InferenceDecoy.Enabled {
+// externalUseHook passes the use of a per-source decoy value to auto-defense: a prompt or a gateway call with a
+// decoy key, or a sign-in to the decoy database or mail service. Use of an internal value reaches it as an
+// INTRUSION. Requests without an issued value stay out: ordinary clients of an open inference address look like
+// agent tools.
+func externalUseHook(ctx context.Context, autoDefSvc *AutoDefenseService) func(core.TrapTriggerEvent) {
+	if autoDefSvc == nil {
 		return nil
 	}
 	return func(ev core.TrapTriggerEvent) {
-		if isPerSourceInferenceUse(ev) {
+		if traps.IsExternalValueUse(ev) {
 			autoDefSvc.SubmitTrapEvent(ctx, ev, nil)
 		}
 	}
-}
-
-// isPerSourceInferenceUse reports whether ev is a prompt sent with a per-source decoy key. Requests without an
-// issued key stay out of auto-defense: ordinary clients of an open inference address look like agent tools.
-func isPerSourceInferenceUse(ev core.TrapTriggerEvent) bool {
-	return ev.Kind == core.TrapEventExternalValueUsed && ev.Headers[core.InferenceEventHeader] == core.InferenceStageUsed
 }
 
 // RunTrapInferenceListen answers OpenAI and Ollama requests until ctx is done. Use of an issued decoy key
@@ -175,6 +171,10 @@ func RunTrapInferenceListen(ctx context.Context, g GlobalOptions, opts TrapInfer
 	}
 
 	vault, err := OpenVaultIfNeeded(g, cfg, cfg.Traps.InferenceDecoy.CaptureFull())
+	if err != nil {
+		return err
+	}
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
 	if err != nil {
 		return err
 	}
@@ -214,7 +214,7 @@ func RunTrapInferenceListen(ctx context.Context, g GlobalOptions, opts TrapInfer
 			nowFn:     g.Now,
 		}},
 		MinimalDetail:    cfg.Notifiers.MinimalDetail,
-		HMACSecret:       resolveCanaryHMACSecret(cfg, vault),
+		HMACSecret:       hmacSecret,
 		Now:              g.Now,
 		InferenceBaseURL: cfg.Traps.InferenceDecoy.KeyBaseURL(),
 	})
@@ -298,12 +298,16 @@ func RunTrapInferenceExportKeys(ctx context.Context, g GlobalOptions, outPath st
 	if err != nil {
 		return nil, err
 	}
+	hmacSecret, err := canaryHMACSecret(cfg, vault)
+	if err != nil {
+		return nil, err
+	}
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = st.Close() }()
-	receiver, err := traps.NewReceiver(traps.ReceiverConfig{Store: st, HMACSecret: resolveCanaryHMACSecret(cfg, vault), Now: g.Now})
+	receiver, err := traps.NewReceiver(traps.ReceiverConfig{Store: st, HMACSecret: hmacSecret, Now: g.Now})
 	if err != nil {
 		return nil, err
 	}
@@ -331,16 +335,13 @@ func RunTrapInferenceExportKeys(ctx context.Context, g GlobalOptions, outPath st
 
 // replaceFile writes data with mode 0600 and moves it into place.
 func replaceFile(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".kyuu-keys-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
+	_, err = tmp.Write(data)
+	if err := errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)

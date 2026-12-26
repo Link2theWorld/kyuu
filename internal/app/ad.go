@@ -103,7 +103,8 @@ type ADCheckResult struct {
 }
 
 // RunADCheck connects to each configured domain and performs the bind only. It reads no directory
-// objects and prints no directory attributes.
+// objects and prints no directory attributes. When a domain fails, it returns every result with a
+// *PartialAuditError.
 func RunADCheck(ctx context.Context, g GlobalOptions, opts ADCheckOptions) ([]ADCheckResult, error) {
 	cfg, err := LoadEffectiveConfig(g)
 	if err != nil {
@@ -130,17 +131,17 @@ func RunADCheck(ctx context.Context, g GlobalOptions, opts ADCheckOptions) ([]AD
 		return nil, err
 	}
 	results := make([]ADCheckResult, 0, len(domains))
-	failed := 0
+	partial := &PartialAuditError{Task: "ad check"}
 	for _, d := range domains {
 		r := checkADDomain(ctx, d, vault)
 		if !r.Bound {
-			failed++
+			partial.Failed = append(partial.Failed, core.NewSourceFailure(core.SourceKindAD, r.DomainID, ad.CollectorID, errors.New(r.Stage+": "+r.Error)))
 		}
 		results = append(results, r)
 	}
 	renderADCheck(g.stdout(), results)
-	if failed > 0 {
-		return results, fmt.Errorf("app: %d of %d AD domains failed the check", failed, len(results))
+	if len(partial.Failed) > 0 {
+		return results, partial
 	}
 	return results, nil
 }

@@ -621,8 +621,10 @@ function Write-KyuuListening {
         Set-KyuuPartial 'process'
     }
     $entries = New-Object 'System.Collections.Generic.List[object]'
+    $listening = @{}
     foreach ($c in @(Get-NetTCPConnection -State Listen -ErrorAction Stop)) {
         $entries.Add(@('tcp', [string]$c.LocalAddress, [int]$c.LocalPort, [int]$c.OwningProcess))
+        $listening[[int]$c.LocalPort] = $true
     }
     try {
         foreach ($c in @(Get-NetUDPEndpoint -ErrorAction Stop)) {
@@ -657,6 +659,15 @@ function Write-KyuuListening {
         $ownerSid = Resolve-KyuuAccountSid $owner
         Write-KyuuRecord 'sock' @($e[0], $e[1], $e[2], $procId, $name, $path, $owner, $ownerSid, (Join-KyuuList $svcNames.ToArray()))
     }
+    # Who is connected is only shown. Get-NetTCPConnection fails when nobody is.
+    $seen = @{}
+    foreach ($c in @(Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue)) {
+        if (-not $listening.ContainsKey([int]$c.LocalPort)) { continue }
+        $key = [string]$c.LocalAddress + ' ' + [string]$c.LocalPort + ' ' + [string]$c.RemoteAddress
+        if ($seen.ContainsKey($key) -or $seen.Count -ge $script:MaxRecords) { continue }
+        $seen[$key] = $true
+        Write-KyuuRecord 'conn' @([string]$c.LocalAddress, [int]$c.LocalPort, [string]$c.RemoteAddress)
+    }
 }
 
 function Write-KyuuNetwork {
@@ -670,6 +681,16 @@ function Write-KyuuNetwork {
     } catch {
         Set-KyuuPartial 'addresses'
     }
+    try {
+        foreach ($a in @(Get-NetAdapter -ErrorAction Stop)) {
+            Write-KyuuRecord 'adapter' @([int]$a.InterfaceIndex, [string]$a.Name, [string]$a.InterfaceDescription, [string]$a.Status)
+        }
+    } catch {
+        Set-KyuuPartial 'adapters'
+    }
+    # client address, client port, address of this computer, port
+    $login = ([string]$env:SSH_CONNECTION).Split(' ')
+    if ($login.Count -ge 3) { Write-KyuuKv 'login' $login[2] }
 }
 
 # Get-KyuuProfilePaths returns @(map, complete): profile directories by SID, and whether every
@@ -845,6 +866,13 @@ function Write-KyuuSoftware {
 function Write-KyuuFirewall {
     foreach ($p in @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)) {
         Write-KyuuRecord 'profile' @([string]$p.Name, [string]$p.Enabled, [string]$p.DefaultInboundAction, [string]$p.DefaultOutboundAction, [string]$p.AllowInboundRules, [string]$p.AllowLocalFirewallRules)
+    }
+    try {
+        foreach ($p in @(Get-NetFirewallProfile -PolicyStore RSOP -ErrorAction Stop)) {
+            Write-KyuuRecord 'policy' @([string]$p.Name, [string]$p.Enabled, [string]$p.DefaultInboundAction)
+        }
+    } catch {
+        Set-KyuuPartial 'policy'
     }
     $ports = @{}
     $addrs = @{}
@@ -1106,16 +1134,29 @@ function Write-KyuuDefender {
 # ---------------------------------------------------------------------------
 
 $script:SanitizeRe = New-Object System.Text.RegularExpressions.Regex('[^A-Za-z0-9_.@/:-]+')
-$script:UriPwRe = New-Object System.Text.RegularExpressions.Regex('^[A-Za-z][A-Za-z0-9+.-]*://[^/@:]*:[^/@]+@')
+$script:UriPwRe = New-Object System.Text.RegularExpressions.Regex('^[A-Za-z][A-Za-z0-9+.-]*://(?:\$\{[^}]*\}|\$[^/@:{]|[^/@:$])*:((?:\$\{[^}]*\}|\$[^/@{]|[^/@$])+)@')
+$script:DbPwRe = New-Object System.Text.RegularExpressions.Regex('(?i)(?:^|[?&; \t])(?:password|passwd|pwd)=([^?&; \t]+)')
+$script:DefaultRe = New-Object System.Text.RegularExpressions.Regex('^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^{}]+|\$\{[^{}]*\})\}\z')
+$script:VariableRe = New-Object System.Text.RegularExpressions.Regex('^\$(?:[A-Za-z_]+\z|[A-Z_][A-Z0-9_]*(?:[^A-Za-z0-9_]|\z))')
+$script:PathRe = New-Object System.Text.RegularExpressions.Regex('^/(?:[a-z_-]*(?:\.[a-z0-9.]+)?/?\z|[A-Za-z0-9._@:,(){} $~-]+/[A-Za-z0-9._@:,(){} $~/-]+\z)')
+$script:DigitsRe = New-Object System.Text.RegularExpressions.Regex('^[0-9]+\z')
+# The bytes of the file are read as Latin-1, so that a bullet has three characters.
+$script:MaskRe = New-Object System.Text.RegularExpressions.Regex('^(?:[*]|\u00E2\u0080\u00A2)+\z')
 $script:GithubRe = New-Object System.Text.RegularExpressions.Regex('^gh[pousr]_')
 $script:SlackRe = New-Object System.Text.RegularExpressions.Regex('^xox[abprs]-')
 $script:AwsKeyIdRe = New-Object System.Text.RegularExpressions.Regex('^A[KS]IA[A-Z0-9]+\z')
 $script:BlockScalarRe = New-Object System.Text.RegularExpressions.Regex('^[|>][-+0-9]*\z')
+$script:AddressRe = New-Object System.Text.RegularExpressions.Regex('(?s)[?=]|://.*@')
+$script:LongWordRe = New-Object System.Text.RegularExpressions.Regex('[A-Za-z0-9]{20,}')
+$script:MixedWordRe = New-Object System.Text.RegularExpressions.Regex('[0-9][A-Za-z]|[A-Za-z][0-9]')
+$script:LastNameRe = New-Object System.Text.RegularExpressions.Regex('[A-Za-z0-9_.-]+\z')
+$script:SetsNameRe = New-Object System.Text.RegularExpressions.Regex('(^|[ \t;&(\x22\x27])(export|env|set)[ \t]+[^ \t]*\z')
+$script:SchemeRe = New-Object System.Text.RegularExpressions.Regex('^[A-Za-z][A-Za-z0-9+.-]*\z')
 $script:PemBeginRe = New-Object System.Text.RegularExpressions.Regex('-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')
 $script:GatewayRe = New-Object System.Text.RegularExpressions.Regex('(?m)^(model_list|litellm_settings|general_settings|router_settings):')
 $script:OpensshMagic = 'b3BlbnNzaC1rZXktdjE'
 $script:OpensshUnencrypted = 'b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9u'
-$script:NameExclude = @('id', 'ids', 'type', 'uri', 'url', 'urls', 'file', 'path', 'name', 'names', 'expiry', 'expiresat', 'expiresin', 'expireson', 'expires', 'expiration', 'scope', 'scopes', 'hint', 'endpoint', 'enabled', 'count', 'length', 'region', 'user', 'username', 'email', 'version', 'fingerprint', 'kind', 'mode', 'prefix', 'helper', 'format', 'command', 'env', 'var')
+$script:NameExclude = @('id', 'ids', 'type', 'uri', 'url', 'urls', 'file', 'path', 'name', 'names', 'expiry', 'expiresat', 'expiresin', 'expireson', 'expires', 'expiration', 'scope', 'scopes', 'hint', 'endpoint', 'enabled', 'count', 'length', 'region', 'user', 'username', 'email', 'version', 'fingerprint', 'kind', 'mode', 'prefix', 'helper', 'format', 'command', 'env', 'var', 'age', 'ttl', 'lifetime', 'seconds', 'minutes', 'hours', 'days', 'limit', 'timeout', 'interval', 'duration', 'secure', 'httponly', 'samesite', 'domain', 'issuer', 'audience', 'algorithm', 'header', 'provider', 'tokenizer', 'users')
 $script:NameInclude = @('token', 'secret', 'passw', 'apikey', 'privatekey', 'accesskey', 'masterkey', 'keydata', 'credential', 'passphrase', 'authorization', 'bearer', 'cookie', 'sessionkey')
 $script:SkipValues = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
 foreach ($x in @('', 'null', 'none', 'nil', 'true', 'false', '~', 'undefined')) { [void]$script:SkipValues.Add($x) }
@@ -1158,22 +1199,57 @@ function Limit-KyuuString {
     return $S
 }
 
+# Test-KyuuHiddenName mirrors hiddenName(): a name can be a key itself, or an address with a password.
+function Test-KyuuHiddenName {
+    param([string]$S)
+    return ((Get-KyuuValueKind $S) -cne 'other' -or $script:AddressRe.IsMatch($S) -or (Test-KyuuRandom $S))
+}
+
+# Test-KyuuRandom mirrors random(): a word of 20 letters and digits or more is a key, not a name.
+function Test-KyuuRandom {
+    param([string]$S)
+    foreach ($m in $script:LongWordRe.Matches($S)) {
+        if ($script:MixedWordRe.IsMatch($m.Value)) { return $true }
+    }
+    return $false
+}
+
+# Get-KyuuLastName mirrors lastName(): what stands before "=" or ":" is a name, or a command or an address that ends
+# with one. The rest can hold passwords.
+function Get-KyuuLastName {
+    param([string]$K, [string]$V)
+    $m = $script:LastNameRe.Match($K)
+    if (-not $m.Success) { return '' }
+    if ($m.Index -eq 0) { return $K }
+    if ($K.Contains('://') -and $V.Contains('@')) { return '' }
+    $c = [int]$K[$m.Index - 1]
+    if ('"''`?&;,{(['.IndexOf([char]$c) -ge 0) { return $m.Value }
+    if (($c -eq 32 -or $c -eq 9) -and ([int]$m.Value[0] -eq 45 -or $script:SetsNameRe.IsMatch($K))) { return $m.Value }
+    return ''
+}
+
 function Get-KyuuSanitizedComponent {
     param([string]$S)
+    if (Test-KyuuHiddenName $S) { return '_' }
     return (Limit-KyuuString ($script:SanitizeRe.Replace($S, '_')) $script:MaxComponentLen)
 }
 
-function Test-KyuuSensitiveName {
+function Get-KyuuNormalizedName {
     param([string]$K)
-    $cached = $false
-    if ($script:SensCache.TryGetValue($K, [ref]$cached)) { return $cached }
     $sb = New-Object System.Text.StringBuilder
     foreach ($ch in $K.ToCharArray()) {
         $c = [int]$ch
         if ($c -ge 65 -and $c -le 90) { $c = $c + 32 }
         if (($c -ge 97 -and $c -le 122) -or ($c -ge 48 -and $c -le 57)) { [void]$sb.Append([char]$c) }
     }
-    $n = $sb.ToString()
+    return $sb.ToString()
+}
+
+function Test-KyuuSensitiveName {
+    param([string]$K)
+    $cached = $false
+    if ($script:SensCache.TryGetValue($K, [ref]$cached)) { return $cached }
+    $n = Get-KyuuNormalizedName $K
     $r = $false
     if ($n.Length -gt 0) {
         $excluded = $false
@@ -1199,6 +1275,32 @@ function Test-KyuuPrefixFold {
     return [string]::Equals($S.Substring(0, $Prefix.Length).ToLowerInvariant(), $Prefix, [System.StringComparison]::Ordinal)
 }
 
+# Get-KyuuUnwrapped mirrors unwrap(): the default of a variable is a value that stands in the file.
+function Get-KyuuUnwrapped {
+    param([string]$V)
+    while ($true) {
+        $m = $script:DefaultRe.Match($V)
+        if (-not $m.Success) { return $V }
+        $V = $m.Groups[1].Value
+    }
+}
+
+# Test-KyuuNothing mirrors nothing().
+function Test-KyuuNothing {
+    param([string]$V)
+    return ($script:SkipValues.Contains($V.ToLowerInvariant()) -or $script:MaskRe.IsMatch($V) -or
+        $V.StartsWith('<', [System.StringComparison]::Ordinal) -or $V.StartsWith('[REDACTED', [System.StringComparison]::Ordinal))
+}
+
+# Test-KyuuRefers mirrors refers(): what says where the value is. Passwords begin with "/" and "$", too.
+function Test-KyuuRefers {
+    param([string]$V)
+    foreach ($ref in @('${', '$(', '{{', './', '~/', 'os.environ/')) {
+        if ($V.StartsWith($ref, [System.StringComparison]::Ordinal)) { return $true }
+    }
+    return ($script:VariableRe.IsMatch($V) -or ($script:PathRe.IsMatch($V) -and -not (Test-KyuuRandom $V)))
+}
+
 # Set-KyuuValueClass mirrors classifyValue(): sets $script:ClsStatus ('' to skip) and $script:ClsValue.
 function Set-KyuuValueClass {
     param([string]$V)
@@ -1209,22 +1311,30 @@ function Set-KyuuValueClass {
     }
     $script:ClsValue = $V
     $script:ClsStatus = ''
-    if ($script:SkipValues.Contains($V.ToLowerInvariant())) { return }
-    if ($V.StartsWith('<', [System.StringComparison]::Ordinal) -or $V.StartsWith('[REDACTED', [System.StringComparison]::Ordinal)) { return }
-    foreach ($ref in @('${', '{{', 'os.environ/', '/', './', '~/')) {
-        if ($V.StartsWith($ref, [System.StringComparison]::Ordinal)) { $script:ClsStatus = 'ref'; return }
+    $d = Get-KyuuUnwrapped $V
+    if (Test-KyuuRefers $d) { $script:ClsStatus = 'ref'; return }
+    if ((Test-KyuuNothing $d) -or $d.Length -lt 6) {
+        if ($d -cne $V) { $script:ClsStatus = 'ref' }
+        return
     }
-    if ($V.Length -ge 2 -and $V[0] -eq [char]36) {
-        $c = [int]$V[1]
-        if (($c -ge 65 -and $c -le 90) -or ($c -ge 97 -and $c -le 122) -or $c -eq 95) { $script:ClsStatus = 'ref'; return }
-    }
-    if ($V.Length -lt 6) { return }
+    $script:ClsValue = $d
     $script:ClsStatus = 'inline'
+}
+
+# Get-KyuuWithin mirrors within(): the password in an address, or in the words that open the connection to a database.
+function Get-KyuuWithin {
+    param([string]$V)
+    foreach ($re in @($script:UriPwRe, $script:DbPwRe)) {
+        $m = $re.Match($V)
+        if ($m.Success) { return $m.Groups[1].Value }
+    }
+    return ''
 }
 
 function Get-KyuuValueKind {
     param([string]$V)
-    if ($script:UriPwRe.IsMatch($V)) { return 'uri_pw' }
+    $within = Get-KyuuUnwrapped (Get-KyuuWithin $V)
+    if (-not (Test-KyuuNothing $within) -and -not (Test-KyuuRefers $within)) { return 'uri_pw' }
     if ($V.StartsWith('-----BEGIN', [System.StringComparison]::Ordinal)) { return 'pem' }
     if ($V.StartsWith('sk-', [System.StringComparison]::Ordinal)) { return 'sk' }
     if ($script:GithubRe.IsMatch($V) -or $V.StartsWith('github_pat_', [System.StringComparison]::Ordinal)) { return 'github' }
@@ -1257,6 +1367,7 @@ function Add-KyuuCandidate {
     $status = $script:ClsStatus
     $v = $script:ClsValue
     if ($status.Length -eq 0) { return $true }
+    if ($status -ceq 'inline' -and $script:DigitsRe.IsMatch($v) -and (Get-KyuuNormalizedName $Nearest).Contains('tokens')) { return $true }
     if (-not (Test-KyuuSensitiveName $Nearest)) {
         if ($status -cne 'inline') { return $true }
         $vk = Get-KyuuValueKind $v
@@ -1415,6 +1526,8 @@ function Invoke-KyuuKvAnalyzer {
         $ind = $line.Length - $t.Length
         $tt = $t.TrimEnd($script:SpaceTab)
         if ($c0 -eq 91 -and $tt.EndsWith(']', [System.StringComparison]::Ordinal) -and $tt.Length -ge 2) {
+            # In YAML it is a list, which has quotes or commas or stands below its key.
+            if ($ind -gt 0 -or $tt.IndexOfAny([char[]]@([char]34, [char]44, [char]39)) -ge 0) { continue }
             $sect = Get-KyuuSanitizedComponent ($tt.Substring(1, $tt.Length - 2).Trim($script:SpaceTab))
             $stackKeys.Clear()
             $stackInd.Clear()
@@ -1444,17 +1557,19 @@ function Invoke-KyuuKvAnalyzer {
             $q = [int]$k[0]
             if (($q -eq 34 -or $q -eq 39) -and [int]$k[$k.Length - 1] -eq $q) { $k = $k.Substring(1, $k.Length - 2) }
         }
-        if ($k.Length -eq 0) { continue }
-        $k = Get-KyuuSanitizedComponent $k
         while ($stackInd.Count -gt 0 -and $stackInd[$stackInd.Count - 1] -ge $ind) {
             $stackKeys.RemoveAt($stackKeys.Count - 1)
             $stackInd.RemoveAt($stackInd.Count - 1)
         }
-        if ($v.Length -eq 0 -or $script:BlockScalarRe.IsMatch($v)) {
+        $k = Get-KyuuLastName $k $v
+        if ($k.Length -eq 0) { continue }
+        $k = Get-KyuuSanitizedComponent $k
+        if (($v.Length -eq 0 -and $sep -eq $pc) -or $script:BlockScalarRe.IsMatch($v)) {
             $stackKeys.Add($k)
             $stackInd.Add($ind)
             continue
         }
+        if ($v.Length -eq 0) { continue }
         $q = [int]$v[0]
         if ($q -eq 34 -or $q -eq 39) {
             $r = $v.Substring(1)
@@ -1486,6 +1601,7 @@ function Invoke-KyuuGitCredAnalyzer {
         $j = $line.IndexOf('://', [System.StringComparison]::Ordinal)
         if ($j -le 0) { continue }
         $scheme = $line.Substring(0, $j)
+        if (-not $script:SchemeRe.IsMatch($scheme)) { continue }
         $rest = $line.Substring($j + 3)
         $hp = $rest
         $k = $rest.IndexOf([char]47)
@@ -1494,6 +1610,8 @@ function Invoke-KyuuGitCredAnalyzer {
         if ($at -lt 0) { continue }
         $ui = $hp.Substring(0, $at)
         $hostPart = $hp.Substring($at + 1)
+        # With an "@" after the "/", what looks like the host can be a part of the password.
+        if ($k -ge 0 -and $rest.IndexOf([char]64, $k) -ge 0) { $hostPart = '_' }
         $c = $ui.IndexOf([char]58)
         if ($c -lt 0) { continue }
         $pw = $ui.Substring($c + 1)

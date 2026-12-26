@@ -63,7 +63,7 @@ All v0.4 capabilities uphold KYUU's core security invariants:
 | --- | --- |
 | `internal/target` | Zero-config target resolution (`domain`, `url`, `ip`, `cidr` capped at 64 hosts, `ssh`, `local`, `fixture`), L0 passive external recon, L1 ephemeral SSH stdin streaming (`sh -s`), and L2 topology graph extraction. |
 | `internal/forensics` | Embedded POSIX read-only DFIR script (`scripts/kyuu-forensic-collect.sh`), secret-scrubbing stream parser, read-only `docker-socket-proxy` upperdir diff analyzer, deterministic DFIR rules, UTC MITRE ATT&CK timeline builder, OASIS STIX 2.1 exporter, and Ed25519 + SHA-256 Merkle `.kyuu-evidence.tar.gz` (`.enc`) bundler/verifier. |
-| `internal/containment` | Anti-lockout safety policy (`observe`, `dry_run`, `auto_contain`), mandatory `ForensicFreezer` gate, deterministic `0700` `contain.sh`/`rollback.sh` generator, argv-only binary allowlist drivers (`iptables`/`ip6tables`, `docker`, `usermod`/`pkill`, pure-Go `authorized_keys` quarantine, `CloudflareEdgeAdapter`), TTL expiry revocation, and token-based rollback. |
+| `internal/containment` | Anti-lockout safety policy (`observe`, `dry_run`, `auto_contain`), mandatory `ForensicFreezer` gate, deterministic `0700` `contain.sh`/`rollback.sh` generator, and the enforcer behind `kyuu enforce`: every action is stored before it is sent and ends in the kernel at its expiry, and `kyuu serve` compares the records with the rules on the servers every minute. |
 | `internal/agents` | Six-agent ReAct runtime (`commander`, `surface`, `identity`, `deception`, `forensics`, `response`), thread-safe `Blackboard`, monotonic mode auto-escalation, least-privilege `ToolRegistry`, prompt-injection guard, two-layer `llm.Redactor` bridge, and `--no-llm` deterministic playbooks. |
 | `internal/app` (`v4_*.go`) | End-to-end `agents.Providers` bridges, `RunDefend`, `RunForensicsCapture`, `RunForensicsVerify`, and `IntrusionAutoResponder` hook for `kyuu serve`. |
 
@@ -104,7 +104,7 @@ The `Orchestrator` coordinates six specialized blue-team agents over a shared th
 
 Missions start in `--mode posture` (`posture_defense`) by default and auto-escalate monotonically when deterministic indicators are uncovered:
 - `posture_defense` -> `intrusion_hunt` -> `emergency_ir`
-- Uncovering an active DFIR compromise rule (such as an unlinked `(deleted)` / `memfd:` process, web-server shell breakout, `/etc/ld.so.preload` hook, tampered container upperdir webshell, or outbound C2 process) or a Tier-1 internal canary `INTRUSION` alert immediately escalates the blackboard to `emergency_ir` and schedules `ForensicsAgent` + `ResponseAgent` containment.
+- Uncovering an active DFIR compromise rule (such as an unlinked `(deleted)` / `memfd:` process, web-server shell breakout, `/etc/ld.so.preload` hook, script added to the website of a container, or a connection to an address in `egress.malicious_ips`) or a Tier-1 internal canary `INTRUSION` alert immediately escalates the blackboard to `emergency_ir` and schedules `ForensicsAgent` + `ResponseAgent` containment.
 
 ---
 
@@ -114,16 +114,17 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 
 | Rule ID | Severity | MITRE ATT&CK | Detection Scope |
 | --- | --- | --- | --- |
-| `forensics.deleted_or_memfd_binary` | `CRITICAL` | `T1620`, `T1055` | Running processes backed by unlinked `(deleted)` executables or anonymous `memfd:*` reflective binaries. |
+| `forensics.deleted_or_memfd_binary` | `CRITICAL` | `T1620`, `T1055` | Running programs that have no file any more, that live in memory (`memfd:*`), or whose file lay in a directory for temporary files, logs or caches. |
+| `forensics.old_version_running` | `LOW` | — | Running programs that an update has replaced. The new version starts with the next restart of the service. |
 | `forensics.suspicious_shell_lineage` | `CRITICAL` | `T1059.004`, `T1190` | Interactive or command shells (`sh`, `bash`, `dash`, `nc`, `python`, `curl`) spawned by web servers, databases, or app runtimes. |
-| `forensics.ld_preload_hook` | `CRITICAL` | `T1574.006` | Non-empty `/etc/ld.so.preload` entries or suspicious userland shared-object hooks. |
-| `forensics.suspicious_persistence` | `HIGH` / `CRITICAL` | `T1053.003`, `T1543.002` | Malicious cron jobs, rogue systemd units executing from `/tmp`/`/dev/shm` or fetching remote payloads, and anomalous SUID binaries. |
-| `forensics.container_layer_tamper` | `HIGH` / `CRITICAL` | `T1505.003` | Container upperdir webshells (`.php`, `.jsp`, `.aspx`), dropped binaries in `/tmp`/`/dev/shm`, or modified container `/etc/passwd`/`/etc/shadow` via read-only `docker-socket-proxy`. |
-| `forensics.outbound_c2_process` | `MEDIUM` / `CRITICAL` | `T1071` | External connections. `CRITICAL` when the program is deleted, in memory, in a temporary directory, a reverse-shell utility, or started by a web server, or the port is a known backdoor port. `MEDIUM` for any other program that is not approved. |
+| `forensics.ld_preload_hook` | `CRITICAL` | `T1574.006` | Libraries in `/etc/ld.so.preload` that belong to no package. |
+| `forensics.suspicious_persistence` | `MEDIUM`–`CRITICAL` | `T1053.003`, `T1543.002`, `T1546.004` | Scheduled tasks, services and login scripts that download a script and run it, run an encoded one, start a program from a temporary directory, or open a shell for another machine (`CRITICAL`); that load a library into other programs or replace `sudo` (`HIGH`). SUID programs that belong to no package and an `AuthorizedKeysCommand` outside `/usr` (`MEDIUM`, in a temporary directory `CRITICAL`). |
+| `forensics.container_layer_tamper` | `HIGH` / `CRITICAL` | `T1505.003` | Containers with files that their image does not have, one finding for each container: scripts in web roots and `/etc/ld.so.preload` (`CRITICAL`); programs in temporary and system directories, sudo rules, SSH keys, and deleted logs of logins (`HIGH`). Read through a read-only `docker-socket-proxy`. |
+| `forensics.outbound_c2_process` | `MEDIUM`–`CRITICAL` | `T1071` | External connections. `CRITICAL` when the program has no file any more, runs from memory or from a temporary directory, or is a shell or transfer tool of a web server, and when the address is in `egress.malicious_ips`. `HIGH` for a public address on a port that backdoors and miners use. `MEDIUM` for any other program that is not approved. |
 | `forensics.chat_ui_malicious_code` | `LOW`–`CRITICAL` | `T1059.006`, `T1505` | Open WebUI tools and functions whose code reads credentials, runs processes, downloads and executes, or sends data to out-of-band capture hosts. |
 | `forensics.chat_ui_pipe_command_exec` | `CRITICAL` | `T1505.003`, `T1059.004`, `T1059.006` | Open WebUI pipes, filters, and actions that execute chat message content. |
 | `forensics.llm_gateway_minted_key` | `HIGH` | `T1136`, `T1078` | LiteLLM keys created in the last 30 days by a creator missing from the user table (`--ai-export` only). |
-| `forensics.llm_gateway_store_model_in_db` | `MEDIUM` | — | `STORE_MODEL_IN_DB` enabled: models and routes can be changed through the API. |
+| `forensics.llm_gateway_store_model_in_db` | `MEDIUM` | — | `STORE_MODEL_IN_DB` enabled and no `--ai-export` read: models, tools and keys in the database were not checked. |
 | `forensics.llm_gateway_unapproved_model_route` | `HIGH` / `CRITICAL` | `T1567`, `T1552.005` | Model routes to hosts outside the provider defaults, private ranges, and `egress.approved_endpoints`; out-of-band capture and cloud metadata hosts are `CRITICAL`. |
 | `forensics.llm_gateway_callback_credential_exfil` | `HIGH` / `CRITICAL` | `T1552.001`, `T1567` | Callback settings pointing at out-of-band capture hosts and external-account credentials with an outside token URL or credential source (`CRITICAL`); token endpoints on unapproved hosts (`HIGH`). |
 | `forensics.llm_gateway_mcp_stdio_command` | `MEDIUM`–`CRITICAL` | `T1059`, `T1105`, `T1567` | MCP servers registered as stdio commands; shell use is `HIGH`, download-and-execute or out-of-band hosts `CRITICAL`. |
@@ -137,7 +138,11 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 | `forensics.kernel_thread_name_on_program` | `HIGH` | `T1036.004` | Programs that present a kernel thread name such as `[kworker/...]`. |
 | `forensics.model_api_connection` | `LOW`–`HIGH` | `T1071.001` | Connections to hosted model APIs from processes that are not a known AI workload. |
 
-`kyuu forensics capture` lists script files in web roots, probe files, tunnel tools and database log settings. File content is reduced to a SHA-256 and marker names. Checks that did not run are shown as `Not assessed`. The scan adds up to 60 seconds.
+`kyuu forensics capture` lists script files in web roots, probe files, tunnel tools and database log settings. File content is reduced to a SHA-256 and marker names. Checks that did not run are shown as `Not assessed`, and parts of the host that could not be read as `Not read`. A capture without host data seals nothing and exits `1`. It needs a login with a shell: the `kyuu-ro` login that `kyuu init` sets up runs only the audit collector. The scan adds up to 60 seconds.
+
+A capture prints the commands for each finding. They pause a program and keep a copy before anything ends it, turn lines into comments, move files to `/var/lib/kyuu-evidence` (mode `0700`), and have undo commands. Nothing touches a process whose start time differs from the one in the capture. Connections are refused for addresses in `egress.malicious_ips`, for ports that backdoors use, and for programs that hide. Where only the owner can judge, such as the settings of an application, the plan has notes in place of commands.
+
+Shells that people, schedules, package managers and editors start are not reported as shells of a service.
 
 Declare tunnel tools in use by program path in `egress.approved_persistent_processes`, and model API endpoints in `egress.approved_endpoints`.
 
@@ -171,14 +176,14 @@ When `--encrypt` (or `--encrypt-forensics`) is set, the archive is wrapped in an
 | --- | --- | --- |
 | `observe` (default) | `--auto-contain observe` | Freezes forensic evidence bag, validates actions against anti-lockout guards, writes `0700` `contain.sh` + `rollback.sh`, executes nothing. |
 | `dry_run` | `--auto-contain dry-run` | Freezes forensic evidence bag, validates actions, writes `contain.sh` + `rollback.sh`, logs simulated drafts to Audit Ledger without mutating targets. |
-| `auto_contain` | `--auto-contain auto` | Freezes forensic evidence bag **first** (halting if freeze fails), enforces anti-lockout guards, executes argv-only drivers, issues rollback tokens, and schedules TTL expiry. |
+| `auto_contain` | `--auto-contain auto` | Freezes forensic evidence bag **first** (halting if freeze fails), enforces anti-lockout guards, and blocks addresses as an action of `kyuu enforce`. Acts only when the target is the machine KYUU runs on (`/`) and a `kyuu.yaml` keeps the records. For a server that KYUU logs in to, for a copy in a directory, and with `--state-dir`, it writes the scripts, changes nothing, and the report says so. Accounts, SSH keys and containers are always left to `contain.sh`. |
 
-### Anti-Lockout & Zero-Shell Safety Invariants
+### Anti-Lockout & Safety Invariants
 - **Protected IPs/CIDRs**: Loopback (`127.0.0.0/8`, `::1`), unspecified, link-local, multicast, local host interface IPs, and operator-configured management CIDRs can never be blocked. Attacker-spoofable HTTP headers (`X-Forwarded-For`, `X-Real-IP`) are never read for block targets.
-- **Protected Accounts**: `root`, `kyuu-ro`, `kyuu`, system accounts (`UID < 1000`), and the active SSH operator user are protected from lockout. SSH key quarantine parses `authorized_keys` in pure Go by exact SHA-256 fingerprint.
+- **Protected Accounts**: `auto_contain` locks no account and ends no process. `contain.sh` locks an account only when it is named: `sh contain.sh lock=<account>`. Without that argument it lists the processes that would end. It refuses `root`, `kyuu-ro`, `kyuu`, system accounts (`UID < 1000`), accounts without a login shell or with a service of their own, the account of the person who runs it (also behind `sudo`), and an account without which nobody can log in with a key and become root. `rollback.sh` opens the account again. A quarantined SSH key is found by its exact SHA-256 fingerprint and commented out inside the file, which keeps its owner, mode and SELinux label.
 - **Protected Containers**: `kyuu*` and `*docker-socket-proxy*` infrastructure containers can never be paused or disconnected.
-- **Zero Shell Interpolation**: Local drivers execute strictly allowlisted absolute binaries (`/sbin/iptables`, `/sbin/ip6tables`, `/usr/sbin/nft`, `/usr/bin/docker`, `/usr/sbin/usermod`, `/usr/bin/pkill`, `/usr/bin/ssh-keygen`) via `exec.CommandContext` discrete argv slices; shell interpreters (`sh`, `bash`, `zsh`, `env`) are hard-blocked.
-- **Mandatory Expiry & Rollback**: Automated IP blocks carry a bounded TTL (default `24h`, max `168h`) and every executed action receives a `RollbackToken` (`rbt_*`) plus a deterministic `rollback.sh` script.
+- **Checked Values**: An address, a container name, an account or a key fingerprint gets into `contain.sh` only in its fixed form. The firewall is changed by `kyuu-enforce.sh`, which reads its request from standard input and checks every field again.
+- **Mandatory Expiry & Rollback**: A block of an address has a bounded TTL (default `24h`, max `168h`) that the kernel keeps, also when `contain.sh` made it. `kyuu enforce rollback <id>` ends a block of the automatic mode before that, `rollback.sh` one of `contain.sh`.
 
 ---
 
@@ -226,9 +231,9 @@ kyuu forensics verify ./evidence/<bundle-id>.kyuu-evidence.tar.gz.enc \
 ### Canary `INTRUSION` Auto-Freeze & Auto-Contain (`kyuu serve`)
 
 ```bash
-# Automatically freeze a DFIR evidence bundle first and block confirmed internal canary intruders
+# Freeze a DFIR evidence bundle and write contain.sh and rollback.sh when an internal decoy is used
 kyuu serve \
   --config kyuu.yaml \
-  --auto-contain auto \
+  --auto-contain observe \
   --forensics-dir ./.kyuu/forensics
 ```

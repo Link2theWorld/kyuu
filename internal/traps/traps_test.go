@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -262,7 +263,7 @@ func TestPlugins_RegisterAllAndFourTrapTypes(t *testing.T) {
 	if trapEnv.Tier != core.TrapTierInternal || len(filesEnv) != 1 || filesEnv[0].Mode != "0600" {
 		t.Fatalf("unexpected fake_env output: trap=%+v files=%+v", trapEnv, filesEnv)
 	}
-	if !strings.HasPrefix(trapEnv.DefangedURL, "hxxps[://]canary[.]acme[.]workers[.]dev/canary/internal/") {
+	if !strings.HasPrefix(trapEnv.DefangedURL, "hxxps[://]canary[.]acme[.]workers[.]dev/relay/internal/") {
 		t.Fatalf("DefangedURL not properly defanged: %q", trapEnv.DefangedURL)
 	}
 	for k, v := range trapEnv.Metadata {
@@ -313,13 +314,24 @@ func TestPlugins_RegisterAllAndFourTrapTypes(t *testing.T) {
 		Host:        "host-01",
 		Location:    "/home/deploy_old/.aws/credentials.bak",
 		CallbackURL: "https://canary.acme.workers.dev",
-		Params:      map[string]string{"mode": "cloudtrail"},
+		Params:      awsTestKey(map[string]string{"mode": "cloudtrail", "token_id": "aws_111122223333444455556666"}),
 	})
 	if err != nil {
 		t.Fatalf("AWSCanaryPlugin.Issue (cloudtrail): %v", err)
 	}
-	if trapAWS.Tier != core.TrapTierInternal || len(filesAWS) != 2 {
-		t.Fatalf("expected 2 files for cloudtrail aws_canary, got %d", len(filesAWS))
+	if trapAWS.Tier != core.TrapTierInternal || len(filesAWS) != 1 || !strings.Contains(filesAWS[0].Content, "aws_access_key_id = AKIAIOSFODNN7EXAMPLE\n") {
+		t.Fatalf("unexpected cloudtrail aws_canary output: trap=%+v files=%+v", trapAWS, filesAWS)
+	}
+	// The operator sets up the rule that reports the key; nothing about it goes to the server.
+	var pattern struct {
+		Detail struct {
+			UserIdentity struct {
+				UserName []string `json:"userName"`
+			} `json:"userIdentity"`
+		} `json:"detail"`
+	}
+	if err := json.Unmarshal([]byte(trapAWS.Metadata["eventbridge_pattern"]), &pattern); err != nil || !reflect.DeepEqual(pattern.Detail.UserIdentity.UserName, []string{trapAWS.Metadata["iam_user"]}) {
+		t.Fatalf("eventbridge_pattern %q: %v", trapAWS.Metadata["eventbridge_pattern"], err)
 	}
 
 	// DNS canary must require Thinkst mode.
@@ -1089,10 +1101,10 @@ func TestReceiver_ThinkstAWSKeyWebhookUsesKYUUPathToken(t *testing.T) {
 			Host:        "host-03",
 			Location:    "/opt/app/.aws/credentials.bak",
 			CallbackURL: srv.URL,
-			Params: map[string]string{
+			Params: awsTestKey(map[string]string{
 				"mode":     "thinkst",
 				"token_id": tokenID,
-			},
+			}),
 		}},
 	}); err != nil {
 		t.Fatalf("PlanBundle: %v", err)
@@ -1140,10 +1152,10 @@ func TestReceiver_ThinkstStaleEmbeddedTokenFallsBackToPathToken(t *testing.T) {
 		Host:        "db-01",
 		Location:    "/opt/app/.aws/credentials.bak",
 		CallbackURL: srv.URL,
-		Params: map[string]string{
+		Params: awsTestKey(map[string]string{
 			"mode":     "thinkst",
 			"token_id": tokenID,
-		},
+		}),
 	}}}); err != nil {
 		t.Fatalf("PlanBundle: %v", err)
 	}
@@ -1195,10 +1207,10 @@ func TestReceiver_CloudTrailSharedDestinationUsesEmbeddedTrapToken(t *testing.T)
 			Host:        tc.host,
 			Location:    "/opt/app/.aws/credentials.bak",
 			CallbackURL: srv.URL,
-			Params: map[string]string{
+			Params: awsTestKey(map[string]string{
 				"mode":     "cloudtrail",
 				"token_id": tc.token,
-			},
+			}),
 		})
 	}
 	if _, err := PlanBundle(ctx, PlanOptions{Store: st, Specs: specs}); err != nil {
@@ -1258,10 +1270,10 @@ func TestReceiver_ThinkstDNSAndCloudTrailWebhooks_InactiveTrap_AndPathValidation
 				Host:        "host-01",
 				Location:    "/home/deploy_old/.aws/credentials.bak",
 				CallbackURL: srv.URL,
-				Params: map[string]string{
+				Params: awsTestKey(map[string]string{
 					"mode":     "cloudtrail",
 					"token_id": "aws_111122223333444455556666",
-				},
+				}),
 			},
 			{
 				PluginID:    PluginIDAWSCanary,

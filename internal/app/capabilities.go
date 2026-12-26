@@ -132,10 +132,6 @@ func BuildCapabilitiesManifest(g GlobalOptions) CapabilitiesManifest {
 	if wafAction == "" {
 		wafAction = core.DefaultAutoDefenseWAFAction
 	}
-	enfMode := strings.TrimSpace(cfg.Enforcement.Mode)
-	if enfMode == "" {
-		enfMode = "observe"
-	}
 	llmProv := strings.TrimSpace(cfg.LLM.Provider)
 	if llmProv == "" {
 		llmProv = "none"
@@ -171,9 +167,10 @@ func BuildCapabilitiesManifest(g GlobalOptions) CapabilitiesManifest {
 			{Name: "waf", Subcommands: []string{"inspect", "preview", "upsert", "rollback"}, JSONSupported: true, Mutating: true, Summary: "Inspect, preview, author/modify, or roll back Cloudflare and local Nginx/Caddy WAF rules"},
 			{Name: "enforce", Subcommands: []string{"status", "list", "inspect", "apply", "approve", "deny", "rollback", "off", "on"}, JSONSupported: true, Mutating: true, Summary: "Inspect, hot-deploy, approve, deny, roll back, or stop host firewall and edge enforcement"},
 			{Name: "tui", JSONSupported: true, Mutating: true, Summary: "Full-screen interactive Myntra-styled TUI with ARTEX-style asset topology graph"},
-			{Name: "show", JSONSupported: true, Mutating: true, Summary: "Inspect finding details or record accept/allowlist lifecycle decisions"},
+			{Name: "show", JSONSupported: true, Mutating: true, Summary: "List active findings, inspect one, or record accept/allowlist lifecycle decisions"},
 			{Name: "ask", JSONSupported: true, Summary: "Strictly read-only natural-language query across stored findings and facts"},
 			{Name: "forensics", Subcommands: []string{"capture", "verify"}, JSONSupported: true, Summary: "Capture Ed25519-signed DFIR bundles or verify cryptographic integrity"},
+			{Name: "abuse", Subcommands: []string{"prepare", "list", "show", "send", "done", "drop", "check"}, JSONSupported: true, Mutating: true, Summary: "Write reports about attackers to the networks that they come from, and send them once confirmed"},
 			{Name: "trap", Subcommands: []string{"plan", "test", "listen", "inference"}, JSONSupported: true, Mutating: true, Summary: "Plan two-tier canary decoys, run callback self-tests, listen for protocol decoys, or answer stolen decoy AI keys"},
 			{Name: "egress", JSONSupported: true, Summary: "Audit outbound firewall policy and generate reviewable allowlist scripts"},
 			{Name: "approve", JSONSupported: true, Mutating: true, Summary: "Execute human-approved time-bounded Cloudflare WAF IP mitigation"},
@@ -204,7 +201,7 @@ func BuildCapabilitiesManifest(g GlobalOptions) CapabilitiesManifest {
 				SSHLogWatchers:         len(cfg.AutoDefense.SSHLogPaths),
 			},
 			Enforcement: EnforcementPostureSummary{
-				Mode:                 enfMode,
+				Mode:                 cfg.EnforcementMode(),
 				LocalWAFEnabled:      cfg.Enforcement.LocalWAF.Enabled,
 				LocalWAFEngine:       strings.TrimSpace(cfg.Enforcement.LocalWAF.Engine),
 				CloudflareWAFEnabled: cfg.Cloudflare.WAF.Enabled,

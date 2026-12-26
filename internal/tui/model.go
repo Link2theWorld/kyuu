@@ -106,6 +106,9 @@ type Snapshot struct {
 	Header             string                   `json:"header"`
 	ConfigPath         string                   `json:"config_path,omitempty"`
 	HostsScanned       int                      `json:"hosts_scanned"`
+	Audited            bool                     `json:"audited"` // false until an audit stored results
+	FailedSources      []core.SourceFailure     `json:"failed_sources,omitempty"`
+	Unread             []core.UnreadPart        `json:"unread,omitempty"`
 	ZeroTrust          core.ZeroTrustScore      `json:"zero_trust"`
 	Findings           []core.Finding           `json:"findings"`
 	Graph              topology.AssetGraph      `json:"graph"`
@@ -761,7 +764,7 @@ func (m *Model) requestEnforcementConfirm(recs []core.EnforcementRecord, kind Ac
 		return
 	}
 	rec := recs[m.EnforceCursor]
-	if rec.Status != requiredStatus {
+	if rec.Status != requiredStatus && !(requiredStatus == core.EnforcementActive && rec.Open()) {
 		m.SetStatus(fmt.Sprintf("Cannot %s record in status %q (requires %q)", kind, rec.Status, requiredStatus), true)
 		return
 	}
@@ -911,7 +914,7 @@ func (m *Model) filteredEnforcements() []core.EnforcementRecord {
 				continue
 			}
 		case "active":
-			if rec.Status != core.EnforcementActive {
+			if !rec.Open() {
 				continue
 			}
 		}

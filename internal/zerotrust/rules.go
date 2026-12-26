@@ -1,11 +1,11 @@
 package zerotrust
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net"
-	"os"
-	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,7 +13,6 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
-	"github.com/Link2theWorld/kyuu/internal/secrets"
 )
 
 const (
@@ -51,6 +50,13 @@ func DefaultRules() []core.Rule {
 			},
 		},
 		core.RuleFunc{
+			RuleID:     RuleZT02SSHPasswordLogin,
+			ModuleName: ModuleID,
+			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
+				return evaluateSSHPasswordLogin(eval)
+			},
+		},
+		core.RuleFunc{
 			RuleID:     RuleZT02PublicManagementPanel,
 			ModuleName: ModuleID,
 			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
@@ -64,6 +70,13 @@ func DefaultRules() []core.Rule {
 				return evaluateContainerLeastPrivilege(eval)
 			},
 		},
+		core.RuleFunc{
+			RuleID:     RuleUnconfirmedChange,
+			ModuleName: ModuleID,
+			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
+				return evaluateUnconfirmedChanges(eval)
+			},
+		},
 	}
 	rules = append(rules, windowsRules()...)
 	return append(rules, aiReconRules()...)
@@ -73,14 +86,6 @@ func DefaultRules() []core.Rule {
 func RegisterAll(reg *core.Registry) error {
 	if reg == nil {
 		return fmt.Errorf("zerotrust: nil registry")
-	}
-	for _, tpl := range WindowsTemplates() {
-		if _, exists := reg.RemediationTemplate(tpl.ID()); exists {
-			continue
-		}
-		if err := reg.RegisterRemediationTemplate(tpl); err != nil {
-			return err
-		}
 	}
 	for _, r := range DefaultRules() {
 		if _, exists := reg.Rule(r.ID()); exists {
@@ -101,13 +106,13 @@ type socketCandidate struct {
 	port         int
 	process      string
 	service      string
-	pkg          string
 	tunnel       string
 	authEnabled  bool
 	hasAuthInfo  bool
 	signupOpen   bool
 	hasSignup    bool
 	reachability core.Reachability
+	serviceBehind
 }
 
 func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
@@ -141,6 +146,7 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 		iface := strings.TrimSpace(strVal(f.Data, "interface"))
 		tunnel := strings.TrimSpace(strVal(f.Data, "tunnel"))
 		fwAllowed, hasFW := boolVal(f.Data, "firewall_allowed")
+		privateClosed, _ := boolVal(f.Data, "private_closed")
 		extVer, _ := boolVal(f.Data, "external_verified")
 
 		extPorts, cached := extPortsCache[f.TargetID]
@@ -152,15 +158,12 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 			extVer = true
 		}
 
-		service := strings.TrimSpace(strVal(f.Data, "service"))
-		if service == "" || isGenericServiceLabel(service) {
-			if ai, ok := aiServiceFromContainers(eval, f.TargetID, port); ok {
-				service = ai.Slug
-			}
-		}
-
 		tunnels := eval.TargetFacts(f.TargetID, "host.tunnel")
-		reach := classifySocketReachability(bindAddr, iface, tunnel, port, hasFW, fwAllowed, extEnabled && extVer, tunnels)
+		seenAt := cmp.Or(core.SocketAddress(f.Data), bindAddr)
+		reach := classifySocketReachability(seenAt, iface, tunnel, port, hasFW, fwAllowed, extEnabled && extVer, tunnels)
+		if privateClosed && reach.Level == core.ReachInternalOnly {
+			reach = core.Reachability{Level: core.ReachLocalOnly, Sources: []string{"socket", "firewall"}}
+		}
 
 		authEnabled, hasAuth := boolVal(f.Data, "auth_enabled")
 		if explicitHasAuth, ok := boolVal(f.Data, "has_auth_info"); ok {
@@ -178,12 +181,13 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 			iface:        iface,
 			port:         port,
 			process:      strings.TrimSpace(strVal(f.Data, "process")),
-			service:      service,
-			pkg:          strings.TrimSpace(strVal(f.Data, "package")),
+			service:      strings.TrimSpace(strVal(f.Data, "service")),
 			tunnel:       tunnel,
 			authEnabled:  authEnabled,
 			hasAuthInfo:  hasAuth,
 			reachability: reach,
+
+			serviceBehind: identifyService(eval, f, proto, port),
 		}
 
 		sk := socketKey{targetID: f.TargetID, proto: proto, port: port}
@@ -217,70 +221,13 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 }
 
 func evaluatePublicDatabases(eval core.EvalContext) ([]core.Finding, error) {
-	sockets := collectClassifiedSockets(eval)
-	now := evalNow(eval)
-	var findings []core.Finding
-
-	for _, s := range sockets {
-		dbDisplay, dbSlug, isDB := identifyDatabaseSocket(s)
-		if !isDB {
-			continue
-		}
-		if !s.reachability.IsPublic() {
-			continue
-		}
-
-		tplID := remediation.TemplateZT02DatabaseBindLocalhost
-		if dbSlug == "redis" {
-			tplID = remediation.TemplateZT02RedisBindLocalhost
-		}
-
-		ev := map[string]any{
-			"zt_law":       string(core.LawZT02),
-			"service":      dbSlug,
-			"process":      s.process,
-			"bind_address": s.bindAddress,
-			"port":         s.port,
-			"proto":        s.proto,
-		}
-		if s.hasAuthInfo {
-			ev["auth_enabled"] = s.authEnabled
-		}
-
-		assetID := fmt.Sprintf("%s:%s:%d", s.targetID, s.proto, s.port)
-		f := core.Finding{
-			RuleID:   RuleZT02PublicDatabase,
-			Module:   ModuleID,
-			Title:    fmt.Sprintf("%s %d open to the internet", dbDisplay, s.port),
-			Severity: core.RiskCritical,
-			Impact:   core.ImpactDataExposure,
-			Asset: core.Asset{
-				Type:     "socket",
-				ID:       assetID,
-				Name:     dbDisplay,
-				Host:     s.targetID,
-				Location: fmt.Sprintf("%s:%d", s.bindAddress, s.port),
-				Scope:    core.AssetScopeHost,
-			},
-			Reachability: s.reachability,
-			Remediation: core.RemediationPlan{
-				TemplateID: tplID,
-			},
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
-		}
-		f.SetEvidence(ev)
-		f.EnsureFingerprint(fmt.Sprintf("%s:%d", dbSlug, s.port))
-		attachSingleRemediation(&f)
-		findings = append(findings, f)
-	}
-
-	return findings, nil
+	kinds := []core.ServiceKind{core.ServiceDatabase, core.ServiceStore, core.ServiceFiles}
+	return append(exposureFindings(eval, RuleZT02PublicDatabase, kinds...), routeFindings(eval, RuleZT02PublicDatabase, kinds...)...), nil
 }
 
 func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 	sockets := collectClassifiedSockets(eval)
+	hosts := remediation.Hosts(eval.Facts)
 	now := evalNow(eval)
 	var findings []core.Finding
 
@@ -290,6 +237,10 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 		}
 		if !s.reachability.IsPublic() {
 			continue
+		}
+		severity := core.RiskMedium
+		if h := hosts[s.targetID]; h != nil && h.SSHD != nil && !h.SSHD.AcceptsPasswords() {
+			severity = core.RiskLow // only the holder of a key gets in
 		}
 
 		ev := map[string]any{
@@ -306,7 +257,7 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 			RuleID:   RuleZT02PublicSSH,
 			Module:   ModuleID,
 			Title:    fmt.Sprintf("SSH %d open to the internet · %s", s.port, s.targetID),
-			Severity: core.RiskMedium,
+			Severity: severity,
 			Impact:   core.ImpactServiceCompromise,
 			Asset: core.Asset{
 				Type:     "socket",
@@ -326,9 +277,6 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 		}
 		f.SetEvidence(ev)
 		f.EnsureFingerprint(fmt.Sprintf("ssh:%d", s.port))
-		if isWindowsTarget(eval, s.targetID) {
-			f.Remediation = winExposureRemediation(winSocketFirewall(eval, s), s)
-		}
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
@@ -337,92 +285,18 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 }
 
 func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, error) {
+	kinds := []core.ServiceKind{core.ServiceControl, core.ServiceDesktop, core.ServiceAdmin, core.ServiceMonitoring, core.ServiceApp}
+	findings := append(exposureFindings(eval, RuleZT02PublicManagementPanel, kinds...), routeFindings(eval, RuleZT02PublicManagementPanel, kinds...)...)
 	sockets := collectClassifiedSockets(eval)
 	now := evalNow(eval)
-	var findings []core.Finding
 	emitted := make(map[string]bool)
 
-	// 1. Direct listening sockets for Portainer, Coolify, Dokploy, Grafana.
-	for _, s := range sockets {
-		display, slug, impact, isPanel := identifyManagementPanelSocket(s)
-		if !isPanel {
-			continue
-		}
-		// Strictly suppress panels isolated behind Tailscale, WireGuard, Cloudflare Tunnel, or loopback (neg-01, neg-05).
-		if !s.reachability.IsPublic() {
-			continue
-		}
-
-		assetID := fmt.Sprintf("%s:%s:%d", s.targetID, s.proto, s.port)
-		if emitted[assetID] {
-			continue
-		}
-		emitted[assetID] = true
-
-		ev := map[string]any{
-			"zt_law":       string(core.LawZT02),
-			"service":      slug,
-			"process":      s.process,
-			"bind_address": s.bindAddress,
-			"port":         s.port,
-			"proto":        s.proto,
-		}
-
-		severity := core.RiskHigh
-		title := fmt.Sprintf("%s %d open to the internet", display, s.port)
-		if ai, ok := core.AIServiceBySlug(slug); ok {
-			if ai.Critical {
-				severity = core.RiskCritical
-			}
-			if s.hasAuthInfo {
-				ev["auth_enabled"] = s.authEnabled
-				if !s.authEnabled {
-					title += " · no auth"
-					severity = core.RiskCritical
-				}
-			}
-			if s.hasSignup {
-				ev["signup_open"] = s.signupOpen
-				if s.signupOpen {
-					title += " · signup open"
-				}
-			}
-		}
-
-		f := core.Finding{
-			RuleID:   RuleZT02PublicManagementPanel,
-			Module:   ModuleID,
-			Title:    title,
-			Severity: severity,
-			Impact:   impact,
-			Asset: core.Asset{
-				Type:     "socket",
-				ID:       assetID,
-				Name:     display,
-				Host:     s.targetID,
-				Location: fmt.Sprintf("%s:%d", s.bindAddress, s.port),
-				Scope:    core.AssetScopeHost,
-			},
-			Reachability: s.reachability,
-			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT02PanelTunnelIsolate,
-			},
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
-		}
-		f.SetEvidence(ev)
-		f.EnsureFingerprint(fmt.Sprintf("%s:%d", slug, s.port))
-		if isWindowsTarget(eval, s.targetID) {
-			f.Remediation = winExposureRemediation(winSocketFirewall(eval, s), s)
-		}
-		attachSingleRemediation(&f)
-		findings = append(findings, f)
-	}
-
-	// 2. Public reverse-proxy routes forwarding directly to a management panel (not behind Cloudflare Tunnel / Tailscale).
+	// What is known about Traefik, and about web servers whose settings only a file or an audit without root showed
+	// (not behind Cloudflare Tunnel / Tailscale).
 	for _, rf := range eval.FactsOfKind("host.proxy_route") {
-		if rf.TargetID == "" {
+		if rf.TargetID == "" || slices.ContainsFunc(eval.TargetFacts(rf.TargetID, core.FactKindHostWebServer), func(w core.Fact) bool {
+			return strVal(w.Data, "server") == strVal(rf.Data, "proxy_kind")
+		}) {
 			continue
 		}
 		pub, ok := boolVal(rf.Data, "public")
@@ -431,8 +305,8 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 		}
 		upstream := strings.ToLower(strings.TrimSpace(strVal(rf.Data, "upstream")))
 		hostHeader := strings.ToLower(strings.TrimSpace(strVal(rf.Data, "host")))
-		display, slug, impact, isPanel := identifyPanelFromProxy(upstream, hostHeader, sockets, rf.TargetID)
-		if !isPanel {
+		svc, ok := panelBehindProxy(upstream, hostHeader, sockets, rf.TargetID)
+		if !ok {
 			continue
 		}
 		// Suppress if the target upstream is isolated via Cloudflare Tunnel.
@@ -441,7 +315,7 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 			continue
 		}
 
-		assetID := fmt.Sprintf("%s:proxy:%s", rf.TargetID, slug)
+		assetID := fmt.Sprintf("%s:proxy:%s", rf.TargetID, svc.Slug)
 		if emitted[assetID] {
 			continue
 		}
@@ -450,7 +324,7 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 		cfgPath := strVal(rf.Data, "config_path")
 		ev := map[string]any{
 			"zt_law":      string(core.LawZT02),
-			"service":     slug,
+			"service":     svc.Slug,
 			"proxy_kind":  strVal(rf.Data, "proxy_kind"),
 			"config_path": cfgPath,
 			"host":        strVal(rf.Data, "host"),
@@ -460,13 +334,13 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 		f := core.Finding{
 			RuleID:   RuleZT02PublicManagementPanel,
 			Module:   ModuleID,
-			Title:    fmt.Sprintf("%s exposed via public reverse proxy · %s", display, rf.TargetID),
+			Title:    fmt.Sprintf("%s exposed via public reverse proxy · %s", svc.Display, rf.TargetID),
 			Severity: core.RiskHigh,
-			Impact:   impact,
+			Impact:   svc.EffectiveImpact(),
 			Asset: core.Asset{
 				Type:     "proxy_route",
 				ID:       assetID,
-				Name:     display,
+				Name:     svc.Display,
 				Host:     rf.TargetID,
 				Location: cfgPath,
 				Scope:    core.AssetScopeHost,
@@ -476,84 +350,19 @@ func evaluatePublicManagementPanels(eval core.EvalContext) ([]core.Finding, erro
 				Sources: []string{"proxy_route"},
 			},
 			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT02PanelTunnelIsolate,
+				TemplateID: remediation.TemplateZT02CloseRoute,
 			},
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
 			LastSeenAt:  now,
 		}
 		f.SetEvidence(ev)
-		f.EnsureFingerprint(slug + ":" + hostHeader)
+		f.EnsureFingerprint(svc.Slug + ":" + hostHeader)
 		attachSingleRemediation(&f)
 		findings = append(findings, f)
 	}
 
 	return findings, nil
-}
-
-type containerRecord struct {
-	targetID            string
-	name                string
-	image               string
-	composePath         string
-	user                string
-	runningAsRoot       bool
-	privileged          bool
-	dockerSockMounted   bool
-	sensitiveHostMounts []string
-	dangerousCaps       []string
-}
-
-func (c containerRecord) hasViolation() bool {
-	return c.privileged || c.dockerSockMounted || c.runningAsRoot ||
-		len(c.sensitiveHostMounts) > 0 || len(c.dangerousCaps) > 0
-}
-
-// EvaluateContainerCompliance counts total and least-privilege-compliant Docker containers in eval,
-// treating any non-compliant container whose violation matches a suppressed (accepted/allowlisted)
-// ZT-06 finding as compliant so finding suppression is reflected consistently in Zero Trust scoring.
-func EvaluateContainerCompliance(eval core.EvalContext, suppressed []core.Finding) (total, compliant int) {
-	containers := collectContainers(eval)
-	total = len(containers)
-	for _, c := range containers {
-		if !c.hasViolation() || isContainerSuppressed(c, suppressed) {
-			compliant++
-		}
-	}
-	return total, compliant
-}
-
-func isContainerSuppressed(c containerRecord, suppressed []core.Finding) bool {
-	if len(suppressed) == 0 {
-		return false
-	}
-	containerAssetID := fmt.Sprintf("%s:container:%s", c.targetID, c.name)
-	composeAssetID := ""
-	if c.composePath != "" {
-		composeAssetID = fmt.Sprintf("%s:compose:%s", c.targetID, c.composePath)
-	}
-	for _, sf := range suppressed {
-		if sf.RuleID != RuleZT06ContainerPrivilege && !isZT06Finding(sf) {
-			continue
-		}
-		if sf.Asset.ID != "" {
-			if sf.Asset.ID == containerAssetID || (composeAssetID != "" && sf.Asset.ID == composeAssetID) {
-				return true
-			}
-		}
-		if sf.Asset.Host != "" && sf.Asset.Host != c.targetID {
-			continue
-		}
-		if c.composePath != "" && sf.Asset.Type == "compose" && sf.Asset.Location == c.composePath {
-			return true
-		}
-		for _, key := range []string{"privileged_containers", "docker_sock_containers", "root_containers"} {
-			if containsStr(strSliceVal(sf.Evidence, key), c.name) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // IsWindowsRule reports whether ruleID is one of the built-in Windows host rules.
@@ -573,352 +382,10 @@ func IsWindowsRule(ruleID string) bool {
 	}
 }
 
-func collectContainers(eval core.EvalContext) []containerRecord {
-	composeHintByTarget := inferTargetComposePaths(eval)
-
-	var out []containerRecord
-	seen := make(map[string]bool)
-
-	for _, f := range eval.FactsOfKind("container.runtime") {
-		name := strings.TrimPrefix(strings.TrimSpace(strVal(f.Data, "name")), "/")
-		if f.TargetID == "" || name == "" {
-			continue
-		}
-		dedup := f.TargetID + "|" + name
-		if seen[dedup] {
-			continue
-		}
-		seen[dedup] = true
-
-		user := strings.TrimSpace(strVal(f.Data, "user"))
-		runAsRoot, hasRootFlag := boolVal(f.Data, "running_as_root")
-		if !hasRootFlag {
-			runAsRoot = isRootContainerUser(user)
-		} else if !runAsRoot && isExplicitRootUser(user) {
-			runAsRoot = true
-		}
-
-		priv, _ := boolVal(f.Data, "privileged")
-		sockMounted, _ := boolVal(f.Data, "docker_sock_mounted")
-		mounts := filterSensitiveMounts(strSliceVal(f.Data, "sensitive_host_mounts"))
-		for _, m := range mounts {
-			if strings.Contains(m, "docker.sock") {
-				sockMounted = true
-			}
-		}
-		if sockMounted && !containsStr(mounts, "/var/run/docker.sock") {
-			mounts = append([]string{"/var/run/docker.sock"}, mounts...)
-		}
-		caps := filterDangerousCaps(strSliceVal(f.Data, "dangerous_caps"))
-
-		composePath := strings.TrimSpace(strVal(f.Data, "compose_path"))
-		if composePath == "" {
-			composePath = composeHintByTarget[f.TargetID]
-		}
-
-		out = append(out, containerRecord{
-			targetID:            f.TargetID,
-			name:                name,
-			image:               strVal(f.Data, "image"),
-			composePath:         composePath,
-			user:                user,
-			runningAsRoot:       runAsRoot,
-			privileged:          priv,
-			dockerSockMounted:   sockMounted,
-			sensitiveHostMounts: mounts,
-			dangerousCaps:       caps,
-		})
-	}
-	return out
-}
-
-func inferTargetComposePaths(eval core.EvalContext) map[string]string {
-	hints := make(map[string]string)
-	for _, sf := range eval.FactsOfKind("secret.metadata") {
-		if sf.TargetID == "" || hints[sf.TargetID] != "" {
-			continue
-		}
-		loc := strings.TrimSpace(strVal(sf.Data, "location"))
-		if secrets.IsComposeFilename(loc) {
-			hints[sf.TargetID] = loc
-		}
-	}
-	if eval.Config != nil {
-		for _, t := range eval.Config.Targets {
-			if hints[t.ID] != "" {
-				continue
-			}
-			if len(t.ComposePaths) > 0 && strings.TrimSpace(t.ComposePaths[0]) != "" {
-				hints[t.ID] = strings.TrimSpace(t.ComposePaths[0])
-				continue
-			}
-			if t.FixturePath != "" {
-				_ = filepath.WalkDir(t.FixturePath, func(p string, d os.DirEntry, err error) error {
-					if err != nil || d.IsDir() || hints[t.ID] != "" {
-						return nil
-					}
-					if secrets.IsComposeFilename(d.Name()) {
-						if rel, relErr := filepath.Rel(t.FixturePath, p); relErr == nil {
-							hints[t.ID] = "/" + filepath.ToSlash(rel)
-						}
-					}
-					return nil
-				})
-			}
-		}
-	}
-	return hints
-}
-
-func evaluateContainerLeastPrivilege(eval core.EvalContext) ([]core.Finding, error) {
-	containers := collectContainers(eval)
-	now := evalNow(eval)
-
-	type groupKey struct {
-		targetID    string
-		composePath string
-		singleName  string
-	}
-	grouped := make(map[groupKey][]containerRecord)
-	var order []groupKey
-
-	for _, c := range containers {
-		if !c.hasViolation() {
-			continue
-		}
-		var gk groupKey
-		if c.composePath != "" {
-			gk = groupKey{targetID: c.targetID, composePath: c.composePath}
-		} else {
-			gk = groupKey{targetID: c.targetID, singleName: c.name}
-		}
-		if _, exists := grouped[gk]; !exists {
-			order = append(order, gk)
-		}
-		grouped[gk] = append(grouped[gk], c)
-	}
-
-	sort.Slice(order, func(i, j int) bool {
-		if order[i].targetID != order[j].targetID {
-			return order[i].targetID < order[j].targetID
-		}
-		if order[i].composePath != order[j].composePath {
-			return order[i].composePath < order[j].composePath
-		}
-		return order[i].singleName < order[j].singleName
-	})
-
-	var findings []core.Finding
-	for _, gk := range order {
-		recs := grouped[gk]
-		var (
-			privContainers []string
-			sockContainers []string
-			rootContainers []string
-			allMounts      []string
-			allCaps        []string
-		)
-		for _, r := range recs {
-			if r.privileged {
-				privContainers = append(privContainers, r.name)
-			}
-			if r.dockerSockMounted {
-				sockContainers = append(sockContainers, r.name)
-			}
-			if r.runningAsRoot {
-				rootContainers = append(rootContainers, r.name)
-			}
-			for _, m := range r.sensitiveHostMounts {
-				if !containsStr(allMounts, m) {
-					allMounts = append(allMounts, m)
-				}
-			}
-			for _, capName := range r.dangerousCaps {
-				if !containsStr(allCaps, capName) {
-					allCaps = append(allCaps, capName)
-				}
-			}
-		}
-
-		var (
-			asset       core.Asset
-			displayBase string
-		)
-		if gk.composePath != "" {
-			displayBase = filepath.Base(gk.composePath)
-			asset = core.Asset{
-				Type:     "compose",
-				ID:       fmt.Sprintf("%s:compose:%s", gk.targetID, gk.composePath),
-				Name:     displayBase,
-				Host:     gk.targetID,
-				Location: gk.composePath,
-				Scope:    core.AssetScopeRepo,
-			}
-		} else {
-			displayBase = gk.singleName
-			asset = core.Asset{
-				Type:     "container",
-				ID:       fmt.Sprintf("%s:container:%s", gk.targetID, gk.singleName),
-				Name:     gk.singleName,
-				Host:     gk.targetID,
-				Location: gk.singleName,
-				Scope:    core.AssetScopeHost,
-			}
-		}
-
-		title := formatZT06Title(privContainers, sockContainers, rootContainers, displayBase)
-		severity := core.RiskMedium
-		impact := core.ImpactServiceCompromise
-		if len(privContainers) > 0 || len(sockContainers) > 0 || len(allMounts) > 0 || len(allCaps) > 0 {
-			severity = core.RiskHigh
-			impact = core.ImpactRootOrEscape
-		}
-
-		ev := map[string]any{
-			"zt_law":                 string(core.LawZT06),
-			"privileged_containers":  privContainers,
-			"docker_sock_containers": sockContainers,
-			"root_containers":        rootContainers,
-			"sensitive_host_mounts":  allMounts,
-			"dangerous_caps":         allCaps,
-		}
-		if gk.composePath != "" {
-			ev["compose_path"] = gk.composePath
-		}
-
-		f := core.Finding{
-			RuleID:   RuleZT06ContainerPrivilege,
-			Module:   ModuleID,
-			Title:    title,
-			Severity: severity,
-			Impact:   impact,
-			Asset:    asset,
-			Reachability: core.Reachability{
-				Level:   core.ReachLocalOnly,
-				Sources: []string{"container_runtime"},
-			},
-			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT06ContainerLeastPrivilege,
-			},
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
-		}
-		f.SetEvidence(ev)
-		f.EnsureFingerprint(strings.Join(append(append([]string{}, privContainers...), sockContainers...), ","))
-		attachSingleRemediation(&f)
-		findings = append(findings, f)
-	}
-
-	return findings, nil
-}
-
-func formatZT06Title(privs, socks, roots []string, base string) string {
-	switch {
-	case len(privs) > 0 && len(socks) > 0:
-		if len(privs) == 1 {
-			return fmt.Sprintf("1 privileged container and docker.sock mount · %s", base)
-		}
-		return fmt.Sprintf("%d privileged containers and docker.sock mount · %s", len(privs), base)
-	case len(privs) > 0:
-		if len(privs) == 1 {
-			return fmt.Sprintf("1 privileged container · %s", base)
-		}
-		return fmt.Sprintf("%d privileged containers · %s", len(privs), base)
-	case len(socks) > 0:
-		return fmt.Sprintf("Container docker.sock mount · %s", base)
-	case len(roots) > 0:
-		if len(roots) == 1 {
-			return fmt.Sprintf("Container running as root · %s", base)
-		}
-		return fmt.Sprintf("%d containers running as root · %s", len(roots), base)
-	default:
-		return fmt.Sprintf("Container least-privilege violation · %s", base)
-	}
-}
-
-func identifyDatabaseSocket(s socketCandidate) (displayName, slug string, ok bool) {
-	combined := strings.ToLower(s.service + " " + s.process + " " + s.pkg)
-	switch {
-	case s.port == 6379 || strings.Contains(combined, "redis"):
-		return "Redis", "redis", true
-	case s.port == 5432 || strings.Contains(combined, "postgres"):
-		return "PostgreSQL", "postgresql", true
-	case s.port == 3306 || strings.Contains(combined, "mysql") || strings.Contains(combined, "mariadb"):
-		return "MySQL", "mysql", true
-	case s.port == 27017 || strings.Contains(combined, "mongo"):
-		return "MongoDB", "mongodb", true
-	default:
-		return "", "", false
-	}
-}
-
 func isSSHSocket(s socketCandidate) bool {
 	svc := strings.ToLower(s.service)
 	proc := strings.ToLower(s.process)
 	return s.port == 22 || svc == "ssh" || proc == "sshd"
-}
-
-func identifyManagementPanelSocket(s socketCandidate) (displayName, slug string, impact core.ImpactLevel, ok bool) {
-	proc := strings.ToLower(strings.TrimSpace(s.process))
-	svc := strings.ToLower(strings.TrimSpace(s.service))
-	pkg := strings.ToLower(strings.TrimSpace(s.pkg))
-
-	// Exclude reverse-proxy ingress daemons (e.g. Coolify's Traefik "coolify-proxy" on 80/443);
-	// public proxy routes forwarding to an actual panel are evaluated separately via host.proxy_route facts.
-	switch proc {
-	case "traefik", "caddy", "nginx", "haproxy", "envoy":
-		return "", "", "", false
-	}
-	if strings.HasSuffix(svc, "-proxy") || svc == "proxy" || svc == "reverse-proxy" {
-		return "", "", "", false
-	}
-
-	if ai, ok := aiServiceForSocket(s); ok {
-		return ai.Display, ai.Slug, ai.Impact, true
-	}
-
-	switch {
-	case proc == "portainer" || svc == "portainer" || pkg == "portainer":
-		return "Portainer", "portainer", core.ImpactRootOrEscape, true
-	case proc == "coolify" || svc == "coolify" || svc == "coolify-panel" || pkg == "coolify":
-		return "Coolify", "coolify", core.ImpactRootOrEscape, true
-	case proc == "dokploy" || svc == "dokploy" || svc == "dokploy-panel" || pkg == "dokploy":
-		return "Dokploy", "dokploy", core.ImpactRootOrEscape, true
-	case proc == "grafana" || proc == "grafana-server" || svc == "grafana" || pkg == "grafana":
-		return "Grafana", "grafana", core.ImpactDataExposure, true
-	default:
-		return "", "", "", false
-	}
-}
-
-func identifyPanelFromProxy(upstream, hostHeader string, sockets []socketCandidate, targetID string) (string, string, core.ImpactLevel, bool) {
-	if ai, ok := core.AIServiceForHostname(hostHeader); ok {
-		return ai.Display, ai.Slug, ai.Impact, true
-	}
-	combined := upstream + " " + hostHeader
-	switch {
-	case strings.Contains(combined, "portainer"):
-		return "Portainer", "portainer", core.ImpactRootOrEscape, true
-	case strings.Contains(combined, "coolify"):
-		return "Coolify", "coolify", core.ImpactRootOrEscape, true
-	case strings.Contains(combined, "dokploy"):
-		return "Dokploy", "dokploy", core.ImpactRootOrEscape, true
-	case strings.Contains(combined, "grafana"):
-		return "Grafana", "grafana", core.ImpactDataExposure, true
-	}
-	// Check if upstream points to 127.0.0.1:<port> where <port> is a local panel socket on targetID.
-	for _, s := range sockets {
-		if s.targetID != targetID {
-			continue
-		}
-		portToken := fmt.Sprintf("127.0.0.1:%d", s.port)
-		localhostToken := fmt.Sprintf("localhost:%d", s.port)
-		if strings.Contains(upstream, portToken) || strings.Contains(upstream, localhostToken) {
-			return identifyManagementPanelSocket(s)
-		}
-	}
-	return "", "", "", false
 }
 
 func isProxyRouteBehindTunnel(upstream, hostHeader string, tunnels []core.Fact) bool {
@@ -939,85 +406,6 @@ func isProxyRouteBehindTunnel(upstream, hostHeader string, tunnels []core.Fact) 
 		}
 	}
 	return false
-}
-
-func isMgmtPlaneSocket(s socketCandidate) bool {
-	if isSSHSocket(s) || isWindowsRemoteSocket(s) {
-		return true
-	}
-	if _, _, ok := identifyDatabaseSocket(s); ok {
-		return true
-	}
-	if _, _, _, ok := identifyManagementPanelSocket(s); ok {
-		return true
-	}
-	return false
-}
-
-func isExplicitRootUser(user string) bool {
-	u := strings.ToLower(strings.TrimSpace(user))
-	return u == "0" || u == "root" || strings.HasPrefix(u, "0:") || strings.HasPrefix(u, "root:")
-}
-
-func isRootContainerUser(user string) bool {
-	u := strings.ToLower(strings.TrimSpace(user))
-	if u == "" {
-		return true
-	}
-	return isExplicitRootUser(u)
-}
-
-func filterSensitiveMounts(mounts []string) []string {
-	var out []string
-	for _, raw := range mounts {
-		m := strings.TrimSpace(raw)
-		if m == "" {
-			continue
-		}
-		src := strings.Split(m, ":")[0]
-		if isSensitiveHostPath(src) && !containsStr(out, src) {
-			out = append(out, src)
-		}
-	}
-	return out
-}
-
-func isSensitiveHostPath(p string) bool {
-	clean := filepath.ToSlash(strings.TrimSpace(p))
-	if clean == "/" {
-		return true
-	}
-	if strings.Contains(clean, "docker.sock") {
-		return true
-	}
-	for _, prefix := range []string{"/etc", "/root", "/proc", "/sys", "/boot", "/var/run/docker.sock", "/run/docker.sock"} {
-		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-func filterDangerousCaps(caps []string) []string {
-	dangerous := map[string]bool{
-		"SYS_ADMIN":       true,
-		"NET_ADMIN":       true,
-		"SYS_PTRACE":      true,
-		"SYS_MODULE":      true,
-		"DAC_READ_SEARCH": true,
-		"DAC_OVERRIDE":    true,
-		"SYS_RAWIO":       true,
-		"BPF":             true,
-		"ALL":             true,
-	}
-	var out []string
-	for _, c := range caps {
-		norm := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(c)), "CAP_")
-		if dangerous[norm] && !containsStr(out, norm) {
-			out = append(out, norm)
-		}
-	}
-	return out
 }
 
 func classifySocketReachability(
@@ -1200,7 +588,7 @@ func attachSingleRemediation(f *core.Finding) {
 		return
 	}
 	s := []core.Finding{*f}
-	remediation.AttachRemediations(nil, s)
+	remediation.AttachRemediations(nil, s, nil)
 	*f = s[0]
 }
 
@@ -1275,36 +663,4 @@ func strSliceVal(m map[string]any, key string) []string {
 	default:
 		return nil
 	}
-}
-
-// aiServiceForSocket identifies a self-hosted AI service by its service label, process, or unique default port.
-func aiServiceForSocket(s socketCandidate) (core.AIService, bool) {
-	if ai, ok := core.AIServiceBySlug(s.service); ok {
-		return ai, true
-	}
-	return core.AIServiceForProcess(s.process, s.port)
-}
-
-// aiServiceFromContainers maps a published host port to the AI service image of the container publishing it.
-func aiServiceFromContainers(eval core.EvalContext, targetID string, port int) (core.AIService, bool) {
-	for _, cf := range eval.TargetFacts(targetID, "container.runtime") {
-		ai, ok := core.AIServiceForImage(strVal(cf.Data, "image"))
-		if !ok {
-			continue
-		}
-		for _, hp := range core.PublishedHostPorts(strSliceVal(cf.Data, "ports")) {
-			if hp == port {
-				return ai, true
-			}
-		}
-	}
-	return core.AIService{}, false
-}
-
-func isGenericServiceLabel(service string) bool {
-	switch strings.ToLower(strings.TrimSpace(service)) {
-	case "", "http", "https", "http-alt", "https-alt", "tcp-unknown", "unknown":
-		return true
-	}
-	return false
 }

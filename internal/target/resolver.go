@@ -754,14 +754,16 @@ func resolveLocalOrFixture(raw, pathExpr string) (Spec, error) {
 	}
 	absPath = filepath.Clean(absPath)
 
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return Spec{}, fmt.Errorf("%w: %w", ErrInvalidTarget, err)
+	}
+	if !info.IsDir() {
+		return Spec{}, fmt.Errorf("%w: local target %q must be a directory", ErrInvalidTarget, pathExpr)
+	}
 	kind := KindLocal
-	if info, statErr := os.Stat(absPath); statErr == nil {
-		if !info.IsDir() {
-			return Spec{}, fmt.Errorf("%w: local target %q must be a directory", ErrInvalidTarget, pathExpr)
-		}
-		if isFixtureDirectory(absPath) {
-			kind = KindFixture
-		}
+	if isFixtureDirectory(absPath) {
+		kind = KindFixture
 	}
 
 	name := filepath.Base(absPath)

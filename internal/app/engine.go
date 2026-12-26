@@ -95,24 +95,30 @@ func buildRegistryWithClock(cfg *core.Config, vault *security.Vault, httpClient 
 	if cfg == nil {
 		return nil, func() {}, errors.New("app: nil config")
 	}
-
 	intelDB, cleanupIntel, err := loadIntelDB(cfg)
 	if err != nil {
 		return nil, func() {}, err
 	}
+	reg, err := newRegistry(cfg, intelDB, vault, httpClient, extra, now)
+	if err != nil {
+		cleanupIntel()
+		return nil, func() {}, err
+	}
+	return reg, cleanupIntel, nil
+}
 
+// newRegistry registers the plugins of BuildRegistry. Its rules match packages against intelDB.
+func newRegistry(cfg *core.Config, intelDB *nday.IntelDB, vault *security.Vault, httpClient *http.Client, extra func(*core.Registry) error, now func() time.Time) (*core.Registry, error) {
 	reg := core.NewRegistry()
 	if err := collectors.RegisterAll(reg,
 		collectors.WithConfig(cfg),
 		collectors.WithVault(vault),
 		collectors.WithHTTPClient(httpClient),
 	); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := nday.RegisterAll(reg, intelDB); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 
 	var transport http.RoundTripper
@@ -120,8 +126,7 @@ func buildRegistryWithClock(cfg *core.Config, vault *security.Vault, httpClient 
 		transport = httpClient.Transport
 	}
 	if err := identity.RegisterAll(reg, cfg.Trust, transport); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if httpClient == nil && len(cfg.Targets) > 0 && len(cfg.Trust.TrustedSSHKeyFingerprints) > 0 {
 		allFixtures := true
@@ -140,41 +145,33 @@ func buildRegistryWithClock(cfg *core.Config, vault *security.Vault, httpClient 
 		}
 	}
 	if err := secrets.RegisterAll(reg); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := zerotrust.RegisterAll(reg); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := remediation.RegisterAll(reg); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := traps.RegisterAll(reg); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := registerV3Rules(reg, cfg, httpClient); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := registerV3HostCollectors(reg, cfg, now); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if err := notifiers.RegisterConfigured(reg, cfg.Notifiers, vault, httpClient); err != nil {
-		cleanupIntel()
-		return nil, func() {}, err
+		return nil, err
 	}
 	if extra != nil {
 		if err := extra(reg); err != nil {
-			cleanupIntel()
-			return nil, func() {}, err
+			return nil, err
 		}
 	}
 
-	return reg, cleanupIntel, nil
+	return reg, nil
 }
 
 // RunAudit executes the full deterministic KYUU audit pipeline using the configuration at g.ConfigPath.
@@ -187,7 +184,8 @@ func RunAudit(ctx context.Context, g GlobalOptions, opts AuditOptions) (*core.Au
 }
 
 // RunAuditWithConfig executes the full deterministic KYUU audit pipeline against an in-memory *core.Config.
-// When some sources fail and the others are stored, it returns the report with a *PartialAuditError.
+// When some sources fail and the others are stored, it returns the report with a *PartialAuditError. A
+// notification that cannot be sent also leaves the results stored: its error comes with the report too.
 func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, opts AuditOptions) (*core.AuditReport, error) {
 	if cfg == nil {
 		return nil, errors.New("app: nil config")
@@ -232,11 +230,15 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		return nil, err
 	}
 
-	reg, cleanupIntel, err := buildRegistryWithClock(&effCfg, vault, g.HTTPClient, g.ExtraPlugins, g.nowUTC)
+	intelDB, cleanupIntel, err := loadIntelDB(&effCfg)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanupIntel()
+	reg, err := newRegistry(&effCfg, intelDB, vault, g.HTTPClient, g.ExtraPlugins, g.nowUTC)
+	if err != nil {
+		return nil, err
+	}
 
 	sources, err := buildV3Sources(&effCfg, vault, g.HTTPClient, g.nowUTC)
 	if err != nil {
@@ -250,7 +252,8 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	// AD domains. A failing source is recorded and skipped; the round continues with the others.
 	_ = stream.Emit("phase", "collect_facts", "Collecting target and global facts", nil)
 	round := newAuditRound()
-	allFacts, targetIDs, err := collectFacts(ctx, reg, &effCfg, round)
+	round.failFeeds(intelDB.FailedFeeds())
+	allFacts, targetIDs, err := collectFacts(ctx, g, vault, reg, &effCfg, round)
 	if err != nil {
 		return nil, err
 	}
@@ -274,13 +277,10 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if allFacts, err = retainSignInDetections(ctx, st, sources, allFacts, scanNow); err != nil {
 		return nil, err
 	}
+	allFacts = append(allFacts, intelDB.NotCompared(allFacts, scanNow)...)
 	round.finish(allFacts)
 
-	// 2. Persist facts (pruning obsolete facts for targets collected cleanly this round so
-	// Dashboard, MCP, and ChatOps stay aligned with `kyuu audit`) and accumulate user login history.
-	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
-		return nil, err
-	}
+	// 2. Accumulate user login history.
 	loginHistoryDays, err := accumulateLoginHistory(ctx, st, allFacts, scanNow)
 	if err != nil {
 		return nil, err
@@ -311,7 +311,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		rawFindings[i].SetEvidence(rawFindings[i].Evidence)
 		rawFindings[i].EnsureFingerprint("")
 	}
-	rawFindings = remediation.AttachRemediations(reg, rawFindings)
+	rawFindings = remediation.AttachRemediations(reg, rawFindings, allFacts)
 	ranked := core.RankFindings(rawFindings)
 
 	// 5. Optional LLM prose enrichment (strictly after deterministic ranking; never alters order/severity/commands).
@@ -335,10 +335,28 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
-	// 6. Reconcile finding lifecycle states in SQLite (new / notified / ticketed / fixed / regressed / accepted / allowlisted).
-	// Findings that depend on a failed source keep their status (see auditRound.keepUnseen).
-	reconciled, err := st.UpsertPartialScanFindings(ctx, ranked, scanNow, round.keepFunc())
+	// 6. Persist the results of the round together, the facts last: facts without the findings of their round
+	// would pass for hosts without problems. A reader that loads the facts first finds the rest of the round.
+	// Findings that this round could not look for keep their status (see auditRound.keepUnseen).
+	if err := round.compare(ctx, st, allFacts, scanNow); err != nil {
+		return nil, err
+	}
+	reconciled, err := st.UpsertRunFindings(ctx, ranked, store.Run{Kind: store.RunAudit, Version: g.versionString(), Time: scanNow, Keep: round.keepUnseen})
 	if err != nil {
+		return nil, err
+	}
+	if err := expireLive(ctx, st, scanNow); err != nil {
+		return nil, err
+	}
+	if err := st.ReplaceFailedSources(ctx, round.failures(), round.read(allFacts)); err != nil {
+		return nil, err
+	}
+	if !round.failedKinds[core.SourceKindOffline] { // a missing snapshot can describe any host
+		if err := st.SetUncovered(ctx, round.uncovered()); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
 		return nil, err
 	}
 	if !effCfg.LLM.Enabled() {
@@ -433,13 +451,17 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		LLMUsed:          llmUsed,
 		IntelUpdatedAt:   intelUpdatedAt(&effCfg),
 		FailedSources:    round.failures(),
+		Unread:           core.UnreadParts(allFacts),
 	}
 
 	// 9. Dispatch notifications across enabled channels unless --no-notify is set.
 	registeredNotifiers := reg.Notifiers()
 	shouldNotify := !opts.NoNotify && len(registeredNotifiers) > 0
 	if shouldNotify && opts.OnlyNew && !opts.Notify && len(pushFindings) == 0 && len(activeIntrusions) == 0 {
-		shouldNotify = false
+		shouldNotify, err = st.FailedSourcesToNotify(ctx)
+		if err != nil {
+			return report, err
+		}
 	}
 	if shouldNotify {
 		disp := &notifiers.Dispatcher{
@@ -451,13 +473,16 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			MinimalDetail: effCfg.Notifiers.MinimalDetail,
 			Report:        report,
 		}); err != nil {
-			return nil, err
+			return report, err
+		}
+		if err := st.MarkFailedSourcesNotified(ctx); err != nil {
+			return report, err
 		}
 		notifiedFPs := make(map[string]bool, len(report.PushFindings))
 		for i := range report.PushFindings {
 			fp := report.PushFindings[i].Fingerprint
 			if err := st.MarkFindingNotified(ctx, fp); err != nil {
-				return nil, err
+				return report, err
 			}
 			notifiedFPs[fp] = true
 			if report.PushFindings[i].Status != core.StatusTicketed {
@@ -473,12 +498,20 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 
 	// 10. Optional JSONL and repo-only SARIF exports.
 	if jsonlPath := strings.TrimSpace(opts.ExportJSONLPath); jsonlPath != "" {
-		if err := exporters.ExportFindingsJSONLFile(jsonlPath, report.Findings); err != nil {
+		if err := exporters.ExportAuditJSONLFile(jsonlPath, report); err != nil {
 			return nil, err
 		}
 	}
 	if sarifPath := strings.TrimSpace(opts.ExportSARIFPath); sarifPath != "" {
-		if err := exporters.ExportSARIFFile(sarifPath, report.Findings, exporters.WithSARIFToolVersion(g.versionString())); err != nil {
+		// SARIF is made for upload to a code host: it counts what was not read without naming hosts.
+		var failed, unread []string
+		if n := len(report.FailedSources); n > 0 {
+			failed = []string{fmt.Sprintf("sources failed %d", n)}
+		}
+		if n := len(report.Unread); n > 0 {
+			unread = []string{fmt.Sprintf("parts not read %d", n)}
+		}
+		if err := exporters.ExportSARIFFile(sarifPath, report.Findings, exporters.WithSARIFToolVersion(g.versionString()), exporters.WithSARIFNotRead(failed, unread)); err != nil {
 			return nil, err
 		}
 	}
@@ -514,7 +547,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			for _, pf := range report.PushFindings {
 				_ = stream.Emit("finding", "results", pf.Title, toStreamFindingSummary(pf))
 			}
-			_ = stream.Emit("result", "complete", fmt.Sprintf("Audit complete · %d findings · Zero Trust %s", len(report.Findings), report.ZeroTrust.Summary()), report)
+			_ = stream.Emit("result", "complete", fmt.Sprintf("%s · %d findings · Zero Trust %s", streamOutcome("Audit", len(report.FailedSources)), len(report.Findings), report.ZeroTrust.Summary()), report)
 		case opts.JSON || g.JSON:
 			if err := writeIndentedJSON(g.stdout(), report); err != nil {
 				return report, err
@@ -522,6 +555,10 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		default:
 			renderer := NewRenderer(g, false)
 			_, _ = fmt.Fprintln(g.stdout(), renderer.RenderAuditSummary(*report))
+			if len(report.PushFindings) > 0 {
+				first, all := g.commandLine("show", report.PushFindings[0].ShortID()), g.commandLine("show")
+				_, _ = fmt.Fprintf(g.stdout(), "\n %s   how to fix the first one\n %-*s   every finding\n", first, len(first), all)
+			}
 			if strings.TrimSpace(opts.ExportJSONLPath) != "" {
 				_, _ = fmt.Fprintf(g.stdout(), "\n JSONL exported · %s\n", strings.TrimSpace(opts.ExportJSONLPath))
 			}
@@ -665,7 +702,8 @@ func RunShow(ctx context.Context, g GlobalOptions, opts ShowOptions) (*core.Find
 	return &displayFinding, nil
 }
 
-// RunAsk executes a strictly read-only natural language query via llm.AskEngine.
+// RunAsk executes a strictly read-only natural language query via llm.AskEngine. An answer that misses
+// sources comes with a *PartialAuditError.
 func RunAsk(ctx context.Context, g GlobalOptions, opts AskOptions) (llm.AskResult, error) {
 	if strings.TrimSpace(opts.Query) == "" {
 		return llm.AskResult{ReadOnly: true}, llm.ErrEmptyQuery
@@ -708,7 +746,7 @@ func RunAsk(ctx context.Context, g GlobalOptions, opts AskOptions) (llm.AskResul
 		LLM:    cfg.LLM,
 		Client: llmClient,
 		Store:  st,
-		ReadDB: st,
+		ReadDB: resultStore{st, cfg},
 		Vault:  vault,
 	})
 	res, err := engine.Ask(ctx, opts.Query, g.nowUTC())
@@ -735,16 +773,16 @@ func RunAsk(ctx context.Context, g GlobalOptions, opts AskOptions) (llm.AskResul
 			return res, err
 		}
 		_, _ = g.stdout().Write(buf.Bytes())
-		return res, nil
+	} else if res.Audited {
+		renderer := NewRenderer(g, false)
+		_, _ = fmt.Fprintf(g.stdout(), " %s\n", res.Summary)
+		_, _ = fmt.Fprint(g.stdout(), renderer.RenderSourceFailures(res.FailedSources), renderer.RenderUnread(res.Unread))
+		for _, f := range res.Findings {
+			_, _ = fmt.Fprintln(g.stdout())
+			_, _ = fmt.Fprintln(g.stdout(), renderer.RenderFindingCard(f))
+		}
 	}
-
-	renderer := NewRenderer(g, false)
-	_, _ = fmt.Fprintf(g.stdout(), " %s\n", res.Summary)
-	for _, f := range res.Findings {
-		_, _ = fmt.Fprintln(g.stdout())
-		_, _ = fmt.Fprintln(g.stdout(), renderer.RenderFindingCard(f))
-	}
-	return res, nil
+	return res, coverageError(res.Audited, res.FailedSources)
 }
 
 var builtinDispatchedCollectors = map[string]bool{
@@ -757,15 +795,10 @@ var builtinDispatchedCollectors = map[string]bool{
 	secrets.CollectorIDScanner:     true,
 }
 
-func collectAllFacts(ctx context.Context, reg *core.Registry, cfg *core.Config) ([]core.Fact, error) {
-	facts, _, err := collectFacts(ctx, reg, cfg, nil)
-	return facts, err
-}
-
 // collectFacts collects trusted GitHub keys, then every target with its secret scanner and custom
 // collectors, and returns the facts with the IDs of the targets collected. With a non-nil round a
 // failing source is recorded and skipped; a target that fails at any collector contributes no facts.
-func collectFacts(ctx context.Context, reg *core.Registry, cfg *core.Config, round *auditRound) ([]core.Fact, []string, error) {
+func collectFacts(ctx context.Context, g GlobalOptions, vault *security.Vault, reg *core.Registry, cfg *core.Config, round *auditRound) ([]core.Fact, []string, error) {
 	var allFacts []core.Fact
 	var targetIDs []string
 
@@ -791,7 +824,12 @@ func collectFacts(ctx context.Context, reg *core.Registry, cfg *core.Config, rou
 	}
 
 	for _, target := range cfg.Targets {
-		tFacts, collectorID, err := collectTarget(ctx, reg, target, secCol, customCollectors)
+		var tFacts []core.Fact
+		collectorID := string(target.Type)
+		target, err := withSSHKey(g, vault, target)
+		if err == nil {
+			tFacts, collectorID, err = collectTarget(ctx, reg, target, secCol, customCollectors)
+		}
 		if err != nil {
 			src := sourceRef{kind: core.SourceKindTarget, id: target.ID, collector: collectorID, key: target.ID}
 			if err := round.fail(ctx, src, err); err != nil {
@@ -828,6 +866,10 @@ func collectTarget(ctx context.Context, reg *core.Registry, target core.TargetCo
 		}
 		facts = append(facts, cFacts...)
 	}
+	if err := collectors.CheckHostData(target, facts); err != nil {
+		return nil, string(target.Type), err
+	}
+	collectors.NoteMissingPaths(target, facts)
 	return facts, "", nil
 }
 

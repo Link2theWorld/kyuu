@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,9 +26,6 @@ const (
 
 	// RuleZT02CloudflareMgmtOrigin flags Cloudflare DNS records exposing management/DB origins without Tunnel/Access isolation.
 	RuleZT02CloudflareMgmtOrigin = "zt02.cloudflare_unprotected_mgmt"
-
-	// TemplateZT02CloudflareTunnel is the deterministic remediation template for exposed Cloudflare management DNS records.
-	TemplateZT02CloudflareTunnel = "ZT-02/cloudflare-tunnel-access"
 )
 
 // DefaultRules returns the complete v0.1 + v0.2 + v0.3 Zero Trust ruleset (ZT-02, ZT-04, ZT-05, ZT-06).
@@ -73,47 +71,6 @@ func DefaultRules() []core.Rule {
 	return rules
 }
 
-// BuiltinTemplates returns deterministic RemediationTemplate plugins for v0.2/v0.3 Zero Trust laws.
-func BuiltinTemplates() []core.RemediationTemplate {
-	return []core.RemediationTemplate{
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT02CloudflareTunnel,
-			CommandPatterns: []string{
-				"cloudflared tunnel route dns kyuu-mgmt {{hostname}}",
-			},
-			NotesPattern: "Remove direct origin DNS exposure for {{hostname}} and route management access through Cloudflare Tunnel with Cloudflare Access MFA.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT04SegmentNetwork,
-			CommandPatterns: []string{
-				"sudo ufw deny in from any to any port {{target_port}} proto tcp",
-			},
-			NotesPattern: "Segment internal east-west traffic so {{service}} ({{target_host}}:{{target_port}}) only accepts connections from authorized application peers.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT05AddRouteAuth,
-			CommandPatterns: []string{
-				"# Add forward_auth / OAuth2-Proxy / basic_auth middleware to {{proxy_kind}} route {{route}} in {{config_path}}",
-			},
-			NotesPattern: "Protect internal/admin route {{route}} in {{config_path}} with authentication middleware.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT05EnforceTokenTTL,
-			CommandPatterns: []string{
-				"# Set bounded exp / TTL on {{subject}} in {{config_path}}",
-			},
-			NotesPattern: "Enforce finite expiration (exp / TTL) on JWTs and API keys defined in {{config_path}}.",
-		},
-		core.StaticRemediationTemplate{
-			TemplateID: TemplateZT05EnableRateLimit,
-			CommandPatterns: []string{
-				"# Enable rate-limiting middleware in {{config_path}}",
-			},
-			NotesPattern: "Configure request rate-limiting middleware for public API and login routes in {{config_path}}.",
-		},
-	}
-}
-
 // RegisterAll registers all v0.1..v0.3 Zero Trust rules and remediation templates into reg.
 func RegisterAll(reg *core.Registry) error {
 	if reg == nil {
@@ -121,13 +78,6 @@ func RegisterAll(reg *core.Registry) error {
 	}
 	if err := remediation.RegisterAll(reg); err != nil {
 		return err
-	}
-	for _, tpl := range BuiltinTemplates() {
-		if _, exists := reg.RemediationTemplate(tpl.ID()); !exists {
-			if err := reg.RegisterRemediationTemplate(tpl); err != nil {
-				return err
-			}
-		}
 	}
 	for _, r := range DefaultRules() {
 		if _, exists := reg.Rule(r.ID()); !exists {
@@ -140,7 +90,7 @@ func RegisterAll(reg *core.Registry) error {
 }
 
 // EvaluateAllLaws deterministically evaluates all 6 Zero Trust laws (ZT-01..ZT-06):
-//   - ZT-01: Host/repo static secrets + v0.3 cloud IAM key age (>90d) + STS/OIDC short-lived federation
+//   - ZT-01: Host/repo static secrets + v0.3 cloud IAM key age (>90d)
 //     (Partial when only host/repo data is present; Full when cloud IAM data is present).
 //   - ZT-02: Public management plane across host sockets, Cloudflare DNS/proxy facts, cloud security groups,
 //     and K3s LoadBalancer/NodePort services (suppressing Tailscale, WireGuard, Cloudflare Tunnel).
@@ -152,7 +102,7 @@ func RegisterAll(reg *core.Registry) error {
 //   - ZT-06: Host Docker containers + K3s/Kubernetes runtime least privilege.
 //
 // Backward Compatibility: Given ONLY the v0.1 3-host golden set facts & findings, EvaluateAllLaws yields
-// the exact "55/100 · 3/6" (ZT-01=65, ZT-02=50, ZT-06=50; ZT-03..05 "Not assessed").
+// the exact "47/100 · 3/6" (ZT-01=65, ZT-02=25, ZT-06=50; ZT-03..05 "Not assessed").
 func EvaluateAllLaws(ctx context.Context, eval core.EvalContext, findings []core.Finding) core.ZeroTrustScore {
 	laws := core.DefaultZeroTrustLaws()
 	for i := range laws {
@@ -247,7 +197,7 @@ func enrichFindingsFromFacts(ctx context.Context, eval core.EvalContext, existin
 		supplementalRules = append(supplementalRules, k8s.DefaultRules()...)
 	}
 	if hasAnyFactKind(eval, FactKindZT04EastWestProbe, FactKindZT05RouteAuth, FactKindZT05AuthPolicy, k8s.FactKindK8sIngress,
-		core.FactKindL0TLSIPCertLeak, core.FactKindL0AIReconMetadata, core.FactKindL0ErrorFingerprintDiff, core.FactKindHostProxyHardening, "external.cdn_exposure",
+		core.FactKindL0TLSIPCertLeak, core.FactKindL0AIReconMetadata, core.FactKindHostWebServer, "external.cdn_exposure",
 		core.FactKindL0WebBundles, core.FactKindL0BundleKey, core.FactKindL0ConfigEndpoint, core.FactKindL0ErrorPage) ||
 		len(collectCloudflareDNSFacts(eval)) > 0 {
 		supplementalRules = append(supplementalRules, DefaultRules()...)
@@ -288,12 +238,13 @@ func existingFindingKey(f core.Finding) string {
 }
 
 func isV01HostRule(ruleID string) bool {
-	if zerotrust.IsWindowsRule(ruleID) || zerotrust.IsProxyHardeningHostRule(ruleID) {
+	if zerotrust.IsWindowsRule(ruleID) || zerotrust.IsWebServerRule(ruleID) {
 		return true
 	}
 	switch ruleID {
 	case zerotrust.RuleZT02PublicDatabase,
 		zerotrust.RuleZT02PublicSSH,
+		zerotrust.RuleZT02SSHPasswordLogin,
 		zerotrust.RuleZT02PublicManagementPanel,
 		zerotrust.RuleZT02AIServiceConfig,
 		zerotrust.RuleZT06ContainerPrivilege:
@@ -312,7 +263,7 @@ func classifyFindingLaw(f core.Finding) core.ZeroTrustLawID {
 	}
 	switch {
 	case f.Module == "module-2-secrets" || strings.HasPrefix(f.RuleID, "secrets.") ||
-		f.RuleID == cloud.RuleCloudIAMStaleAccessKey || f.RuleID == cloud.RuleCloudIAMMissingSTSOIDC:
+		f.RuleID == cloud.RuleCloudIAMStaleAccessKey:
 		return core.LawZT01
 	case strings.HasPrefix(f.RuleID, "zt02.") || f.RuleID == cloud.RuleCloudSGUnrestrictedMgmtPort ||
 		f.RuleID == k8s.RuleK8sExposedMgmtService ||
@@ -320,19 +271,16 @@ func classifyFindingLaw(f core.Finding) core.ZeroTrustLawID {
 		f.RuleID == zerotrust.RuleProxyMissingSSLRejectHandshake ||
 		f.RuleID == zerotrust.RuleNetworkNonstandardOriginAPIExposed:
 		return core.LawZT02
-	case strings.HasPrefix(f.RuleID, "zt03.") || f.RuleID == cloud.RuleOrgAdmin2FADisabled ||
-		f.RuleID == cloud.RuleCloudIAMPrivilegedMissingMFA || f.RuleID == cloud.RuleIdPPrivilegedMFADisabled:
+	case strings.HasPrefix(f.RuleID, "zt03.") || f.RuleID == cloud.RuleOrgAdmin2FADisabled || f.RuleID == cloud.RuleIdPPrivilegedMFADisabled:
 		return core.LawZT03
 	case strings.HasPrefix(f.RuleID, "zt04."):
 		return core.LawZT04
 	case strings.HasPrefix(f.RuleID, "zt05.") ||
 		f.RuleID == zerotrust.RuleL0AIReconMetadataLeak ||
-		f.RuleID == zerotrust.RuleL0ErrorFingerprintDiff ||
-		f.RuleID == zerotrust.RuleProxyMissingErrorInterception:
+		f.RuleID == zerotrust.RuleProxyVersionShown:
 		return core.LawZT05
 	case strings.HasPrefix(f.RuleID, "zt06.") ||
 		f.RuleID == k8s.RuleK8sPrivilegedPod ||
-		f.RuleID == k8s.RuleK8sRootContainer ||
 		f.RuleID == k8s.RuleK8sSensitiveHostPath ||
 		f.RuleID == k8s.RuleK8sHostNamespace ||
 		f.RuleID == k8s.RuleK8sDangerousCapabilities:
@@ -360,14 +308,14 @@ func assessLawZT01(eval core.EvalContext, zt01Findings []core.Finding) core.Zero
 
 	if len(zt01Findings) == 0 {
 		score := 100
-		summary := "No static credentials detected on hosts or repositories (partial scope)"
+		summary := "No exposed passwords or keys found on hosts or in repositories (partial scope)"
 		switch {
 		case hasCloudIAMFacts:
-			summary = "No static secrets detected; cloud IAM keys <= 90 d with STS/OIDC enabled"
+			summary = "No static secrets detected; no cloud access key older than 90 d"
 		case hasADFacts && !hasHostOrRepoFacts:
 			summary = "No Active Directory static credential or Kerberos weaknesses detected"
 		case hasADFacts && hasHostOrRepoFacts:
-			summary = "No static credentials detected on hosts, repositories, or Active Directory (partial scope)"
+			summary = "No exposed passwords or keys found on hosts, in repositories or in Active Directory (partial scope)"
 		}
 		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT01,
@@ -419,7 +367,7 @@ func assessLawZT02(eval core.EvalContext, zt02Findings []core.Finding) core.Zero
 	const name = "Public management plane exposure"
 
 	cov, partial := zerotrust.CoverageFor(eval, core.LawZT02)
-	hasHostExposure := core.HasInternalFacts(cov, "host.meta", "host.user", "windows.firewall_profile", core.FactKindHostProxyHardening) ||
+	hasHostExposure := core.HasInternalFacts(cov, "host.meta", "host.user", "windows.firewall_profile") ||
 		hasAnyFactKind(cov, "host.socket", "host.proxy_route", "external.exposure", core.FactKindL0TLSIPCertLeak)
 	hasCloudOrK8sExposure := hasAnyFactKind(cov, cloud.FactKindCloudFirewallRule, k8s.FactKindK8sService) ||
 		len(collectCloudflareDNSFacts(cov)) > 0
@@ -431,7 +379,7 @@ func assessLawZT02(eval core.EvalContext, zt02Findings []core.Finding) core.Zero
 	if len(zt02Findings) == 0 {
 		score := 100
 		summary := zerotrust.ZT02PassSummary(cov)
-		if !core.HasInternalFacts(cov, "host.socket", "host.proxy_route", "host.meta", "host.user", "windows.firewall_profile", core.FactKindHostProxyHardening) &&
+		if !core.HasInternalFacts(cov, "host.socket", "host.proxy_route", "host.meta", "host.user", "windows.firewall_profile") &&
 			hasCloudOrK8sExposure && !hasAnyFactKind(cov, "external.exposure", core.FactKindL0TLSIPCertLeak) {
 			summary = "No public management plane exposure detected across cloud, DNS, or cluster services"
 		}
@@ -483,55 +431,32 @@ func evaluateCloudflareMgmtExposure(eval core.EvalContext) ([]core.Finding, erro
 
 	for _, f := range collectCloudflareDNSFacts(eval) {
 		hostname := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(strVal(f.Data, "name"), strVal(f.Data, "hostname"))))
-		recordType := strings.ToUpper(strings.TrimSpace(strVal(f.Data, "type")))
+		recordType := strings.ToUpper(strings.TrimSpace(firstNonEmptyStr(strVal(f.Data, "record_type"), strVal(f.Data, "type"))))
 		targetAddr := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(strVal(f.Data, "content"), strVal(f.Data, "target"))))
-		if hostname == "" {
-			continue
-		}
-		if recordType != "" && recordType != "A" && recordType != "AAAA" && recordType != "CNAME" {
+		// Names with an underscore prove who owns a name.
+		if hostname == "" || strings.HasPrefix(hostname, "_") || !slices.Contains([]string{"", "A", "AAAA", "CNAME"}, recordType) {
 			continue
 		}
 
 		// Suppress records routed over Cloudflare Tunnel, Cloudflare Access, Tailscale, WireGuard, or private RFC1918/loopback IPs.
 		tunnel, _ := boolVal(f.Data, "tunnel")
-		accessProtected, _ := boolVal(f.Data, "access_protected")
+		accessProtected, accessRead := boolVal(f.Data, "access_protected")
 		if tunnel || accessProtected || strings.HasSuffix(targetAddr, ".cfargotunnel.com") || isPrivateOrMeshTarget(targetAddr) {
 			continue
 		}
 
 		proxied, _ := boolVal(f.Data, "proxied")
 		port, _ := intVal(f.Data, "port")
-		svcLabel, isCrit, isMgmt := classifyCloudflareMgmtHost(hostname, strVal(f.Data, "service"), port)
-		if !isMgmt {
+		svcLabel, webPage, isMgmt := classifyCloudflareMgmtHost(hostname, strVal(f.Data, "zone_name"), strVal(f.Data, "service"), port)
+		// The proxy of Cloudflare passes websites on, and nothing else.
+		if !isMgmt || proxied && !webPage {
 			continue
 		}
-		// If orange-cloud proxied AND zero-trust Access is configured, we already suppressed above;
-		// unproxied (DNS-only) origin IPs or public panels without Access MFA remain exposed.
 		dedup := hostname + "|" + targetAddr
 		if seen[dedup] {
 			continue
 		}
 		seen[dedup] = true
-
-		severity := core.RiskHigh
-		impact := core.ImpactServiceCompromise
-		if isCrit || !proxied {
-			if isCrit {
-				severity = core.RiskCritical
-				impact = core.ImpactDataExposure
-			}
-		}
-
-		plan := core.RemediationPlan{
-			TemplateID: TemplateZT02CloudflareTunnel,
-			Params: map[string]string{
-				"hostname": hostname,
-			},
-			Commands: []string{
-				fmt.Sprintf("cloudflared tunnel route dns kyuu-mgmt %s", hostname),
-			},
-			Notes: fmt.Sprintf("Isolate %s (%s) behind Cloudflare Tunnel and enforce Cloudflare Access identity verification.", hostname, svcLabel),
-		}
 
 		targetHost := f.TargetID
 		if targetHost == "" {
@@ -540,9 +465,9 @@ func evaluateCloudflareMgmtExposure(eval core.EvalContext) ([]core.Finding, erro
 		finding := core.Finding{
 			RuleID:   RuleZT02CloudflareMgmtOrigin,
 			Module:   ModuleID,
-			Title:    fmt.Sprintf("Public management DNS record (%s) · %s", svcLabel, hostname),
-			Severity: severity,
-			Impact:   impact,
+			Title:    fmt.Sprintf("Public name of a management service (%s) · %s", svcLabel, hostname),
+			Severity: core.RiskHigh,
+			Impact:   core.ImpactServiceCompromise,
 			Asset: core.Asset{
 				Type:     "dns_record",
 				ID:       fmt.Sprintf("%s:cf_dns:%s", targetHost, hostname),
@@ -555,20 +480,22 @@ func evaluateCloudflareMgmtExposure(eval core.EvalContext) ([]core.Finding, erro
 				Level:   core.ReachPublicInferred,
 				Sources: []string{"cloudflare_dns"},
 			},
-			Remediation: plan,
-			Explanation: fmt.Sprintf("Cloudflare DNS record %s exposes %s (proxied: %t) without Cloudflare Tunnel or Access protection. %s",
-				hostname, svcLabel, proxied, plan.Notes),
+			Remediation: core.RemediationPlan{TemplateID: remediation.TemplatePublicName},
+			Explanation: fmt.Sprintf("The DNS record %s of Cloudflare leads to %s (proxied: %t). Neither Cloudflare Tunnel nor Access stands in front of it. Whether the service answers was not checked here.",
+				hostname, svcLabel, proxied),
 			Status:      core.StatusNew,
 			FirstSeenAt: now,
 			LastSeenAt:  now,
 		}
 		finding.SetEvidence(map[string]any{
-			"zt_law":   string(core.LawZT02),
-			"hostname": hostname,
-			"type":     recordType,
-			"target":   targetAddr,
-			"proxied":  proxied,
-			"service":  svcLabel,
+			"zt_law":      string(core.LawZT02),
+			"hostname":    hostname,
+			"type":        recordType,
+			"target":      targetAddr,
+			"proxied":     proxied,
+			"service":     svcLabel,
+			"web_page":    webPage,
+			"access_read": accessRead,
 		})
 		finding.EnsureFingerprint(dedup)
 		findings = append(findings, finding)
@@ -594,28 +521,33 @@ func isPrivateOrMeshTarget(addr string) bool {
 	return false
 }
 
-func classifyCloudflareMgmtHost(hostname, explicitSvc string, port int) (label string, isCrit bool, ok bool) {
-	comb := strings.ToLower(hostname + " " + explicitSvc)
+// classifyCloudflareMgmtHost says which management service a name is for, and whether browsers open it.
+func classifyCloudflareMgmtHost(hostname, zone, explicitSvc string, port int) (label string, webPage bool, ok bool) {
 	switch port {
 	case 3306, 5432, 6379, 27017, 6443, 2375:
-		return fmt.Sprintf("port %d", port), true, true
+		return fmt.Sprintf("port %d", port), false, true
 	case 22:
 		return "SSH", false, true
 	}
-	for _, sub := range []string{"redis.", "postgres.", "db.", "mysql.", "mongo.", "k8s-api."} {
-		if strings.HasPrefix(hostname, sub) {
-			return strings.TrimSuffix(sub, "."), true, true
-		}
+	first, _, _ := strings.Cut(hostname, ".")
+	switch first {
+	case "redis", "postgres", "db", "mysql", "mongo", "k8s-api":
+		return first, false, true
 	}
 	if ai, ok := core.AIServiceForHostname(hostname); ok {
-		return ai.Display, ai.Critical, true
+		return ai.Display, true, true
 	}
 	if ai, ok := core.AIServiceForProcess("", port); ok {
-		return ai.Display, ai.Critical, true
+		return ai.Display, true, true
 	}
-	for _, sub := range []string{"ssh.", "bastion.", "portainer.", "coolify.", "dokploy.", "grafana."} {
-		if strings.HasPrefix(hostname, sub) || strings.Contains(comb, strings.TrimSuffix(sub, ".")) {
-			return strings.TrimSuffix(sub, "."), false, true
+	// The zone itself can be called ssh.example.
+	own := strings.TrimSuffix(hostname, "."+strings.ToLower(zone)) + "." + strings.ToLower(explicitSvc)
+	for _, word := range strings.FieldsFunc(own, func(r rune) bool { return r == '.' || r == '-' }) {
+		switch word {
+		case "ssh", "bastion":
+			return word, false, true
+		case "portainer", "coolify", "dokploy", "grafana":
+			return word, true, true
 		}
 	}
 	return "", false, false
@@ -672,7 +604,7 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 	}
 
 	acctCovered := make(map[string]bool)
-	unknownOrgMFA := 0
+	unknownMFA := 0
 
 	for idx, f := range orgFacts {
 		active, hasActive := boolVal(f.Data, "active")
@@ -688,7 +620,7 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 		twoFADisabled, has2FA := boolVal(f.Data, "two_factor_disabled")
 		mfa, hasMFA := boolVal(f.Data, "mfa_enabled")
 		if !has2FA && !hasMFA {
-			unknownOrgMFA++
+			unknownMFA++
 			continue
 		}
 
@@ -729,6 +661,11 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 		if !priv || !console {
 			continue
 		}
+		covered, known := boolVal(f.Data, "mfa_enabled")
+		if !known {
+			unknownMFA++
+			continue
+		}
 		provider := strings.ToLower(strings.TrimSpace(strVal(f.Data, "provider")))
 		accountID := strings.TrimSpace(strVal(f.Data, "account_id"))
 		username := strings.TrimSpace(strVal(f.Data, "username"))
@@ -739,7 +676,6 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 			dedupKey = "cloud:key:" + strings.ToLower(k)
 		}
 
-		covered, _ := boolVal(f.Data, "mfa_enabled")
 		if !covered {
 			assetID := strings.ToLower(fmt.Sprintf("%s:%s:iam_user:%s", provider, accountID, username))
 			evKey := strings.ToLower(provider + "|" + accountID + "|" + username)
@@ -763,6 +699,11 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 		if priv, _ := boolVal(f.Data, "privileged"); !priv {
 			continue
 		}
+		covered, known := boolVal(f.Data, "mfa_enabled")
+		if !known {
+			unknownMFA++
+			continue
+		}
 		provider := strings.ToLower(strings.TrimSpace(strVal(f.Data, "provider")))
 		email := strings.TrimSpace(strVal(f.Data, "email"))
 		username := strings.TrimSpace(strVal(f.Data, "username"))
@@ -777,7 +718,6 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 			dedupKey = "idp:key:" + strings.ToLower(k)
 		}
 
-		covered, _ := boolVal(f.Data, "mfa_enabled")
 		if !covered {
 			assetID := strings.ToLower(fmt.Sprintf("%s:user:%s", provider, principal))
 			evKey := strings.ToLower(provider + "|" + principal)
@@ -802,7 +742,7 @@ func assessLawZT03(eval core.EvalContext, zt03Findings, suppressedZT03 []core.Fi
 		}
 	}
 
-	if totalPriv == 0 && unknownOrgMFA > 0 && len(cloudUserFacts) == 0 && len(idpFacts) == 0 && len(zt03Findings) == 0 {
+	if totalPriv == 0 && unknownMFA > 0 && len(zt03Findings) == 0 {
 		return unassessedLaw(core.LawZT03, name)
 	}
 
@@ -1023,9 +963,8 @@ func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.Zero
 	hasStaticZT05Facts := hasAnyFactKind(cov, FactKindZT05RouteAuth, FactKindZT05AuthPolicy, k8s.FactKindK8sIngress)
 	hasWinZT05Facts := zerotrust.HasWindowsZT05Evidence(cov)
 	hasADZT05Facts := hasAnyFactKind(eval, "ad.domain", "ad.user", "ad.computer")
-	hasProxyZT05Facts := zerotrust.HasProxyHardeningZT05Evidence(cov)
 	hasL0ReconZT05Facts := zerotrust.HasL0AIReconZT05Evidence(cov)
-	if !hasStaticZT05Facts && !hasWinZT05Facts && !hasADZT05Facts && !hasProxyZT05Facts && !hasL0ReconZT05Facts && len(zt05Findings) == 0 {
+	if !hasStaticZT05Facts && !hasWinZT05Facts && !hasADZT05Facts && !hasL0ReconZT05Facts && len(zt05Findings) == 0 {
 		return unassessedLaw(core.LawZT05, name)
 	}
 
@@ -1041,10 +980,8 @@ func assessLawZT05(eval core.EvalContext, zt05Findings []core.Finding) core.Zero
 			summary = "All inspected Windows remote authentication controls enforced"
 		case hasADZT05Facts:
 			summary = "No Active Directory authentication or delegation weaknesses detected"
-		case hasProxyZT05Facts:
-			summary = "All inspected reverse-proxy API routes enforce uniform error interception"
 		case hasL0ReconZT05Facts:
-			summary = "No exposed OpenAPI specs, recon metadata leaks, or error-envelope differentials detected"
+			summary = "No exposed OpenAPI specs or recon metadata leaks detected"
 		}
 		return zerotrust.WithPartialHosts(core.ZeroTrustLawAssessment{
 			ID:      core.LawZT05,
@@ -1119,7 +1056,7 @@ func assessLawZT06(eval core.EvalContext, zt06Findings, suppressedZT06 []core.Fi
 	)
 }
 
-// assessRuntimeUnitsZT06 scores Docker containers, non-system K3s / Kubernetes pods and workloads,
+// assessRuntimeUnitsZT06 scores Docker containers, workloads of Kubernetes clusters,
 // and non-container host least-privilege findings (such as Windows Defender / writable autostarts).
 func assessRuntimeUnitsZT06(
 	cov core.EvalContext,
@@ -1131,76 +1068,8 @@ func assessRuntimeUnitsZT06(
 	// 1. Docker runtime containers (shared rule-aligned compliance + suppression logic)
 	dockerTotal, dockerCompliant := zerotrust.EvaluateContainerCompliance(cov, suppressedZT06)
 
-	// 2. Non-system K3s / Kubernetes pods (and standalone workloads with zero pods)
-	suppressedK8s := make(map[string]bool, len(suppressedZT06))
-	for _, sf := range suppressedZT06 {
-		if id := strings.ToLower(strings.TrimSpace(sf.Asset.ID)); id != "" {
-			suppressedK8s[sf.RuleID+"|"+id] = true
-		}
-	}
-
-	k8sTotal := 0
-	k8sCompliant := 0
-	seenPods := make(map[string]bool)
-	coveredWorkloads := make(map[string]bool)
-	for _, pf := range cov.FactsOfKind(k8s.FactKindK8sPod) {
-		ns := strings.TrimSpace(strVal(pf.Data, "namespace"))
-		if ns == "" {
-			ns = "default"
-		}
-		sysNS, _ := boolVal(pf.Data, "is_system_namespace")
-		if sysNS || k8s.IsSystemNamespace(ns) {
-			continue
-		}
-		cluster := strings.TrimSpace(strVal(pf.Data, "cluster"))
-		if cluster == "" {
-			cluster = "k3s-default"
-		}
-		pName := strings.TrimSpace(strVal(pf.Data, "name"))
-		if pName == "" {
-			continue
-		}
-		podKey := cluster + "|" + ns + "|" + pName
-		if seenPods[podKey] {
-			continue
-		}
-		seenPods[podKey] = true
-		if wl := strings.TrimSpace(strVal(pf.Data, "workload_name")); wl != "" {
-			coveredWorkloads[cluster+"|"+ns+"|"+wl] = true
-		}
-		k8sTotal++
-		if isK8sUnitCompliant(pf.Data, cluster, ns, pName, suppressedK8s) {
-			k8sCompliant++
-		}
-	}
-	seenWorkloads := make(map[string]bool)
-	for _, wf := range cov.FactsOfKind(k8s.FactKindK8sWorkload) {
-		ns := strings.TrimSpace(strVal(wf.Data, "namespace"))
-		if ns == "" {
-			ns = "default"
-		}
-		sysNS, _ := boolVal(wf.Data, "is_system_namespace")
-		if sysNS || k8s.IsSystemNamespace(ns) {
-			continue
-		}
-		cluster := strings.TrimSpace(strVal(wf.Data, "cluster"))
-		if cluster == "" {
-			cluster = "k3s-default"
-		}
-		wName := strings.TrimSpace(strVal(wf.Data, "name"))
-		if wName == "" {
-			continue
-		}
-		wlKey := cluster + "|" + ns + "|" + wName
-		if coveredWorkloads[wlKey] || seenWorkloads[wlKey] {
-			continue
-		}
-		seenWorkloads[wlKey] = true
-		k8sTotal++
-		if isK8sUnitCompliant(wf.Data, cluster, ns, wName, suppressedK8s) {
-			k8sCompliant++
-		}
-	}
+	// 2. Workloads of Kubernetes clusters that are not part of the cluster itself
+	k8sTotal, k8sCompliant := k8s.EvaluateWorkloadCompliance(cov, suppressedZT06)
 
 	totalUnits := dockerTotal + k8sTotal
 	compliantUnits := dockerCompliant + k8sCompliant
@@ -1235,7 +1104,7 @@ func assessRuntimeUnitsZT06(
 
 		unitLabel := "containers"
 		if k8sTotal > 0 {
-			unitLabel = "containers and pods"
+			unitLabel = "containers and workloads"
 		}
 		summary := fmt.Sprintf("%d of %d %s meet least-privilege baseline", compliantUnits, totalUnits, unitLabel)
 		if len(otherFindings) == 1 {
@@ -1270,7 +1139,7 @@ func assessRuntimeUnitsZT06(
 
 	if len(zt06Findings) == 0 {
 		score := 100
-		summary := "No privileged containers or pods detected"
+		summary := "No privileged containers or workloads detected"
 		switch {
 		case hasContainerInv && hasWinZT06:
 			summary = "No running containers; Windows host least-privilege controls enforced"
@@ -1317,7 +1186,6 @@ func isZT06RuntimeUnitRule(ruleID string) bool {
 	switch ruleID {
 	case zerotrust.RuleZT06ContainerPrivilege,
 		k8s.RuleK8sPrivilegedPod,
-		k8s.RuleK8sRootContainer,
 		k8s.RuleK8sSensitiveHostPath,
 		k8s.RuleK8sHostNamespace,
 		k8s.RuleK8sDangerousCapabilities:
@@ -1325,50 +1193,6 @@ func isZT06RuntimeUnitRule(ruleID string) bool {
 	default:
 		return false
 	}
-}
-
-func isK8sUnitCompliant(data map[string]any, cluster, ns, name string, suppressedK8s map[string]bool) bool {
-	assetID := strings.ToLower(fmt.Sprintf("k8s:%s:%s:pod:%s", cluster, ns, name))
-	isSuppressed := func(ruleID string) bool {
-		return suppressedK8s[ruleID+"|"+assetID]
-	}
-
-	hostNet, _ := boolVal(data, "host_network")
-	hostPID, _ := boolVal(data, "host_pid")
-	hostIPC, _ := boolVal(data, "host_ipc")
-	if (hostNet || hostPID || hostIPC) && !isSuppressed(k8s.RuleK8sHostNamespace) {
-		return false
-	}
-	if len(strSliceVal(data, "privileged_containers")) > 0 && !isSuppressed(k8s.RuleK8sPrivilegedPod) {
-		return false
-	}
-	if len(strSliceVal(data, "root_containers")) > 0 && !isSuppressed(k8s.RuleK8sRootContainer) {
-		return false
-	}
-	hasSensitivePath := len(strSliceVal(data, "sensitive_host_paths")) > 0
-	if !hasSensitivePath {
-		for _, hp := range strSliceVal(data, "host_paths") {
-			if k8s.IsSensitiveK8sHostPath(hp) {
-				hasSensitivePath = true
-				break
-			}
-		}
-	}
-	if hasSensitivePath && !isSuppressed(k8s.RuleK8sSensitiveHostPath) {
-		return false
-	}
-	hasDangerousCap := false
-	for _, c := range strSliceVal(data, "dangerous_caps") {
-		norm := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(c)), "CAP_")
-		if k8s.IsDangerousCapability(norm) {
-			hasDangerousCap = true
-			break
-		}
-	}
-	if hasDangerousCap && !isSuppressed(k8s.RuleK8sDangerousCapabilities) {
-		return false
-	}
-	return true
 }
 
 func unassessedLaw(id core.ZeroTrustLawID, name string) core.ZeroTrustLawAssessment {

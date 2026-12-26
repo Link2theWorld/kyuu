@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -57,6 +58,7 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	}
 
 	g := app.GlobalOptions{
+		Program:    program,
 		ConfigPath: app.DefaultConfigPath,
 		Version:    version,
 		Stdin:      stdin,
@@ -171,6 +173,9 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 
 	case "forensics":
 		return runForensicsCmd(ctx, &g, cmdArgs, stdout, stderr)
+
+	case "abuse":
+		return runAbuseCmd(ctx, &g, cmdArgs, stdout, stderr)
 
 	case "intel":
 		return runIntelCmd(ctx, &g, cmdArgs, stdout, stderr)
@@ -352,7 +357,8 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		trustedKeys multiStringFlag
 	)
 	fs.Var(&hosts, "host", "Target SSH host specification (id=user@host:port)")
-	fs.StringVar(&opts.SSHKeyPath, "ssh-key", "", "Path to SSH private key to encrypt into vault")
+	fs.StringVar(&opts.SSHKeyPath, "ssh-key", "", "Path to SSH private key to encrypt into vault (default ~/.ssh/kyuu_ro_ed25519 when it exists, otherwise a new key is generated)")
+	fs.BoolVar(&opts.SSHKeyOnly, "ssh-key-only", false, "Add the SSH key for the targets in kyuu.yaml and leave kyuu.yaml unchanged")
 	fs.StringVar(&opts.KnownHostsPath, "known-hosts", "", "Path to OpenSSH known_hosts file for host-key verification (default ~/.ssh/known_hosts)")
 	fs.Var(&fixtureDirs, "fixture-dir", "Path to deterministic fixture host or bundle directory")
 	fs.Var(&localRoots, "local-root", "Path to local filesystem root to inspect in read-only mode")
@@ -385,6 +391,10 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	}
 	if len(pos) > 0 {
 		printOperationalErrorCode(*g, stderr, fmt.Errorf("unexpected positional argument %q for kyuu init", pos[0]), app.ExitUsageError)
+		return app.ExitUsageError
+	}
+	if opts.SSHKeyOnly && len(hosts)+len(fixtureDirs)+len(localRoots) > 0 {
+		printOperationalErrorCode(*g, stderr, errors.New("--ssh-key-only works on the targets in kyuu.yaml, omit --host, --fixture-dir and --local-root"), app.ExitUsageError)
 		return app.ExitUsageError
 	}
 	applyHeadlessStdin(g)
@@ -494,11 +504,19 @@ func runShowCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		printTopicHelp(stdout, "show")
 		return app.ExitOK
 	}
-	if len(pos) != 1 {
-		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu show <id> [--ai] [--json] [--accept --expires <dur>] [--allowlist [--expires <dur>]]"), app.ExitUsageError)
+	if len(pos) > 1 || len(pos) == 0 && (opts.Accept || opts.Allowlist || opts.Expires != "") {
+		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu show [<id> [--ai] [--accept --expires <dur>] [--allowlist [--expires <dur>]]] [--json]"), app.ExitUsageError)
 		return app.ExitUsageError
 	}
 	applyHeadlessStdin(g)
+	if len(pos) == 0 {
+		if _, err := app.RunShowList(ctx, *g); err != nil {
+			code := exitCodeForErr(err)
+			printOperationalErrorCode(*g, stderr, err, code)
+			return code
+		}
+		return app.ExitOK
+	}
 	opts.FindingID = pos[0]
 	opts.JSON = g.JSON
 
@@ -530,7 +548,7 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		bindGlobalFlags(fs, g)
 		var opts app.TrapPlanOptions
 		fs.StringVar(&opts.OutputDir, "output-dir", "", "Output directory for deployment bundle (default ./trap-bundles/<bundle-id>)")
-		fs.StringVar(&opts.CallbackMode, "callback-mode", "cloudflare_worker", "Callback mode: cloudflare_worker, thinkst_canarytokens, direct_serve, or protocol_listener")
+		fs.StringVar(&opts.CallbackMode, "callback-mode", "", "Callback mode: cloudflare_worker, thinkst_canarytokens, direct_serve, or protocol_listener")
 		fs.StringVar(&opts.CallbackURL, "callback-url", "", "Public HTTP/HTTPS canary callback endpoint URL")
 
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
@@ -552,18 +570,7 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 			runG.Stdout = io.Discard
 		}
 		res, err := app.RunTrapPlan(ctx, runG, opts)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
-		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, res); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, res, err)
 
 	case "test":
 		fs := flag.NewFlagSet("trap test", flag.ContinueOnError)
@@ -590,18 +597,10 @@ func runTrapCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 			runG.Stdout = io.Discard
 		}
 		res, err := app.RunTrapTest(ctx, runG, opts)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
+		if len(res) == 0 {
+			return finishCmd[any](*g, stdout, stderr, nil, err)
 		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, res); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, &res, err)
 
 	case "listen":
 		fs := flag.NewFlagSet("trap listen", flag.ContinueOnError)
@@ -655,7 +654,7 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 		sshLogs    multiStringFlag
 	)
 	fs.StringVar(&opts.ListenAddr, "listen", "", "HTTP listen address for canary callbacks (default 127.0.0.1:8787)")
-	fs.StringVar(&opts.Interval, "interval", "", "Periodic delta audit interval (default 15m)")
+	fs.StringVar(&opts.Interval, "interval", "", "Time between delta audits, the first one runs at start (default 15m)")
 	fs.BoolVar(&opts.Once, "once", false, "Run one maintenance and delta audit cycle then exit")
 	fs.BoolVar(&opts.FlushRecon, "flush-recon", false, "Build and dispatch the daily external recon digest immediately")
 	fs.BoolVar(&opts.Dashboard, "dashboard", false, "Mount Web Console dashboard")
@@ -688,6 +687,9 @@ func runServeCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 	runG := *g
 	if g.JSON && opts.Once {
 		runG.Stdout = io.Discard
+	}
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50) // a quarter less memory while much is read from the logs, in the same processor time
 	}
 	if err := app.RunServe(ctx, runG, opts); err != nil {
 		code := exitCodeForErr(err)
@@ -807,18 +809,7 @@ func runEgressCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 	}
 
 	res, err := app.RunEgress(ctx, *g, opts)
-	if err != nil {
-		code := exitCodeForErr(err)
-		printOperationalErrorCode(*g, stderr, err, code)
-		return code
-	}
-	if g.JSON {
-		if err := app.WriteJSON(stdout, res); err != nil {
-			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-			return app.ExitRuntimeError
-		}
-	}
-	return app.ExitOK
+	return finishCmd(*g, stdout, stderr, res, err)
 }
 
 func runApproveCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -854,18 +845,7 @@ func runApproveCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		runG.Stdout = io.Discard
 	}
 	res, err := app.RunApprove(ctx, runG, opts)
-	if err != nil {
-		code := exitCodeForErr(err)
-		printOperationalErrorCode(*g, stderr, err, code)
-		return code
-	}
-	if g.JSON {
-		if err := app.WriteJSON(stdout, res); err != nil {
-			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-			return app.ExitRuntimeError
-		}
-	}
-	return app.ExitOK
+	return finishCmd(*g, stdout, stderr, res, err)
 }
 
 func runChatOpsCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -931,21 +911,15 @@ func runCICmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, 
 		runG.Stdout = io.Discard
 	}
 	res, err := app.RunCI(ctx, runG, opts)
-	if err != nil {
-		code := exitCodeForErr(err)
-		printOperationalErrorCode(*g, stderr, err, code)
-		return code
+	jsonRes := res
+	if !jsonMode {
+		jsonRes = nil
 	}
-	if jsonMode {
-		if err := app.WriteJSON(stdout, res); err != nil {
-			printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-			return app.ExitRuntimeError
-		}
-	}
-	if res != nil && res.Gate != nil {
+	code := finishCmd(*g, stdout, stderr, jsonRes, err)
+	if code == app.ExitOK && res != nil && res.Gate != nil {
 		return res.Gate.ExitCode
 	}
-	return app.ExitOK
+	return code
 }
 
 func runMCPCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout, stderr io.Writer) int {
@@ -1048,6 +1022,23 @@ func printOperationalErrorCode(g app.GlobalOptions, stderr io.Writer, err error,
 	_, _ = fmt.Fprintf(stderr, "%s %s\n", styler.Warning("kyuu:"), msg)
 }
 
+// finishCmd ends a command: under --json it writes the result, a partial one included, and then
+// reports err.
+func finishCmd[T any](g app.GlobalOptions, stdout, stderr io.Writer, res *T, err error) int {
+	if g.JSON && res != nil {
+		if writeErr := app.WriteJSON(stdout, res); writeErr != nil {
+			printOperationalErrorCode(g, stderr, writeErr, app.ExitRuntimeError)
+			return app.ExitRuntimeError
+		}
+	}
+	if err != nil {
+		code := exitCodeForErr(err)
+		printOperationalErrorCode(g, stderr, err, code)
+		return code
+	}
+	return app.ExitOK
+}
+
 func exitCodeForErr(err error) int {
 	_, code := app.ClassifyCLIError(err, app.ExitRuntimeError)
 	return code
@@ -1073,7 +1064,7 @@ Commands:
   demo                  Run 3-host golden walkthrough, 15-person SaaS team showcase, or Docker lab
   init                  Initialize configuration, encrypted vault, and read-only target scripts
   audit                 Collect facts, evaluate deterministic rules, push Top 5, and sync tickets
-  show <id>             Inspect finding card, expand AI explanation, accept, or allowlist
+  show [<id>]           List active findings, or inspect one, accept, or allowlist it
   trap plan             Recommend two-tier canary placements and write deployment bundle
   trap test             Run authenticated end-to-end canary callback self-test
   trap listen           Answer Postgres and SMTP decoy logins, alerts only
@@ -1092,6 +1083,7 @@ Commands:
   defend <target>       Run zero-config single-target multi-agent blue-team defense and DFIR
   wake [target]         Wake Kyuu on ARTEX/AI-agent or hack anomalies for WAF and firewall hot-deploy
   forensics             Capture Ed25519-signed DFIR evidence bundles or verify chain of custody
+  abuse                 Report attackers to the networks that they come from, after a person agrees
   ask "<query>"         Execute strictly read-only natural-language search over findings
   intel sync|status     Refresh OSV, CISA KEV, and FIRST EPSS intelligence or show its age
   ad check              Test connection and bind to configured Active Directory domains
@@ -1140,6 +1132,12 @@ Flags:
             [--llm-url <url>] [--llm-model <model>]
             [--external-view <none|shodan_internetdb|external_probe|both>]
             [--probe-endpoint <url>] [--write-target-script <dir>]
+  kyuu init --ssh-key-only [--ssh-key <path>] [--write-target-script <dir>]
+
+Flags:
+  --ssh-key <path>    SSH private key for the read-only account, stored in the encrypted vault.
+                      Default: ~/.ssh/kyuu_ro_ed25519 when it exists, otherwise a new key pair
+  --ssh-key-only      Add the SSH key for the targets in kyuu.yaml and leave kyuu.yaml unchanged
 `)
 	case "audit":
 		_, _ = fmt.Fprint(w, `Usage:
@@ -1172,8 +1170,11 @@ Flags:
 `)
 	case "show":
 		_, _ = fmt.Fprint(w, `Usage:
+  kyuu show [--json]
   kyuu show <id> [--ai] [--json]
                  [--accept --expires <dur|RFC3339>] [--allowlist [--expires <dur|RFC3339>]]
+
+Without an ID, lists the active findings of the last audit.
 
 Flags:
   --ai                      Expand optional AI explanation block (folded by default)
@@ -1246,7 +1247,7 @@ Flags:
 
 Flags:
   --listen <addr>                        HTTP listen address for canary callbacks (default 127.0.0.1:8787)
-  --interval <dur>                       Periodic delta audit interval (default 15m)
+  --interval <dur>                       Time between delta audits, the first one runs at start (default 15m)
   --once                                 Run one maintenance, WAF expiry revocation, and delta audit cycle then exit
   --flush-recon                          Build and dispatch the daily external recon digest immediately
   --dashboard                            Mount Web Console dashboard
@@ -1255,7 +1256,7 @@ Flags:
   --chatops                              Start configured Slack Socket Mode and Discord Gateway bots
   --postgres <addr|off>                  Answer Postgres decoy logins on this address
   --smtp <addr|off>                      Answer SMTP decoy logins on this address
-  --auto-contain <observe|dry-run|auto>  Freeze forensic bundle and evaluate containment on canary INTRUSION
+  --auto-contain <observe|dry-run|auto>  Seal evidence and write contain.sh on canary INTRUSION; auto also blocks the address, on this machine only
   --forensics-dir <dir>                  Directory to store pre-containment DFIR evidence bundles
   --auto-defend                          Enable autonomous anomaly detection and Kyuu wakeup loop
   --auto-defense-mode <mode>             Auto-defense mode: observe, dry_run, approve_only, or auto
@@ -1302,6 +1303,8 @@ Flags:
 		printVaultTopicHelp(w)
 	case "enforce":
 		_, _ = fmt.Fprint(w, enforceHelp)
+	case "abuse":
+		_, _ = fmt.Fprint(w, abuseHelp)
 	case "waf":
 		printWAFTopicHelp(w)
 	case "capabilities":
@@ -1352,18 +1355,7 @@ func runIntelCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 			runG.Stdout = io.Discard
 		}
 		rep, err := app.RunIntelSync(ctx, runG, opts)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
-		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, rep); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, rep, err)
 	case "status":
 		fs := flag.NewFlagSet("intel status", flag.ContinueOnError)
 		bindGlobalFlags(fs, g)
@@ -1386,18 +1378,7 @@ func runIntelCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 			runG.Stdout = io.Discard
 		}
 		fresh, err := app.RunIntelStatus(ctx, runG)
-		if err != nil {
-			code := exitCodeForErr(err)
-			printOperationalErrorCode(*g, stderr, err, code)
-			return code
-		}
-		if g.JSON {
-			if err := app.WriteJSON(stdout, fresh); err != nil {
-				printOperationalErrorCode(*g, stderr, err, app.ExitRuntimeError)
-				return app.ExitRuntimeError
-			}
-		}
-		return app.ExitOK
+		return finishCmd(*g, stdout, stderr, fresh, err)
 	case "help":
 		printTopicHelp(stdout, "intel")
 		return app.ExitOK

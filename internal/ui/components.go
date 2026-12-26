@@ -13,6 +13,9 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/i18n"
 )
 
+// maxFirstScreen is how many problems the summary of an audit lists. The others are a number.
+const maxFirstScreen = 10
+
 // Options configures a terminal UI Renderer.
 type Options struct {
 	Locale    string
@@ -120,7 +123,7 @@ func (r *Renderer) RenderFindingCard(f core.Finding) string {
 	}
 
 	// Section 3: Deterministic Remediation block
-	if f.Remediation.TemplateID != "" || len(f.Remediation.Commands) > 0 || f.Remediation.Notes != "" {
+	if !f.Remediation.Empty() {
 		b.WriteString("\n ")
 		if f.Remediation.TemplateID != "" {
 			b.WriteString(r.styler.Primary(r.cat.T(i18n.KeyFindingFixWithID, SanitizeCopy(f.Remediation.TemplateID))))
@@ -128,19 +131,12 @@ func (r *Renderer) RenderFindingCard(f core.Finding) string {
 			b.WriteString(r.styler.Primary(r.cat.T(i18n.KeyFindingFix)))
 		}
 		b.WriteString("\n")
-		for _, cmd := range f.Remediation.Commands {
-			trimmed := strings.TrimSpace(cmd)
-			if trimmed == "" {
+		for _, l := range PlanLines(f.Remediation) {
+			if l.Heading {
+				b.WriteString("\n " + r.styler.Primary(l.Text) + "\n")
 				continue
 			}
-			b.WriteString("   ")
-			b.WriteString(trimmed)
-			b.WriteString("\n")
-		}
-		if len(f.Remediation.Commands) == 0 && strings.TrimSpace(f.Remediation.Notes) != "" {
-			b.WriteString("   ")
-			b.WriteString(SanitizeCopy(f.Remediation.Notes))
-			b.WriteString("\n")
+			b.WriteString("   " + l.Text + "\n")
 		}
 	}
 
@@ -171,6 +167,36 @@ func (r *Renderer) RenderFindingCard(f core.Finding) string {
 	b.WriteString(r.styler.Secondary(fmt.Sprintf("%s · %s", f.ShortID(), dateStr)))
 
 	return b.String()
+}
+
+// PlanLine is one line of a plan: a heading, a sentence or a command.
+type PlanLine struct {
+	Text    string
+	Heading bool
+	Command bool
+}
+
+// PlanLines lays out a plan below the heading of its fix. Commands stay as they are, since people copy them into a
+// shell. A plan that has nothing to run or to do first shows its notes.
+func PlanLines(p core.RemediationPlan) []PlanLine {
+	var out []PlanLine
+	for _, part := range p.Parts() {
+		if part.Kind != core.PlanBefore && part.Kind != core.PlanFix {
+			out = append(out, PlanLine{Text: part.Kind.Label(), Heading: true})
+		}
+		for _, n := range part.Notes {
+			out = append(out, PlanLine{Text: SanitizeCopy(n.Text)})
+		}
+		for _, cmd := range part.Commands {
+			if cmd = strings.TrimSpace(cmd); cmd != "" {
+				out = append(out, PlanLine{Text: cmd, Command: true})
+			}
+		}
+	}
+	if notes := SanitizeCopy(p.Notes); len(out) == 0 && notes != "" {
+		out = append(out, PlanLine{Text: notes})
+	}
+	return out
 }
 
 // RenderZeroTrustBar renders the 6-segment Zero Trust score bar:
@@ -210,7 +236,7 @@ const intelStaleAfter = 7 * 24 * time.Hour
 // - KYUU · N hosts · YYYY-MM-DD
 // - Zero trust 55/100 · 3/6 + 6-segment Zero Trust bar
 // - One "Source failed" line per source the audit could not collect
-// - Top-5 rows with ●/○ glyphs + aligned host + "+N" remaining count
+// - Top-5 rows with ●/○ glyphs + aligned host and ID + "+N" remaining count
 func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	var b strings.Builder
 
@@ -259,6 +285,7 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	}
 
 	b.WriteString(r.RenderSourceFailures(report.FailedSources))
+	b.WriteString(r.RenderUnread(report.Unread))
 
 	push := report.PushFindings
 	if len(push) == 0 && len(report.Findings) > 0 {
@@ -267,41 +294,33 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 
 	if len(push) == 0 {
 		b.WriteString("\n ")
-		b.WriteString(r.styler.Secondary(r.cat.T(i18n.KeyAuditNoFindings)))
+		b.WriteString(r.RenderNoFindings(report.FailedSources))
 		return b.String()
 	}
 
+	left := max(0, len(push)-maxFirstScreen)
+	push = push[:len(push)-left]
+
 	b.WriteString("\n")
-	// Pre-compute title column width for neat tabular alignment.
-	titles := make([]string, len(push))
-	maxTitleWidth := 0
+	// Pre-compute the column widths for neat tabular alignment.
+	titles, hosts := make([]string, len(push)), make([]string, len(push))
+	titleWidth, hostWidth := 0, 0
 	for i, f := range push {
-		t := TruncateTitle(f.Title, MaxFindingTitleRunes)
-		titles[i] = t
-		if w := utf8.RuneCountInString(t); w > maxTitleWidth {
-			maxTitleWidth = w
-		}
+		titles[i], hosts[i] = TruncateTitle(f.Title, MaxFindingTitleRunes), SanitizeCopy(resolveFindingHostLabel(f))
+		titleWidth = max(titleWidth, utf8.RuneCountInString(titles[i]))
+		hostWidth = max(hostWidth, utf8.RuneCountInString(hosts[i]))
 	}
 
 	for i, f := range push {
-		glyph := f.Severity.TerminalSymbol()
-		sevText := fmt.Sprintf("%-8s", r.riskText(f.Severity))
-		styledLead := r.styler.RiskLabel(f.Severity, glyph+" "+sevText)
-
-		pad := maxTitleWidth - utf8.RuneCountInString(titles[i])
-		if pad < 0 {
-			pad = 0
+		pad := func(text string, width int) string {
+			return strings.Repeat(" ", width-utf8.RuneCountInString(text)+4)
 		}
-		host := resolveFindingHostLabel(f)
-
 		b.WriteString(" ")
-		b.WriteString(styledLead)
+		b.WriteString(r.styler.RiskLabel(f.Severity, fmt.Sprintf("%s %-8s", f.Severity.TerminalSymbol(), r.riskText(f.Severity))))
 		b.WriteString("  ")
 		b.WriteString(r.styler.Primary(titles[i]))
-		if host != "" {
-			b.WriteString(strings.Repeat(" ", pad+4))
-			b.WriteString(r.styler.Secondary(SanitizeCopy(host)))
-		}
+		b.WriteString(pad(titles[i], titleWidth))
+		b.WriteString(r.styler.Secondary(hosts[i] + pad(hosts[i], hostWidth) + f.ShortID()))
 		if i < len(push)-1 {
 			b.WriteString("\n")
 		}
@@ -313,6 +332,8 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 		if actionableTotal > len(push) {
 			remaining = actionableTotal - len(push)
 		}
+	} else {
+		remaining += left
 	}
 	if remaining > 0 {
 		b.WriteString("\n ")
@@ -322,12 +343,32 @@ func (r *Renderer) RenderAuditSummary(report core.AuditReport) string {
 	return b.String()
 }
 
+// RenderNoFindings says that there are no findings: in what was checked, when a source failed.
+func (r *Renderer) RenderNoFindings(failed []core.SourceFailure) string {
+	key := i18n.KeyAuditNoFindings
+	if len(failed) > 0 {
+		key = i18n.KeyAuditNoneInChecked
+	}
+	return r.styler.Secondary(r.cat.T(key))
+}
+
 // RenderSourceFailures renders one "Source failed" line per source an audit could not collect.
 func (r *Renderer) RenderSourceFailures(failed []core.SourceFailure) string {
 	var b strings.Builder
 	for _, f := range failed {
 		b.WriteString(" ")
 		b.WriteString(r.styler.Warning(r.cat.T(i18n.KeyAuditSourceFailed, SanitizeCopy(f.Label()), SanitizeCopy(core.SourceErrorText(f.Error)))))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// RenderUnread renders one "Not read" line per part of a collected host that was not read.
+func (r *Renderer) RenderUnread(parts []core.UnreadPart) string {
+	var b strings.Builder
+	for _, p := range parts {
+		b.WriteString(" ")
+		b.WriteString(r.styler.Warning(r.cat.T(i18n.KeyAuditNotRead, SanitizeCopy(p.TargetID), SanitizeCopy(p.Part))))
 		b.WriteString("\n")
 	}
 	return b.String()

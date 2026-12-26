@@ -134,8 +134,10 @@ func NewSurfaceAgentSpec(providers Providers, clock func() time.Time) AgentSpec 
 				if providers.Target != nil && (!bb.L0Collected() || refresh) {
 					facts, err := providers.Target.CollectL0(ctx, bb.Target())
 					if err != nil {
+						bb.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, bb.Target().Raw, CollectorOutside, err))
 						return nil, err
 					}
+					bb.recordUnseen(bb.Target(), facts)
 					added = bb.AddFacts(RoleSurface, facts)
 					bb.MarkL0Collected()
 				}
@@ -200,6 +202,9 @@ func NewSurfaceAgentSpec(providers Providers, clock func() time.Time) AgentSpec 
 					})
 					if err != nil {
 						return nil, err
+					}
+					for _, f := range res.FailedSources {
+						bb.RecordSourceFailure(f)
 					}
 					enriched := enrichSurfaceMultiHopPaths(res.Findings, facts, bb.AssetGraph())
 					addedFindings = bb.AddFindings(RoleSurface, enriched)
@@ -298,8 +303,10 @@ func NewIdentityAgentSpec(providers Providers, clock func() time.Time) AgentSpec
 				if providers.Target != nil && target.SupportsL1() && !bb.L1Collected() {
 					facts, err := providers.Target.CollectL1(ctx, target)
 					if err != nil {
+						bb.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, target.Raw, CollectorHost, err))
 						return nil, err
 					}
+					bb.recordUnseen(target, facts)
 					added = bb.AddFacts(RoleIdentity, facts)
 					bb.MarkL1Collected()
 				}
@@ -548,6 +555,7 @@ func NewForensicsAgentSpec(providers Providers) AgentSpec {
 					"persistence":     len(snap.Persistence),
 					"container_diffs": len(snap.ContainerDiffs),
 					"auth_events":     len(snap.AuthEvents),
+					"unread":          snap.Unread,
 				}, nil
 			},
 		})
@@ -1419,9 +1427,9 @@ func correlateIdentityAndSecretPivots(facts []core.Fact, findings []core.Finding
 					dockerUsers = mergeUniqueStrings(dockerUsers, []string{u})
 				}
 			}
-		case strings.Contains(lk, "sudo"):
+		case lk == "host.user": // a rule of host.sudoer may cover a few commands only
 			if np, ok := f.Data["nopasswd"].(bool); ok && np {
-				if u := strFromMap(f.Data, "user", "username", "principal"); u != "" {
+				if u := strFromMap(f.Data, "username"); u != "" {
 					sudoNopasswdUsers = mergeUniqueStrings(sudoNopasswdUsers, []string{u})
 				}
 			}
@@ -1938,7 +1946,8 @@ func buildConflictCheckedHardeningPlan(bb *Blackboard) HardeningPlan {
 	steps := make([]HardeningStep, 0, len(topPush))
 
 	for idx, f := range topPush {
-		cmds := append([]string(nil), f.Remediation.Commands...)
+		plan := f.Remediation.Clone()
+		cmds := plan.Commands
 		var conflictNote string
 		lowerRule := strings.ToLower(f.RuleID + " " + f.Module + " " + f.Remediation.TemplateID + " " + strings.Join(cmds, " "))
 
@@ -1982,8 +1991,7 @@ func buildConflictCheckedHardeningPlan(bb *Blackboard) HardeningPlan {
 			Title:           f.Title,
 			Severity:        f.Severity,
 			PublicKEV:       f.IsPublicKEV(),
-			TemplateID:      f.Remediation.TemplateID,
-			Commands:        cmds,
+			RemediationPlan: plan,
 			ConflictChecked: true,
 			ConflictNotes:   conflictNote,
 		})

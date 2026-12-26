@@ -42,9 +42,11 @@ const (
 	forbiddenDiffMinSiblings  = 10
 	forbiddenDiffMinSpan      = 8 * time.Second
 	forbiddenDiffBurstMin     = 15
-	// Share of 403 answers among numeric or hexadecimal IDs. Named siblings such as /api/v1/<resource>
-	// need at least half: a role-limited user loads mostly allowed resources.
+	// Below half of the answers, 403 counts among numeric or hexadecimal IDs only, from this share and number on. The
+	// people of one office meet five by chance. A role-limited user of named siblings such as /api/v1/<resource> loads
+	// mostly allowed resources.
 	forbiddenDiffIDSharePercent = 30
+	forbiddenDiffIDMinForbidden = 8
 
 	// auth_path_variant_sweep: the report counts 60+ SSO route spellings in about two minutes. The
 	// richest ordinary sign-in flows touch about eight auth routes and know them, so they are not
@@ -444,6 +446,7 @@ type fieldVerdict struct {
 	agent, scanner int
 	signals        []string
 	evidence       bool // offensive behavior was found, here or by the caller
+	guessedIn      int  // see DetectionAssessment.GuessedIn
 }
 
 // evaluateFieldSignals scores the field-report signals over the per-source window.
@@ -469,7 +472,7 @@ func evaluateFieldSignals(events []longHorizonProbe, otherEvidence, productionLo
 		if ev.statusReturned == 403 {
 			forbidden++
 		}
-		if ev.field.has(fieldSignIn) && isSignInFailure(ev.statusReturned) {
+		if ev.signInResult() == signInFailed {
 			signInFailures++
 		}
 		if ev.field.has(fieldOAuthWeak) {
@@ -527,9 +530,14 @@ func evaluateFieldSignals(events []longHorizonProbe, otherEvidence, productionLo
 			evidence = true
 		}
 	}
-	if signInFailures >= authRunMinFailures && hasAuthSuccessAfterFailures(events) {
-		add(signalAuthSuccessAfterFails, 45, 60)
-		evidence = true
+	if signInFailures >= authRunMinFailures {
+		if at := authSuccessAfterFailures(events); at >= 0 {
+			add(signalAuthSuccessAfterFails, guessedAgentScore, guessedScore)
+			evidence = true
+			if at == len(events)-1 {
+				v.guessedIn = signInFailures
+			}
+		}
 	}
 	switch {
 	case seen&fieldOOBStrong != 0 || (seen&fieldOOBWeak != 0 && !productionLogs):
@@ -550,6 +558,10 @@ func evaluateFieldSignals(events []longHorizonProbe, otherEvidence, productionLo
 			// sequential_discovery_chain adds 30, and the sum has to stay below the agent label at 45.
 			add(signalClientBundleChain, 10, 10)
 		}
+	}
+	if isGatewayTestBurst(events) {
+		add(signalGatewayTestBurst, gatewayTestsAgentScore, gatewayTestsScore)
+		evidence = true
 	}
 	if hasMachineCadence(events, now) {
 		add(signalMachineCadence, 10, 5)
@@ -664,10 +676,7 @@ func hasForbiddenDiffFuzz(events []longHorizonProbe, now time.Time) bool {
 		if g.last.Sub(g.first) < forbiddenDiffMinSpan {
 			continue
 		}
-		if g.isID && denied*100 >= forbiddenDiffIDSharePercent*(allowed+denied) {
-			return true
-		}
-		if !g.isID && denied >= allowed {
+		if denied >= allowed || (g.isID && denied >= forbiddenDiffIDMinForbidden && denied*100 >= forbiddenDiffIDSharePercent*(allowed+denied)) {
 			return true
 		}
 	}
@@ -773,6 +782,21 @@ func countPathNormalizationVariants(events []longHorizonProbe, productionLogs bo
 	return len(strong) + len(weak)
 }
 
+// signInResult reads the answer to a submitted sign-in form.
+func (ev *longHorizonProbe) signInResult() signInResult {
+	switch {
+	case !ev.field.has(fieldSignIn):
+		return signInNone
+	case ev.signIn != signInNone:
+		return ev.signIn
+	case isSignInFailure(ev.statusReturned):
+		return signInFailed
+	case ev.statusReturned >= 200 && ev.statusReturned < 400:
+		return signInAccepted
+	}
+	return signInNone
+}
+
 func isSignInFailure(status int) bool {
 	switch status {
 	case 400, 401, 403, 422, 429:
@@ -781,10 +805,11 @@ func isSignInFailure(status int) bool {
 	return false
 }
 
-// hasAuthSuccessAfterFailures reports a sign-in success, or the first 2xx on a route that was refused
+// authSuccessAfterFailures returns the event of a sign-in success, or the first 2xx on a route that was refused
 // before, at the end of a long run of failed sign-ins. Sites that answer 200 to a failed sign-in are
-// not covered, because their failures cannot be told from successes in an access log.
-func hasAuthSuccessAfterFailures(events []longHorizonProbe) bool {
+// not covered, because their failures cannot be told from successes in an access log. WordPress is: it
+// redirects after a success.
+func authSuccessAfterFailures(events []longHorizonProbe) int {
 	var (
 		run                 []time.Time
 		runEndpoints        = make(map[uint64]bool)
@@ -796,15 +821,15 @@ func hasAuthSuccessAfterFailures(events []longHorizonProbe) bool {
 		ev := &events[i]
 		key, status := ev.field.canonicalKey, ev.statusReturned
 		if ev.field.has(fieldSignIn) {
-			switch {
-			case isSignInFailure(status):
+			switch ev.signInResult() {
+			case signInFailed:
 				run = append(run, ev.ts)
 				runEndpoints[key] = true
 				failures++
-			case status >= 200 && status < 400:
+			case signInAccepted:
 				if runEndpoints[key] && (isLongFailureRun(run) ||
 					(failures >= authRunSlowMinFailures && failures >= authRunFailureFactor*(successes+1))) {
-					return true
+					return i
 				}
 				successes++
 				run = run[:0]
@@ -819,12 +844,12 @@ func hasAuthSuccessAfterFailures(events []longHorizonProbe) bool {
 			refused[key] = true
 		case status >= 200 && status < 300:
 			if refused[key] && !opened[key] && isLongFailureRun(run) {
-				return true
+				return i
 			}
 			opened[key] = true
 		}
 	}
-	return false
+	return -1
 }
 
 func isLongFailureRun(run []time.Time) bool {

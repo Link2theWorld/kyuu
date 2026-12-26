@@ -440,7 +440,7 @@ func TestPluginRegistryAndInterfaces(t *testing.T) {
 		},
 	}
 	tpl := StaticRemediationTemplate{
-		TemplateID:      "ZT-02/redis-bind-localhost",
+		TemplateID:      "ZT-02/close-port",
 		CommandPatterns: []string{"sudo sed -i 's/^bind .*/bind 127.0.0.1/' {{conf}}"},
 		NotesPattern:    "Restrict Redis on {{host}}",
 	}

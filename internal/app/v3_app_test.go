@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -77,12 +78,12 @@ func TestV3_TeamDemo_SixOfSixZeroTrust_EgressAllowlist_AndRestrainedCopy(t *test
 	if res.Report == nil || res.Report.ZeroTrust.AssessedCount != 6 || res.Report.ZeroTrust.TotalLaws != 6 {
 		t.Fatalf("expected 6/6 Zero Trust laws assessed, got %+v", res.Report)
 	}
-	if res.Report.ZeroTrust.Summary() != "76/100 · 6/6" {
-		t.Fatalf("unexpected team demo Zero Trust summary %q, want 76/100 · 6/6", res.Report.ZeroTrust.Summary())
+	if res.Report.ZeroTrust.Summary() != "77/100 · 6/6" {
+		t.Fatalf("unexpected team demo Zero Trust summary %q, want 77/100 · 6/6", res.Report.ZeroTrust.Summary())
 	}
 
 	wantSubstrings := []string{
-		"Zero trust 76/100 · 6/6",
+		"Zero trust 77/100 · 6/6",
 		"Unrotated AWS IAM key (214 d)",
 		"Org admin 2FA disabled",
 		"Offboarded user SSH key active · dave@acme-saas.example",
@@ -443,14 +444,26 @@ func TestV3_Approve_SeparateToken_CrossProcessRevoke_CrowdSec_AndChatOps(t *test
 	cfgPath := filepath.Join(tmpDir, "kyuu.yaml")
 
 	var cfPostHits, cfDeleteHits, csSignalHits, ghIssueHits atomic.Int32
+	var cfDown atomic.Bool
+	var cfRule atomic.Value // the custom rules of the zone, as JSON
+	cfRule.Store(`[]`)
 	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/rulesets/phases/http_request_firewall_custom/entrypoint/rules"):
+		case cfDown.Load() && strings.HasPrefix(r.URL.Path, "/zones/"):
+			w.WriteHeader(http.StatusBadGateway)
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/zone_acme_1/rulesets/phases/http_request_firewall_custom/entrypoint":
+			_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"rs_custom_1","rules":%s}}`, cfRule.Load())
+		case r.Method == http.MethodPost && r.URL.Path == "/zones/zone_acme_1/rulesets/rs_custom_1/rules":
 			cfPostHits.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"rs_custom_1","rules":[{"id":"cf_rule_77","action":"managed_challenge","enabled":true}]}}`))
+			rule := map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&rule)
+			rule["id"] = "cf_rule_77"
+			rules, _ := json.Marshal([]any{rule})
+			cfRule.Store(string(rules))
+			_, _ = fmt.Fprintf(w, `{"success":true,"result":{"id":"rs_custom_1","rules":%s}}`, rules)
 		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/rulesets/rs_custom_1/rules/cf_rule_77"):
 			cfDeleteHits.Add(1)
+			cfRule.Store(`[]`)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"success":true,"result":{}}`))
 		case r.URL.Path == "/v1/signals":
@@ -616,6 +629,18 @@ func TestV3_Approve_SeparateToken_CrossProcessRevoke_CrowdSec_AndChatOps(t *test
 	// 5. Advance clock +8 days and run `kyuu serve --once` -> automatically revokes expired rule across runs!
 	gLater := g
 	gLater.Now = func() time.Time { return baseNow.Add(8 * 24 * time.Hour) }
+	// Without Cloudflare, serve still starts, reports the rule and keeps its record.
+	cfDown.Store(true)
+	var logged bytes.Buffer
+	gDown := gLater
+	gDown.Stderr = &logged
+	if err := RunServe(context.Background(), gDown, ServeOptions{ListenAddr: "127.0.0.1:0", Once: true}); err != nil {
+		t.Fatalf("RunServe without Cloudflare: %v", err)
+	}
+	if saved, err := loadWAFRuleRecords(&cfg); err != nil || len(saved) != 1 || !strings.Contains(logged.String(), "Cloudflare expiry:") {
+		t.Fatalf("without Cloudflare: records %+v (%v), log %q", saved, err, logged.String())
+	}
+	cfDown.Store(false)
 	if err := RunServe(context.Background(), gLater, ServeOptions{
 		ListenAddr: "127.0.0.1:0",
 		Once:       true,
@@ -823,8 +848,8 @@ func TestV3_ServeDashboard_ReadOnlyMCP_CI_AndTarpitIsolationAndBudget(t *testing
 	if !strings.Contains(mcpLines[2], "HOST_") && !strings.Contains(mcpLines[2], "IP_") {
 		t.Fatalf("expected semantic placeholders (HOST_XX / IP_*_XX) in MCP findings output:\n%s", mcpLines[2])
 	}
-	if !strings.Contains(mcpLines[3], "76/100 · 6/6") {
-		t.Fatalf("expected 6-law Zero Trust 76/100 · 6/6 in MCP kyuu_zero_trust_score:\n%s", mcpLines[3])
+	if !strings.Contains(mcpLines[3], "77/100 · 6/6") {
+		t.Fatalf("expected 6-law Zero Trust 77/100 · 6/6 in MCP kyuu_zero_trust_score:\n%s", mcpLines[3])
 	}
 
 	// 3. `kyuu tarpit`: unisolated invocation MUST fail closed; isolated dev-test invocation enforces hard daily token budget + SQLite telemetry.

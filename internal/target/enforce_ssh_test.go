@@ -20,6 +20,8 @@ func TestEnforceSSHChannelUsesWriteIdentityAndParsesReceipts(t *testing.T) {
 		{ID: "lab", Type: core.TargetTypeFixture},
 	}
 	ch := NewEnforceSSHChannel(targets, nil)
+	now := time.Date(2026, 12, 10, 7, 0, 0, 0, time.UTC)
+	ch.Clock = func() time.Time { return now }
 
 	var got []SSHExecRequest
 	var stdin []string
@@ -48,8 +50,8 @@ func TestEnforceSSHChannelUsesWriteIdentityAndParsesReceipts(t *testing.T) {
 		got[0].Command != EnforceRemoteCommand {
 		t.Fatalf("ssh request %+v", got)
 	}
-	want, _ := req.Render()
-	if stdin[0] != want {
+	want, _ := req.Render(now)
+	if !strings.Contains(want, "\nttl=3600\n") || stdin[0] != want {
 		t.Fatalf("stdin %q, want %q", stdin[0], want)
 	}
 

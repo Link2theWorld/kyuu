@@ -41,25 +41,41 @@ type DefenseChannelsView struct {
 
 // EnforcementActionView is a sanitized view of one core.EnforcementRecord for the Web Console.
 type EnforcementActionView struct {
-	ID            string `json:"id"`
-	ShortID       string `json:"short_id"`
-	Kind          string `json:"kind"`
-	TargetID      string `json:"target_id"`
-	Subject       string `json:"subject"`
-	Channel       string `json:"channel,omitempty"`
-	Status        string `json:"status"`
-	Mode          string `json:"mode,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	UpdatedAt     string `json:"updated_at"`
-	ExpiresAt     string `json:"expires_at,omitempty"`
-	RollbackToken string `json:"rollback_token,omitempty"`
-	LedgerHash    string `json:"ledger_hash,omitempty"`
-	CanApprove    bool   `json:"can_approve"`
+	ID       string `json:"id"`
+	ShortID  string `json:"short_id"`
+	Kind     string `json:"kind"`
+	TargetID string `json:"target_id"`
+	Subject  string `json:"subject"`
+	// Count is how many addresses the action blocks, when it blocks a list. Sources are the first of them.
+	Count         int      `json:"count,omitempty"`
+	Sources       []string `json:"sources,omitempty"`
+	listed        []string // all that the action blocks
+	Channel       string   `json:"channel,omitempty"`
+	Status        string   `json:"status"`
+	Mode          string   `json:"mode,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	CreatedAt     string   `json:"created_at"`
+	UpdatedAt     string   `json:"updated_at"`
+	ExpiresAt     string   `json:"expires_at,omitempty"`
+	RollbackToken string   `json:"rollback_token,omitempty"`
+	LedgerHash    string   `json:"ledger_hash,omitempty"`
+	CanApprove    bool     `json:"can_approve"`
 	// ApproveBlocked is the Code of what is missing when a pending action cannot be carried out.
 	ApproveBlocked string `json:"approve_blocked,omitempty"`
 	CanDeny        bool   `json:"can_deny"`
 	CanRollback    bool   `json:"can_rollback"`
+	// State is what is not settled about an open action, and Failure the reason, as a code of the page.
+	State   string `json:"state,omitempty"`
+	Failure string `json:"failure,omitempty"`
+	// NotChecked names what the trial could not look at: "login", "sites", "logins".
+	NotChecked []string `json:"not_checked,omitempty"`
+	// Owner is set when the action is against an address of the owner or of many visitors.
+	Owner *HomeOwner `json:"owner,omitempty"`
+	Deed  string     `json:"deed,omitempty"` // what the source did, see core.Deed
+	// Attack is set for a request that one answer decides together with the others of its attack.
+	Attack string `json:"attack,omitempty"`
+	Auto   bool   `json:"auto,omitempty"`  // KYUU took the action by itself
+	Ended  string `json:"ended,omitempty"` // why it is over, as in core.EnforcementRecord
 }
 
 // AutoDefenseStatusView summarizes the autonomous wake controller posture.
@@ -114,9 +130,10 @@ type DefenseResponse struct {
 	TotalActions   int                     `json:"total_actions"`
 	Channels       DefenseChannelsView     `json:"channels"`
 	AutoDefense    AutoDefenseStatusView   `json:"auto_defense"`
+	Blocking       HomeBlocking            `json:"blocking"`
 	PendingActions []EnforcementActionView `json:"pending_actions"`
 	ActiveActions  []EnforcementActionView `json:"active_actions"`
-	RecentActions  []EnforcementActionView `json:"recent_actions"`
+	RecentActions  []EnforcementActionView `json:"recent_actions"` // with all of the two above
 	RecentWakes    []WakeSummaryView       `json:"recent_wakes"`
 	Missions       []MissionJobView        `json:"missions"`
 	RecentEvents   []StreamEvent           `json:"recent_events"`
@@ -136,6 +153,14 @@ type DefenseRuntimeSnapshot struct {
 	RecentWakes        []WakeSummaryView
 	Missions           []MissionJobView
 	RecentAnomalies    []anomaly.AnomalyEvent
+	// Checks compare the records with the rules on every server with a write channel.
+	Checks []core.ServerCheck
+	// Owners are the addresses that are not blocked without a person.
+	Owners []core.Owner
+	// Auto counts what KYUU did by itself in the last 30 days, and AutoWrong how much of it was wrong.
+	Auto, AutoWrong int
+	// Answers are what a person said about whole attacks, as long as that holds.
+	Answers []core.AttackAnswer
 	// ApproveBlocked returns the Code of what keeps actor from approving a pending action, or "".
 	ApproveBlocked func(rec core.EnforcementRecord, actor string) string
 }
@@ -178,9 +203,14 @@ type ConsoleController interface {
 	DefenseSnapshot(ctx context.Context) (DefenseRuntimeSnapshot, error)
 	ApproveEnforcement(ctx context.Context, id, actor string) (core.EnforcementRecord, error)
 	DenyEnforcement(ctx context.Context, id, actor string) (core.EnforcementRecord, error)
+	// AnswerAttack decides about all requests of an attack and about its new sources. It returns before the servers have
+	// their rules.
+	AnswerAttack(ctx context.Context, id string, block bool, actor string) error
 	RollbackEnforcement(ctx context.Context, id, actor, reason string) (core.EnforcementRecord, error)
 	EnforcementOff(ctx context.Context, actor string) (EnforcementToggleResult, error)
 	EnforcementOn(ctx context.Context, actor string) (EnforcementToggleResult, error)
+	// ChangeOwner puts an address on the list of the owner's, or takes it off.
+	ChangeOwner(ctx context.Context, address string, add bool, actor string) error
 	StartAuditMission(ctx context.Context, req MissionAuditRequest, actor string) (MissionJobView, error)
 	StartDefendMission(ctx context.Context, req MissionDefendRequest, actor string) (MissionJobView, error)
 	StartWakeMission(ctx context.Context, req MissionWakeRequest, actor string) (MissionJobView, error)
@@ -193,7 +223,7 @@ func (s *Server) interactiveEnabled() bool {
 // buildDefense describes the actions as actor may handle them.
 func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseResponse, error) {
 	now := s.now()
-	records, err := s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: 100})
+	records, attacks, waiting, open, err := s.listActions(ctx)
 	if err != nil {
 		return DefenseResponse{}, err
 	}
@@ -210,9 +240,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 	var adView AutoDefenseStatusView
 	var caps ConsoleCapabilities
 	if s.cfg.AppConfig != nil {
-		if m := strings.TrimSpace(s.cfg.AppConfig.Enforcement.Mode); m != "" {
-			configuredMode = strings.ToLower(m)
-		}
+		configuredMode = s.cfg.AppConfig.EnforcementMode()
 		caps.EnforcementEnabled = s.cfg.AppConfig.EnforcementEnabled()
 		for _, t := range s.cfg.AppConfig.Targets {
 			if t.EnforceChannelConfigured() {
@@ -241,28 +269,39 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 	var recentWakes []WakeSummaryView
 	var missions []MissionJobView
 	var approveBlocked func(core.EnforcementRecord, string) string
+	blocking := homeBlocking(DefenseRuntimeSnapshot{})
 	if s.cfg.Console != nil {
-		if snap, sErr := s.cfg.Console.DefenseSnapshot(ctx); sErr == nil {
-			if snap.ConfiguredMode != "" {
-				configuredMode = cleanSafeProse(snap.ConfiguredMode)
-			}
-			if snap.EffectiveMode != "" {
-				effectiveMode = cleanSafeProse(snap.EffectiveMode)
-			}
-			stopped = snap.Stopped
-			caps.EnforcementEnabled = snap.EnforcementEnabled
-			caps.AutoDefenseEnabled = snap.AutoDefenseEnabled
-			caps.MissionsEnabled = snap.MissionsEnabled
-			channels = snap.Channels
-			adView = sanitizeAutoDefenseView(snap.AutoDefense)
-			recentWakes = sanitizeWakeSummaries(snap.RecentWakes)
-			missions = sanitizeMissionJobs(snap.Missions)
-			approveBlocked = snap.ApproveBlocked
+		snap, err := s.cfg.Console.DefenseSnapshot(ctx)
+		if err != nil {
+			return DefenseResponse{}, err
 		}
+		if snap.ConfiguredMode != "" {
+			configuredMode = cleanSafeProse(snap.ConfiguredMode)
+		}
+		if snap.EffectiveMode != "" {
+			effectiveMode = cleanSafeProse(snap.EffectiveMode)
+		}
+		stopped = snap.Stopped
+		caps.EnforcementEnabled = snap.EnforcementEnabled
+		caps.AutoDefenseEnabled = snap.AutoDefenseEnabled
+		caps.MissionsEnabled = snap.MissionsEnabled
+		channels = snap.Channels
+		adView = sanitizeAutoDefenseView(snap.AutoDefense)
+		recentWakes = sanitizeWakeSummaries(snap.RecentWakes)
+		missions = sanitizeMissionJobs(snap.Missions)
+		approveBlocked = snap.ApproveBlocked
+		blocking = homeBlocking(snap)
 	}
+	blocking.Enabled, blocking.Mode, blocking.Limit = caps.EnforcementEnabled, effectiveMode, configuredMode
+	blocking.Waiting, blocking.Active = waiting, open
 	caps.Interactive = s.interactiveEnabled()
 	if !caps.Interactive {
 		caps.MissionsEnabled = false
+	}
+
+	for _, a := range attacks {
+		approved := slices.ContainsFunc(blocking.Allowed, func(k HomeAllowed) bool { return k.ID == a.ID })
+		blocking.Attacks = append(blocking.Attacks, homeAttack(a, approved, actor, approveBlocked))
 	}
 
 	pending := make([]EnforcementActionView, 0)
@@ -278,7 +317,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 		switch rec.Status {
 		case core.EnforcementPending:
 			pending = append(pending, v)
-		case core.EnforcementActive:
+		case core.EnforcementActive, core.EnforcementApplying:
 			active = append(active, v)
 		}
 	}
@@ -304,11 +343,12 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 		ConfiguredMode: configuredMode,
 		EffectiveMode:  effectiveMode,
 		Stopped:        stopped,
-		PendingCount:   len(pending),
-		ActiveCount:    len(active),
+		PendingCount:   waiting,
+		ActiveCount:    open,
 		TotalActions:   len(records),
 		Channels:       channels,
 		AutoDefense:    adView,
+		Blocking:       blocking,
 		PendingActions: pending,
 		ActiveActions:  active,
 		RecentActions:  recent,
@@ -363,12 +403,32 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		channelStr = strings.Join(rec.Channels, ",")
 	}
 	reason := firstNonEmpty(rec.Reason, rec.Summary, rec.Error)
+	attack := ""
+	if rec.WaitsWithAttack() {
+		attack = rec.Attack()
+	}
+	var owner *HomeOwner
+	if rec.Owner != nil {
+		o := homeOwner(*rec.Owner)
+		owner = &o
+	}
+	var notChecked []string
+	if rec.Trial != nil {
+		notChecked = rec.Trial.NotChecked
+	}
 	subject := rec.Subject
 	if rec.Kind == "waf_rule" {
 		// The stored subject is the internal name of the rule.
 		subject = wafRuleSubject(rec.Candidate)
 	}
+	listed, count, sources := rec.Listed(), 0, []string(nil)
+	if rec.Kind == "block_sources" {
+		count, sources = len(listed), listed[:min(len(listed), maxShownSources)]
+	}
 	return EnforcementActionView{
+		Count:         count,
+		Sources:       sources,
+		listed:        listed,
 		ID:            escapeUntrustedField(rec.ID, 80),
 		ShortID:       escapeUntrustedField(shortID, 16),
 		Kind:          cleanSafeProse(rec.Kind),
@@ -385,7 +445,15 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		LedgerHash:    ledgerHash,
 		CanApprove:    interactive && rec.Status == core.EnforcementPending,
 		CanDeny:       interactive && rec.Status == core.EnforcementPending,
-		CanRollback:   interactive && rec.Status == core.EnforcementActive,
+		CanRollback:   interactive && rec.Open(),
+		State:         actionState(rec),
+		Failure:       failureCode(rec.Error),
+		NotChecked:    notChecked,
+		Owner:         owner,
+		Deed:          cleanSafeProse(string(rec.Deed)),
+		Attack:        attack,
+		Auto:          rec.Auto,
+		Ended:         cleanSafeProse(rec.Ended),
 	}
 }
 
@@ -515,6 +583,19 @@ func (s *Server) recordConsoleLedger(action, target, actor string, detail map[st
 	if s.cfg.Ledger == nil {
 		return errors.New("dashboard: audit ledger is required for interactive mutations")
 	}
+	_, err := s.cfg.Ledger.Append(action, actor, target, consoleDetails(detail))
+	return err
+}
+
+// recordConsoleRemoval is recordConsoleLedger for a stop, an undo or a refusal. Those go on when it cannot be written: the
+// enforcer reports that.
+func (s *Server) recordConsoleRemoval(action, target, actor string, detail map[string]string) {
+	if s.cfg.Ledger != nil {
+		_, _ = s.cfg.Ledger.AppendRemoval(action, actor, target, consoleDetails(detail))
+	}
+}
+
+func consoleDetails(detail map[string]string) map[string]string {
 	sanitized := make(map[string]string, len(detail)+1)
 	sanitized["decision"] = "requested"
 	for k, v := range detail {
@@ -522,8 +603,7 @@ func (s *Server) recordConsoleLedger(action, target, actor string, detail map[st
 			sanitized[sk] = escapeUntrustedField(defangEmbeddedURLs(v), 160)
 		}
 	}
-	_, err := s.cfg.Ledger.Append(action, actor, target, sanitized)
-	return err
+	return sanitized
 }
 
 func decodeOptionalJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
@@ -572,11 +652,12 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 	actor := requestAuditActor(r)
 
 	switch rest {
+	case "owners":
+		s.changeOwner(w, r, actor)
+		return
+
 	case "off":
-		if err := s.recordConsoleLedger("dashboard.enforcement.off", "all", actor, nil); err != nil {
-			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
-			return
-		}
+		s.recordConsoleRemoval("dashboard.enforcement.off", "all", actor, nil)
 		res, err := s.cfg.Console.EnforcementOff(r.Context(), actor)
 		if err != nil {
 			s.writeCodedError(w, http.StatusBadRequest, err)
@@ -625,6 +706,10 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 	}
 	id := strings.TrimSpace(parts[0])
 	verb := strings.ToLower(strings.TrimSpace(parts[1]))
+	if core.IsAttackID(id) {
+		s.answerAttack(w, r, id, verb, actor)
+		return
+	}
 
 	var body struct {
 		Reason string `json:"reason,omitempty"`
@@ -646,20 +731,22 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 		}
 		rec, err = s.cfg.Console.ApproveEnforcement(r.Context(), id, actor)
 	case "deny":
-		if lErr := s.recordConsoleLedger("dashboard.enforcement.deny", id, actor, nil); lErr != nil {
-			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
-			return
-		}
+		s.recordConsoleRemoval("dashboard.enforcement.deny", id, actor, nil)
 		rec, err = s.cfg.Console.DenyEnforcement(r.Context(), id, actor)
 	case "rollback":
-		if lErr := s.recordConsoleLedger("dashboard.enforcement.rollback", id, actor, map[string]string{"reason": body.Reason}); lErr != nil {
-			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
-			return
-		}
+		s.recordConsoleRemoval("dashboard.enforcement.rollback", id, actor, map[string]string{"reason": body.Reason})
 		rec, err = s.cfg.Console.RollbackEnforcement(r.Context(), id, actor, strings.TrimSpace(body.Reason))
 	default:
 		s.writeJSONError(w, http.StatusNotFound, "Unknown enforcement verb")
 		return
+	}
+	status, outcome := http.StatusOK, "completed"
+	if err != nil {
+		// KYUU goes on with an action that a channel has not confirmed, and the console says how far it is.
+		now, gErr := s.cfg.Store.GetEnforcementRecord(context.WithoutCancel(r.Context()), id)
+		if gErr == nil && (verb == "approve" && now.Status == core.EnforcementApplying || verb == "rollback" && actionState(now) == StateUndoing) {
+			rec, err, status, outcome = now, nil, http.StatusAccepted, "not confirmed yet"
+		}
 	}
 	if err != nil {
 		status := http.StatusBadRequest
@@ -677,14 +764,14 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 		Kind:     "enforcement_update",
 		Target:   view.TargetID,
 		Severity: string(core.RiskMedium),
-		Summary:  "Enforcement action " + verb + " completed for " + firstNonEmpty(view.Subject, view.ShortID),
+		Summary:  "Enforcement action " + verb + " " + outcome + " for " + firstNonEmpty(view.Subject, view.ShortID),
 		Data: map[string]any{
 			"action_id": view.ID,
 			"verb":      verb,
 			"status":    view.Status,
 		},
 	})
-	s.writeJSON(w, http.StatusOK, view)
+	s.writeJSON(w, status, view)
 }
 
 func (s *Server) handleAPIMissions(w http.ResponseWriter, r *http.Request) {

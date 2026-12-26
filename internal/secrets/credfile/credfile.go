@@ -5,7 +5,7 @@
 //
 // The same analysis exists twice: in Go (Discover, Analyze) for local and fixture
 // targets, and in POSIX sh/awk inside scripts/kyuu-readonly-collect.sh for SSH targets,
-// which prints the "credential_files" section read by ParseSection. Both produce the
+// which prints the "credential_files" section read by ParseRecords. Both produce the
 // same FileRecord values for the same files; parity tests in internal/secrets run the
 // script against a fixture tree and compare.
 package credfile
@@ -14,11 +14,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
@@ -61,6 +65,9 @@ const (
 	ClassGitCredentials = "git_credentials"
 	ClassSSHPrivateKey  = "ssh_private_key"
 	ClassLLMGateway     = "llm_gateway_config"
+	// The files of applications, see appfile.go.
+	ClassDotenv      = "dotenv"
+	ClassComposeFile = "compose_file"
 )
 
 // Parse modes.
@@ -106,6 +113,9 @@ const (
 	kindSlackToken            = "slack_token"
 	kindPEMPrivateKey         = "pem_private_key"
 	kindDatabaseConnectionURI = "database_connection_uri"
+	kindDatabasePassword      = "database_password"
+	kindLongLivedJWTSecret    = "long_lived_jwt_secret"
+	kindStripeAPIKey          = "stripe_api_key"
 	kindLongLivedAPIToken     = "long_lived_api_token"
 )
 
@@ -116,6 +126,7 @@ var knownClasses = map[string]bool{
 	ClassGcloudADC: true, ClassAWSCLI: true, ClassAzureCLI: true, ClassOCICLI: true,
 	ClassOCIAPIKey: true, ClassKubeconfig: true, ClassGitCredentials: true,
 	ClassSSHPrivateKey: true, ClassLLMGateway: true,
+	ClassDotenv: true, ClassComposeFile: true,
 }
 
 var knownValueKinds = map[string]bool{
@@ -154,8 +165,33 @@ type FileRecord struct {
 	Size      int64
 	MTimeUnix int64
 	Truncated bool
-	Parents   []DirInfo
-	Entries   []Entry
+	// Closed is set for a file of an application that was not opened, because not every account may read it.
+	Closed bool
+	// Repo is the git repository that tracks the file and has a copy elsewhere. RepoDiffers is set when it has another
+	// version of the file.
+	Repo        string
+	RepoDiffers bool
+	// EnvFile is set for a Compose file that hands the .env file beside it to a container.
+	EnvFile bool
+	// Group is the name of the group of the file, UsedBy the accounts besides its owner whose programs work with it, and
+	// SharedGroup a group that all of these are in.
+	Group, SharedGroup string
+	UsedBy             []string
+	// NoUserFound is set when no program, container or website was found that uses the file.
+	NoUserFound bool
+	Parents     []DirInfo
+	Entries     []Entry
+}
+
+// PathIsFixed reports whether no other account than root can put something else in the place of the file.
+func (f FileRecord) PathIsFixed() bool {
+	if len(f.Parents) == 0 {
+		return false
+	}
+	if above := path.Dir(f.Parents[0].Path); above != "/" && above != "." {
+		return false // nothing is known about who can change it
+	}
+	return !slices.ContainsFunc(f.Parents, func(d DirInfo) bool { return d.UID != 0 || ParseMode(d.Mode)&0o022 != 0 })
 }
 
 // Fingerprint returns the truncated SHA-256 fingerprint used for credential values.
@@ -225,6 +261,9 @@ func SecretKindFor(class, keyName, valueKind string) string {
 	if IsKnownLLMKeyName(leaf) {
 		return kindAIAPIKey
 	}
+	if class == ClassDotenv || class == ClassComposeFile {
+		return appSecretKind(norm, valueKind)
+	}
 	switch class {
 	case ClassAWSCLI:
 		return kindAWSSecretKey
@@ -243,6 +282,25 @@ func SecretKindFor(class, keyName, valueKind string) string {
 		return kindAIAPIKey
 	}
 	return kindLongLivedAPIToken
+}
+
+// ValueKindOf returns the value kind of a secret kind that follows from the value itself, and ValueOther for the rest.
+func ValueKindOf(secretKind string) string {
+	switch secretKind {
+	case kindDatabaseConnectionURI:
+		return ValueURIUserinfo
+	case kindAWSAccessKey:
+		return ValueAWSKeyID
+	case kindGitHubToken:
+		return ValueGitHub
+	case kindSlackToken:
+		return ValueSlack
+	case kindStripeAPIKey, kindAIAPIKey:
+		return ValueSK
+	case kindPEMPrivateKey:
+		return ValuePEM
+	}
+	return ValueOther
 }
 
 // knownLLMKeyNames are environment/config names whose values are LLM provider or gateway
@@ -302,12 +360,17 @@ func BuildFacts(collectorID, targetID, scanMode string, files []FileRecord, coll
 
 	facts := make([]core.Fact, 0, len(unique))
 	for _, f := range unique {
-		facts = append(facts, buildFileFact(collectorID, targetID, scanMode, f, collectedAt))
+		data := fileData(f, collectedAt)
+		data["home_user"], data["scan_mode"] = f.HomeUser, scanMode
+		fact := core.NewFact(collectorID, targetID, FactKindCredentialFile, f.Path, data)
+		fact.CollectedAt = collectedAt.UTC()
+		facts = append(facts, fact)
 	}
 	return facts
 }
 
-func buildFileFact(collectorID, targetID, scanMode string, f FileRecord, collectedAt time.Time) core.Fact {
+// fileData is what the facts of all files have in common.
+func fileData(f FileRecord, collectedAt time.Time) map[string]any {
 	parents := make([]map[string]any, 0, len(f.Parents))
 	for _, d := range f.Parents {
 		parents = append(parents, map[string]any{
@@ -353,7 +416,6 @@ func buildFileFact(collectorID, targetID, scanMode string, f FileRecord, collect
 	data := map[string]any{
 		"path":               f.Path,
 		"file_class":         f.Class,
-		"home_user":          f.HomeUser,
 		"mode":               f.Mode,
 		"uid":                f.UID,
 		"gid":                f.GID,
@@ -370,23 +432,26 @@ func buildFileFact(collectorID, targetID, scanMode string, f FileRecord, collect
 		"ref_count":          refs,
 		"encrypted_count":    encrypted,
 		"truncated":          f.Truncated,
-		"scan_mode":          scanMode,
 	}
-	fact := core.NewFact(collectorID, targetID, FactKindCredentialFile, f.Path, data)
-	fact.CollectedAt = collectedAt.UTC()
-	return fact
+	if f.PathIsFixed() {
+		data["path_is_fixed"] = true
+	}
+	if f.Group != "" {
+		data["group_name"] = f.Group
+	}
+	if len(f.UsedBy) > 0 {
+		data["used_by"] = f.UsedBy
+	}
+	if f.SharedGroup != "" {
+		data["shared_group_name"] = f.SharedGroup
+	}
+	return data
 }
 
-// ParseSection parses the credential_files collector section into facts.
-func ParseSection(collectorID, targetID, section string, collectedAt time.Time) []core.Fact {
-	files, scanMode := ParseRecords(section)
-	return BuildFacts(collectorID, targetID, scanMode, files, collectedAt)
-}
-
-// ParseRecords parses the credential_files section. The input comes from a remote host
+// ParseRecords parses the credential_files and the app_files section. The input comes from a remote host
 // and is treated as untrusted: every field is validated and bounded.
 //
-// Line format (fields separated by "|"):
+// Line format (fields separated by "|"), the app_files section also has the last three:
 //
 //	scan|<mode>
 //	dir|<path>|<mode>|<uid>|<gid>|<size>|<mtime>
@@ -394,6 +459,9 @@ func ParseSection(collectorID, targetID, section string, collectedAt time.Time) 
 //	trunc|<path>
 //	entry|<path>|<line>|<status>|<value kind>|<key name>|<fingerprint>
 //	end|<path>
+//	closed|<path>
+//	git|<path>|<repository>[|differs]
+//	env_file|<path>
 func ParseRecords(section string) ([]FileRecord, string) {
 	var (
 		files       []FileRecord
@@ -457,6 +525,18 @@ func ParseRecords(section string) ([]FileRecord, string) {
 			e, ok := parseEntryFields(parts[2:])
 			if ok {
 				files[cur].Entries = append(files[cur].Entries, e)
+			}
+		case "closed":
+			if cur >= 0 && len(parts) >= 2 && parts[1] == files[cur].Path {
+				files[cur].Closed = true
+			}
+		case "git":
+			if cur >= 0 && len(parts) >= 3 && parts[1] == files[cur].Path && strings.HasPrefix(parts[1], strings.TrimSuffix(parts[2], "/")+"/") {
+				files[cur].Repo, files[cur].RepoDiffers = parts[2], len(parts) > 3 && parts[3] == "differs"
+			}
+		case "env_file":
+			if cur >= 0 && len(parts) >= 2 && parts[1] == files[cur].Path {
+				files[cur].EnvFile = true
 			}
 		case "end":
 			cur = -1
@@ -522,15 +602,10 @@ func validPath(p string) bool {
 	return safeDisplay(p)
 }
 
-// safeDisplay mirrors the script's `*'|'*|*[![:print:]]*` filter under LC_ALL=C.
+// safeDisplay accepts names in all languages. The script leaves out those with control characters or "|". A character
+// that does not show, or that turns the order of the others around, could hide what a command is about.
 func safeDisplay(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < 0x20 || c >= 0x7f || c == '|' {
-			return false
-		}
-	}
-	return true
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return r == '|' || !unicode.IsPrint(r) })
 }
 
 func cleanUser(u string) string {

@@ -176,9 +176,8 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 				if err != nil {
 					return chatops.CloudflareBlockResult{}, err
 				}
-				if err := appendWAFRuleRecord(cfg, applied); err != nil {
-					return chatops.CloudflareBlockResult{}, err
-				}
+				// The rule is in place, and its description ends it at the expiry even without a record.
+				_ = appendWAFRuleRecord(cfg, applied)
 				return chatops.CloudflareBlockResult{
 					RuleID:    applied.RuleID,
 					Mode:      string(applied.Action),
@@ -258,16 +257,20 @@ func resolveWAFApproverID(allowed []string, platform, userID string) string {
 }
 
 func buildStoredStatusReport(ctx context.Context, st *store.Store, cfg *core.Config, now time.Time) (*core.AuditReport, error) {
-	findings, err := st.ListFindings(ctx, store.FindingFilter{})
-	if err != nil {
-		return nil, err
-	}
 	facts, err := st.ListFacts(ctx, "", "")
 	if err != nil {
 		return nil, err
 	}
-	evalCtx := core.NewEvalContext(facts, cfg, now)
-	zt := ztv2.EvaluateAllLaws(ctx, evalCtx, findings)
+	cov, err := resultStore{st, cfg}.Coverage(ctx)
+	if err != nil {
+		return nil, err
+	}
+	findings, err := st.ListFindings(ctx, store.FindingFilter{})
+	if err != nil {
+		return nil, err
+	}
+	readFacts, readFindings := cov.Read(facts, findings)
+	zt := ztv2.EvaluateAllLaws(ctx, core.NewEvalContext(readFacts, cfg, now), readFindings)
 	intrusions, _ := loadStoredActiveIntrusions(ctx, st)
 	push := core.SelectTopPushFindings(findings)
 	actionable := countActionableFindings(findings)
@@ -278,12 +281,14 @@ func buildStoredStatusReport(ctx context.Context, st *store.Store, cfg *core.Con
 	return &core.AuditReport{
 		ID:               "status",
 		GeneratedAt:      now,
-		TargetsScanned:   len(cfg.Targets),
+		TargetsScanned:   core.HostsRead(readFacts),
 		ZeroTrust:        zt,
 		Findings:         findings,
 		PushFindings:     push,
 		RemainingCount:   rem,
 		ActiveIntrusions: intrusions,
+		FailedSources:    cov.FailedSources,
+		Unread:           cov.Unread,
 	}, nil
 }
 

@@ -279,7 +279,11 @@ func TestRunAuditKeepsFindingsOfFailedTarget(t *testing.T) {
 	}
 
 	// Round 2: host-02 cannot be collected; host-01 is collected and now clean.
-	cfg.Targets[0].FixturePath = t.TempDir()
+	clean := t.TempDir()
+	if err := os.WriteFile(filepath.Join(clean, "host_snapshot.json"), []byte(`{"os":{"id":"ubuntu"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Targets[0].FixturePath = clean
 	cfg.Targets[1].FixturePath = filepath.Join(t.TempDir(), "missing")
 	savePartialAuditConfig(t, cfgPath, &cfg)
 	rep2, err := RunAudit(context.Background(), g, AuditOptions{NoNotify: true, Quiet: true})
@@ -416,6 +420,17 @@ func TestServeLogsFailedSourcesAndKeepsServing(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "audit failed") {
 		t.Fatalf("partial round logged as a failed audit:\n%s", out.String())
+	}
+}
+
+func TestPartialAuditErrorNamesTenSources(t *testing.T) {
+	partial := &PartialAuditError{Task: "ci"}
+	for i := range 12 {
+		partial.Failed = append(partial.Failed, core.NewSourceFailure(core.SourceKindPath, fmt.Sprintf("f%d.env", i), "", errors.New("permission denied")))
+	}
+	msg := partial.Error()
+	if !strings.HasPrefix(msg, "app: ci incomplete: path f0.env: permission denied; ") || !strings.HasSuffix(msg, "path f9.env: permission denied; 2 more") {
+		t.Errorf("error %q, want ten paths and the number of the others", msg)
 	}
 }
 

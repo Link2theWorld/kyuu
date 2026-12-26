@@ -9,10 +9,15 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unicode"
+
+	"golang.org/x/term"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/notifiers"
@@ -24,10 +29,11 @@ import (
 const DefaultConfigPath = "kyuu.yaml"
 
 // DefaultVersion is the baseline release identifier when not overridden via ldflags.
-const DefaultVersion = "0.7.1"
+const DefaultVersion = "0.8.0"
 
 // GlobalOptions holds cross-command CLI flags and injectable runtime dependencies.
 type GlobalOptions struct {
+	Program          string // how KYUU was started, for the commands it prints; empty means kyuu
 	ConfigPath       string
 	NoLLM            bool
 	NoColor          bool
@@ -51,6 +57,29 @@ func (g GlobalOptions) configFile() string {
 		return strings.TrimSpace(g.ConfigPath)
 	}
 	return DefaultConfigPath
+}
+
+// commandLine returns a KYUU command for the current config file, ready to paste into a shell.
+func (g GlobalOptions) commandLine(args ...string) string {
+	args = append([]string{firstNonEmpty(g.Program, "kyuu")}, args...)
+	if cfgPath := g.configFile(); cfgPath != DefaultConfigPath {
+		args = append(args, "--config", cfgPath)
+	}
+	for i := range args {
+		args[i] = shellArg(args[i])
+	}
+	return strings.Join(args, " ")
+}
+
+// shellArg quotes s for a POSIX shell when a shell would interpret one of its characters.
+func shellArg(s string) string {
+	special := func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./:@%+,~", r)
+	}
+	if s != "" && strings.IndexFunc(s, special) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (g GlobalOptions) stdin() io.Reader {
@@ -111,14 +140,7 @@ func isReaderTTY(r io.Reader) bool {
 		return tc.IsTTY()
 	}
 	f, ok := r.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (info.Mode() & os.ModeCharDevice) != 0
+	return ok && term.IsTerminal(int(f.Fd()))
 }
 
 func masterKeyFallbackPath(vaultPath string) string {
@@ -132,35 +154,16 @@ func masterKeyFallbackPath(vaultPath string) string {
 // 4. Interactive TTY prompt on stderr
 // 5. Generated 0600 headless master.key when running non-interactively without TTY
 func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bool) (string, error) {
-	if p := strings.TrimSpace(g.Passphrase); p != "" {
+	if p := knownPassphrase(g, vaultPath); p != "" {
 		return p, nil
-	}
-	if p := strings.TrimSpace(os.Getenv("KYUU_PASSPHRASE")); p != "" {
-		return p, nil
-	}
-
-	keyPath := masterKeyFallbackPath(vaultPath)
-	if raw, err := os.ReadFile(keyPath); err == nil {
-		if k := strings.TrimSpace(string(raw)); k != "" {
-			return k, nil
-		}
 	}
 
 	if !g.NonInteractive && !g.JSON && isReaderTTY(g.stdin()) {
-		_, _ = fmt.Fprint(g.stderr(), "Vault passphrase: ")
-		reader := bufio.NewReader(g.stdin())
-		line, err := reader.ReadString('\n')
-		_, _ = fmt.Fprintln(g.stderr())
-		if err != nil && !errors.Is(err, io.EOF) {
-			return "", fmt.Errorf("app: read vault passphrase: %w", err)
-		}
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			return trimmed, nil
-		}
-		return "", security.ErrEmptyPassphrase
+		return askPassphrase(g, allowHeadlessCreate)
 	}
 
 	if allowHeadlessCreate {
+		keyPath := masterKeyFallbackPath(vaultPath)
 		keyHex, err := randomHexBytes(32)
 		if err != nil {
 			return "", err
@@ -177,11 +180,87 @@ func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bo
 	return "", errors.New("app: vault passphrase required (pass --passphrase or set KYUU_PASSPHRASE)")
 }
 
+// knownPassphrase returns the passphrase from the first three of these places, or "".
+func knownPassphrase(g GlobalOptions, vaultPath string) string {
+	raw, _ := os.ReadFile(masterKeyFallbackPath(vaultPath))
+	return firstNonEmpty(g.Passphrase, os.Getenv("KYUU_PASSPHRASE"), string(raw))
+}
+
+// askPassphrase asks for the vault passphrase on the terminal, which does not show it. Nobody can recover
+// the passphrase, so a new vault asks for it twice.
+func askPassphrase(g GlobalOptions, newVault bool) (string, error) {
+	lines := bufio.NewReader(g.stdin())
+	ask := func(prompt string) (string, error) {
+		for {
+			_, _ = fmt.Fprint(g.stderr(), prompt)
+			var line []byte
+			var err error
+			if f, ok := g.stdin().(*os.File); ok {
+				line, err = readHidden(f)
+			} else {
+				line, err = lines.ReadBytes('\n')
+			}
+			_, _ = fmt.Fprintln(g.stderr())
+			if pass := strings.TrimSpace(string(line)); pass != "" {
+				return pass, nil
+			}
+			if errors.Is(err, io.EOF) {
+				return "", security.ErrEmptyPassphrase
+			}
+			if err != nil {
+				return "", fmt.Errorf("app: read vault passphrase: %w", err)
+			}
+		}
+	}
+	if !newVault {
+		return ask("Vault passphrase: ")
+	}
+	for {
+		pass, err := ask("New vault passphrase: ")
+		if err != nil {
+			return "", err
+		}
+		again, err := ask("The same passphrase again: ")
+		if err != nil {
+			return "", err
+		}
+		if again == pass {
+			return pass, nil
+		}
+		_, _ = fmt.Fprintln(g.stderr(), "The two passphrases differ.")
+	}
+}
+
+// readHidden reads a line from a terminal that does not show it. Ctrl+C ends KYUU and leaves the terminal as it was.
+func readHidden(f *os.File) ([]byte, error) {
+	fd := int(f.Fd())
+	state, err := term.GetState(fd)
+	if err != nil {
+		return nil, err
+	}
+	interrupted := make(chan os.Signal, 1)
+	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
+	defer func() { signal.Stop(interrupted); close(interrupted) }()
+	go func() {
+		if _, ok := <-interrupted; ok {
+			_ = term.Restore(fd, state)
+			os.Exit(130)
+		}
+	}()
+	return term.ReadPassword(fd)
+}
+
 // OpenVaultIfNeeded unlocks the encrypted Vault when it exists on disk, when secrets must be read,
 // or when LLM redaction map encryption requires Vault AES-256-GCM keys.
 func OpenVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*security.Vault, error) {
+	v, _, err := openVaultIfNeeded(g, cfg, forceCreate)
+	return v, err
+}
+
+// openVaultIfNeeded also returns the passphrase, for a command that opens the vault again later.
+func openVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*security.Vault, string, error) {
 	if cfg == nil {
-		return nil, errors.New("app: nil config")
+		return nil, "", errors.New("app: nil config")
 	}
 	vaultPath := strings.TrimSpace(cfg.Storage.VaultPath)
 	if vaultPath == "" {
@@ -215,23 +294,31 @@ func OpenVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*se
 		needsSecrets = hasV2VaultRefs(cfg)
 	}
 	if !needsSecrets {
-		return nil, nil
+		return nil, "", nil
 	}
 
 	pass, err := ResolvePassphrase(g, vaultPath, !vaultExists)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	v, err := security.OpenVault(vaultPath, pass)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !vaultExists && forceCreate {
 		if err := v.Save(); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	}
-	return v, nil
+	return v, pass, nil
+}
+
+// openExistingVault unlocks the vault when it is already on disk. Without one it returns nil.
+func openExistingVault(g GlobalOptions, cfg *core.Config) (*security.Vault, error) {
+	if _, err := os.Stat(cfg.Storage.VaultPath); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return OpenVaultIfNeeded(g, cfg, true)
 }
 
 func hasV2VaultRefs(cfg *core.Config) bool {

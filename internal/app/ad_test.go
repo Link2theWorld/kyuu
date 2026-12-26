@@ -205,8 +205,8 @@ func TestRunADCheck(t *testing.T) {
 	})
 
 	results, err := RunADCheck(context.Background(), g, ADCheckOptions{})
-	if err == nil || !strings.Contains(err.Error(), "1 of 2") {
-		t.Fatalf("want one failed domain, got %v", err)
+	if partial := requireTask(t, err, "ad check"); len(partial.Failed) != 1 || !strings.Contains(err.Error(), "ad domain lab: bind: LDAP Result Code 49") {
+		t.Fatalf("want one failed domain with its stage and reason, got %v", err)
 	}
 	if len(results) != 2 || !results[0].Bound || results[1].Bound || results[1].Stage != ad.StageBind {
 		t.Fatalf("results = %+v", results)

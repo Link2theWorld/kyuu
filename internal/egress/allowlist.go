@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,34 +81,6 @@ type NeverAllowedEndpoint struct {
 	Domain   string `json:"domain"` // list domain, e.g. "oast.fun" or "*.trycloudflare.com"
 }
 
-var cloudflareIPv4Prefixes = mustParsePrefixes([]string{
-	"173.245.48.0/20",
-	"103.21.244.0/22",
-	"103.22.200.0/22",
-	"103.31.4.0/22",
-	"141.101.64.0/18",
-	"108.162.192.0/18",
-	"190.93.240.0/20",
-	"188.114.96.0/20",
-	"197.234.240.0/22",
-	"198.41.128.0/17",
-	"162.158.0.0/15",
-	"104.16.0.0/13",
-	"104.24.0.0/14",
-	"172.64.0.0/13",
-	"131.0.72.0/22",
-})
-
-var cloudflareIPv6Prefixes = mustParsePrefixes([]string{
-	"2400:cb00::/32",
-	"2606:4700::/32",
-	"2803:f800::/32",
-	"2405:b500::/32",
-	"2405:8100::/32",
-	"2a06:98c0::/29",
-	"2c0f:f248::/32",
-})
-
 func mustParsePrefixes(raw []string) []netip.Prefix {
 	out := make([]netip.Prefix, 0, len(raw))
 	for _, s := range raw {
@@ -120,7 +93,7 @@ func mustParsePrefixes(raw []string) []netip.Prefix {
 
 // CloudflareEdgePrefixes returns the published Cloudflare Anycast edge ranges.
 func CloudflareEdgePrefixes() []netip.Prefix {
-	return append(append([]netip.Prefix(nil), cloudflareIPv4Prefixes...), cloudflareIPv6Prefixes...)
+	return slices.Clone(core.CloudflareNetworks)
 }
 
 // IsCloudflareEdgeIP reports whether ipStr falls within published Cloudflare Anycast edge ranges.
@@ -129,21 +102,7 @@ func IsCloudflareEdgeIP(ipStr string) bool {
 	if err != nil {
 		return false
 	}
-	addr = addr.Unmap()
-	if addr.Is4() {
-		for _, p := range cloudflareIPv4Prefixes {
-			if p.Contains(addr) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, p := range cloudflareIPv6Prefixes {
-		if p.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(core.CloudflareNetworks, func(p netip.Prefix) bool { return p.Contains(addr.Unmap()) })
 }
 
 // ClassifyLegitimateDependency deterministically classifies known package mirrors, container registries,
@@ -600,21 +559,28 @@ func renderUFWAllowlistScript(bundleID, targetID string, entries []AllowedEndpoi
 	b.WriteString("  cp -p /etc/ufw/user6.rules \"$BACKUP_DIR/user6.rules.bak\"\n")
 	b.WriteString("fi\n\n")
 
+	b.WriteString(resolversOfHost)
 	b.WriteString("allow_domain_out() {\n")
 	b.WriteString("  dom=\"$1\"\n")
 	b.WriteString("  port=\"$2\"\n")
 	b.WriteString("  proto=\"$3\"\n")
 	b.WriteString("  label=\"$4\"\n")
 	b.WriteString("  if command -v getent >/dev/null 2>&1; then\n")
-	b.WriteString("    for ip in $(getent ahostsv4 \"$dom\" 2>/dev/null | awk '{print $1}' | sort -u); do\n")
+	b.WriteString("    for ip in $(getent ahosts \"$dom\" 2>/dev/null | awk '{print $1}' | sort -u); do\n")
 	b.WriteString("      ufw allow out to \"$ip\" port \"$port\" proto \"$proto\" comment \"$label\"\n")
 	b.WriteString("    done\n")
 	b.WriteString("  fi\n")
 	b.WriteString("}\n\n")
 
-	b.WriteString("# Baseline loopback and NTP\n")
+	b.WriteString("# Baseline loopback, DHCP and NTP\n")
 	b.WriteString("ufw allow out on lo\n")
-	b.WriteString("ufw allow out 123/udp comment 'kyuu: ntp'\n\n")
+	b.WriteString("ufw allow out 67/udp comment 'kyuu: dhcp'\n")
+	b.WriteString("ufw allow out 547/udp comment 'kyuu: dhcp'\n")
+	b.WriteString("ufw allow out 123/udp comment 'kyuu: ntp'\n")
+	b.WriteString("for ip in $(resolvers); do\n")
+	b.WriteString("  ufw allow out to \"$ip\" port 53 comment 'kyuu: dns'\n")
+	b.WriteString("  ufw allow out to \"$ip\" port 853 proto tcp comment 'kyuu: dns'\n")
+	b.WriteString("done\n\n")
 
 	var lastCat DependencyCategory
 	for _, e := range entries {
@@ -644,6 +610,7 @@ func renderUFWAllowlistScript(bundleID, targetID string, entries []AllowedEndpoi
 	}
 
 	b.WriteString("\n# Enforce default deny for unlisted outbound destinations\n")
+	b.WriteString(undoLater("ufw default allow outgoing && ufw reload"))
 	b.WriteString("ufw default deny outgoing\n")
 	b.WriteString("ufw reload\n")
 	return b.String()
@@ -654,6 +621,7 @@ func renderUFWRollbackScript(bundleID, targetID string, entries []AllowedEndpoin
 	b.WriteString("#!/bin/sh\n")
 	fmt.Fprintf(&b, "# KYUU outbound allowlist rollback for ufw (%s · target: %s)\n", bundleID, sanitizeShellCommentToken(targetID))
 	b.WriteString("set -eu\n\n")
+	b.WriteString(stopUndo)
 
 	b.WriteString("BACKUP_DIR='/etc/ufw/kyuu-backup'\n")
 	b.WriteString("ufw default allow outgoing\n")
@@ -675,6 +643,28 @@ func renderUFWRollbackScript(bundleID, targetID string, entries []AllowedEndpoin
 	return b.String()
 }
 
+// resolversOfHost is a shell function that prints the addresses of the name servers that the host asks.
+const resolversOfHost = `resolvers() {
+  cat /etc/resolv.conf /run/systemd/resolve/resolv.conf 2>/dev/null |
+    awk '$1 == "nameserver" { sub(/%.*/, "", $2); if ($2 ~ /^[0-9a-fA-F.:]+$/) print $2 }' | sort -u
+}
+
+`
+
+// undoLater returns shell commands that have systemd run undo in 10 minutes, unless a person stops that.
+func undoLater(undo string) string {
+	return `if [ -d /run/systemd/system ]; then
+  systemctl stop kyuu-egress-undo.timer 2>/dev/null || true
+  systemctl reset-failed kyuu-egress-undo.service 2>/dev/null || true
+  systemd-run -q --unit=kyuu-egress-undo --on-active=10min /bin/sh -c ` + shellSingleQuote(undo) + `
+  echo "This ends in 10 minutes. When all works, keep it: systemctl stop kyuu-egress-undo.timer"
+fi
+
+`
+}
+
+const stopUndo = "systemctl stop kyuu-egress-undo.timer 2>/dev/null || true\n\n"
+
 func renderNFTablesAllowlistScript(bundleID, targetID string, entries []AllowedEndpoint, neverSection string) string {
 	var b strings.Builder
 	b.WriteString("#!/bin/sh\n")
@@ -685,19 +675,24 @@ func renderNFTablesAllowlistScript(bundleID, targetID string, entries []AllowedE
 	b.WriteString("BACKUP_FILE='/etc/nftables.kyuu.bak'\n")
 	b.WriteString("nft list ruleset > \"$BACKUP_FILE\"\n\n")
 
-	// Resolve any domain-only entries into temporary IPv4 elements before loading atomic table.
-	var domainOnly []AllowedEndpoint
+	b.WriteString(resolversOfHost)
+	b.WriteString("# Names are looked up before anything is refused.\n")
+	b.WriteString("allow() { # address, protocol, port\n")
+	b.WriteString("  case \"$1\" in *:*) echo \"    ip6 daddr $1 $2 dport $3 accept\" ;; *) echo \"    ip daddr $1 $2 dport $3 accept\" ;; esac\n")
+	b.WriteString("}\n")
+	b.WriteString("found=$(\n")
+	b.WriteString("  for ip in $(resolvers); do allow \"$ip\" udp 53; allow \"$ip\" tcp 53; allow \"$ip\" tcp 853; done\n")
 	for _, e := range entries {
 		if e.Target == "" && e.Domain != "" {
-			domainOnly = append(domainOnly, e)
+			fmt.Fprintf(&b, "  for ip in $(getent ahosts %s 2>/dev/null | awk '{print $1}' | sort -u); do allow \"$ip\" %s %d; done\n", shellSingleQuote(e.Domain), e.Proto, e.Port)
 		}
 	}
+	b.WriteString(")\n\n")
 
-	b.WriteString("if nft list table inet kyuu_egress >/dev/null 2>&1; then\n")
-	b.WriteString("  nft delete table inet kyuu_egress\n")
-	b.WriteString("fi\n\n")
-
-	b.WriteString("nft -f - <<'KYUU_NFT_EOF'\n")
+	b.WriteString(undoLater("nft delete table inet kyuu_egress"))
+	b.WriteString("{ cat <<'KYUU_NFT_EOF'\n")
+	b.WriteString("table inet kyuu_egress\n")
+	b.WriteString("delete table inet kyuu_egress\n")
 	b.WriteString("table inet kyuu_egress {\n")
 	b.WriteString("  chain output {\n")
 	b.WriteString("    type filter hook output priority 0; policy drop;\n")
@@ -705,7 +700,7 @@ func renderNFTablesAllowlistScript(bundleID, targetID string, entries []AllowedE
 	b.WriteString("    ct state established,related accept\n")
 	b.WriteString("    ip protocol icmp accept\n")
 	b.WriteString("    ip6 nexthdr icmpv6 accept\n")
-	b.WriteString("    udp dport 123 accept\n")
+	b.WriteString("    udp dport { 67, 123, 547 } accept\n") // DHCP and NTP
 
 	var lastCat DependencyCategory
 	for _, e := range entries {
@@ -731,20 +726,8 @@ func renderNFTablesAllowlistScript(bundleID, targetID string, entries []AllowedE
 			family, e.Target, e.Proto, e.Port, comment)
 	}
 
-	b.WriteString("  }\n")
-	b.WriteString("}\n")
 	b.WriteString("KYUU_NFT_EOF\n")
-
-	if len(domainOnly) > 0 {
-		b.WriteString("\n# Add resolved IPv4 endpoints for domain-configured dependencies\n")
-		b.WriteString("if command -v getent >/dev/null 2>&1; then\n")
-		for _, e := range domainOnly {
-			fmt.Fprintf(&b, "  for ip in $(getent ahostsv4 %s 2>/dev/null | awk '{print $1}' | sort -u); do\n", shellSingleQuote(e.Domain))
-			fmt.Fprintf(&b, "    nft insert rule inet kyuu_egress output ip daddr \"$ip\" %s dport %d accept\n", e.Proto, e.Port)
-			b.WriteString("  done\n")
-		}
-		b.WriteString("fi\n")
-	}
+	b.WriteString("printf '%s\\n  }\\n}\\n' \"$found\"; } | nft -f -\n")
 
 	if neverSection != "" {
 		b.WriteString("\n")
@@ -759,6 +742,7 @@ func renderNFTablesRollbackScript(bundleID, targetID string) string {
 	b.WriteString("#!/bin/sh\n")
 	fmt.Fprintf(&b, "# KYUU outbound allowlist rollback for nftables (%s · target: %s)\n", bundleID, sanitizeShellCommentToken(targetID))
 	b.WriteString("set -eu\n\n")
+	b.WriteString(stopUndo)
 
 	b.WriteString("if command -v nft >/dev/null 2>&1; then\n")
 	b.WriteString("  if nft list table inet kyuu_egress >/dev/null 2>&1; then\n")
@@ -773,6 +757,7 @@ func renderCombinedRollbackScript(bundleID, targetID string, entries []AllowedEn
 	b.WriteString("#!/bin/sh\n")
 	fmt.Fprintf(&b, "# KYUU paired outbound allowlist rollback script (%s · target: %s)\n", bundleID, sanitizeShellCommentToken(targetID))
 	b.WriteString("set -eu\n\n")
+	b.WriteString(stopUndo)
 
 	b.WriteString("if command -v nft >/dev/null 2>&1; then\n")
 	b.WriteString("  if nft list table inet kyuu_egress >/dev/null 2>&1; then\n")

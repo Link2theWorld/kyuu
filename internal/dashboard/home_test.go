@@ -3,11 +3,14 @@ package dashboard_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +18,12 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/egress"
+	"github.com/Link2theWorld/kyuu/internal/forensics"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 func getHome(t *testing.T, cfg dashboard.Config) dashboard.HomeResponse {
@@ -69,6 +77,37 @@ func TestHomeSummarisesTheStore(t *testing.T) {
 	}
 }
 
+// The last level ends with a problem that an audit found and a later one did not. What the logs show and a change
+// that nobody confirmed also go away without a fix.
+func TestHomeCountsWhatWasFixed(t *testing.T) {
+	st, crit, orphan := seedTestStore(t)
+	ctx := context.Background()
+	gone := []string{crit.ID}
+	others := []core.Finding{}
+	for _, rule := range []string{zerotrust.RuleUnconfirmedChange, core.RuleLiveSecretServed} {
+		f := orphan
+		f.RuleID = rule
+		f.ID = core.ComputeFingerprint(rule, f.Asset.ID, "")
+		f.Fingerprint = f.ID
+		others = append(others, f)
+		gone = append(gone, f.ID)
+	}
+	if _, err := st.UpsertRunFindings(ctx, others, store.Run{Kind: store.RunMission, Time: fixedNow}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range gone {
+		if err := st.TransitionFindingStatus(ctx, id, core.StatusFixed, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.AcceptFinding(ctx, orphan.ID, fixedNow.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }}); home.Fixed != 1 {
+		t.Errorf("fixed = %d, want 1", home.Fixed)
+	}
+}
+
 // Empty lists must be [] rather than null: the page reads them without checks.
 func TestHomeOfAnEmptyStoreHasNoNulls(t *testing.T) {
 	st := openEmptyStore(t)
@@ -83,15 +122,103 @@ func TestHomeOfAnEmptyStoreHasNoNulls(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, v := range raw {
-		if string(v) == "null" && name != "score" {
+		if string(v) == "null" && name != "score" && name != "audits" {
 			t.Errorf("%s is null", name)
 		}
 	}
 }
 
+// stubAudits are the audits of a kyuu serve. One that was asked for never ends.
+type stubAudits struct {
+	mu       sync.Mutex
+	state    dashboard.AuditState
+	requests int
+}
+
+func (a *stubAudits) State() dashboard.AuditState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.state
+}
+
+func (a *stubAudits) Request() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.requests++
+	a.state.Requested = true
+}
+
+// Before the first audit ends, the page must say so instead of showing an empty list as good news.
+func TestHomeBeforeTheFirstAuditEnds(t *testing.T) {
+	full, _, _ := seedTestStore(t)
+	clean := openEmptyStore(t)
+	if _, err := clean.UpsertFact(context.Background(), core.Fact{
+		TargetID: "host-01", Collector: "ssh", Kind: "host.meta", Key: "meta", CollectedAt: fixedNow,
+		Data: map[string]any{"hostname": "host-01", "os_id": "ubuntu"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first := &stubAudits{state: dashboard.AuditState{First: true}}
+	for _, tc := range []struct {
+		name            string
+		store           *store.Store
+		audits          dashboard.Audits
+		want            string
+		servers, alerts int
+		scored          bool
+	}{
+		{name: "nothing audits", store: openEmptyStore(t), want: dashboard.AuditNone},
+		{name: "running", store: openEmptyStore(t), audits: first, want: dashboard.AuditRunning},
+		{name: "running after one that found nothing", store: clean, audits: first, want: dashboard.AuditRunning},
+		{name: "no problems found", store: clean, audits: &stubAudits{}, servers: 1, scored: true},
+		{name: "findings from an earlier run", store: full, audits: first, alerts: 7, scored: true},
+	} {
+		home := getHome(t, dashboard.Config{Store: tc.store, Now: func() time.Time { return fixedNow }, Audits: tc.audits})
+		if home.Audit != tc.want || len(home.Servers) != tc.servers || len(home.Alerts) != tc.alerts || (home.Score != nil) != tc.scored {
+			t.Errorf("%s: audit %q, %d servers, %d alerts, score %t; want %q, %d, %d, %t",
+				tc.name, home.Audit, len(home.Servers), len(home.Alerts), home.Score != nil, tc.want, tc.servers, tc.alerts, tc.scored)
+		}
+	}
+}
+
+// An alert that the last audit found is as new as that audit. An older one belongs to a server that it could not read.
+func TestHomeTellsWhatTheLastAuditRead(t *testing.T) {
+	st, _, _ := seedTestStore(t)
+	audits := &stubAudits{state: dashboard.AuditState{Last: fixedNow.Add(-time.Hour)}}
+	home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }, Audits: audits})
+	if home.Audits == nil || home.Audits.Running || home.Audits.Last != fixedNow.Add(-time.Hour).UTC().Format(time.RFC3339) {
+		t.Fatalf("audits = %+v", home.Audits)
+	}
+	for _, a := range home.Alerts {
+		f, err := st.GetFinding(context.Background(), a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := f.LastSeenAt.UTC().Format(time.RFC3339); a.Seen != want {
+			t.Errorf("%s was seen %s, want %s", a.ID, a.Seen, want)
+		}
+	}
+}
+
+// The commands on the page have to work in a shell of the person who started KYUU.
+func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
+	cfg := dashboard.Config{Store: openEmptyStore(t)}
+	if got, want := getHome(t, cfg).Commands, (dashboard.HomeCommands{
+		Init: "kyuu init", Setup: "kyuu init --ssh-key-only", Audit: "kyuu audit", Sync: "kyuu intel sync --inventory",
+		TrapPlan: "kyuu trap plan", Serve: "kyuu serve --dashboard --dashboard-interactive",
+	}); got != want {
+		t.Errorf("commands = %+v, want %+v", got, want)
+	}
+	cfg.Command = func(args ...string) string { return "./kyuu " + strings.Join(args, " ") + " --config lab.yaml" }
+	if got := getHome(t, cfg).Commands.TrapPlan; got != "./kyuu trap plan --config lab.yaml" {
+		t.Errorf("trap plan command = %q", got)
+	}
+}
+
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
-	js := dashboard.EmbeddedScripts()["i18n.js"]
+	scripts := dashboard.EmbeddedScripts()
+	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"]
 	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
 	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
 	variable := regexp.MustCompile(`\{\w+\}`)
@@ -125,6 +252,129 @@ func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 			if strings.ContainsAny(all[i][0], "!！") {
 				t.Errorf("%s shouts: %s", e[1], all[i][0])
 			}
+		}
+	}
+}
+
+// The page translates every sentence of a fix. The English one is the text that the command line shows.
+func TestEveryNoteOfAFixHasCopy(t *testing.T) {
+	js := dashboard.EmbeddedScripts()["notes.js"]
+	notes := remediation.Notes()
+	for code, text := range notes {
+		_, entry, ok := strings.Cut(js, "\n  "+code+": [")
+		if !ok {
+			t.Errorf("notes.js has no copy for %q", code)
+			continue
+		}
+		entry, _, _ = strings.Cut(entry, "\n")
+		if !strings.Contains(entry, ", '"+strings.ReplaceAll(text, "'", `\'`)+"', ") {
+			t.Errorf("the English copy of %q is not %q", code, text)
+		}
+	}
+	for _, m := range regexp.MustCompile(`(?m)^  (\w+): \[`).FindAllStringSubmatch(js, -1) {
+		if _, ok := notes[m[1]]; !ok {
+			t.Errorf("notes.js explains %q, which no plan uses", m[1])
+		}
+	}
+}
+
+// logFindings stores what the logs show about web-1.
+func logFindings(t *testing.T, st *store.Store) {
+	t.Helper()
+	live := func(rule string, severity core.RiskLevel, evidence map[string]any) core.Finding {
+		return core.Finding{
+			Fingerprint: core.ComputeFingerprint(rule, "web-1", ""), RuleID: rule, Severity: severity, Title: rule,
+			Asset: core.Asset{Type: "host", ID: "web-1", Host: "web-1"}, Evidence: evidence, Remediation: remediation.ForNotice(rule, evidence),
+		}
+	}
+	if _, err := st.UpsertRunFindings(context.Background(), []core.Finding{
+		live(core.RuleLiveGatewayChange, core.RiskHigh, map[string]any{"client": "203.0.113.7", "request": "POST /key/generate", "times": 3}),
+		live(core.RuleLiveSignUps, core.RiskMedium, map[string]any{"count": 9, "several": true}),
+		live(core.RuleLiveCrowdClaims, core.RiskMedium, map[string]any{"clients": 60, "accepted": 58, "request": "POST /api/claim"}),
+		live(core.RuleLiveCrowdSignIns, core.RiskMedium, map[string]any{"clients": 80, "request": "POST /login"}),
+		live(core.RuleLiveTrafficSurge, core.RiskMedium, map[string]any{"requests_per_minute": 9000, "usual_per_minute": 120, "clients": 40, "missing_percent": 3}),
+		live(core.RuleLiveRefused, core.RiskMedium, map[string]any{"client": "203.0.113.8", "request": "POST /api/token", "count": 120}),
+	}, store.Run{Kind: store.RunWatch, Time: fixedNow}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What the logs show is on the page at once, and does not pass for the result of an audit.
+func TestHomeShowsWhatTheLogsShow(t *testing.T) {
+	st := openEmptyStore(t)
+	logFindings(t, st)
+	home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }, Audits: &stubAudits{state: dashboard.AuditState{First: true}}})
+	if home.Audit != dashboard.AuditRunning || len(home.Alerts) != 6 || home.Alerts[0].Rule != core.RuleLiveGatewayChange || home.Alerts[0].Urgency != "soon" {
+		t.Fatalf("audit %q, alerts %+v", home.Audit, home.Alerts)
+	}
+	got := map[string]string{}
+	for _, a := range home.Alerts {
+		got[a.Rule] = a.Vars["ip"] + "|" + a.Vars["n"]
+		if len(a.Before) == 0 || len(a.Commands) > 0 {
+			t.Errorf("%s: %+v", a.Rule, a)
+		}
+	}
+	if want := map[string]string{
+		core.RuleLiveGatewayChange: "203.0.113.7|", core.RuleLiveSignUps: "|9", core.RuleLiveCrowdClaims: "|60", core.RuleLiveCrowdSignIns: "|80", core.RuleLiveTrafficSurge: "|9000",
+		core.RuleLiveRefused: "203.0.113.8|120",
+	}; !maps.Equal(got, want) {
+		t.Errorf("address and number: %v, want %v", got, want)
+	}
+}
+
+// Every problem has a sentence with the same variables in four languages, and so has everything to do.
+func TestAlertCopyIsCompleteInFourLanguages(t *testing.T) {
+	js := dashboard.EmbeddedScripts()["alerts.js"]
+	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'`)
+	variables := func(s string) string {
+		all := regexp.MustCompile(`\{\w+\}`).FindAllString(s, -1)
+		slices.Sort(all)
+		return strings.Join(slices.Compact(all), "")
+	}
+	check := func(name, list string) {
+		all := text.FindAllStringSubmatch(list, -1)
+		if len(all) != 4 {
+			t.Errorf("%s has %d languages, want 4", name, len(all))
+			return
+		}
+		for i, m := range all {
+			if m[1] == "" || variables(m[1]) != variables(all[0][1]) || strings.ContainsAny(m[1], "!！") {
+				t.Errorf("%s in language %d: %q does not match %q", name, i, m[1], all[0][1])
+			}
+		}
+	}
+	_, rules, ok := strings.Cut(js, "const RULES = {")
+	todo := regexp.MustCompile(`(?m)^  (\w+): \[(.*)\],$`).FindAllStringSubmatch(js, -1)
+	if !ok || len(todo) < 10 {
+		t.Fatalf("%d things to do, rules %v", len(todo), ok)
+	}
+	actions := map[string]bool{}
+	for _, m := range todo {
+		actions[m[1]] = true
+		check(m[1], m[2])
+	}
+	entries := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^  '([\w.:-]+)': \[\[(.*)\], '(\w+)'\],$`).FindAllStringSubmatch(rules, -1) {
+		entries[m[1]] = true
+		check(m[1], m[2])
+		if !actions[m[3]] {
+			t.Errorf("%s: nothing to do is called %q", m[1], m[3])
+		}
+	}
+	if want := strings.Count(rules, ": [["); len(entries) != want {
+		t.Errorf("read %d of %d problems", len(entries), want)
+	}
+	named := []string{core.RuleLiveGatewayChange, core.RuleLiveSignUps, core.RuleLiveCrowdClaims, core.RuleLiveCrowdSignIns, core.RuleLiveTrafficSurge, core.RuleLiveRefused}
+	reg := core.NewRegistry()
+	if err := errors.Join(forensics.RegisterRules(reg), forensics.RegisterWindowsRules(reg), egress.RegisterRules(reg, egress.RuleOptions{})); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range reg.Rules() {
+		named = append(named, r.ID())
+	}
+	for _, rule := range named {
+		if !entries[rule] {
+			t.Errorf("%s has no copy", rule)
 		}
 	}
 }
@@ -225,7 +475,7 @@ func newConsoleServer(t *testing.T, chat dashboard.ChatController, console dashb
 	}
 	srv, err := dashboard.NewServer(dashboard.Config{
 		Store: st, Ledger: ledger, Now: func() time.Time { return fixedNow },
-		EnableInteractive: true, Console: console, Chat: chat,
+		EnableInteractive: true, Console: console, Chat: chat, Audits: &stubAudits{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +553,7 @@ func TestChatRoutes(t *testing.T) {
 func TestChatRoutesRejectOtherSites(t *testing.T) {
 	chat := &stubChat{}
 	srv, _ := newChatServer(t, chat)
-	for _, path := range []string{"/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0"} {
+	for _, path := range []string{"/api/v1/audits", "/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0"} {
 		for name, change := range map[string]func(*http.Request){
 			"other origin": func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
 			"form post": func(r *http.Request) {
@@ -328,6 +578,58 @@ func TestChatRoutesRejectOtherSites(t *testing.T) {
 	}
 }
 
+func TestAuditFromTheConsole(t *testing.T) {
+	st, _, _ := seedTestStore(t)
+	ledger, err := security.OpenLedger(filepath.Join(t.TempDir(), "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	audits := &stubAudits{}
+	cfg := dashboard.Config{
+		Store: st, Ledger: ledger, Now: func() time.Time { return fixedNow },
+		EnableInteractive: true, Console: &stubConsoleController{}, Chat: &stubChat{}, Audits: audits,
+	}
+	serve := func(cfg dashboard.Config, req *http.Request) *httptest.ResponseRecorder {
+		t.Helper()
+		srv, err := dashboard.NewServer(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := serve(cfg, newLoopbackRequest(http.MethodGet, "/api/v1/audits")); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET = %d, want 405", rec.Code)
+	}
+	foreign := postConsole("/api/v1/audits", `{}`)
+	foreign.Header.Set("Origin", "https://evil.example")
+	if rec := serve(cfg, foreign); rec.Code != http.StatusForbidden {
+		t.Errorf("POST from another site = %d, want 403", rec.Code)
+	}
+	without := cfg
+	without.Audits = nil
+	if rec := serve(without, postConsole("/api/v1/audits", `{}`)); rec.Code != http.StatusConflict {
+		t.Errorf("POST to a console that audits nothing = %d, want 409", rec.Code)
+	}
+	if entries, err := ledger.List(); err != nil || len(entries) != 0 || audits.requests != 0 {
+		t.Fatalf("refused requests left %d ledger entries and %d audits (%v)", len(entries), audits.requests, err)
+	}
+
+	rec := serve(cfg, postConsole("/api/v1/audits", `{}`))
+	var home dashboard.HomeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &home); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusAccepted || audits.requests != 1 || home.Audits == nil || !home.Audits.Running || len(home.Alerts) != 7 {
+		t.Errorf("POST = %d, %d audits, home %+v", rec.Code, audits.requests, home.Audits)
+	}
+	entries, err := ledger.List()
+	if err != nil || len(entries) != 1 || entries[0].Action != "dashboard.audit" || entries[0].Actor != "web:loopback" {
+		t.Errorf("ledger = %+v (%v)", entries, err)
+	}
+}
+
 func TestDecoyUseSkipsNoise(t *testing.T) {
 	trap := core.IssuedTrap{Host: "host-02"}
 	real := core.TrapTriggerEvent{Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion, SourceIP: "198.51.100.77"}
@@ -346,4 +648,153 @@ func TestDecoyUseSkipsNoise(t *testing.T) {
 			t.Errorf("%s counts as an intrusion", name)
 		}
 	}
+}
+
+// An open port that is no problem as far as KYUU knows still shows on its server, with what holds it.
+func TestServerListsOpenPortsWithoutAlert(t *testing.T) {
+	st := openEmptyStore(t)
+	facts := hostFacts("web-1", nil)
+	for port, process := range map[int]string{3000: "docker-proxy", 5700: "node", 8080: "rootlessport", 8081: "node"} {
+		data := map[string]any{"port": port, "proto": "tcp", "bind_address": "0.0.0.0", "process": process, "firewall_allowed": true}
+		if port == 5700 {
+			data["service"] = "qinglong"
+		}
+		facts = append(facts, core.NewFact("ssh", "web-1", "host.socket", fmt.Sprintf("tcp:0.0.0.0:%d", port), data))
+	}
+	if _, err := st.UpsertFacts(context.Background(), facts); err != nil {
+		t.Fatal(err)
+	}
+	got := map[int]string{}
+	for _, p := range getHome(t, consoleConfig(st, "web-1")).Servers[0].Open {
+		got[p.Port] = p.Name
+	}
+	want := map[int]string{443: "p:web", 3000: "Docker", 5700: "p:qinglong", 8080: "Podman", 8081: "node"}
+	if !maps.Equal(got, want) {
+		t.Errorf("open ports %v, want %v", got, want)
+	}
+}
+
+// What strangers reach is told in plain words: what they can do there, not only that a port is open.
+func TestTitlesOfExposedServices(t *testing.T) {
+	st := openEmptyStore(t)
+	var findings []core.Finding
+	want := map[string][4]string{}
+	for _, tc := range []struct {
+		data   map[string]any
+		titles [4]string
+	}{
+		{map[string]any{"process": "redis-server", "port": 6379, "auth_enabled": false}, [4]string{
+			"谁都能读写 Redis 里的数据", "Anyone can read and change the data in Redis", "누구나 Redis의 데이터를 읽고 바꿀 수 있습니다", "誰でも Redis のデータを読み書きできます",
+		}},
+		{map[string]any{"process": "postgres", "port": 5432}, [4]string{
+			"谁都能连上 PostgreSQL 数据库", "Anyone can reach the PostgreSQL database", "누구나 PostgreSQL 데이터베이스에 접속할 수 있습니다", "誰でも PostgreSQL データベースに接続できます",
+		}},
+		{map[string]any{"process": "beam.smp", "unit": "rabbitmq-server.service", "port": 5672}, [4]string{
+			"谁都能连上 RabbitMQ", "Anyone can reach RabbitMQ", "누구나 RabbitMQ에 접속할 수 있습니다", "誰でも RabbitMQ に接続できます",
+		}},
+		{map[string]any{"process": "smbd", "port": 445}, [4]string{
+			"SMB 文件共享对全网开放", "SMB file sharing is open to the internet", "SMB 파일 공유가 인터넷에 열려 있습니다", "SMB のファイル共有が外部に公開されています",
+		}},
+		{map[string]any{"process": "dockerd", "port": 2375}, [4]string{
+			"谁都能通过 Docker API 控制这台服务器", "Anyone can control this server through Docker API", "누구나 Docker API(으)로 이 서버를 제어할 수 있습니다", "誰でも Docker API からこのサーバーを操作できます",
+		}},
+		{map[string]any{"process": "BT-Panel", "port": 23456}, [4]string{
+			"宝塔 管理后台对全网开放", "The BT (aaPanel) admin panel is open to the internet", "BT (aaPanel) 관리 화면이 인터넷에 열려 있습니다", "BT (aaPanel) の管理画面が外部に公開されています",
+		}},
+		{map[string]any{"process": "Xtigervnc", "port": 5901}, [4]string{
+			"VNC 远程桌面对全网开放", "VNC remote desktop is open to the internet", "VNC 원격 데스크톱이 인터넷에 열려 있습니다", "VNC のリモートデスクトップが外部に公開されています",
+		}},
+		{map[string]any{"process": "node", "service": "mongo-express", "port": 8081, "auth_enabled": false}, [4]string{
+			"Mongo Express 管理后台不用登录就能进", "The Mongo Express admin panel opens without sign-in", "Mongo Express 관리 화면이 로그인 없이 열립니다", "Mongo Express の管理画面がログインなしで開けます",
+		}},
+		{map[string]any{"process": "zabbix_agentd", "port": 10050}, [4]string{
+			"Zabbix agent 监控接口对全网开放", "Zabbix agent monitoring is open to the internet", "Zabbix agent 모니터링이 인터넷에 열려 있습니다", "Zabbix agent の監視情報が外部に公開されています",
+		}},
+		{map[string]any{"process": "cadvisor", "port": 8082}, [4]string{
+			"谁都能看到 cAdvisor 的监控数据", "Anyone can read the monitoring data of cAdvisor", "누구나 cAdvisor의 모니터링 데이터를 볼 수 있습니다", "誰でも cAdvisor の監視データを見られます",
+		}},
+		{map[string]any{"process": "alist", "port": 5244}, [4]string{
+			"AList 对全网开放", "AList is open to the internet", "AList이(가) 인터넷에 열려 있습니다", "AList が外部に公開されています",
+		}},
+		{map[string]any{"process": "docker-proxy", "port": 9200}, [4]string{
+			"9200 端口对全网开放，看起来是 Elasticsearch", "Port 9200 is open to the internet and looks like Elasticsearch", "9200 포트가 인터넷에 열려 있고 Elasticsearch(으)로 보입니다", "ポート 9200 が外部に公開されています（Elasticsearch と思われます）",
+		}},
+	} {
+		tc.data["proto"], tc.data["bind_address"] = "tcp", "0.0.0.0"
+		if auth, ok := tc.data["auth_enabled"]; ok {
+			tc.data["has_auth_info"], tc.data["auth_enabled"] = true, auth
+		}
+		eval := core.NewEvalContext([]core.Fact{core.NewFact("ssh", "host-01", "host.socket", "one", tc.data)}, nil, fixedNow)
+		for _, r := range zerotrust.DefaultRules() {
+			found, err := r.Evaluate(context.Background(), eval)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range found {
+				if f.Evidence["service_kind"] == nil {
+					continue
+				}
+				findings = append(findings, f)
+				want[f.Asset.ID] = tc.titles
+			}
+		}
+	}
+	if _, err := st.UpsertScanFindings(context.Background(), findings, fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }})
+	alerts, _ := json.Marshal(home.Alerts)
+	titles, _ := json.Marshal(slices.Collect(maps.Values(want)))
+	if len(want) != 12 {
+		t.Fatalf("%d findings", len(want))
+	}
+	runScript(t, "const alerts = "+string(alerts)+", titles = "+string(titles)+`;
+import assert from 'node:assert/strict';
+import { alertCopy } from './alerts.js';
+import { makeT } from './i18n.js';
+const got = alerts.map((a) => ['zh', 'en', 'ko', 'ja'].map((l, i) => alertCopy(a, i, makeT(l)).title));
+const sorted = (rows) => rows.map((r) => JSON.stringify(r)).sort();
+assert.deepEqual(sorted(got), sorted(titles));
+`)
+}
+
+// Only a program that strangers reach is called open to the internet, and only a fixed version is an upgrade.
+func TestTitlesOfHolesThatAttackersUse(t *testing.T) {
+	st := openEmptyStore(t)
+	var findings []core.Finding
+	for i, tc := range []struct {
+		level    core.ReachabilityLevel
+		evidence map[string]any
+		vuln     core.VulnIntel
+	}{
+		{core.ReachPublicInferred, nil, core.VulnIntel{Package: "nginx", FixedVersion: "2"}},
+		{core.ReachPublicInferred, map[string]any{"loaded_by": "nginx"}, core.VulnIntel{Package: "libssl3", FixedVersion: "2"}},
+		{core.ReachPublicInferred, nil, core.VulnIntel{Package: "openssh-server", FixedVersion: "2", Local: true}},
+		{core.ReachInstalledNotRunning, nil, core.VulnIntel{Package: "sudo"}},
+	} {
+		tc.vuln.KEV = true
+		f := core.Finding{
+			RuleID: "nday.kev_reachable", Module: "module-1-nday", Severity: core.RiskHigh, Reachability: core.Reachability{Level: tc.level}, Vuln: &tc.vuln,
+			Asset: core.Asset{Type: "package", ID: fmt.Sprintf("host-01:pkg:%d", i), Name: tc.vuln.Package, Host: "host-01", Scope: core.AssetScopeHost},
+		}
+		f.SetEvidence(tc.evidence)
+		f.EnsureFingerprint("")
+		findings = append(findings, f)
+	}
+	if _, err := st.UpsertScanFindings(context.Background(), findings, fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	alerts, _ := json.Marshal(getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }}).Alerts)
+	runScript(t, "const alerts = "+string(alerts)+`;
+import assert from 'node:assert/strict';
+import { alertCopy } from './alerts.js';
+import { makeT } from './i18n.js';
+const got = alerts.map((a) => alertCopy(a, 0, makeT('zh'))).map((c) => c.title + '：' + c.action).sort();
+assert.deepEqual(got, [
+  'Nginx 全网可访问，还有黑客正在用的漏洞：升级到 2',
+  'OpenSSH 有黑客正在用的漏洞：升级到 2',
+  'libssl3 有黑客正在用的漏洞：升级到 2',
+  'sudo 有黑客正在用的漏洞：等修好的版本',
+].sort());
+`)
 }

@@ -1,0 +1,801 @@
+{
+  "CLOUD-01/rotate-iam-access-key": {
+    "aws": [
+      "AWS (stand-in)"
+    ]
+  },
+  "CLOUD-03/restrict-security-group-ingress": {
+    "aws": [
+      "AWS (stand-in)"
+    ],
+    "digitalocean": [
+      "DigitalOcean (stand-in)"
+    ],
+    "gcp": [
+      "Google Cloud (stand-in)"
+    ],
+    "hetzner": [
+      "Hetzner Cloud (stand-in)"
+    ],
+    "vultr": [
+      "Vultr (stand-in)"
+    ]
+  },
+  "DFIR-01/capture-and-terminate-volatile-process": {
+    "pause": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-02/contain-service-shell-breakout": {
+    "pause": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-03/remove-ld-preload-hook": {
+    "library": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-04/quarantine-persistence-artifact": {
+    "cron": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "file": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "login script": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "service": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "service line": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-05/quarantine-and-rebuild-tampered-container": {
+    "docker": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-06/sever-c2-egress-and-quarantine-binary": {
+    "nft": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "pause": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "pause+nft": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-15/preserve-and-remove-web-script": {
+    "files": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-16/preserve-and-trace-probe-artifact": {
+    "account": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "files": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "DFIR-19/capture-disguised-process": {
+    "pause": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "EGRESS-02/block-anomalous-egress": {
+    "nft": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "FIX-01/keep-change": {
+    "": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ID-01/remove-orphan-ssh-key": {
+    "authorized_keys": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ID-02/revoke-nopasswd-sudo": {
+    "sudoers": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "sudoers.d": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ID-03/disable-legacy-account": {
+    "usermod": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "IDP-02/revoke-offboarded-credentials": {
+    "aws": [
+      "AWS (stand-in)"
+    ],
+    "aws login": [
+      "AWS (stand-in)"
+    ]
+  },
+  "K8S-01/pod-least-privilege": {
+    "next run": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ],
+    "rollout": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "K8S-02/remove-sensitive-hostpath": {
+    "rollout": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "K8S-03/disable-host-namespace": {
+    "rollout": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "K8S-04/drop-dangerous-capabilities": {
+    "rollout": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "K8S-05/restrict-cluster-admin-binding": {
+    "account": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ],
+    "everyone": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ],
+    "kyuu": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "K8S-06/isolate-management-service": {
+    "ClusterIP": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ],
+    "LoadBalancer": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ],
+    "NodePort": [
+      "Kubernetes 1.35",
+      "Kubernetes 1.37"
+    ]
+  },
+  "NDAY-01/upgrade-package": {
+    "apt": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13"
+    ],
+    "apt-containers": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13"
+    ],
+    "apt-kernel": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13"
+    ],
+    "dnf": [
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "dnf-kernel": [
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "NDAY-02/upgrade-dependency": {
+    "go": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "npm": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "pip": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "pnpm": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "yarn": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ORG-01/enforce-org-2fa": {
+    "gitlab": [
+      "GitLab (stand-in)"
+    ]
+  },
+  "ORG-03/replace-rw-deploy-key": {
+    "github": [
+      "GitHub (stand-in)"
+    ],
+    "gitlab": [
+      "GitLab (stand-in)"
+    ]
+  },
+  "PROXY-01/nginx-ssl-reject-handshake": {
+    "certificate": [
+      "Ubuntu 22.04",
+      "Rocky Linux 8"
+    ],
+    "reject": [
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "reject_container": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "PROXY-02/hide-version": {
+    "apache": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nginx": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Debian 12",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nginx_container": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nginx_line": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ZT-01/compose-secret-rotate": {
+    "env_file": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "group": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ZT-01/env-token-rotate": {
+    "group": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "mode": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "platform": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ZT-01/secret-on-website": {
+    "apache": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "caddy": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "caddy_container": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nginx": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nginx_container": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ZT-02/ai-service-settings": {
+    "litellm": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "mcp-inspector": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "open-webui-login": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "open-webui-signup": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ZT-02/close-port": {
+    "firewalld": [
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nft": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "ufw": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13"
+    ]
+  },
+  "ZT-02/close-route": {
+    "apache": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "caddy": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "caddy_container": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nginx": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nginx_container": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nginx_container_all": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ZT-02/ssh-keys-only": {
+    "sshd_config": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "sshd_config.d": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ZT-02/ssh-restrict-tailscale": {
+    "firewalld": [
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "nft": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ],
+    "ufw": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13"
+    ]
+  },
+  "ZT-04/segment-east-west-network": {
+    "nft": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  },
+  "ZT-06/container-least-privilege": {
+    "compose": [
+      "Ubuntu 22.04",
+      "Ubuntu 24.04",
+      "Ubuntu 26.04",
+      "Debian 12",
+      "Debian 13",
+      "Rocky Linux 8",
+      "Rocky Linux 9",
+      "Rocky Linux 10"
+    ]
+  }
+}

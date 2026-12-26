@@ -9,7 +9,8 @@ import (
 
 var errNotRegular = errors.New("credfile: not a regular file")
 
-func ownerOf(os.FileInfo) (int, int) { return -1, -1 }
+// OwnerOf returns the user and the group a file belongs to, or -1 where the system has none.
+func OwnerOf(os.FileInfo) (int, int) { return -1, -1 }
 
 func openRegular(p string) (*os.File, error) {
 	fh, err := os.Open(p)

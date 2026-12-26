@@ -1,8 +1,10 @@
 package nday
 
 import (
+	"cmp"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,6 +21,7 @@ type SocketMatch struct {
 	Process     string
 	Service     string
 	Tunnel      string
+	LoadedBy    string // the program that listens, when the package is a library that it has loaded
 }
 
 // IsExternalViewPermitted reports whether EvalContext permits treating ports as externally verified.
@@ -35,7 +38,7 @@ func IsExternalViewPermitted(cfg *core.Config) bool {
 // reverse proxy routes, and optional external view facts.
 func ClassifySocketReachability(targetID string, socketFact core.Fact, eval core.EvalContext) core.Reachability {
 	d := socketFact.Data
-	bindAddr := strings.TrimSpace(strVal(d["bind_address"]))
+	bindAddr := core.SocketAddress(d)
 	iface := strings.TrimSpace(strVal(d["interface"]))
 	port := intVal(d["port"])
 	process := strings.TrimSpace(strVal(d["process"]))
@@ -174,13 +177,17 @@ func ClassifySocketReachability(targetID string, socketFact core.Fact, eval core
 }
 
 // ClassifyPackageReachability correlates a host.package fact with listening sockets, Docker port mappings,
-// reverse proxy routes, and runtime flags to produce a deterministic Reachability classification.
+// reverse proxy routes, and runtime flags to produce a deterministic Reachability classification. A package of the
+// host is also reached through the services that have loaded a library of it.
 func ClassifyPackageReachability(targetID string, pkgFact core.Fact, eval core.EvalContext) (core.Reachability, *SocketMatch) {
 	d := pkgFact.Data
 	pkgName := strings.TrimSpace(strVal(d["name"]))
 	pkgSource := strings.TrimSpace(strVal(d["source"]))
 	running, _ := boolVal(d["running"])
 	listenPort := intVal(d["listening_port"])
+	services := strSliceVal(d["services"])
+	manager := strVal(d["manager"])
+	ofHost := manager == "dpkg" || manager == "rpm" || manager == "apk"
 
 	socketFacts := eval.TargetFacts(targetID, collectors.FactHostSocket)
 	var bestReach core.Reachability
@@ -188,22 +195,33 @@ func ClassifyPackageReachability(targetID string, pkgFact core.Fact, eval core.E
 	foundSocket := false
 
 	for _, sf := range socketFacts {
+		sd := sf.Data
+		process := strVal(sd["process"])
+		if published, _ := boolVal(sd["published"]); ofHost && (published || strVal(sd["container"]) != "" || core.ContainerProcess(process)) {
+			continue // what listens there is in a container, with packages of its own
+		}
+		loadedBy := ""
 		if !socketMatchesPackage(sf, pkgName, pkgSource, listenPort) {
-			continue
+			if unit := strVal(sd["unit"]); unit == "" || !slices.Contains(services, unit) {
+				continue
+			}
+			if !processNamesPackage(sf, pkgName, pkgSource) {
+				loadedBy = cmp.Or(process, strVal(sd["unit"]))
+			}
 		}
 		r := ClassifySocketReachability(targetID, sf, eval)
 		if !foundSocket || isHigherReachability(r, bestReach) {
 			foundSocket = true
 			bestReach = r
-			sd := sf.Data
 			bestSock = &SocketMatch{
 				Proto:       strVal(sd["proto"]),
 				BindAddress: strVal(sd["bind_address"]),
 				Interface:   strVal(sd["interface"]),
 				Port:        intVal(sd["port"]),
-				Process:     strVal(sd["process"]),
+				Process:     process,
 				Service:     strVal(sd["service"]),
 				Tunnel:      strVal(sd["tunnel"]),
+				LoadedBy:    loadedBy,
 			}
 		}
 	}
@@ -212,11 +230,13 @@ func ClassifyPackageReachability(targetID string, pkgFact core.Fact, eval core.E
 	}
 
 	// Check Docker published port mappings if a container corresponds to pkgName.
-	if cReach, cSock, ok := classifyDockerPortForPackage(targetID, pkgName, eval); ok {
-		return cReach, cSock
+	if !ofHost {
+		if cReach, cSock, ok := classifyDockerPortForPackage(targetID, pkgName, eval); ok {
+			return cReach, cSock
+		}
 	}
 
-	if running {
+	if running || len(services) > 0 {
 		return core.Reachability{
 			Level:    core.ReachLocalOnly,
 			Verified: false,
@@ -279,38 +299,27 @@ func isHigherReachability(cand, cur core.Reachability) bool {
 }
 
 func socketMatchesPackage(sf core.Fact, pkgName, pkgSource string, pkgListenPort int) bool {
-	sd := sf.Data
-	sPkg := strings.TrimSpace(strVal(sd["package"]))
-	sSvc := strings.TrimSpace(strVal(sd["service"]))
-	sProc := strings.TrimSpace(strVal(sd["process"]))
-	sPort := intVal(sd["port"])
+	if sPkg := strings.TrimSpace(strVal(sf.Data["package"])); sPkg != "" {
+		return strings.EqualFold(sPkg, pkgName) || pkgSource != "" && strings.EqualFold(sPkg, pkgSource)
+	}
+	return pkgListenPort > 0 && intVal(sf.Data["port"]) == pkgListenPort || processNamesPackage(sf, pkgName, pkgSource)
+}
 
-	if sPkg != "" {
-		if strings.EqualFold(sPkg, pkgName) || (pkgSource != "" && strings.EqualFold(sPkg, pkgSource)) {
-			return true
-		}
-		return false
+// processNamesPackage reports whether the listening program is called like the package.
+func processNamesPackage(sf core.Fact, pkgName, pkgSource string) bool {
+	pkg, known := core.ServiceNamed(pkgName)
+	if !known {
+		pkg, known = core.ServiceNamed(pkgSource)
 	}
-	if pkgListenPort > 0 && sPort == pkgListenPort {
-		return true
-	}
-	for _, token := range []string{sSvc, sProc} {
+	for _, key := range []string{"service", "process"} {
+		token := strings.TrimSpace(strVal(sf.Data[key]))
 		if token == "" {
 			continue
 		}
 		if strings.EqualFold(token, pkgName) || (pkgSource != "" && strings.EqualFold(token, pkgSource)) {
 			return true
 		}
-		if token == "sshd" && (pkgName == "openssh-server" || pkgSource == "openssh") {
-			return true
-		}
-		if token == "postgres" && strings.HasPrefix(pkgName, "postgresql") {
-			return true
-		}
-		if token == "redis-server" && strings.HasPrefix(pkgName, "redis") {
-			return true
-		}
-		if token == "grafana-server" && pkgName == "grafana" {
+		if svc, ok := core.ServiceNamed(token); ok && known && svc.Slug == pkg.Slug {
 			return true
 		}
 	}

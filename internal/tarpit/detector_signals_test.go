@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -94,6 +95,21 @@ func TestUserAgentProfileMarkers(t *testing.T) {
 		{"deepseek-harness/0.1.0", userAgentProfile{harness: true}},
 		{"codex_cli_rs/0.1.0 (Linux 6.8; x86_64) xterm-256color", userAgentProfile{harness: true}},
 		{"artex-enrich/1.0", userAgentProfile{artex: true}},
+		{"Mozilla/5.0 (compatible; ARTEX-worker/3.1)", userAgentProfile{artex: true}},
+		{"artex2", userAgentProfile{artex: true}},
+		{"artexhibition-app/2.0", userAgentProfile{}},
+		{"Mozilla/5.0 (compatible; ArtExVerify/1.0)", userAgentProfile{artex: true}},
+		{"artx-1234probe", userAgentProfile{artex: true}},
+		{"artxpress/2.0", userAgentProfile{}},
+		{"klartext/2.0", userAgentProfile{}},
+		{"Mozilla/5.0 (compatible; Cartex/1.0)", userAgentProfile{}},
+		{"Mozilla/5.0 (Scopeweaver objective9 authz disposition)", userAgentProfile{artex: true}},
+		{"Mozilla/5.0 (X11; Linux x86_64) scopeweaver-i105832", userAgentProfile{artex: true}},
+		{"antifox-enrich/1.0", userAgentProfile{artex: true}},
+		{"Mozilla/5.0 (spa-api-recon spider)", userAgentProfile{artex: true}},
+		{"ai-mass-rce/2.0", userAgentProfile{artex: true}},
+		{"$ARTEX_UA", userAgentProfile{artex: true}},
+		{"Fuzz Faster U Fool v2.1.0-dev", userAgentProfile{scanner: true}},
 		{"norma/2.1", userAgentProfile{artex: true}},
 		{"normal-client/1.0", userAgentProfile{}},
 		{"Mozilla/5.0 (X11; Linux x86_64) normandy", userAgentProfile{}},
@@ -684,5 +700,44 @@ func TestDetectorConfigFromEnv(t *testing.T) {
 		}); err == nil {
 			t.Errorf("%s=%s: expected error", k, v)
 		}
+	}
+}
+
+// Thousands of sources that come back slowly are all remembered, until together they fill the memory set aside for them.
+func TestDetectorRemembersManySources(t *testing.T) {
+	synctest.Test(t, testDetectorRemembersManySources)
+}
+
+func testDetectorRemembersManySources(t *testing.T) {
+	start := time.Now()
+	det := NewCadenceDetector(DetectorConfig{ProductionAccessLogMode: true, MaxTrackedRequests: 40_000})
+	visit := func(source int, at time.Duration) DetectionAssessment {
+		return det.Observe(ProbeObservation{
+			SourceIP: fmt.Sprintf("10.%d.%d.1", source/250, source%250), Timestamp: start.Add(at),
+			Method: "GET", Path: fmt.Sprintf("/old-%d-%d", source, at/time.Second), StatusCode: 404,
+		})
+	}
+	const sources = 6000
+	flagged := 0
+	for round := range 6 {
+		for i := range sources {
+			if a := visit(i, time.Duration(round)*time.Minute+time.Duration(i)*time.Millisecond); round == 5 && a.ScannerScore > 0 {
+				flagged++
+			}
+		}
+	}
+	if len(det.sources) != sources || flagged != sources || det.kept != 6*sources {
+		t.Fatalf("%d sources with %d requests, %d flagged", len(det.sources), det.kept, flagged)
+	}
+	for i := range 20_000 {
+		visit(sources+i%10_000, 10*time.Minute+time.Duration(i)*time.Millisecond)
+	}
+	if det.kept > 40_000 || det.sources["10.0.0.1"] != nil || det.sources["10.23.249.1"] == nil {
+		t.Fatalf("%d requests of %d sources", det.kept, len(det.sources))
+	}
+	time.Sleep(5 * time.Hour)
+	visit(1, 5*time.Hour)
+	if len(det.sources) != 1 || det.kept != 1 || det.lru.Len() != 1 {
+		t.Fatalf("hours later: %d requests of %d sources", det.kept, len(det.sources))
 	}
 }

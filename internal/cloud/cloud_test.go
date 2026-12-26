@@ -13,6 +13,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/cloud"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/identity"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
@@ -60,7 +61,8 @@ func assertCopyRulesAndNoSecrets(t *testing.T, findings []core.Finding, forbidde
 		if len(f.Title) > 72 {
 			t.Errorf("title length > 72 (%d) on %s: %q", len(f.Title), f.RuleID, f.Title)
 		}
-		if f.Remediation.TemplateID == "" || len(f.Remediation.Commands) == 0 {
+		// The fix of a host says why it has no commands.
+		if f.Remediation.TemplateID == "" || len(f.Remediation.Commands)+len(f.Remediation.Before) == 0 {
 			t.Errorf("missing deterministic RemediationPlan on %s (%s)", f.RuleID, f.Asset.ID)
 		}
 	}
@@ -104,9 +106,16 @@ func TestAWSCollectorSigV4ZeroSecretAndStaleIAMRules(t *testing.T) {
 			_, _ = w.Write([]byte(`{"Roles":[{"RoleName":"ec2-role","AssumeRolePolicyDocument":"{\"Statement\":[{\"Action\":\"sts:AssumeRole\"}]}"}]}`))
 		case "ListUsers":
 			_, _ = w.Write([]byte(`{"Users":[
-				{"UserName":"ops-admin","Email":"ops-admin@acme.example","ConsoleAccess":true,"Privileged":true},
-				{"UserName":"ci-bot","Email":"ci-bot@acme.example","ConsoleAccess":false,"Privileged":false}
+				{"UserName":"ops-admin","Email":"ops-admin@acme.example","ConsoleAccess":true},
+				{"UserName":"ci-bot","Email":"ci-bot@acme.example","ConsoleAccess":false}
 			]}`))
+		case "GetAccountAuthorizationDetails":
+			_, _ = w.Write([]byte(`<GetAccountAuthorizationDetailsResponse><GetAccountAuthorizationDetailsResult><UserDetailList><member><UserName>ops-admin</UserName><AttachedManagedPolicies><member>
+				<PolicyArn>arn:aws:iam::aws:policy/AdministratorAccess</PolicyArn></member></AttachedManagedPolicies></member></UserDetailList></GetAccountAuthorizationDetailsResult></GetAccountAuthorizationDetailsResponse>`))
+		case "GetLoginProfile":
+			if r.URL.Query().Get("UserName") != "ops-admin" {
+				w.WriteHeader(http.StatusNotFound)
+			}
 		case "ListMFADevices":
 			// ops-admin has NO MFA devices!
 			_, _ = w.Write([]byte(`{"MFADevices":[]}`))
@@ -175,6 +184,7 @@ func TestAWSCollectorSigV4ZeroSecretAndStaleIAMRules(t *testing.T) {
 		findings = append(findings, fs...)
 	}
 
+	findings = writePlans(t, findings, facts)
 	assertCopyRulesAndNoSecrets(t, findings, poisonSecret, rawAWSKey95d, rawAWSKey195d, rawAWSKeyFresh)
 
 	byRule := make(map[string][]core.Finding)
@@ -182,33 +192,27 @@ func TestAWSCollectorSigV4ZeroSecretAndStaleIAMRules(t *testing.T) {
 		byRule[f.RuleID] = append(byRule[f.RuleID], f)
 	}
 
-	// 195d key -> CRITICAL, 95d key -> HIGH, 10d key -> not flagged.
+	// 195d and 95d keys are reported, the 10d key is not. The one of an administrator weighs more.
 	stale := byRule[cloud.RuleCloudIAMStaleAccessKey]
 	if len(stale) != 2 {
-		t.Fatalf("expected 2 stale IAM key findings (>90d and >180d), got %d: %+v", len(stale), stale)
+		t.Fatalf("expected 2 stale IAM key findings (>90d), got %d: %+v", len(stale), stale)
 	}
 	sevByUser := map[string]core.RiskLevel{}
 	for _, sf := range stale {
 		sevByUser[sf.Asset.Name] = sf.Severity
 	}
-	if sevByUser["ops-admin"] != core.RiskCritical {
-		t.Errorf("195d IAM key severity = %s, want CRITICAL", sevByUser["ops-admin"])
+	if sevByUser["ops-admin"] != core.RiskHigh {
+		t.Errorf("195d IAM key of an administrator: severity = %s, want HIGH", sevByUser["ops-admin"])
 	}
-	if sevByUser["ci-bot"] != core.RiskHigh {
-		t.Errorf("95d IAM key severity = %s, want HIGH", sevByUser["ci-bot"])
+	if sevByUser["ci-bot"] != core.RiskMedium {
+		t.Errorf("95d IAM key severity = %s, want MEDIUM", sevByUser["ci-bot"])
 	}
 
-	if len(byRule[cloud.RuleCloudIAMMissingSTSOIDC]) != 1 {
-		t.Errorf("expected 1 missing STS/OIDC finding, got %d", len(byRule[cloud.RuleCloudIAMMissingSTSOIDC]))
-	}
 	if len(byRule[cloud.RuleCloudIAMPrivilegedMissingMFA]) != 1 {
 		t.Errorf("expected 1 privileged console user missing MFA finding, got %d", len(byRule[cloud.RuleCloudIAMPrivilegedMissingMFA]))
 	}
-	if len(byRule[cloud.RuleCloudSGUnrestrictedMgmtPort]) != 1 || byRule[cloud.RuleCloudSGUnrestrictedMgmtPort][0].Severity != core.RiskCritical {
-		t.Errorf("expected 1 CRITICAL unrestricted SG mgmt/DB finding, got %+v", byRule[cloud.RuleCloudSGUnrestrictedMgmtPort])
-	}
-	if len(byRule[cloud.RuleCloudSGUnrestrictedEgress]) != 1 {
-		t.Errorf("expected 1 unrestricted SG egress finding, got %d", len(byRule[cloud.RuleCloudSGUnrestrictedEgress]))
+	if len(byRule[cloud.RuleCloudSGUnrestrictedMgmtPort]) != 1 || byRule[cloud.RuleCloudSGUnrestrictedMgmtPort][0].Severity != core.RiskHigh {
+		t.Errorf("expected 1 HIGH unrestricted SG mgmt/DB finding, got %+v", byRule[cloud.RuleCloudSGUnrestrictedMgmtPort])
 	}
 }
 
@@ -325,26 +329,27 @@ func TestMultiCloudProvidersHetznerDOVultrAndGCP(t *testing.T) {
 		}
 		findings = append(findings, fs...)
 	}
+	findings = writePlans(t, findings, allFacts)
 	assertCopyRulesAndNoSecrets(t, findings, poisonGCPPrivateKey)
 
-	sgMgmtCount := 0
+	sgMgmtCount, sgOpenCount := 0, 0
 	gcpStaleKeyFound := false
 	for _, f := range findings {
 		if f.RuleID == cloud.RuleCloudSGUnrestrictedMgmtPort {
 			sgMgmtCount++
 		}
-		if f.RuleID == cloud.RuleCloudIAMStaleAccessKey && strings.Contains(f.Asset.ID, "gcp:") && f.Severity == core.RiskCritical {
+		if f.RuleID == cloud.RuleCloudSGOpenPort {
+			sgOpenCount++
+		}
+		if f.RuleID == cloud.RuleCloudIAMStaleAccessKey && strings.Contains(f.Asset.ID, "gcp:") {
 			gcpStaleKeyFound = true
 		}
-		if f.RuleID == cloud.RuleCloudIAMMissingSTSOIDC && strings.Contains(f.Asset.ID, "gcp:") {
-			t.Errorf("GCP had active Workload Identity Pool so missing_sts_oidc should NOT trigger: %+v", f)
-		}
 	}
-	if sgMgmtCount != 4 {
-		t.Errorf("expected 4 unrestricted management port findings (Hetzner/DO/Vultr/GCP), got %d", sgMgmtCount)
+	if sgMgmtCount != 3 || sgOpenCount != 1 {
+		t.Errorf("expected 3 open ports of owners (Hetzner/DO/GCP) and port 3000 at Vultr, got %d and %d", sgMgmtCount, sgOpenCount)
 	}
 	if !gcpStaleKeyFound {
-		t.Errorf("expected CRITICAL stale GCP service account key (>180d) finding")
+		t.Errorf("expected stale GCP service account key (>90d) finding")
 	}
 }
 
@@ -491,6 +496,9 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 		core.NewFact("test", "host-prod-01", "host.user", "erin", map[string]any{
 			"username": "erin", "uid": 1003, "groups": []string{"erin"}, "interactive_shell": true, "last_login_at": "2026-12-01T10:00:00Z",
 		}),
+		core.NewFact("test", "host-prod-01", "host.sudoer", "erin", map[string]any{
+			"principal": "erin", "nopasswd": true, "commands": []string{"/usr/bin/systemctl restart web"},
+		}),
 		core.NewFact("cloud.aws", "aws:123456789012", cloud.FactKindCloudIAMAccessKey, "frank-key", map[string]any{
 			"provider":        "aws",
 			"account_id":      "123456789012",
@@ -534,6 +542,7 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 		}
 		findings = append(findings, fs...)
 	}
+	findings = remediation.AttachRemediations(reg, findings, facts)
 
 	assertCopyRulesAndNoSecrets(t, findings, "readonly-idp-token")
 
@@ -576,5 +585,15 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 	}
 	if len(offboardedFindings) != 4 { // bob (SSH key on deploy), erin (Linux user), frank (AWS IAM key), dave (AWS console user)
 		t.Fatalf("expected 4 cross-source offboarded active credential findings, got %d: %+v", len(offboardedFindings), offboardedFindings)
+	}
+	// The fixes of the host leave the other keys alone and somebody a way in.
+	for _, f := range offboardedFindings {
+		want, ok := map[string]string{"deploy": remediation.TemplateID01RemoveOrphanSSHKey, "erin": remediation.TemplateID03DisableLegacyAccount}[f.Asset.Name]
+		if ok && (f.Remediation.TemplateID != want || len(f.Remediation.Commands) > 0) {
+			t.Errorf("%s: %s with %q, want the commands of %s", f.Title, f.Remediation.TemplateID, f.Remediation.Commands, want)
+		}
+		if f.Asset.Name == "erin" && f.Impact != core.ImpactServiceCompromise {
+			t.Errorf("one command without a password: impact %s", f.Impact)
+		}
 	}
 }

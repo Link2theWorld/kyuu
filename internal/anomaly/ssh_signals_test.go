@@ -64,7 +64,7 @@ func jwtNoneLine(at time.Duration, ip string) string {
 func missingPageLine(at time.Duration, n int) string {
 	b, _ := json.Marshal(map[string]any{
 		"time_iso8601": sshTestBase.Add(at).Format(time.RFC3339), "remote_addr": testAttacker, "host": "app.example.test",
-		"request_method": "GET", "request_uri": fmt.Sprintf("/assets/chunk-%02d.js", n), "status": 404,
+		"request_method": "GET", "request_uri": fmt.Sprintf("/products/item-%02d", n), "status": 404,
 		"http_user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
 	})
 	return string(b)
@@ -72,11 +72,19 @@ func missingPageLine(at time.Duration, n int) string {
 
 func runWatcher(t *testing.T, sshLines, accessLines []string) ([]AnomalyEvent, *LogTailWatcher) {
 	t.Helper()
+	events, _, w := readLogs(t, sshLines, accessLines)
+	return events, w
+}
+
+func readLogs(t *testing.T, sshLines, accessLines []string) ([]AnomalyEvent, []Notice, *LogTailWatcher) {
+	t.Helper()
 	dir := t.TempDir()
 	var events []AnomalyEvent
+	var notices []Notice
 	cfg := LogTailWatcherConfig{
 		Clock:     func() time.Time { return sshTestBase.Add(24 * time.Hour) },
 		OnAnomaly: func(_ context.Context, ev AnomalyEvent) { events = append(events, ev) },
+		OnNotice:  func(_ context.Context, n Notice) { notices = append(notices, n) },
 	}
 	write := func(name string, lines []string) string {
 		p := filepath.Join(dir, name)
@@ -98,7 +106,7 @@ func runWatcher(t *testing.T, sshLines, accessLines []string) ([]AnomalyEvent, *
 	if _, err := w.Drain(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return events, w
+	return events, notices, w
 }
 
 func withSignal(events []AnomalyEvent, signal string) []AnomalyEvent {
@@ -422,6 +430,32 @@ func sortLinesByTime(lines []string) {
 	}
 }
 
+// A client with IPv6 can take another address of its /64 for every connection.
+func TestSSH_AddressesOfOneClient(t *testing.T) {
+	var log sshLog
+	for i := range 12 {
+		log.failPassword(time.Duration(i)*10*time.Second, fmt.Sprintf("2001:db8:1:2::%x", i+1), "root")
+	}
+	log.accept(3*time.Minute, "2001:db8:1:2::ff", "root", "password")
+	log.accept(4*time.Minute, "2001:db8:1:3::1", "admin", "password")
+	events, _ := runWatcher(t, log.lines, nil)
+	if len(withSignal(events, "ssh_auth_bruteforce")) == 0 {
+		t.Errorf("the guesses were not seen: %+v", events)
+	}
+	logins := withSignal(events, signalSSHAuthSuccess)
+	if len(logins) != 1 || logins[0].SourceIP != "2001:db8:1:2::ff" || logins[0].Metadata["ssh_failed_attempts"] != "12" {
+		t.Errorf("sign-ins after guesses: %+v", logins)
+	}
+
+	log = sshLog{}
+	log.accept(time.Hour, "2001:db8:1:2::ff", "deploy", "publickey")
+	events, _ = runWatcher(t, log.lines, []string{jwtNoneLine(30*time.Minute, "2001:db8:1:2::1")})
+	logins = withSignal(events, signalSSHLoginAfterWeb)
+	if len(logins) != 1 || logins[0].SourceIP != "2001:db8:1:2::ff" || !strings.Contains(logins[0].Summary, "from 2001:db8:1:2::ff ") {
+		t.Errorf("sign-ins after an attack on the website: %+v", logins)
+	}
+}
+
 func TestSSH_RepeatedLinesDoNotRepeatEvents(t *testing.T) {
 	var l sshLog
 	for i := 0; i < 30; i++ {
@@ -498,11 +532,31 @@ func TestSSH_LoginAfterWebActivity(t *testing.T) {
 		}
 	})
 
-	t.Run("agent keys next to a burst of missing pages", func(t *testing.T) {
+	t.Run("mistyped passwords next to a burst of missing pages", func(t *testing.T) {
 		var access []string
 		for i := 0; i < 11; i++ {
 			access = append(access, missingPageLine(time.Duration(i)*time.Second, i))
 		}
+		for _, at := range []time.Duration{-10 * time.Minute, 10 * time.Minute} {
+			for tries, high := range map[int]bool{4: false, 5: true} {
+				var l sshLog
+				for i := range tries {
+					l.failPassword(at+time.Duration(i)*10*time.Second, testAttacker, "alice")
+				}
+				events, _ := runWatcher(t, l.lines, access)
+				raised := false
+				for _, ev := range events {
+					raised = raised || ev.Severity.Weight() >= core.RiskHigh.Weight()
+				}
+				if raised != high {
+					t.Errorf("%d wrong passwords at %s: raised %v, want %v", tries, at, raised, high)
+				}
+			}
+		}
+	})
+
+	t.Run("agent keys next to a web probe", func(t *testing.T) {
+		access := []string{bypassProbeLine(0, testAttacker), bypassProbeLine(time.Minute, testAttacker)}
 		session := func(at time.Duration, last string) []string {
 			var l sshLog
 			port := l.offerKeys(at, testAttacker, "alice", 4)
@@ -652,5 +706,41 @@ func TestCorrelator_LongHistoryKeepsOwnSignals(t *testing.T) {
 	set := toStringSet(got)
 	if len(got) != maxCorrelatedSignals || !set[signalSSHAuthSuccess] || !set[signalMultiPort] {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestSSH_KeyLoginsAreHandedOn(t *testing.T) {
+	var l sshLog
+	for i := range 6 {
+		l.failPassword(time.Duration(i)*time.Second, "203.0.113.7", "deploy")
+	}
+	l.accept(10*time.Second, "203.0.113.7", "deploy", "publickey")
+	l.accept(11*time.Second, "203.0.113.8", "root", "password")
+	l.accept(12*time.Second, "203.0.113.9", "root", "keyboard-interactive/pam")
+	l.offerKeys(13*time.Second, "203.0.113.10", "root", 3)
+	path := filepath.Join(t.TempDir(), "auth.log")
+	if err := os.WriteFile(path, []byte(strings.Join(l.lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := sshTestBase.Add(8 * time.Hour)
+	for live, at := range map[bool]time.Time{false: sshTestBase.Add(10 * time.Second), true: read} {
+		var got []string
+		w, err := NewLogTailWatcher(LogTailWatcherConfig{
+			SSHLogPaths: []string{path}, StartAtEnd: live, Clock: func() time.Time { return read },
+			OnAnomaly: func(_ context.Context, ev AnomalyEvent) { got = append(got, "anomaly "+ev.SourceIP) },
+			OnKeyLogin: func(_ context.Context, k KeyLogin) {
+				got = append(got, fmt.Sprintf("%s %s %s %t", k.IP, k.Account, k.Host, k.At.Equal(at)))
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.files[0].initialized = true // as if the lines had been written since
+		if _, err := w.Drain(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) < 2 || got[0] != "203.0.113.7 deploy edge-01 true" || strings.Contains(strings.Join(got[1:], ","), "edge-01") {
+			t.Errorf("live %t: %q", live, got)
+		}
 	}
 }

@@ -149,17 +149,44 @@ func TestWakeLogNamesWhatHappened(t *testing.T) {
 	if line := run(core.AutoDefenseModeDryRun, nil); !strings.Contains(line, "status=dry_run ") {
 		t.Errorf("dry_run: %q", line)
 	}
-	runners := &recordingHotDeployRunners{}
 	applied := run(core.AutoDefenseModeAuto, func(o *AutoDefenseServiceConfig) {
 		o.Config.Enforcement.LocalWAF = core.LocalWAFConfig{Enabled: true, Engine: "nginx", SnippetDir: filepath.Join(t.TempDir(), "waf")}
 		o.Policy.WAFBackend = "local_nginx"
 		o.Config.Targets[0].Type = "local"
 		o.HotDeployOptions = HotDeployOptions{
-			LocalCommandRunner: recordingFWRunner{parent: runners}, LocalWAFRunner: recordingWAFRunner{parent: runners}, LocalFirewallBackend: "nftables",
+			Host: &recordingHostChannel{available: map[string]bool{o.Config.Targets[0].ID: true}}, LocalWAFRunner: testAppLocalWAFRunner{},
 		}
 	})
 	if !strings.Contains(applied, "status=applied · waf=1 · firewall=1") {
 		t.Errorf("auto: %q", applied)
+	}
+}
+
+// A model looks at an attack once. The other sources of the attack are left to the rules.
+func TestAModelLooksAtAnAttackOnce(t *testing.T) {
+	lab := newWakeLab(t, core.AutoDefenseModeDryRun, func(o *AutoDefenseServiceConfig) {
+		o.Global.NoLLM, o.LLMClient = false, &mockWakeLLMClient{}
+		o.Config.LLM = core.LLMConfig{Provider: "openai", Model: "mock-llm"}
+	})
+	for _, tc := range []struct {
+		source, signal string
+		model          bool
+	}{
+		{"198.51.100.44", "secret_path_enumeration", true},
+		{"198.51.100.45", "secret_path_enumeration", false},
+		{"198.51.100.46", "secret_path_enumeration", false},
+		{"198.51.100.47", "exploit_payload_detected", true},
+	} {
+		rec, err := lab.svc.SubmitAndWait(context.Background(), anomaly.AnomalyEvent{
+			ID: "ev-" + tc.source, ObservedAt: lab.clock(), Source: anomaly.SourceAccessLog, Category: anomaly.CategoryAIPentestAgent,
+			Severity: core.RiskHigh, Confidence: 95, SourceIP: tc.source, SourceVerified: true, TargetID: "host-01", Signals: []string{tc.signal},
+		})
+		if err != nil || rec.Result == nil {
+			t.Fatalf("%s: %+v %v", tc.source, rec, err)
+		}
+		if rec.Result.LLMUsed != tc.model || rec.Result.FWActionsCount != 1 {
+			t.Errorf("%s: model %v, %d firewall actions", tc.source, rec.Result.LLMUsed, rec.Result.FWActionsCount)
+		}
 	}
 }
 

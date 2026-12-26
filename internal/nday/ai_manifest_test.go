@@ -40,7 +40,7 @@ func TestAIServiceManifestDependenciesReachNDayMatching(t *testing.T) {
 
 	deps := collectors.ParseRequirementsTxt("/srv/ai/requirements.txt", "litellm[proxy]==1.55.3\nopen_webui==0.5.20\n")
 	deps = append(deps, collectors.ParsePackageJSON("/srv/mcp/package.json",
-		`{"devDependencies": {"@modelcontextprotocol/inspector": "^0.14.0"}}`)...)
+		`{"devDependencies": {"@modelcontextprotocol/inspector": "0.14.0"}}`)...)
 	facts := []core.Fact{
 		core.NewFact("ssh", "gpu-01", "host.meta", "gpu-01", map[string]any{"host_id": "gpu-01", "public_ip": "203.0.113.50"}),
 	}

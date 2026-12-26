@@ -82,6 +82,7 @@ type AnomalyEvent struct {
 	RawEventID         string            `json:"raw_event_id,omitempty"`
 	JA4                string            `json:"ja4,omitempty"` // TLS client fingerprint, when the source supplies it
 	ASN                uint32            `json:"asn,omitempty"` // AS number of the source network, when the source supplies it
+	AskFirst           core.AskReason    `json:"ask_first,omitempty"`
 }
 
 // AnomalyEvidenceBundle aggregates one or more coalesced AnomalyEvents into a bounded
@@ -109,6 +110,10 @@ type AnomalyEvidenceBundle struct {
 	LastSeen           time.Time      `json:"last_seen"`
 	Summary            string         `json:"summary"`
 	Events             []AnomalyEvent `json:"events,omitempty"`
+	// FollowUp marks another source of an attack that woke KYUU within the hour.
+	FollowUp bool `json:"follow_up,omitempty"`
+	// AskFirst is set if KYUU has to ask first about every event.
+	AskFirst core.AskReason `json:"ask_first,omitempty"`
 }
 
 // WebhookAnomalyPayload is the strict JSON input schema accepted by POST /_kyuu/anomalies
@@ -380,6 +385,19 @@ func normalizeSourceIP(raw string) string {
 		return addr.Unmap().String()
 	}
 	return ""
+}
+
+// soleClient names the client that all of the addresses belong to, or nothing if there are several.
+func soleClient(ips []string) string {
+	client := ""
+	for _, ip := range ips {
+		key := core.ClientKey(ip)
+		if client != "" && key != client {
+			return ""
+		}
+		client = key
+	}
+	return client
 }
 
 func normalizeSourceCIDR(raw string) string {

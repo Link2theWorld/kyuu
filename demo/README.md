@@ -52,7 +52,7 @@ Trusted registered identity: GitHub user `alice` (`SHA256:KyuuTrustedAliceEd2551
 
 ### `host-02` (`203.0.113.20` · Debian 12 `bookworm`)
 
-* **Public KEV service (`0.0.0.0:8080`)**: `jenkins` `2.441` listening on `0.0.0.0:8080`, externally verified reachable, affected by `CVE-2024-23897` (CISA KEV, EPSS `0.97420`, CVSS `9.8`).
+* **Public KEV service (`0.0.0.0:8080`)**: `jenkins` `2.441` listening on `0.0.0.0:8080`, externally verified reachable, affected by `CVE-2024-23897` (CISA KEV, EPSS `0.97420`, CVSS `9.8`). The open port is a finding of its own (`ZT-02`).
 * **Public unauthenticated Redis (`0.0.0.0:6379`)**: `redis-server` bound to `0.0.0.0:6379` with `protected-mode no` and no `requirepass`, externally verified reachable (`ZT-02`).
 * **12-day login history window (`history 12 d`)**: System auth/login logs begin `2026-11-26T00:00:00Z` (12 days of history). Legacy account `backup_test` has no recorded login in that window, verifying `Last login: unknown · history 12 d`.
 * **Tailscale negative control (`100.64.0.2:3000`)**: Grafana listens exclusively on `tailscale0` (`100.64.0.2:3000`). Must classify as `internal_only` and must not trigger public exposure (`ZT-02`).
@@ -68,5 +68,5 @@ Trusted registered identity: GitHub user `alice` (`SHA256:KyuuTrustedAliceEd2551
 
 ## Expected Zero Trust score
 
-* **Score**: `55/100 · 3/6` (only assessed laws `ZT-01`, `ZT-02`, and `ZT-06` enter the denominator; `ZT-03`, `ZT-04`, and `ZT-05` are `not_assessed`).
+* **Score**: `47/100 · 3/6` (only assessed laws `ZT-01`, `ZT-02`, and `ZT-06` enter the denominator; `ZT-03`, `ZT-04`, and `ZT-05` are `not_assessed`).
 * See `demo/fixtures/manifest.json` for exact per-law breakdown, expected golden-set findings, negative assertions, and Top-5 push ordering.

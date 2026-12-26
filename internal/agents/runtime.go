@@ -321,8 +321,11 @@ func (rt *AgentRuntime) RunAgent(ctx context.Context, spec AgentSpec, taskObject
 			if spec.EnsureInvariants != nil {
 				rt.traceTools(ctx, tools, bb, spec.Role, step)
 				invSum, invErr := spec.EnsureInvariants(ctx, tools, bb)
-				if invErr != nil && ctx.Err() != nil {
-					return "", ctx.Err()
+				if invErr != nil {
+					if ctx.Err() != nil {
+						return "", ctx.Err()
+					}
+					bb.recordAgentFailure(spec.Role, invErr)
 				}
 				invariantSummary = invSum
 				_ = rt.PersistRedactionMap(ctx)

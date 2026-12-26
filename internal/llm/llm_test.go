@@ -511,7 +511,7 @@ func TestOllamaIntrusionBriefDedupNoLLMParityAndBudgetCutoff(t *testing.T) {
 		if strings.Contains(bodyStr, "trap_plugin_id") {
 			content = `{"lines":["Internal decoy PATH_01 triggered on HOST_01.","Source IP_PUB_01 via AS14061.","Isolate HOST_01 and rotate production credentials."]}`
 		} else {
-			content = `{"template_id":"ZT-02/redis-bind-localhost","explanation":"Service on HOST_01 exposes port 6379 on 0.0.0.0 without authentication."}`
+			content = `{"template_id":"ZT-02/close-port","explanation":"Service on HOST_01 exposes port 6379 on 0.0.0.0 without authentication."}`
 		}
 
 		resp := map[string]any{
@@ -536,7 +536,7 @@ func TestOllamaIntrusionBriefDedupNoLLMParityAndBudgetCutoff(t *testing.T) {
 			Impact:       core.ImpactDataExposure,
 			Asset:        core.Asset{ID: "host-02:tcp:6379", Host: "host-02", Scope: core.AssetScopeHost},
 			Reachability: core.Reachability{Level: core.ReachPublicVerified, Verified: true},
-			Remediation:  core.RemediationPlan{TemplateID: "ZT-02/redis-bind-localhost", Commands: []string{"sudo systemctl restart redis"}},
+			Remediation:  core.RemediationPlan{TemplateID: "ZT-02/close-port", Commands: []string{"sudo systemctl restart redis"}},
 			Status:       core.StatusNew,
 		},
 		{
@@ -553,7 +553,7 @@ func TestOllamaIntrusionBriefDedupNoLLMParityAndBudgetCutoff(t *testing.T) {
 			Status:       core.StatusNew,
 		},
 	})
-	findings[1].Remediation.TemplateID = "ZT-02/redis-bind-localhost"
+	findings[1].Remediation.TemplateID = "ZT-02/close-port"
 
 	// 1. --no-llm parity check
 	noLLMCfg := core.LLMConfig{Provider: "ollama", BaseURL: ollamaSrv.URL, NoLLM: true}
@@ -584,7 +584,7 @@ func TestOllamaIntrusionBriefDedupNoLLMParityAndBudgetCutoff(t *testing.T) {
 		Client:             ollamaClient,
 		Store:              st,
 		Vault:              vault,
-		AllowedTemplateIDs: []string{"ZT-02/redis-bind-localhost"},
+		AllowedTemplateIDs: []string{"ZT-02/close-port"},
 	})
 
 	llmOut, llmUsed := budgetExplainer.ExplainFindings(ctx, findings, now)
@@ -626,7 +626,7 @@ func TestOllamaIntrusionBriefDedupNoLLMParityAndBudgetCutoff(t *testing.T) {
 		Client:             ollamaClient,
 		Store:              st,
 		Vault:              vault,
-		AllowedTemplateIDs: []string{"ZT-02/redis-bind-localhost"},
+		AllowedTemplateIDs: []string{"ZT-02/close-port"},
 	})
 
 	beforeCalls := calls.Load()
@@ -926,5 +926,47 @@ func TestRedactFinding_PreRegistersUserBeforeSortedGroupSlice(t *testing.T) {
 	}
 	if !strings.Contains(string(wire), `"groups":["USER_01","docker"]`) {
 		t.Fatalf("expected groups to redact deploy_old -> USER_01 while preserving docker:\n%s", string(wire))
+	}
+}
+
+// A template may leave the commands out on purpose, as when closing SSH would lock the owner out. The model
+// must not put another template in its place.
+func TestModelDoesNotReplaceAWithheldPlan(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":   "llama3.2",
+			"message": map[string]string{"role": "assistant", "content": `{"template_id":"ZT-02/database-bind-localhost","explanation":"SSH on HOST_01 accepts connections from the internet."}`},
+		})
+	}))
+	defer srv.Close()
+
+	reg := core.NewRegistry()
+	if err := reg.RegisterRemediationTemplate(core.StaticRemediationTemplate{
+		TemplateID: "ZT-02/database-bind-localhost", CommandPatterns: []string{"sudo ufw deny in to any port {{port}} proto tcp"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := core.LLMConfig{Provider: "ollama", BaseURL: srv.URL, Model: "llama3.2"}
+	client, err := llm.NewClient(cfg, nil, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := llm.NewExplainer(llm.ExplainerConfig{LLM: cfg, Client: client, Registry: reg})
+	f := core.Finding{
+		ID: "ssh-2222", RuleID: "zt02.public_ssh", Module: "module-4-zerotrust", Title: "SSH 2222 open to the internet", Severity: core.RiskMedium,
+		Asset: core.Asset{ID: "host-01:tcp:2222", Host: "host-01", Scope: core.AssetScopeHost}, Reachability: core.Reachability{Level: core.ReachPublicVerified},
+		Remediation: core.RemediationPlan{
+			TemplateID: "ZT-02/ssh-restrict-tailscale", Params: map[string]string{"port": "2222"},
+			Before: []core.PlanNote{{Code: "need_tunnel", Text: "Connect this host to Tailscale or WireGuard."}},
+		},
+		Status: core.StatusNew,
+	}
+	out, used := exp.ExplainFinding(context.Background(), f, time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC))
+	if !used || out.AIExplanation == "" {
+		t.Fatalf("the model was not asked (used=%v)", used)
+	}
+	if len(out.Remediation.Commands) != 0 || out.Remediation.TemplateID != "ZT-02/ssh-restrict-tailscale" {
+		t.Errorf("plan = %+v, want the withheld one", out.Remediation)
 	}
 }

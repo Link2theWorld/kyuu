@@ -202,7 +202,7 @@ func TestAllFiveComponentsPlainAndANSI(t *testing.T) {
 			Detail:   "no auth",
 		},
 		Remediation: core.RemediationPlan{
-			TemplateID: "ZT-02/redis-bind-localhost",
+			TemplateID: "ZT-02/close-port",
 			Commands: []string{
 				"sudo sed -i 's/^bind .*/bind 127.0.0.1 ::1/' /etc/redis/redis.conf",
 				"sudo systemctl restart redis-server",
@@ -240,7 +240,7 @@ func TestAllFiveComponentsPlainAndANSI(t *testing.T) {
 	for _, expected := range []string{
 		"CRITICAL  Redis 6379 open to the internet",
 		"host-02 · public · verified · no auth",
-		"Fix · ZT-02/redis-bind-localhost",
+		"Fix · ZT-02/close-port",
 		"   sudo sed -i 's/^bind .*/bind 127.0.0.1 ::1/' /etc/redis/redis.conf",
 		"▸ AI",
 		"7f3e2a91 · 2026-12-08",
@@ -323,6 +323,7 @@ func TestAllFiveComponentsPlainAndANSI(t *testing.T) {
 		"Zero trust 55/100 · 3/6",
 		"▓▓▓ ▓▓▓ /// /// /// ▓▓▓",
 		"● CRITICAL  Redis 6379 open to the internet  ",
+		"host-02    " + redisFinding.ShortID(),
 		"○ MEDIUM    Legacy account · backup_test",
 		"+12",
 	} {

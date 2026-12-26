@@ -27,7 +27,7 @@ const T = {
     '누군가 {host}에 심어 둔 가짜 비밀번호를 사용했습니다',
     '{host} に置いた偽パスワードが使われました',
   ],
-  heroRisk: ['{n} 个问题要尽快处理', '{n} problems need attention', '빨리 처리할 문제 {n}개', '早めに対応する問題が {n} 件'],
+  heroRisk: ['{n} 个问题要先处理', '{n} problems need attention', '먼저 처리할 문제 {n}개', '先に対応する問題が {n} 件'],
   heroRiskSub: ['没有发现入侵', 'No intrusion found', '침입은 발견되지 않았습니다', '侵入は見つかっていません'],
   heroSafe: ['一切正常', 'All clear', '모두 정상', 'すべて正常'],
   heroSafeSub: [
@@ -67,6 +67,9 @@ const T = {
   byServer: ['哪台服务器问题多', 'Problems by server', '서버별 문제', 'サーバー別の問題'],
   noAlerts: ['没有要处理的问题', 'Nothing to fix', '처리할 문제가 없습니다', '対応する問題はありません'],
   fix: ['修复命令', 'Fix', '수정 명령', '修正コマンド'],
+  fixFirst: ['先做这一步', 'First', '먼저 할 일', '先にすること'],
+  fixAfter: ['改完以后', 'Afterwards', '변경 후', '変更したあと'],
+  confirm: ['确认能重新登录后运行。不运行的话，10 分钟后或服务器重启时自动恢复', 'Run after you can log in again. Otherwise the change is undone in 10 minutes or when the server restarts', '다시 로그인되는지 확인한 뒤 실행하세요. 실행하지 않으면 10분 뒤나 서버가 다시 시작될 때 원래대로 돌아갑니다', '再ログインできることを確認してから実行します。実行しないと 10 分後かサーバーの再起動時に元へ戻ります'],
   copy: ['复制', 'Copy', '복사', 'コピー'],
   copied: ['已复制', 'Copied', '복사됨', 'コピーしました'],
   rawName: ['技术名称', 'Technical name', '기술 명칭', '技術名'],
@@ -127,7 +130,72 @@ const T = {
   noAlert: ['没有这条告警', 'Alert not found', '해당 경고가 없습니다', 'このアラートはありません'],
   alertGone: ['这条告警已处理', 'This alert is resolved', '이미 처리된 경고입니다', 'このアラートは対応済みです'],
   noServers: ['还没有服务器', 'No servers yet', '아직 서버가 없습니다', 'サーバーはまだありません'],
-  noScore: ['还没评分', 'No score yet', '아직 점수가 없습니다', 'スコアはまだありません'],
+  firstCheck: ['正在做第一次体检', 'Running the first check', '첫 점검 진행 중', '最初の点検を実行中'],
+  firstCheckFailed: ['上次体检没有完成', 'The last check did not finish', '지난 점검을 완료하지 못했습니다', '前回の点検が完了しませんでした'],
+  locked: ['等你输入口令', 'Waiting for the passphrase', '암호 입력 대기 중', 'パスフレーズの入力待ち'],
+  lockedSub: ['在运行 KYUU 的终端里输入刚才设的口令，体检就会开始。', 'Type the passphrase that you just set into the terminal of KYUU. Then the check starts.', 'KYUU를 실행 중인 터미널에 방금 정한 암호를 입력하면 점검이 시작됩니다.', 'KYUU を実行しているターミナルに、先ほど決めたパスフレーズを入力すると、点検が始まります。'],
+  seeWhy: ['查看原因', 'See why', '원인 보기', '理由を見る'],
+  checkAgain: ['修好后，用这条命令再查一次', 'After the fix, check again with this command', '고친 뒤 이 명령으로 다시 점검', '直した後、このコマンドでもう一度点検'],
+  auditAgain: ['再体检一次', 'Check again', '다시 점검', 'もう一度点検'],
+  auditing: ['正在体检', 'Checking', '점검 중', '点検中'],
+  levels: ['闯关', 'Levels', '스테이지', 'ステージ'],
+  levelsSub: ['守住三台服务器，顺便学会 KYUU', 'Defend three servers and learn KYUU on the way', '서버 세 대를 지키며 KYUU를 배웁니다', 'サーバー 3 台を守りながら KYUU を覚えます'],
+  play: ['开始闯关', 'Start playing', '시작하기', 'はじめる'],
+  connect: ['接入你的服务器', 'Connect your server', '내 서버 연결하기', '自分のサーバーを接続'],
+  connectSub: ['拿到第一份真实体检报告', 'Get your first real checkup report', '첫 번째 실제 점검 결과를 받습니다', '最初の本物の点検結果を受け取ります'],
+
+  // What the last check did not read
+  heroMissed: ['有 {n} 台服务器没查到', 'Servers not checked: {n}', '점검하지 못한 서버 {n}대', '確認できなかったサーバー {n} 台'],
+  heroMissedAny: ['有 {n} 项没查到', 'Not checked: {n}', '점검하지 못한 항목 {n}개', '確認できなかった項目 {n} 件'],
+  missed: ['没查到', 'Not checked', '점검하지 못함', '確認できず'],
+  partly: ['没查全', 'Not fully checked', '일부만 점검됨', '一部のみ確認'],
+  unread: ['没读到', 'Not read', '읽지 못함', '読み取れず'],
+  unreadOn: ['{n} 台服务器有内容没读到', 'Servers with parts not read: {n}', '일부를 읽지 못한 서버 {n}대', '一部を読み取れなかったサーバー {n} 台'],
+  'w:unreachable': ['连不上', 'Cannot connect', '연결할 수 없음', '接続できません'],
+  'w:login': ['钥匙或账号不对', 'Wrong key or account', '키 또는 계정이 맞지 않음', '鍵かアカウントが違います'],
+  'w:no_key': ['没有登录钥匙', 'No login key', '로그인 키 없음', 'ログイン用の鍵がありません'],
+  'w:permission': ['没有权限', 'No permission', '권한 없음', '権限がありません'],
+  'w:not_found': ['目录或文件不存在', 'Folder or file not found', '폴더나 파일이 없음', 'フォルダーかファイルがありません'],
+  'w:empty': ['目录里没有可用的数据', 'No data in the folder', '폴더에 데이터가 없음', 'フォルダーにデータがありません'],
+  'w:host_key': ['还没核对服务器身份', 'Server identity not confirmed', '서버 신원을 확인하지 않음', 'サーバーの身元を確認していません'],
+  'w:host_key_changed': ['服务器身份和以前不同', 'Server identity changed', '서버 신원이 바뀜', 'サーバーの身元が変わりました'],
+  'w:ports': ['没读到开放的端口', 'Open ports not read', '열린 포트를 읽지 못함', '開いているポートを読み取れません'],
+  'w:no_results': ['没有体检结果', 'No check results', '점검 결과 없음', '点検結果がありません'],
+  'w:log_format': ['认不出这种日志格式', 'Log format not recognized', '로그 형식을 인식하지 못함', 'ログの形式を認識できません'],
+  'w:log_long': ['日志太大，没读完', 'Log too large to read in full', '로그가 너무 커서 다 읽지 못함', 'ログが大きすぎて最後まで読めません'],
+  'w:log_fast': ['日志涨得太快，跳过了一部分', 'Log grows too fast, parts were left out', '로그가 너무 빨리 늘어 일부를 건너뜀', 'ログの増え方が速すぎて一部を読み飛ばしました'],
+  'w:other': ['运行 kyuu audit 看原因', 'Run kyuu audit for the reason', 'kyuu audit를 실행해 원인 확인', 'kyuu audit を実行して原因を確認'],
+  inTerminal: ['原因写在 KYUU 的终端里', 'The reason is in the terminal of KYUU', '원인은 KYUU의 터미널에 있습니다', '原因は KYUU のターミナルに出ています'],
+  'k:trust': ['信任的登录钥匙', 'Trusted login keys', '신뢰하는 로그인 키', '信頼するログイン用の鍵'],
+  'k:log': ['网站或登录日志', 'Website or login log', '웹사이트 또는 로그인 로그', 'サイトまたはログインのログ'],
+  'k:offline': ['导入的数据', 'Imported data', '가져온 데이터', '取り込んだデータ'],
+  'k:cloudflare': ['网站防护', 'Website protection', '웹사이트 보호', 'サイトの保護'],
+  'k:cloud': ['云账号', 'Cloud account', '클라우드 계정', 'クラウドアカウント'],
+  'k:org': ['代码平台', 'Code platform', '코드 플랫폼', 'コード管理サービス'],
+  'k:idp': ['登录系统', 'Sign-in service', '로그인 시스템', 'ログインサービス'],
+  'k:idp_sign_in_logs': ['登录记录', 'Sign-in history', '로그인 기록', 'ログイン履歴'],
+  'k:k8s': ['容器集群', 'Container cluster', '컨테이너 클러스터', 'コンテナクラスター'],
+  'k:eastwest': ['内网连接', 'Internal connections', '내부망 연결', '内部の接続'],
+  'k:ad': ['Windows 域', 'Windows domain', 'Windows 도메인', 'Windows ドメイン'],
+  'k:intel': ['漏洞资料', 'Vulnerability data', '취약점 데이터', '脆弱性データ'],
+  'k:other': ['其他来源', 'Other source', '기타', 'その他'],
+  'u:sudoers': ['管理员权限', 'Admin rights', '관리자 권한', '管理者権限'],
+  'u:firewall': ['防火墙', 'Firewall', '방화벽', 'ファイアウォール'],
+  'u:sshd': ['远程登录设置', 'Remote login settings', '원격 로그인 설정', 'リモートログインの設定'],
+  'u:containers': ['容器', 'Containers', '컨테이너', 'コンテナ'],
+  'u:accounts': ['账号', 'Accounts', '계정', 'アカウント'],
+  'u:packages': ['软件包', 'Software packages', '소프트웨어 패키지', 'ソフトウェアパッケージ'],
+  'u:proxy': ['反向代理设置', 'Reverse proxy settings', '리버스 프록시 설정', 'リバースプロキシの設定'],
+  'u:dependencies': ['项目依赖', 'Project dependencies', '프로젝트 의존성', 'プロジェクトの依存関係'],
+  'u:files': ['文件里的密码和密钥', 'Passwords and keys in files', '파일 속 비밀번호와 키', 'ファイル内のパスワードと鍵'],
+  'u:repo_paths': ['代码目录', 'Code directories', '코드 디렉터리', 'コードのディレクトリ'],
+  'u:services': ['服务、容器和远程登录设置', 'Services, containers and remote login settings', '서비스, 컨테이너, 원격 로그인 설정', 'サービス、コンテナ、リモートログインの設定'],
+  'u:inside': ['服务器内部', 'Inside the server', '서버 내부', 'サーバーの内部'],
+  'u:kernel': ['系统内核', 'System kernel', '시스템 커널', 'システムのカーネル'],
+  'u:advisories': ['软件的已知漏洞', 'Known flaws in its software', '소프트웨어의 알려진 취약점', 'ソフトウェアの既知の脆弱性'],
+  lookUp: ['要查已知漏洞，运行这条命令，再体检一次。它会把系统版本、软件包的名字和版本发给 osv.dev。', 'To look up known flaws, run this command and check again. It sends the system version and the names and versions of the packages to osv.dev.', '알려진 취약점을 확인하려면 이 명령을 실행한 뒤 다시 점검합니다. 시스템 버전과 패키지의 이름, 버전이 osv.dev로 전송됩니다.', '既知の脆弱性を調べるには、このコマンドを実行して、もう一度点検します。システムのバージョンと、パッケージの名前とバージョンが osv.dev に送られます。'],
+  'u:other': ['其他内容', 'Other parts', '기타 항목', 'その他の項目'],
+
   unknownPlace: ['未知地区', 'Unknown', '알 수 없는 지역', '地域不明'],
   more: ['还有 {n} 个', '{n} more', '{n}개 더 보기', 'ほか {n} 件'],
   others: ['其他入侵', 'Other intrusions', '다른 침입', 'ほかの侵入'],
@@ -148,6 +216,10 @@ const T = {
   'p:winrm': ['远程管理', 'Remote management', '원격 관리', 'リモート管理'],
   'p:mail': ['邮件', 'Mail', '메일', 'メール'],
   'p:dns': ['域名解析', 'DNS', 'DNS', 'DNS'],
+  'p:bt': ['宝塔', 'BT (aaPanel)', 'BT (aaPanel)', 'BT (aaPanel)'],
+  'p:qinglong': ['青龙', 'QingLong', 'QingLong', 'QingLong'],
+  'p:safeline': ['雷池', 'SafeLine', 'SafeLine', 'SafeLine'],
+  'p:xunlei': ['迅雷', 'Xunlei', 'Xunlei', 'Xunlei'],
 
   // Blocking
   modeLimit: ['在 kyuu.yaml 里开启', 'Enable in kyuu.yaml', 'kyuu.yaml에서 켜기', 'kyuu.yaml で有効化'],
@@ -155,6 +227,7 @@ const T = {
   switchTo: ['切换', 'Switch', '전환', '切り替える'],
   cancel: ['取消', 'Cancel', '취소', 'キャンセル'],
   acSource: ['封锁 {x}', 'Block {x}', '{x} 차단', '{x} をブロック'],
+  acSources: ['在 {host} 上封锁 {n} 个地址', 'Block {n} addresses on {host}', '{host}에서 주소 {n}개 차단', '{host} で {n} 個のアドレスをブロック'],
   acPort: ['关上 {host} 的 {x} 端口', 'Close port {x} on {host}', '{host}의 {x} 포트 닫기', '{host} のポート {x} を閉じる'],
   acRate: ['限制 {host} 的 {x} 端口访问次数', 'Limit requests to port {x} on {host}', '{host}의 {x} 포트 요청 제한', '{host} のポート {x} のアクセス回数を制限'],
   acEgress: ['禁止 {host} 连接 {x}', 'Stop {host} from reaching {x}', '{host}의 {x} 연결 차단', '{host} から {x} への接続を禁止'],
@@ -180,6 +253,8 @@ const T = {
   notNow: ['现在不执行拦截。先把拦截方式切到“{mode}”。', 'Blocking is off right now. Switch it to “{mode}” first.', '지금은 차단을 실행하지 않습니다. 먼저 차단 방식을 “{mode}” 모드로 바꾸세요.', '現在、ブロックは実行されません。先にブロック方法を「{mode}」に切り替えてください。'],
   handled: ['这个动作已经处理过了。', 'This action was already handled.', '이미 처리된 조치입니다.', 'この操作は処理済みです。'],
   ruleChanged: ['规则按现在的设置变了，这一条没有执行。新的规则等你批准。', 'The rule changed under the current settings, so this one was not applied. The new rule needs your approval.', '현재 설정에 따라 규칙이 바뀌어 이 규칙은 적용하지 않았습니다. 새 규칙을 승인해 주세요.', '現在の設定で規則が変わったため、これは適用していません。新しい規則を承認してください。'],
+  oldScript: ['{host} 上的 KYUU 脚本是旧版。在 {host} 上重新运行 kyuu-target-init.sh --enforce。', 'The KYUU script on {host} is of an earlier version. Run kyuu-target-init.sh --enforce on {host} again.', '{host}의 KYUU 스크립트가 이전 버전입니다. {host}에서 kyuu-target-init.sh --enforce를 다시 실행하세요.', '{host} の KYUU スクリプトが古い版です。{host} で kyuu-target-init.sh --enforce をもう一度実行してください。'],
+  notAddress: ['这不是一个地址。网段最大到 /16（IPv4）或 /32（IPv6）。', 'This is not an address. A network can be /16 (IPv4) or /32 (IPv6) at most.', '주소가 아닙니다. 네트워크는 /16(IPv4) 또는 /32(IPv6)까지 됩니다.', 'アドレスではありません。ネットワークは /16（IPv4）か /32（IPv6）までです。'],
   unconfirmed: ['结果还没确认，几分钟后再看。', 'Not confirmed yet. Check again in a few minutes.', '아직 결과가 확인되지 않았습니다. 몇 분 후 다시 확인하세요.', '結果はまだ確認できていません。数分後にもう一度確認してください。'],
   chatBusy: ['这次任务还在进行。', 'This task is still running.', '아직 작업이 진행 중입니다.', 'まだ作業中です。'],
   signIn: ['登录已过期，请重新登录。', 'Your session has expired. Sign in again.', '로그인이 만료되었습니다. 다시 로그인하세요.', 'ログインの有効期限が切れました。もう一度ログインしてください。'],
@@ -266,6 +341,10 @@ const T = {
   lCut: ['KYUU 重启过，这次任务中断了。', 'KYUU restarted and this run was cut short.', 'KYUU가 재시작되어 작업이 중단되었습니다.', 'KYUU の再起動により中断しました。'],
   lFound: ['有 {n} 个问题，其中 {m} 个要立即处理。', '{n} problems found, {m} to fix now.', '문제 {n}개 중 {m}개는 즉시 처리해야 합니다.', '問題は {n} 件、うち {m} 件は今すぐ対応が必要です。'],
   lClean: ['没有发现问题。', 'No problems found.', '문제가 없습니다.', '問題はありません。'],
+  lRest: ['其余的没有发现问题。', 'No problems found on the rest.', '나머지에서는 문제가 없습니다.', 'ほかに問題は見つかっていません。'],
+  lNone: ['还没有体检过。', 'Nothing was checked yet.', '아직 점검한 적이 없습니다.', 'まだ点検していません。'],
+  lFirst: ['正在做第一次体检，还没有结果。', 'The first check is still running. No results yet.', '첫 점검 중입니다. 아직 결과가 없습니다.', '最初の点検中です。結果はまだありません。'],
+  lFailed: ['上次体检没有完成。', 'The last check did not finish.', '지난 점검을 완료하지 못했습니다.', '前回の点検が完了しませんでした。'],
   lFix: ['在 {host} 上运行这些命令。', 'Run these commands on {host}.', '{host}에서 다음 명령을 실행하세요.', '{host} で次のコマンドを実行してください。'],
 };
 
@@ -275,14 +354,16 @@ export const COPY_KEYS = Object.keys(T);
 export const REASONS = {
   runtime: 'noRuntime', host: 'noHost', edge: 'noEdge', local_waf: 'noLocalWaf', no_channel: 'lByHand',
   waf_modify: 'noModify', approver: 'noApprover', paused: 'notNow', handled: 'handled', late: 'xLate',
-  refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', busy: 'chatBusy', sign_in: 'signIn',
-  offline: 'offline',
+  refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', old_script: 'oldScript', address: 'notAddress',
+  busy: 'chatBusy', sign_in: 'signIn', offline: 'offline',
 };
 
+export const fill = (text, v) => text.replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');
 export function makeT(lang) {
-  const i = Math.max(0, LANGS.findIndex((l) => l.id === lang));
-  return (key, v) => {
+  const at = Math.max(0, LANGS.findIndex((l) => l.id === lang));
+  const t = (key, v) => {
     if (!T[key]) throw new Error(`missing copy: ${key}`);
-    return T[key][i].replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');
+    return fill(T[key][at], v);
   };
+  return Object.assign(t, { at, lang: LANGS[at] });
 }

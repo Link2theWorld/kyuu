@@ -23,7 +23,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/ztv2"
 )
 
-func TestBackwardCompatibilityV01GoldenSetExact55And3Of6(t *testing.T) {
+func TestBackwardCompatibilityV01GoldenSetExact47And3Of6(t *testing.T) {
 	fixturesRoot := filepath.Join("..", "..", "demo", "fixtures")
 	refNow := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
@@ -81,17 +81,17 @@ func TestBackwardCompatibilityV01GoldenSetExact55And3Of6(t *testing.T) {
 		}
 		findings = append(findings, fs...)
 	}
-	remediation.AttachRemediations(reg, findings)
+	remediation.AttachRemediations(reg, findings, nil)
 
-	if len(findings) != 8 {
-		t.Fatalf("v0.1 3-host golden set findings len = %d, want exact 8: %+v", len(findings), findings)
+	if len(findings) != 9 {
+		t.Fatalf("v0.1 3-host golden set findings len = %d, want exact 9: %+v", len(findings), findings)
 	}
 
 	zt := ztv2.EvaluateAllLaws(context.Background(), eval, findings)
-	if zt.Summary() != "55/100 · 3/6" {
-		t.Fatalf("EvaluateAllLaws on v0.1 golden set = %q, want exact \"55/100 · 3/6\" (laws=%+v)", zt.Summary(), zt.Laws)
+	if zt.Summary() != "47/100 · 3/6" {
+		t.Fatalf("EvaluateAllLaws on v0.1 golden set = %q, want exact \"47/100 · 3/6\" (laws=%+v)", zt.Summary(), zt.Laws)
 	}
-	if zt.Score != 55 || zt.AssessedCount != 3 || zt.TotalLaws != 6 {
+	if zt.Score != 47 || zt.AssessedCount != 3 || zt.TotalLaws != 6 {
 		t.Fatalf("unexpected ZeroTrustScore fields: %+v", zt)
 	}
 
@@ -100,7 +100,7 @@ func TestBackwardCompatibilityV01GoldenSetExact55And3Of6(t *testing.T) {
 		score  int
 	}{
 		core.LawZT01: {status: core.ZTPartial, score: 65},
-		core.LawZT02: {status: core.ZTPartial, score: 50},
+		core.LawZT02: {status: core.ZTPartial, score: 25},
 		core.LawZT03: {status: core.ZTNotAssessed, score: 0},
 		core.LawZT04: {status: core.ZTNotAssessed, score: 0},
 		core.LawZT05: {status: core.ZTNotAssessed, score: 0},
@@ -213,6 +213,12 @@ func TestZT04EastWestDisabledByDefaultAndZeroByteTCPHandshake(t *testing.T) {
 	}
 	if len(facts) != 2 {
 		t.Fatalf("expected 2 zt04.eastwest_probe facts, got %d", len(facts))
+	}
+	for _, f := range facts {
+		source, target := f.Data["source_address"], f.Data["target_address"]
+		if reached := f.Data["reachable"] == true; reached != (source == "127.0.0.1") || reached != (target == "127.0.0.1") {
+			t.Errorf("%s: from %v to %v, want both addresses of a connection that was made", f.Key, source, target)
+		}
 	}
 
 	cfg := core.DefaultConfig()
@@ -388,7 +394,7 @@ func TestFullV03SixOfSixLawsDeterministicScoringAndHardened100(t *testing.T) {
 
 	// Case A: Mixed-findings full v0.3 enterprise multi-cloud + Org/IdP + East-West + Static-Auth + K3s + Cloudflare facts.
 	mixedFacts := []core.Fact{
-		// ZT-01: 1 stale AWS key (>180d -> CRITICAL -> -25) + STS/OIDC enabled -> ZT-01 = 75
+		// ZT-01: 1 stale AWS key (>90d -> MEDIUM -> -15) -> ZT-01 = 85
 		core.NewFact("cloud.aws", "aws:1", cloud.FactKindCloudIAMFederation, "aws:1", map[string]any{
 			"provider": "aws", "account_id": "1", "sts_oidc_enabled": true, "long_lived_keys_count": 1,
 		}),
@@ -446,18 +452,18 @@ func TestFullV03SixOfSixLawsDeterministicScoringAndHardened100(t *testing.T) {
 		}),
 		core.NewFact("k8s.cluster", "k3s-1", k8s.FactKindK8sPod, "p3", map[string]any{
 			"cluster": "k3s-1", "namespace": "prod", "name": "priv-worker", "is_system_namespace": false,
-			"privileged_containers": []string{"worker"},
+			"container_rights": []map[string]any{{"name": "worker", "privileged": true}},
 		}),
 	}
 
 	mixedEval := core.NewEvalContext(mixedFacts, &cfg, refNow)
 	mixedZT := ztv2.EvaluateAllLaws(context.Background(), mixedEval, nil)
-	// (75 + 75 + 75 + 75 + 80 + 75) / 6 = 455 / 6 = 75.833 -> 76/100 · 6/6!
+	// (85 + 75 + 75 + 75 + 80 + 75) / 6 = 465 / 6 = 77.5 -> 78/100 · 6/6!
 	if mixedZT.AssessedCount != 6 || mixedZT.TotalLaws != 6 {
 		t.Fatalf("expected all 6/6 laws assessed in full v0.3 mode, got %s (%+v)", mixedZT.Summary(), mixedZT.Laws)
 	}
-	if mixedZT.Summary() != "76/100 · 6/6" {
-		t.Fatalf("mixed v0.3 ZeroTrust Summary() = %q, want \"76/100 · 6/6\" (laws=%+v)", mixedZT.Summary(), mixedZT.Laws)
+	if mixedZT.Summary() != "78/100 · 6/6" {
+		t.Fatalf("mixed v0.3 ZeroTrust Summary() = %q, want \"78/100 · 6/6\" (laws=%+v)", mixedZT.Summary(), mixedZT.Laws)
 	}
 
 	// Case B: Hardened full v0.3 snapshot -> exact "100/100 · 6/6" with all 6 laws ZTPass!
@@ -506,6 +512,41 @@ func TestFullV03SixOfSixLawsDeterministicScoringAndHardened100(t *testing.T) {
 	for _, law := range hardenedZT.Laws {
 		if law.Status != core.ZTPass || law.ResolvedScore() != 100 {
 			t.Errorf("hardened law %s = (%s, %d), want (pass, 100)", law.ID, law.Status, law.ResolvedScore())
+		}
+	}
+}
+
+// The machine that has the port is the one that can refuse the other.
+func TestEastWestFindingIsAboutTheHostThatHasThePort(t *testing.T) {
+	network := func(id string, addresses ...string) core.Fact {
+		return core.NewFact("ssh", id, "host.network", id, map[string]any{"addresses": addresses})
+	}
+	probe := core.NewFact("ztv2.eastwest_probe", "laptop", ztv2.FactKindZT04EastWestProbe, "p", map[string]any{
+		"source_node": "laptop", "target_host": "db.example.com", "target_port": 5432, "service": "postgresql", "reachable": true,
+		"source_address": "10.77.0.4", "target_address": "10.77.1.51",
+	})
+	for name, tc := range map[string]struct {
+		facts []core.Fact
+		want  string
+	}{
+		"audited":          {[]core.Fact{network("web-01", "eth0 10.77.1.52/16"), network("db-01", "eth0 203.0.113.51/24", "eth1 10.77.1.51/16")}, "db-01"},
+		"not audited":      {[]core.Fact{network("web-01", "eth0 10.77.1.52/16")}, "laptop"},
+		"two have it":      {[]core.Fact{network("db-01", "eth1 10.77.1.51/16"), network("other", "eth0 10.77.1.51/24")}, "laptop"},
+		"twice on one":     {[]core.Fact{network("db-01", "eth1 10.77.1.51/16", "vip 10.77.1.51/32")}, "db-01"},
+		"a longer address": {[]core.Fact{network("db-01", "eth1 10.77.1.5/16")}, "laptop"},
+	} {
+		eval := core.NewEvalContext(append(tc.facts, probe), nil, time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC))
+		var got []core.Finding
+		for _, r := range ztv2.DefaultRules() {
+			if r.ID() == ztv2.RuleZT04EastWestUnsegmented {
+				got, _ = r.Evaluate(context.Background(), eval)
+			}
+		}
+		if len(got) != 1 || got[0].Asset.Host != tc.want || got[0].Asset.ID != "laptop:eastwest:db.example.com:5432" {
+			t.Errorf("%s: %+v, want one finding on %s", name, got, tc.want)
+		}
+		if got[0].Remediation.TemplateID != remediation.TemplateZT04SegmentNetwork || len(got[0].Remediation.Commands) > 0 {
+			t.Errorf("%s: plan %+v", name, got[0].Remediation)
 		}
 	}
 }

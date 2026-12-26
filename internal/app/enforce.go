@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,14 +39,20 @@ const (
 
 // enforcementOptions wires an enforcement runtime. Zero values build the production channels from config.
 type enforcementOptions struct {
+	// Mode counts where kyuu.yaml names none.
+	Mode  string
 	Vault *security.Vault
 	// Ledger is reused when set, so one process appends through a single ledger handle.
 	Ledger *security.Ledger
 	// Notifiers receive pending and executed notices; nil builds them from notifiers.channels.
 	Notifiers []core.Notifier
 	NoNotify  bool
+	// Notify receives the notices in place of the notifiers.
+	Notify func(context.Context, core.EnforcementNotice)
 	// ReadOnly skips channels that need secrets at construction (Cloudflare edge, AI apps).
 	ReadOnly bool
+	// Removing leaves out what cannot be opened. The runtime then takes away what it still can.
+	Removing bool
 	Host     containment.HostChannel
 	Edge     containment.EdgeMitigationDriver
 	AIApps   containment.AIAppDriver
@@ -60,13 +67,33 @@ type enforcementRuntime struct {
 	defaultTTL time.Duration
 	edge       bool
 	aiApps     bool
+	missing    []error // what was left out with Removing
+}
+
+// enforcementGuard returns the limits of every action and the networks that keep access to a port KYUU closes or limits.
+func enforcementGuard(cfg *core.Config, maxTTL time.Duration) (containment.Policy, []string, error) {
+	trusted, err := cfg.TrustedCIDRs()
+	if err != nil {
+		return containment.Policy{}, nil, err
+	}
+	guard := containment.DefaultPolicy()
+	guard.MaxBlockTTL = maxTTL
+	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, trusted...)
+	var allow []string
+	for _, p := range trusted {
+		// A request has room for so many. allow_cidrs has to fit, ignore_cidrs takes what is left.
+		if len(allow) < max(containment.MaxAllowCIDRs, len(cfg.Enforcement.AllowCIDRs)) {
+			allow = append(allow, p.String())
+		}
+	}
+	return guard, allow, nil
 }
 
 func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOptions) (*enforcementRuntime, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("app: nil config")
 	}
-	mode, err := containment.ParseEnforcementMode(cfg.Enforcement.Mode)
+	mode, err := containment.ParseEnforcementMode(firstNonEmpty(strings.TrimSpace(cfg.Enforcement.Mode), opts.Mode))
 	if err != nil {
 		return nil, err
 	}
@@ -78,13 +105,10 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 	if err != nil {
 		return nil, err
 	}
-	allow, err := cfg.Enforcement.ParsedAllowCIDRs()
+	guard, allow, err := enforcementGuard(cfg, maxTTL)
 	if err != nil {
 		return nil, err
 	}
-	guard := containment.DefaultPolicy()
-	guard.MaxBlockTTL = maxTTL
-	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, allow...)
 
 	matcherOpts := egressRuleOptions(cfg, nil)
 	matcher, err := egress.NewOOBMatcher(matcherOpts.OOBServices, matcherOpts.OOBExempt)
@@ -94,13 +118,15 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 
 	ledger := opts.Ledger
 	if ledger == nil {
-		if ledger, err = security.OpenLedger(cfg.Storage.LedgerPath); err != nil {
-			return nil, err
-		}
+		ledger = security.OpenLedgerForRemoval(cfg.Storage.LedgerPath) // a broken one takes no new action
 	}
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
 		return nil, err
+	}
+	forEdge := cfg
+	if !opts.ReadOnly {
+		forEdge = rememberWAF(context.Background(), st, cfg)
 	}
 	rt := &enforcementRuntime{
 		cfg:        cfg,
@@ -113,28 +139,39 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		_ = st.Close()
 		return nil, err
 	}
+	leaveOut := func(what string, err error) error {
+		if err != nil && opts.Removing {
+			rt.missing = append(rt.missing, fmt.Errorf("%s: %w", what, err))
+			return nil
+		}
+		return err
+	}
 
 	host := opts.Host
 	if host == nil {
-		host = buildDefaultHostChannel(cfg, opts.Vault, guard, g.nowUTC, nil, "")
+		host = buildDefaultHostChannel(cfg, opts.Vault, g.nowUTC)
 	}
 	edge := opts.Edge
-	if edge == nil && cfg.Cloudflare.WAF.Enabled && !opts.ReadOnly {
-		if edge, err = newEnforcementEdge(g, cfg, opts.Vault, ledger, guard); err != nil {
+	if edge == nil && !opts.ReadOnly {
+		if e, err := newEnforcementEdge(g, forEdge, opts.Vault, ledger, guard); err == nil {
+			edge = e
+		} else if err := leaveOut("Cloudflare", err); err != nil {
 			return fail(err)
 		}
 	}
 	aiApps := opts.AIApps
 	if aiApps == nil && len(cfg.Enforcement.AIApps) > 0 && EnforcementAIAppDriverFactory != nil && !opts.ReadOnly {
 		backupDir := filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName, aiAppsBackupDirName)
-		if aiApps, err = EnforcementAIAppDriverFactory(cfg.Enforcement.AIApps, opts.Vault, g.HTTPClient, backupDir); err != nil {
+		if a, err := EnforcementAIAppDriverFactory(cfg.Enforcement.AIApps, opts.Vault, g.HTTPClient, backupDir); err == nil {
+			aiApps = a
+		} else if err := leaveOut("AI apps", err); err != nil {
 			return fail(err)
 		}
 	}
 	rt.aiApps = aiApps != nil || (len(cfg.Enforcement.AIApps) > 0 && EnforcementAIAppDriverFactory != nil)
 
-	var notify func(context.Context, core.EnforcementNotice)
-	if !opts.NoNotify {
+	notify := opts.Notify
+	if notify == nil && !opts.NoNotify {
 		disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: opts.Notifiers}
 		if opts.Notifiers == nil {
 			if built, derr := notifiers.NewDispatcher(cfg.Notifiers, envFallbackSecretGetter{vault: opts.Vault}, g.HTTPClient); derr == nil {
@@ -175,7 +212,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 				return "", false
 			},
 		},
-		AllowCIDRs:  append([]string(nil), cfg.Enforcement.AllowCIDRs...),
+		AllowCIDRs:  allow,
 		DefaultTTL:  defTTL,
 		MaxTTL:      maxTTL,
 		ApprovalTTL: approvalTTL,
@@ -184,6 +221,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		Host:        host,
 		Edge:        edge,
 		AIApps:      aiApps,
+		Sites:       siteCheck{st, cfg.Targets, g.HTTPClient}.request,
 		OffTargets:  targetIDs,
 		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
 		Actor:       enforcementActor,
@@ -282,7 +320,7 @@ func (r *enforcementRuntime) sweep(ctx context.Context) (containment.Enforcement
 	if err != nil {
 		return expired, err
 	}
-	findings, err := r.store.ListFindings(ctx, store.FindingFilter{ActiveOnly: true})
+	findings, err := r.store.ListFindings(ctx, store.FindingFilter{ActiveOnly: true, SeenByRun: store.RunAudit})
 	if err != nil {
 		return expired, err
 	}
@@ -392,30 +430,22 @@ type enforcementEdge struct {
 }
 
 func (e *enforcementEdge) RevokeIP(ctx context.Context, spec containment.BlockIPSpec, receipt containment.DriverReceipt) error {
+	if receipt.Metadata["rule_id"] == "" {
+		// The answer got lost, perhaps in another process. Entries of an IP List are on record from before the request.
+		pending, err := loadPendingWAFRules(e.cfg)
+		pending = slices.DeleteFunc(pending, func(r cloudflare.WAFAppliedRule) bool { return r.RequestID != spec.RequestID })
+		if len(pending) == 0 && err != nil {
+			return err
+		}
+		e.Gate.TrackAppliedRules(pending)
+	}
 	if err := e.CloudflareEdgeAdapter.RevokeIP(ctx, spec, receipt); err != nil {
 		return err
 	}
 	if id := receipt.Metadata["rule_id"]; id != "" {
-		_ = removeWAFRuleRecord(e.cfg, id)
+		_ = removeWAFRuleRecords(e.cfg, id)
 	}
 	return nil
-}
-
-func removeWAFRuleRecord(cfg *core.Config, ruleID string) error {
-	rules, err := loadWAFRuleRecords(cfg)
-	if err != nil || len(rules) == 0 {
-		return err
-	}
-	kept := rules[:0]
-	for _, r := range rules {
-		if r.RuleID != ruleID {
-			kept = append(kept, r)
-		}
-	}
-	if len(kept) == len(rules) {
-		return nil
-	}
-	return saveWAFRuleRecords(cfg, kept)
 }
 
 // renderEnforcementOutcome is the one-line serve log for an outcome.
@@ -427,8 +457,12 @@ func renderEnforcementOutcome(o containment.EnforcementOutcome) string {
 		return fmt.Sprintf(" KYUU enforce · approval needed · %s %s · %s · %s · kyuu enforce approve %s", r.Kind, r.Subject, where, r.Reason, r.ID)
 	case containment.EventFailed:
 		return fmt.Sprintf(" KYUU enforce · failed · %s %s · %s · %s", r.Kind, r.Subject, where, r.ID)
+	case containment.EventUndone:
+		return fmt.Sprintf(" KYUU enforce · undone · %s %s · %s · %s · %s", r.Kind, r.Subject, where, core.SanitizeUntrustedText(r.Error, 160), r.ID)
+	case containment.EventUnconfirmed:
+		return fmt.Sprintf(" KYUU enforce · no answer · %s %s · %s · looked up again every minute · %s", r.Kind, r.Subject, where, r.ID)
 	default:
-		return fmt.Sprintf(" KYUU enforce · %s · %s %s · %s · %s", strings.ReplaceAll(o.Event, "_", " "), r.Kind, r.Subject, where, r.ID)
+		return fmt.Sprintf(" KYUU enforce · %s · %s · %s · %s", strings.ReplaceAll(o.Event, "_", " "), strings.TrimSpace(r.Kind+" "+r.Subject), where, r.ID)
 	}
 }
 
@@ -497,17 +531,15 @@ type HotDeployOptions struct {
 	Store                  *store.Store
 	Ledger                 *security.Ledger
 	Host                   containment.HostChannel
-	LocalCommandRunner     containment.StdinCommandRunner
 	LocalWAFRunner         cloudflare.LocalWAFRunner
-	LocalFirewallBackend   string
 	DefaultTTL             time.Duration
 	MaxTTL                 time.Duration
 	ApprovalTTL            time.Duration
 	Actor                  string
-	NoNotify               bool
-	// WAFApprovers and RecheckWAF are set only where a person approves a queued WAF rule.
-	WAFApprovers []string
-	RecheckWAF   containment.RecheckWAFFunc
+	Notify                 func(context.Context, core.EnforcementNotice)
+	WAFApprovers           []string
+	// RecheckWAF is set only where a person approves a queued WAF rule.
+	RecheckWAF containment.RecheckWAFFunc
 }
 
 // HotDeployRuntime bundles a configured containment.HotDeployController and its underlying drivers.
@@ -554,19 +586,14 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 	if err != nil {
 		return nil, err
 	}
-	allow, err := cfg.Enforcement.ParsedAllowCIDRs()
+	guard, allow, err := enforcementGuard(cfg, maxTTL)
 	if err != nil {
 		return nil, err
 	}
-	guard := containment.DefaultPolicy()
-	guard.MaxBlockTTL = maxTTL
-	guard.ProtectedCIDRs = append(guard.ProtectedCIDRs, allow...)
 
 	ledger := opts.Ledger
 	if ledger == nil {
-		if ledger, err = security.OpenLedger(cfg.Storage.LedgerPath); err != nil {
-			return nil, err
-		}
+		ledger = security.OpenLedgerForRemoval(cfg.Storage.LedgerPath) // a broken one takes no new rule
 	}
 
 	st := opts.Store
@@ -586,49 +613,46 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		return nil, e
 	}
 
-	var cfGate *cloudflare.WAFApprovalGate
-	var edgeDriver containment.EdgeMitigationDriver
-	if cfg.Cloudflare.WAF.Enabled {
-		gcfg := *cfg
-		gcfg.Cloudflare.WAF.AllowedApprovers = append(append([]string(nil), cfg.Cloudflare.WAF.AllowedApprovers...),
-			EnforcementApproverID, cloudflare.AutoDefenseApproverID)
-		cfGate, err = newWAFGate(g, &gcfg, opts.Vault, ledger)
-		if err != nil {
-			return fail(err)
-		}
-		edgeDriver = &enforcementEdge{
-			CloudflareEdgeAdapter: &containment.CloudflareEdgeAdapter{
-				Policy:         guard,
-				Gate:           cfGate,
-				PolicyApprover: cloudflare.AutoDefenseApproverID,
-				OnApplied: func(rule cloudflare.WAFAppliedRule) {
-					_ = appendWAFRuleRecord(cfg, rule)
-				},
-			},
-			cfg: cfg,
-		}
+	// Without cloudflare.waf.enabled or local_waf.enabled, the rules that are there still end.
+	cfg = rememberWAF(context.Background(), st, cfg)
+	gcfg := *cfg
+	gcfg.Cloudflare.WAF.AllowedApprovers = append(append([]string(nil), cfg.Cloudflare.WAF.AllowedApprovers...),
+		EnforcementApproverID, cloudflare.AutoDefenseApproverID)
+	cfGate, err := newWAFGate(g, &gcfg, opts.Vault, ledger)
+	if err != nil {
+		return fail(err)
 	}
-
-	var localWAF *cloudflare.LocalWAFDriver
-	if cfg.Enforcement.LocalWAF.Enabled {
-		localWAF, err = cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
-			Enabled:    true,
-			Engine:     cfg.Enforcement.LocalWAF.Engine,
-			SnippetDir: cfg.Enforcement.LocalWAF.SnippetDir,
-			ConfigPath: cfg.Enforcement.LocalWAF.ConfigPath,
-			BinaryPath: cfg.Enforcement.LocalWAF.BinaryPath,
-			Runner:     opts.LocalWAFRunner,
-			Ledger:     ledger,
-			Clock:      g.nowUTC,
-		})
-		if err != nil {
+	edgeDriver := &enforcementEdge{
+		CloudflareEdgeAdapter: &containment.CloudflareEdgeAdapter{
+			Policy:         guard,
+			Gate:           cfGate,
+			PolicyApprover: cloudflare.AutoDefenseApproverID,
+			OnApplied: func(rule cloudflare.WAFAppliedRule) {
+				_ = appendWAFRuleRecord(cfg, rule)
+			},
+		},
+		cfg: cfg,
+	}
+	localWAF, err := cloudflare.NewLocalWAFDriver(cloudflare.LocalWAFConfig{
+		Enabled:    cfg.Enforcement.LocalWAF.Enabled,
+		Engine:     cfg.Enforcement.LocalWAF.Engine,
+		SnippetDir: cfg.Enforcement.LocalWAF.SnippetDir,
+		ConfigPath: cfg.Enforcement.LocalWAF.ConfigPath,
+		BinaryPath: cfg.Enforcement.LocalWAF.BinaryPath,
+		Runner:     opts.LocalWAFRunner,
+		Ledger:     ledger,
+		Clock:      g.nowUTC,
+	})
+	if err != nil {
+		if cfg.Enforcement.LocalWAF.Enabled {
 			return fail(err)
 		}
+		localWAF = nil
 	}
 
 	host := opts.Host
 	if host == nil {
-		host = buildDefaultHostChannel(cfg, opts.Vault, guard, g.nowUTC, opts.LocalCommandRunner, opts.LocalFirewallBackend)
+		host = buildDefaultHostChannel(cfg, opts.Vault, g.nowUTC)
 	}
 
 	enfMode := opts.Mode
@@ -664,7 +688,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 				return "", false
 			},
 		},
-		AllowCIDRs:  append([]string(nil), cfg.Enforcement.AllowCIDRs...),
+		AllowCIDRs:  allow,
 		DefaultTTL:  defTTL,
 		MaxTTL:      maxTTL,
 		ApprovalTTL: approvalTTL,
@@ -672,10 +696,12 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		Ledger:      ledger,
 		Host:        host,
 		Edge:        edgeDriver,
+		Sites:       siteCheck{st, cfg.Targets, g.HTTPClient}.request,
 		OffTargets:  targetIDs,
 		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
-		Actor:       firstNonEmpty(opts.Actor, cloudflare.AutoDefenseApproverID),
+		Actor:       cloudflare.AutoDefenseApproverID, // KYUU itself. Whoever types a command is the actor of the request.
 		Clock:       g.nowUTC,
+		Notify:      opts.Notify,
 	})
 	if err != nil {
 		return fail(err)
@@ -715,7 +741,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 			_ = appendWAFRuleRecord(cfg, rule)
 		},
 		OnWAFRevoked: func(ruleID string) {
-			_ = removeWAFRuleRecord(cfg, ruleID)
+			_ = removeWAFRuleRecords(cfg, ruleID)
 		},
 		WAFApprovers: opts.WAFApprovers,
 		RecheckWAF:   opts.RecheckWAF,
@@ -733,31 +759,23 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 	}, nil
 }
 
-func buildDefaultHostChannel(
-	cfg *core.Config,
-	vault *security.Vault,
-	guard containment.Policy,
-	clock func() time.Time,
-	localRunner containment.StdinCommandRunner,
-	localBackend string,
-) containment.HostChannel {
+func buildDefaultHostChannel(cfg *core.Config, vault *security.Vault, clock func() time.Time) containment.HostChannel {
 	sshCh := target.NewEnforceSSHChannel(cfg.Targets, vault)
-	var localIDs []string
+	sshCh.Clock = clock
+	// The name that `kyuu defend /` gives this machine, and those in kyuu.yaml. Another file system is not this machine.
+	localIDs := []string{thisMachine()}
 	for _, t := range cfg.Targets {
-		if t.Type == core.TargetTypeLocal {
+		if t.Type == core.TargetTypeLocal && isHere(t.LocalRoot) {
 			localIDs = append(localIDs, t.ID)
 		}
 	}
-	if len(localIDs) == 0 && localRunner == nil && localBackend == "" {
+	// Not loadEnforceScript: it also looks into the current directory, and this script runs as root.
+	embedded, err := readEmbeddedFiles()
+	if err != nil {
 		return sshCh
 	}
 	localCh := containment.NewLocalHostChannel(containment.LocalHostChannelConfig{
-		TargetIDs:  localIDs,
-		Backend:    localBackend,
-		AllowCIDRs: append([]string(nil), cfg.Enforcement.AllowCIDRs...),
-		Policy:     guard,
-		Runner:     localRunner,
-		Clock:      clock,
+		TargetIDs: localIDs, Script: string(embedded["scripts/"+enforceScriptName]), Clock: clock,
 	})
 	return &containment.MultiHostChannel{Channels: []containment.HostChannel{sshCh, localCh}}
 }

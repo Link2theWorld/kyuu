@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +30,7 @@ type InitOptions struct {
 	NonInteractive       bool
 	Hosts                []string
 	SSHKeyPath           string
+	SSHKeyOnly           bool   // add the SSH key to the setup in kyuu.yaml, nothing else
 	KnownHostsPath       string // known_hosts file for SSH targets; empty means collectors.DefaultKnownHostsPath
 	FixtureDirs          []string
 	LocalRoots           []string
@@ -50,6 +53,12 @@ type InitOptions struct {
 	WriteTargetScriptDir string
 }
 
+// usesVault reports whether o has a secret for the vault or a server, whose key is there.
+func (o InitOptions) usesVault() bool {
+	return len(o.Hosts) > 0 || strings.TrimSpace(o.SSHKeyPath+o.NtfyURL+o.NtfyToken+o.DiscordWebhook+
+		o.SlackWebhook+o.TelegramToken+o.GitHubToken+o.LLMAPIKey) != ""
+}
+
 // InitResult reports paths written during `kyuu init`.
 type InitResult struct {
 	ConfigPath           string
@@ -61,6 +70,22 @@ type InitResult struct {
 	TargetsConfigured    int
 	NotifiersConfigured  int
 	ExternalViewMode     core.ExternalViewMode
+	SSHKeySource         string // SSHKeyGenerated, SSHKeyImported or SSHKeyStored; empty without SSH targets
+	SSHKeyPath           string // file of an imported key
+	SSHPublicKeyPath     string
+	SSHPublicKey         string
+	NextSteps            []InitStep
+}
+
+func newInitResult(cfgPath string, cfg *core.Config) InitResult {
+	return InitResult{
+		ConfigPath:          cfgPath,
+		VaultPath:           cfg.Storage.VaultPath,
+		LedgerPath:          cfg.Storage.LedgerPath,
+		TargetsConfigured:   len(cfg.Targets),
+		NotifiersConfigured: len(cfg.Notifiers.Channels),
+		ExternalViewMode:    cfg.ExternalView.Mode,
+	}
 }
 
 type fixtureBundleManifest struct {
@@ -79,22 +104,88 @@ type fixtureBundleManifest struct {
 }
 
 // RunInit executes the interactive onboarding wizard or non-interactive flag initialization,
-// encrypting all credentials in security.Vault, exporting target onboarding scripts, and writing kyuu.yaml.
+// encrypting all credentials in security.Vault, exporting target onboarding scripts, writing kyuu.yaml,
+// and listing the commands that remain until the first audit.
 func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult, error) {
 	if err := ctx.Err(); err != nil {
 		return InitResult{}, err
 	}
 
-	cfgPath := g.configFile()
-	cfg := core.DefaultConfig()
-	anchorStoragePaths(&cfg, cfgPath)
-
+	opts.SSHKeyPath = strings.TrimSpace(opts.SSHKeyPath)
 	out := g.stdout()
+	var wizard *initWizard // nil in non-interactive runs
+	if !opts.NonInteractive {
+		wizard = &initWizard{scanner: bufio.NewScanner(untilDone{ctx, g.stdin()}), out: out}
+	}
+	if opts.SSHKeyOnly {
+		return runInitSSHKey(g, opts, wizard)
+	}
+
+	cfgPath := g.configFile()
+	cfg, exists, err := initConfig(cfgPath)
+	if err != nil {
+		return InitResult{}, err
+	}
 	renderer := NewRenderer(g, false)
 
-	// Interactive TTY wizard prompts when --non-interactive is false.
-	if !opts.NonInteractive {
-		if err := runInteractiveWizardPrompts(g.stdin(), out, &opts); err != nil {
+	// A run that only changes kyuu.yaml leaves the vault locked: a script may not have its passphrase.
+	_, noVault := os.Stat(cfg.Storage.VaultPath)
+	needVault := wizard != nil || noVault != nil || cfg.Serve.CanaryHMACVaultRef == "" || opts.usesVault()
+	var vault *security.Vault
+	if needVault {
+		if vault, err = openExistingVault(g, &cfg); err != nil {
+			return InitResult{}, err
+		}
+	}
+	hostTyped := wizard != nil && wizard.askHost(&opts)
+
+	// Parse SSH host targets.
+	logins := make(map[string]string) // by target ID: who the operator logs in as, when that is not KYUU's account
+	var given []string                // IDs of the servers this run sets up
+	for _, rawHost := range opts.Hosts {
+		for _, part := range splitCommaOrSingle(rawHost) {
+			t, err := parseHostTargetSpec(part)
+			if err != nil {
+				return InitResult{}, err
+			}
+			login := ""
+			if hostTyped && t.SSHUser != "" && t.SSHUser != collectors.DefaultSSHCollectorUser {
+				login = t.SSHUser
+				t.SSHUser = wizard.askAccount(t.Host)
+			}
+			id, err := addTarget(&cfg, t)
+			if err != nil {
+				return InitResult{}, err
+			}
+			given = append(given, id)
+			if login != "" {
+				logins[id] = login
+			}
+		}
+	}
+	// The known_hosts file may not exist yet; the audit then says how to create it.
+	knownHosts := ""
+	var servers []core.TargetConfig
+	for i := range cfg.Targets {
+		t := &cfg.Targets[i]
+		if !slices.Contains(given, t.ID) {
+			continue
+		}
+		if t.KnownHostsPath == "" || opts.KnownHostsPath != "" {
+			t.KnownHostsPath = resolveKnownHostsPath(opts.KnownHostsPath)
+		}
+		knownHosts = t.KnownHostsPath
+		servers = append(servers, *t)
+	}
+
+	// Settle the SSH keys before anything is written: an unusable key leaves no kyuu.yaml behind.
+	sshKeys, err := planSSHKeys(vault, cfg.Targets, servers, opts.SSHKeyPath, wizard)
+	if err != nil {
+		return InitResult{}, err
+	}
+
+	if wizard != nil {
+		if err := wizard.askSettings(&opts, &cfg); err != nil {
 			return InitResult{}, err
 		}
 	}
@@ -105,36 +196,16 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		_, _ = fmt.Fprintf(out, "   %-18s  %s\n", opt.Mode, ui.SanitizeCopy(opt.Tradeoffs))
 	}
 
-	// Strict default: ExternalViewNone unless explicitly chosen by operator.
-	extMode := core.ExternalViewNone
+	// The default is ExternalViewNone. The operator chooses another one.
 	if rawExt := strings.ToLower(strings.TrimSpace(opts.ExternalView)); rawExt != "" {
-		extMode = core.ExternalViewMode(rawExt)
+		extMode := core.ExternalViewMode(rawExt)
 		if !extMode.Valid() {
 			return InitResult{}, fmt.Errorf("app: unsupported --external-view %q (want none, shodan_internetdb, external_probe, or both)", opts.ExternalView)
 		}
+		cfg.ExternalView.Mode = extMode
 	}
-	cfg.ExternalView.Mode = extMode
 	if ep := strings.TrimSpace(opts.ProbeEndpoint); ep != "" {
 		cfg.ExternalView.ProbeEndpoint = ep
-	}
-
-	// Parse SSH host targets.
-	for idx, rawHost := range opts.Hosts {
-		for _, part := range splitCommaOrSingle(rawHost) {
-			t, err := parseHostTargetSpec(part, idx+1)
-			if err != nil {
-				return InitResult{}, err
-			}
-			cfg.Targets = append(cfg.Targets, t)
-		}
-	}
-	// The known_hosts file may not exist yet; the audit then says how to create it.
-	knownHosts := ""
-	if len(cfg.Targets) > 0 {
-		knownHosts = resolveKnownHostsPath(opts.KnownHostsPath)
-		for i := range cfg.Targets {
-			cfg.Targets[i].KnownHostsPath = knownHosts
-		}
 	}
 
 	// Parse fixture directories (supports single host dir, parent bundle dir, or manifest.json dir).
@@ -146,7 +217,11 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		if err != nil {
 			return InitResult{}, err
 		}
-		cfg.Targets = append(cfg.Targets, targets...)
+		for _, t := range targets {
+			if _, err := addTarget(&cfg, t); err != nil {
+				return InitResult{}, err
+			}
+		}
 		if mf != nil {
 			if len(opts.GitHubUsers) == 0 && len(cfg.Trust.GitHubUsers) == 0 {
 				cfg.Trust.GitHubUsers = append(cfg.Trust.GitHubUsers, mf.TrustedConfig.GitHubUsers...)
@@ -165,7 +240,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	}
 
 	// Parse local root targets if provided.
-	for idx, rawLocal := range opts.LocalRoots {
+	for _, rawLocal := range opts.LocalRoots {
 		trimmed := strings.TrimSpace(rawLocal)
 		if trimmed == "" {
 			continue
@@ -174,11 +249,9 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		if err != nil {
 			absLocal = filepath.Clean(trimmed)
 		}
-		cfg.Targets = append(cfg.Targets, core.TargetConfig{
-			ID:        fmt.Sprintf("local-%02d", idx+1),
-			Type:      core.TargetTypeLocal,
-			LocalRoot: absLocal,
-		})
+		if _, err := addTarget(&cfg, core.TargetConfig{Type: core.TargetTypeLocal, LocalRoot: absLocal}); err != nil {
+			return InitResult{}, err
+		}
 	}
 
 	// Trusted identities (GitHub users & SSH public keys / fingerprints).
@@ -212,23 +285,19 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	}
 
 	// Open and initialize encrypted Vault (.kyuu/vault.enc).
-	vault, err := OpenVaultIfNeeded(g, &cfg, true)
-	if err != nil {
-		return InitResult{}, err
-	}
-
-	// Optional SSH private key file -> encrypted in Vault.
-	if keyFile := strings.TrimSpace(opts.SSHKeyPath); keyFile != "" {
-		pemBytes, err := os.ReadFile(keyFile)
-		if err != nil {
-			return InitResult{}, fmt.Errorf("app: read ssh private key %q: %w", keyFile, err)
+	if needVault && vault == nil {
+		if vault, err = OpenVaultIfNeeded(g, &cfg, true); err != nil {
+			return InitResult{}, err
 		}
-		if err := vault.Set("ssh_private_key", string(pemBytes)); err != nil {
+	}
+	for id, key := range sshKeys {
+		ref, err := storeSSHKey(vault, key)
+		if err != nil {
 			return InitResult{}, err
 		}
 		for i := range cfg.Targets {
-			if cfg.Targets[i].Type == core.TargetTypeSSH && cfg.Targets[i].PrivateKeyVaultRef == "" {
-				cfg.Targets[i].PrivateKeyVaultRef = "ssh_private_key"
+			if cfg.Targets[i].ID == id {
+				cfg.Targets[i].PrivateKeyVaultRef = ref
 			}
 		}
 	}
@@ -245,7 +314,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 			}
 			ntfyCh.SecretVaultRef = "notifier_ntfy_token"
 		}
-		cfg.Notifiers.Channels = append(cfg.Notifiers.Channels, ntfyCh)
+		setChannel(&cfg, ntfyCh)
 	}
 	if rawDiscord := strings.TrimSpace(opts.DiscordWebhook); rawDiscord != "" {
 		if err := validateHTTPURL("discord-webhook", rawDiscord); err != nil {
@@ -254,7 +323,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		if err := vault.Set("notifier_discord_webhook", rawDiscord); err != nil {
 			return InitResult{}, err
 		}
-		cfg.Notifiers.Channels = append(cfg.Notifiers.Channels, core.NotifierChannelConfig{
+		setChannel(&cfg, core.NotifierChannelConfig{
 			ID:             "discord",
 			Type:           "discord",
 			Enabled:        true,
@@ -268,7 +337,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		if err := vault.Set("notifier_slack_webhook", rawSlack); err != nil {
 			return InitResult{}, err
 		}
-		cfg.Notifiers.Channels = append(cfg.Notifiers.Channels, core.NotifierChannelConfig{
+		setChannel(&cfg, core.NotifierChannelConfig{
 			ID:             "slack",
 			Type:           "slack",
 			Enabled:        true,
@@ -282,7 +351,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		if err := vault.Set("notifier_telegram_token", rawTGToken); err != nil {
 			return InitResult{}, err
 		}
-		cfg.Notifiers.Channels = append(cfg.Notifiers.Channels, core.NotifierChannelConfig{
+		setChannel(&cfg, core.NotifierChannelConfig{
 			ID:             "telegram",
 			Type:           "telegram",
 			Enabled:        true,
@@ -305,10 +374,13 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	if provider == "" && llmAPIKey != "" {
 		provider = llm.ProviderAuto
 	}
-	if provider == "" || g.NoLLM {
+	if g.NoLLM || provider == "" && !exists {
 		provider = "none"
 	}
 	switch {
+	case provider == "": // the provider stays
+		cfg.LLM.BaseURL = firstNonEmpty(opts.LLMURL, cfg.LLM.BaseURL)
+		cfg.LLM.Model = firstNonEmpty(opts.LLMModel, cfg.LLM.Model)
 	case provider == "none":
 		cfg.LLM.Provider = "none"
 		cfg.LLM.NoLLM = true
@@ -337,28 +409,25 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	}
 
 	// Ensure authenticated HMAC secret exists in Vault for canary callback verification.
-	if !vault.Has("canary_hmac_secret") {
-		hmacHex, err := randomHexBytes(32)
-		if err != nil {
+	cfg.Serve.CanaryHMACVaultRef = firstNonEmpty(cfg.Serve.CanaryHMACVaultRef, "canary_hmac_secret")
+	if vault != nil {
+		if !vault.Has(cfg.Serve.CanaryHMACVaultRef) {
+			hmacHex, err := randomHexBytes(32)
+			if err != nil {
+				return InitResult{}, err
+			}
+			if err := vault.Set(cfg.Serve.CanaryHMACVaultRef, hmacHex); err != nil {
+				return InitResult{}, err
+			}
+		}
+		if err := vault.Save(); err != nil {
 			return InitResult{}, err
 		}
-		if err := vault.Set("canary_hmac_secret", hmacHex); err != nil {
-			return InitResult{}, err
-		}
-	}
-	cfg.Serve.CanaryHMACVaultRef = "canary_hmac_secret"
-
-	if err := vault.Save(); err != nil {
-		return InitResult{}, err
 	}
 
-	// Export target read-only onboarding scripts (kyuu-target-init.sh & kyuu-readonly-collect.sh).
-	scriptDir := strings.TrimSpace(opts.WriteTargetScriptDir)
-	if scriptDir == "" {
-		scriptDir = filepath.Join(filepath.Dir(cfg.Storage.VaultPath), "scripts")
-	}
-	initScriptPath, collectScriptPath, err := WriteTargetOnboardingScripts(scriptDir)
-	if err != nil {
+	res := newInitResult(cfgPath, &cfg)
+	res.KnownHostsPath = knownHosts
+	if err := res.prepareOnboarding(g, &cfg, sshKeys, logins, opts.WriteTargetScriptDir); err != nil {
 		return InitResult{}, err
 	}
 
@@ -384,20 +453,12 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		return InitResult{}, err
 	}
 
-	res := InitResult{
-		ConfigPath:           cfgPath,
-		VaultPath:            cfg.Storage.VaultPath,
-		LedgerPath:           cfg.Storage.LedgerPath,
-		TargetInitScriptPath: initScriptPath,
-		CollectorScriptPath:  collectScriptPath,
-		KnownHostsPath:       knownHosts,
-		TargetsConfigured:    len(cfg.Targets),
-		NotifiersConfigured:  len(cfg.Notifiers.Channels),
-		ExternalViewMode:     cfg.ExternalView.Mode,
-	}
-
 	_, _ = fmt.Fprintln(out)
-	_, _ = fmt.Fprintf(out, " %s\n", renderer.Catalog().T("brand.name")+" initialized")
+	done := " initialized"
+	if exists {
+		done = " settings updated"
+	}
+	_, _ = fmt.Fprintf(out, " %s\n", renderer.Catalog().T("brand.name")+done)
 	_, _ = fmt.Fprintf(out, "   Config          %s\n", res.ConfigPath)
 	_, _ = fmt.Fprintf(out, "   Encrypted vault %s\n", res.VaultPath)
 	_, _ = fmt.Fprintf(out, "   Target script   %s\n", res.TargetInitScriptPath)
@@ -405,7 +466,9 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	if res.KnownHostsPath != "" {
 		_, _ = fmt.Fprintf(out, "   Known hosts     %s\n", res.KnownHostsPath)
 	}
+	res.printSSHKey(out)
 	_, _ = fmt.Fprintf(out, "   External view   %s\n", res.ExternalViewMode)
+	printInitSteps(out, res.NextSteps)
 
 	return res, nil
 }
@@ -420,8 +483,8 @@ func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorP
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", fmt.Errorf("app: mkdir script dir %q: %w", dir, err)
 	}
-	targetInitPath = filepath.Join(dir, "kyuu-target-init.sh")
-	collectorPath = filepath.Join(dir, "kyuu-readonly-collect.sh")
+	targetInitPath = filepath.Join(dir, targetInitScriptName)
+	collectorPath = filepath.Join(dir, collectScriptName)
 	if err := os.WriteFile(targetInitPath, initBytes, 0o755); err != nil {
 		return "", "", err
 	}
@@ -444,30 +507,106 @@ func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorP
 	return targetInitPath, collectorPath, nil
 }
 
-func runInteractiveWizardPrompts(in io.Reader, out io.Writer, opts *InitOptions) error {
-	scanner := bufio.NewScanner(in)
-	ask := func(prompt, def string) string {
-		if def != "" {
-			_, _ = fmt.Fprintf(out, " %s [%s]: ", prompt, def)
-		} else {
-			_, _ = fmt.Fprintf(out, " %s: ", prompt)
-		}
-		if !scanner.Scan() {
-			return def
-		}
-		ans := strings.TrimSpace(scanner.Text())
-		if ans == "" {
-			return def
-		}
+// initWizard asks the questions of an interactive kyuu init.
+type initWizard struct {
+	scanner *bufio.Scanner
+	out     io.Writer
+}
+
+// untilDone reads r until ctx ends, which fails a Read that still waits for the terminal.
+type untilDone struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (u untilDone) Read(p []byte) (int, error) {
+	type result struct {
+		n   int
+		err error
+	}
+	buf, done := make([]byte, len(p)), make(chan result, 1)
+	go func() {
+		n, err := u.r.Read(buf)
+		done <- result{n, err}
+	}()
+	select {
+	case got := <-done:
+		return copy(p, buf[:got.n]), got.err
+	case <-u.ctx.Done():
+		return 0, u.ctx.Err()
+	}
+}
+
+// line reads one answer; ok is false at the end of the input.
+func (w *initWizard) line() (answer string, ok bool) {
+	if !w.scanner.Scan() {
+		return "", false
+	}
+	return strings.TrimSpace(w.scanner.Text()), true
+}
+
+func (w *initWizard) ask(prompt, def string) string {
+	if w.scanner.Err() != nil {
+		return ""
+	}
+	if def != "" {
+		_, _ = fmt.Fprintf(w.out, " %s [%s]: ", prompt, def)
+	} else {
+		_, _ = fmt.Fprintf(w.out, " %s: ", prompt)
+	}
+	if ans, _ := w.line(); ans != "" {
 		return ans
 	}
+	return def
+}
 
-	_, _ = fmt.Fprintln(out, " KYUU onboarding wizard")
-	if len(opts.Hosts) == 0 && len(opts.FixtureDirs) == 0 && len(opts.LocalRoots) == 0 {
-		if h := ask("Target SSH host (id=kyuu-ro@host:22, blank to skip)", ""); h != "" {
-			opts.Hosts = append(opts.Hosts, h)
+// askHost asks for the server to audit unless the options name a source. It reports whether the
+// operator typed one.
+func (w *initWizard) askHost(opts *InitOptions) bool {
+	_, _ = fmt.Fprintln(w.out, " KYUU onboarding wizard")
+	if len(opts.Hosts) > 0 || len(opts.FixtureDirs) > 0 || len(opts.LocalRoots) > 0 {
+		return false
+	}
+	host := w.ask("Target SSH host (id=kyuu-ro@host:22, blank to skip)", "")
+	if host == "" {
+		return false
+	}
+	opts.Hosts = append(opts.Hosts, host)
+	return true
+}
+
+// askAccount asks for KYUU's account on host, after the operator typed a login other than kyuu-ro.
+func (w *initWizard) askAccount(host string) string {
+	return w.ask("KYUU account on "+host+", kyuu-ro can only run the read-only collector", collectors.DefaultSSHCollectorUser)
+}
+
+// askSSHKeyPath asks for the private key file of the read-only account; ok is false at the end of the
+// input. When a key is pasted instead, it reads the rest of the key, so no line of it becomes the
+// answer to another question.
+func (w *initWizard) askSSHKeyPath(def, blank string) (answer string, ok bool) {
+	hint := "(" + blank + ")"
+	if def != "" {
+		hint = "[" + def + "]"
+	}
+	_, _ = fmt.Fprintf(w.out, " Path to the SSH private key of the read-only account %s: ", hint)
+	answer, ok = w.line()
+	if strings.Contains(answer, "-----BEGIN") {
+		for more := true; more; {
+			var rest string
+			rest, more = w.line()
+			more = more && !strings.Contains(rest, "-----END")
 		}
 	}
+	return answer, ok
+}
+
+func (w *initWizard) sayError(err error) {
+	_, _ = fmt.Fprintf(w.out, " %s\n", strings.TrimPrefix(err.Error(), "app: "))
+}
+
+// askSettings asks for what neither the options nor cfg settle.
+func (w *initWizard) askSettings(opts *InitOptions, cfg *core.Config) error {
+	ask, out := w.ask, w.out
 	if len(opts.GitHubUsers) == 0 {
 		if gh := ask("Trusted GitHub username (blank to skip)", ""); gh != "" {
 			opts.GitHubUsers = append(opts.GitHubUsers, gh)
@@ -479,7 +618,7 @@ func runInteractiveWizardPrompts(in io.Reader, out io.Writer, opts *InitOptions)
 	if opts.DiscordWebhook == "" {
 		opts.DiscordWebhook = ask("Discord webhook URL (blank to skip)", "")
 	}
-	if opts.LLMProvider == "" && opts.LLMAPIKey == "" {
+	if opts.LLMProvider == "" && opts.LLMAPIKey == "" && !cfg.LLM.Enabled() {
 		key := ask("LLM API key for Claude, OpenAI, Gemini, or DeepSeek, detected automatically and stored in the encrypted vault (blank for local Ollama or none)", "")
 		switch {
 		case strings.EqualFold(key, "none"):
@@ -496,19 +635,87 @@ func runInteractiveWizardPrompts(in io.Reader, out io.Writer, opts *InitOptions)
 			}
 		}
 	}
-	if opts.ExternalView == "" {
-		_, _ = fmt.Fprintln(out, " Select external reachability verification (default: none)")
+	if opts.ExternalView == "" && w.scanner.Err() == nil {
+		mode := string(cfg.ExternalView.Mode)
+		_, _ = fmt.Fprintf(out, " Select external reachability verification (default: %s)\n", mode)
 		for _, t := range core.ExternalViewTradeoffs() {
 			_, _ = fmt.Fprintf(out, "   - %s: %s\n", t.Mode, ui.SanitizeCopy(t.Tradeoffs))
 		}
-		opts.ExternalView = ask("External view mode (none, shodan_internetdb, external_probe, both)", "none")
+		opts.ExternalView = ask("External view mode (none, shodan_internetdb, external_probe, both)", mode)
 		if opts.ExternalView == string(core.ExternalViewExternalProbe) || opts.ExternalView == string(core.ExternalViewBoth) {
-			if opts.ProbeEndpoint == "" {
+			if opts.ProbeEndpoint == "" && cfg.ExternalView.ProbeEndpoint == "" {
 				opts.ProbeEndpoint = ask("External probe endpoint URL (blank for local TCP probe)", "")
 			}
 		}
 	}
-	return scanner.Err()
+	return w.scanner.Err()
+}
+
+// initConfig returns the settings kyuu init adds to: those of the kyuu.yaml at path, or the defaults without one.
+func initConfig(path string) (cfg core.Config, exists bool, err error) {
+	current, err := core.LoadConfig(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		cfg = core.DefaultConfig()
+		anchorStoragePaths(&cfg, path)
+		return cfg, false, nil
+	}
+	if err != nil {
+		return cfg, false, fmt.Errorf("app: read %s: %w", path, err)
+	}
+	return *current, true, nil
+}
+
+// addTarget puts t into cfg and returns its ID. The entry with the same ID, or without an ID the one with the same
+// address, takes the new address and account and keeps its other settings.
+func addTarget(cfg *core.Config, t core.TargetConfig) (string, error) {
+	i := slices.IndexFunc(cfg.Targets, func(c core.TargetConfig) bool {
+		if t.ID != "" {
+			return c.ID == t.ID
+		}
+		return c.Type == t.Type && c.Host == t.Host && c.SSHPort == t.SSHPort && c.LocalRoot == t.LocalRoot
+	})
+	if i >= 0 {
+		c := &cfg.Targets[i]
+		if c.Type != t.Type {
+			return "", fmt.Errorf("app: %s is already a target of type %s", c.ID, c.Type)
+		}
+		c.Host, c.PublicIP, c.SSHPort, c.LocalRoot, c.FixturePath = t.Host, t.PublicIP, t.SSHPort, t.LocalRoot, t.FixturePath
+		c.SSHUser = firstNonEmpty(t.SSHUser, c.SSHUser)
+		return c.ID, nil
+	}
+	if t.Type == core.TargetTypeSSH {
+		t.SSHUser = firstNonEmpty(t.SSHUser, collectors.DefaultSSHCollectorUser)
+	}
+	if t.ID == "" {
+		n, prefix := 1, "host"
+		if t.Type == core.TargetTypeLocal {
+			prefix = "local"
+		}
+		for _, c := range cfg.Targets {
+			if c.Type == t.Type {
+				n++
+			}
+		}
+		for ; t.ID == ""; n++ {
+			id := fmt.Sprintf("%s-%02d", prefix, n)
+			if !slices.ContainsFunc(cfg.Targets, func(c core.TargetConfig) bool { return c.ID == id }) {
+				t.ID = id
+			}
+		}
+	}
+	t.Name = firstNonEmpty(t.Name, t.ID)
+	cfg.Targets = append(cfg.Targets, t)
+	return t.ID, nil
+}
+
+// setChannel adds a notification channel, in place of the one with the same ID.
+func setChannel(cfg *core.Config, ch core.NotifierChannelConfig) {
+	channels := &cfg.Notifiers.Channels
+	if i := slices.IndexFunc(*channels, func(c core.NotifierChannelConfig) bool { return c.ID == ch.ID }); i >= 0 {
+		(*channels)[i] = ch
+		return
+	}
+	*channels = append(*channels, ch)
 }
 
 func anchorStoragePaths(cfg *core.Config, cfgPath string) {
@@ -538,7 +745,8 @@ func resolveKnownHostsPath(raw string) string {
 	return path
 }
 
-func parseHostTargetSpec(raw string, index int) (core.TargetConfig, error) {
+// parseHostTargetSpec reads [id=][user@]host[:port]. ID and SSHUser stay empty when raw does not name them.
+func parseHostTargetSpec(raw string) (core.TargetConfig, error) {
 	spec := strings.TrimSpace(raw)
 	if spec == "" {
 		return core.TargetConfig{}, errors.New("app: empty --host specification")
@@ -551,13 +759,10 @@ func parseHostTargetSpec(raw string, index int) (core.TargetConfig, error) {
 		addrPart = strings.TrimSpace(spec[eq+1:])
 	}
 
-	user := "kyuu-ro"
+	var user string
 	if at := strings.LastIndexByte(addrPart, '@'); at > 0 {
 		user = strings.TrimSpace(addrPart[:at])
 		addrPart = strings.TrimSpace(addrPart[at+1:])
-	}
-	if user == "" {
-		user = "kyuu-ro"
 	}
 
 	host := addrPart
@@ -576,10 +781,6 @@ func parseHostTargetSpec(raw string, index int) (core.TargetConfig, error) {
 	if host == "" {
 		return core.TargetConfig{}, fmt.Errorf("app: missing hostname or IP in --host %q", raw)
 	}
-	if id == "" {
-		id = fmt.Sprintf("host-%02d", index)
-	}
-
 	var pubIP string
 	if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() && !ip.IsPrivate() {
 		pubIP = ip.String()

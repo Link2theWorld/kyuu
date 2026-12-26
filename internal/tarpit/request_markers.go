@@ -1,9 +1,11 @@
 package tarpit
 
 import (
+	"cmp"
 	"encoding/json"
 	"hash/maphash"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -12,7 +14,7 @@ import (
 )
 
 const (
-	// maxRawTargetBytes bounds how much of a request target (path plus query) is inspected.
+	// maxRawTargetBytes bounds how much of a request target (path plus query) is inspected. The path is resolved as a whole.
 	maxRawTargetBytes = 16 * 1024
 	// maxMarkerHeaders and maxMarkerHeaderBytes bound the header values inspected per request.
 	maxMarkerHeaders          = 64
@@ -49,8 +51,9 @@ type RequestInspection struct {
 type RequestMarkers struct {
 	// RawPath is the path as received, lowercased and bounded. It keeps "//", "/./" and encoded slashes.
 	RawPath string
-	// CanonicalPath is RawPath after percent-decoding and path normalization.
+	// CanonicalPath is the path after percent-decoding and path normalization.
 	CanonicalPath string
+	filePath      string // see FilePath, empty if it is the CanonicalPath
 	// OffensiveHeader is the entry of the built-in header list that matched, for example "X-ARTX-KEY".
 	OffensiveHeader string
 	// OOBService and OOBKind name the matched entry of the oob_capture_service list.
@@ -65,6 +68,8 @@ type RequestMarkers struct {
 	resetTokenKey uint64
 	// targetKey is a hash of the same kind over the path and query as received.
 	targetKey uint64
+	// refererKey is a hash of the same kind over the canonical path of the page on this site that sent the request.
+	refererKey uint64
 }
 
 var markerHashSeed = maphash.MakeSeed()
@@ -87,15 +92,35 @@ func InspectRequest(in RequestInspection) RequestMarkers {
 	if len(body) > maxMarkerBodyBytes {
 		body = body[:maxMarkerBodyBytes]
 	}
-	rawPath, rawQuery := splitRawTarget(target)
+	rawPath, _ := splitRawTarget(in.RawTarget)
+	_, rawQuery := splitRawTarget(target)
 
 	m := RequestMarkers{targetKey: markerHash(target)}
-	m.RawPath, m.CanonicalPath, m.pathTrick = inspectRawPath(rawPath)
+	m.setPath(rawPath)
 	m.OffensiveHeader, m.sessionTokenHeader = matchOffensiveHeaders(in.Header)
 	m.forgedOAuth = classifyOAuthCallback(m.CanonicalPath, rawQuery)
 	m.resetTokenKey = resetTokenKey(m.CanonicalPath, rawQuery, body)
 	m.OOBService, m.OOBKind = matchOOBCallback(target, body, in.Host, in.Header)
+	m.refererKey = refererKey(in.Header.Get("Referer"), in.Host)
 	return m
+}
+
+// refererKey returns the key of the page in a Referer header. Without a Host in the log the address of the site is not
+// known, and "/" also belongs to every other site.
+func refererKey(referer, host string) uint64 {
+	if len(referer) > maxRawTargetBytes {
+		return 0
+	}
+	u, err := url.Parse(strings.TrimSpace(referer))
+	if err != nil || u.Host == "" {
+		return 0
+	}
+	var page RequestMarkers
+	page.setPath(u.EscapedPath())
+	if h := normalizeDetectorHost(host); (h == "" && page.CanonicalPath == "/") || (h != "" && h != normalizeDetectorHost(u.Host)) {
+		return 0
+	}
+	return markerHash(page.CanonicalPath)
 }
 
 // RequestTarget returns the request target as received. Go keeps it in RequestURI for server requests.
@@ -119,20 +144,27 @@ func splitRawTarget(target string) (path, query string) {
 	if i := strings.IndexByte(target, '#'); i >= 0 {
 		target = target[:i]
 	}
-	if i := strings.IndexByte(target, '?'); i >= 0 {
-		target, query = target[:i], target[i+1:]
+	path, query, _ = strings.Cut(OriginForm(target), "?")
+	return path, query
+}
+
+// OriginForm cuts the site off a request target with a whole address, as in "GET http://host/path". Web servers take any
+// scheme there.
+func OriginForm(target string) string {
+	scheme, rest, ok := strings.Cut(target, "://")
+	if !ok || scheme == "" || strings.TrimFunc(strings.ToLower(scheme), func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.'
+	}) != "" {
+		return target
 	}
-	// Absolute-form targets ("GET http://host/path") carry "//" that is not a path trick.
-	lower := strings.ToLower(target[:min(len(target), 8)])
-	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-		rest := target[strings.Index(target, "//")+2:]
-		if i := strings.IndexByte(rest, '/'); i >= 0 {
-			target = rest[i:]
-		} else {
-			target = "/"
-		}
+	i := strings.IndexAny(rest, "/?")
+	switch {
+	case i < 0:
+		return "/"
+	case rest[i] == '?':
+		return "/" + rest[i:]
 	}
-	return target, query
+	return rest[i:]
 }
 
 // strongPathTricks are spellings that ordinary clients do not produce for a path they also request in
@@ -143,19 +175,10 @@ var strongPathTricks = []string{
 	"..;", "/;/", "/./", "/../", "\\", "%2f", "%2e", "%5c", "%252f", "%252e", "%255c",
 }
 
-// inspectRawPath returns the bounded raw path, its canonical form and the strength of the path trick.
-func inspectRawPath(path string) (raw, canonical string, trick uint8) {
-	lower := strings.ToLower(strings.TrimSpace(path))
-	if i := strings.IndexByte(lower, '?'); i >= 0 {
-		lower = lower[:i]
-	}
-	if len(lower) > 2048 {
-		lower = lower[:2048]
-	}
-	if lower == "" {
-		return "/", "/", markerNone
-	}
-
+// setPath fills in what the path as received tells.
+func (m *RequestMarkers) setPath(path string) {
+	lower, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(path)), "?")
+	trick := markerNone
 	for _, t := range strongPathTricks {
 		if strings.Contains(lower, t) {
 			trick = markerStrong
@@ -180,9 +203,20 @@ func inspectRawPath(path string) (raw, canonical string, trick uint8) {
 		}
 		decoded = strings.ToLower(next)
 	}
-	decoded = strings.ReplaceAll(decoded, "\\", "/")
+	m.RawPath, m.pathTrick = truncateUTF8(cmp.Or(lower, "/"), maxDetectorRouteBytes), trick
+	m.CanonicalPath, m.filePath = resolvePath(decoded), ""
+	if strings.Contains(decoded, "\\") {
+		m.CanonicalPath, m.filePath = resolvePath(strings.ReplaceAll(decoded, "\\", "/")), m.CanonicalPath
+	}
+}
+
+// FilePath returns the path under which a server on Linux looks for a file. There a backslash is part of a name.
+func (m *RequestMarkers) FilePath() string { return cmp.Or(m.filePath, m.CanonicalPath) }
+
+// resolvePath resolves the dot segments of a path and cuts the parameters off the others.
+func resolvePath(path string) string {
 	kept := make([]string, 0, 8)
-	for _, seg := range strings.Split(decoded, "/") {
+	for seg := range strings.SplitSeq(path, "/") {
 		if i := strings.IndexByte(seg, ';'); i >= 0 {
 			seg = seg[:i]
 		}
@@ -196,8 +230,8 @@ func inspectRawPath(path string) (raw, canonical string, trick uint8) {
 			kept = append(kept, seg)
 		}
 	}
-	canonical = truncateUTF8("/"+strings.Join(kept, "/"), maxDetectorRouteBytes)
-	return truncateUTF8(lower, maxDetectorRouteBytes), canonical, trick
+	kept = kept[:min(len(kept), maxDetectorRouteBytes)]
+	return truncateUTF8("/"+strings.Join(kept, "/"), maxDetectorRouteBytes)
 }
 
 // decodePercent decodes valid %XX sequences and leaves everything else in place.

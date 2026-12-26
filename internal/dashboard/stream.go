@@ -260,6 +260,11 @@ func (s *Server) PublishEvent(ev StreamEvent) StreamEvent {
 	return s.stream.Publish(ev)
 }
 
+// CloseStreams ends the connections that open pages keep for news. The pages connect again by themselves.
+func (s *Server) CloseStreams() {
+	s.closeOnce.Do(func() { close(s.closing) })
+}
+
 func (s *Server) handleAPIStream(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/api/v1/stream" {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
@@ -346,6 +351,8 @@ func (s *Server) handleAPIStream(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-s.closing:
 			return
 		case ev := <-ch:
 			if !writeSSE(ev) {

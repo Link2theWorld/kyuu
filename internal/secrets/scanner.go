@@ -6,12 +6,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
@@ -45,14 +51,13 @@ const (
 // SecretHit holds strictly non-sensitive metadata for a detected static secret.
 // Raw secret values are hashed in-flight and never stored on this struct.
 type SecretHit struct {
-	Location             string          `json:"location"`
-	Line                 int             `json:"line"`
-	KeyName              string          `json:"key_name"`
-	SecretKind           string          `json:"secret_kind"`
-	Scope                core.AssetScope `json:"scope"`
-	ValueSHA256          string          `json:"value_sha256"`
-	EmbeddedSecretSHA256 string          `json:"embedded_secret_sha256,omitempty"`
-	EstimatedAgeDays     int             `json:"estimated_age_days"`
+	Location         string          `json:"location"`
+	Line             int             `json:"line"`
+	KeyName          string          `json:"key_name"`
+	SecretKind       string          `json:"secret_kind"`
+	Scope            core.AssetScope `json:"scope"`
+	ValueSHA256      string          `json:"value_sha256"`
+	EstimatedAgeDays int             `json:"estimated_age_days"`
 }
 
 type tokenPattern struct {
@@ -102,6 +107,17 @@ var (
 
 	dotenvKVPattern = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$`)
 	yamlKVPattern   = regexp.MustCompile(`^\s*(?:-\s*)?['"]?([A-Za-z_][A-Za-z0-9_.-]*)['"]?\s*[:=]\s*(.+?)\s*$`)
+
+	// translations matches the files with the texts of an application in other languages.
+	translations = regexp.MustCompile(`(?i)(^|/)((locales?|i18n|l10n|langs?|languages?|translations?|intl|[^/]+\.lproj)/|messages/[a-z]{2}([-_][a-z]{2,4})?\.json$)`)
+	// sampleValue matches what a sample file has in place of a secret.
+	sampleValue = regexp.MustCompile(`(?i)^(your[-_ ].*|.*[-_ ]here|x+)$`)
+
+	secretNameEnd = regexp.MustCompile(`(?i)(passw(or)?d|passphrase|secret|token|key)s?$`)
+	secretWord    = regexp.MustCompile(`(?i)\b(passw(or)?d|passphrase|secret|token|key)s?\b`)
+	eastAsianText = regexp.MustCompile(`[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}]`)
+	// quotedAndComment matches a value in quotes with a comment behind it.
+	quotedAndComment = regexp.MustCompile(`^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')(?:[\s,;)}\]]*(?://|/\*)|[\s,;)}\]]+#)`)
 )
 
 // HashSecretValue computes the lowercase 64-char SHA-256 hex digest of a raw secret value.
@@ -183,6 +199,7 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 	if strings.EqualFold(filepath.Ext(location), ".py") {
 		python = splitPython(lines)
 	}
+	texts := translations.MatchString(location)
 	var hits []SecretHit
 
 	inPEM := false
@@ -263,14 +280,13 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 					kName = "DATABASE_URL"
 				}
 				hits = append(hits, SecretHit{
-					Location:             location,
-					Line:                 lineNo,
-					KeyName:              kName,
-					SecretKind:           KindDatabaseConnectionURI,
-					Scope:                scope,
-					ValueSHA256:          HashSecretValue(fullURI),
-					EmbeddedSecretSHA256: HashSecretValue(embeddedPass),
-					EstimatedAgeDays:     estimatedAgeDays,
+					Location:         location,
+					Line:             lineNo,
+					KeyName:          kName,
+					SecretKind:       KindDatabaseConnectionURI,
+					Scope:            scope,
+					ValueSHA256:      HashSecretValue(fullURI),
+					EstimatedAgeDays: estimatedAgeDays,
 				})
 				matchedOnLine = true
 			}
@@ -310,8 +326,8 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 		}
 
 		// 4. Key-value credential assignments in Compose, .env, CI YAML, or config files.
-		if hasKV && !isPlaceholderOrReference(rawVal) && !isStockText(location, keyName, rawVal) &&
-			(python == nil || python[idx].holdsCredential(keyName, rawVal)) {
+		if hasKV && !texts && !isPlaceholderOrReference(rawVal) && !isStockText(location, keyName, rawVal) &&
+			(python == nil && !isText(keyName, rawVal) || python != nil && python[idx].holdsCredential(keyName, rawVal)) {
 			if kind, isSecret := classifySensitiveKeyName(keyName, rawVal); isSecret {
 				hits = append(hits, SecretHit{
 					Location:         location,
@@ -363,6 +379,9 @@ func parseKeyValueLine(line string) (key, val string, ok bool) {
 
 func cleanScalarValue(raw string) string {
 	s := strings.TrimSpace(raw)
+	if m := quotedAndComment.FindStringSubmatch(s); m != nil {
+		return m[1] + m[2]
+	}
 	// A JSON member ("KEY": "value",) ends with a comma after the closing quote; drop it
 	// so the fingerprint covers the value alone and matches the same value in a .env file.
 	if t := strings.TrimSpace(strings.TrimSuffix(s, ",")); t != s && len(t) >= 2 &&
@@ -401,9 +420,8 @@ func isCommentOnly(s string) bool {
 // prompts, sample values, and fields whose name only looks like a credential. Any other
 // value under the same key is reported.
 var stockAssignments = map[[2]string]bool{
-	// openssl.cnf: prompt text and the sample value of the CMP demo section.
-	{"challengePassword", "A challenge password"}: true,
-	{"secret", "pass:insta"}:                      true,
+	// openssl.cnf: the sample value of the CMP demo section.
+	{"secret", "pass:insta"}: true,
 	// Perl Config_heavy.pl: build probes for the pw_passwd and gr_passwd struct fields.
 	{"d_grpasswd", "define"}: true,
 	{"d_pwpasswd", "define"}: true,
@@ -414,18 +432,20 @@ var stockAssignments = map[[2]string]bool{
 	{"PASSWD", "for (;;) {"}:                            true,
 	// authselect: login screen template that turns password sign-in on or off.
 	{"enable-password-authentication", `{if "with-smartcard-required":false|true}`}: true,
-	// GnuPG addgnupghome and applygnupgdefaults: commands that list accounts.
-	{"cat_passwd", "getent passwd"}:   true,
-	{"cat_passwd", "cat /etc/passwd"}: true,
 	// Perl standard library: Pod::Simple::PullParser, User::grent, User::pwent.
 	{"max_token", "> 400,"}: true,
 	{"passwd", "> '$',"}:    true,
-	// Python standard library: anonymous FTP login, docstrings, .pypirc lookup.
-	{"passwd", "passwd + 'anonymous@"}:                   true,
-	{"passwd", "geheim$parole')"}:                        true,
-	{"password", "password to use with username"}:        true,
-	{"password", "The password for the authentication."}: true,
-	{"password", "config.get(server, 'password'),"}:      true,
+	// Python standard library: anonymous FTP login, docstring, .pypirc lookup.
+	{"passwd", "passwd + 'anonymous@"}:              true,
+	{"passwd", "geheim$parole')"}:                   true,
+	{"password", "config.get(server, 'password'),"}: true,
+}
+
+// isText reports whether a value is a text for people or a piece of a program. Such a value names a password itself, as
+// in `password: "Enter your password"`, or its key is not the name of one, as in `passwordHint: "At least 8 characters"`.
+func isText(key, val string) bool {
+	val, _, _ = strings.Cut(val, " // ") // a comment can be in any language
+	return eastAsianText.MatchString(val) || strings.Contains(val, " ") && (!secretNameEnd.MatchString(key) || secretWord.MatchString(val))
 }
 
 // isStockText reports whether an assignment is text shipped by the operating system.
@@ -439,7 +459,7 @@ func isStockText(location, key, val string) bool {
 
 func isPlaceholderOrReference(val string) bool {
 	s := strings.TrimSpace(val)
-	if s == "" || len(s) < 6 {
+	if len(s) < 6 || sampleValue.MatchString(s) || !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
 		return true
 	}
 	lower := strings.ToLower(s)
@@ -447,7 +467,8 @@ func isPlaceholderOrReference(val string) bool {
 	case "true", "false", "null", "none", "nil", "empty", "disabled", "enabled", "localhost":
 		return true
 	}
-	if strings.HasPrefix(s, "${") || strings.HasPrefix(s, "$") ||
+	// A part that a command or a variable fills in is not written here either.
+	if strings.HasPrefix(s, "$") || strings.Contains(s, "$(") || strings.Contains(s, "${") || strings.Count(s, "`") > 1 ||
 		strings.HasPrefix(s, "{{") || strings.HasPrefix(s, "<") ||
 		strings.HasPrefix(s, "[REDACTED") || strings.HasPrefix(s, "/run/secrets/") ||
 		strings.HasPrefix(s, "os.environ/") {
@@ -558,7 +579,9 @@ func NewScannerCollector() *ScannerCollector {
 
 func (c *ScannerCollector) ID() string { return CollectorIDScanner }
 
-// Collect scans configured target directories/files in read-only mode and emits secret.metadata facts.
+// Collect scans configured target directories/files in read-only mode. It emits secret.app_file facts for the .env and
+// Compose files, and secret.metadata facts for what it finds in other files of a repository and in those that every
+// account of a host may read.
 func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig) ([]core.Fact, error) {
 	now := time.Now().UTC()
 	if c != nil && c.Now != nil {
@@ -570,9 +593,10 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 	}
 
 	type scanRoot struct {
-		diskPath      string
-		stripPrefix   string
-		explicitScope core.AssetScope
+		diskPath    string
+		stripPrefix string
+		// setting names the list of kyuu.yaml that a repository comes from. It is on the computer that runs KYUU.
+		setting string
 	}
 
 	var roots []scanRoot
@@ -606,12 +630,12 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 
 	for _, cp := range target.ComposePaths {
 		if strings.TrimSpace(cp) != "" {
-			roots = append(roots, scanRoot{diskPath: cp, explicitScope: core.AssetScopeRepo})
+			roots = append(roots, scanRoot{diskPath: cp, setting: "compose_paths"})
 		}
 	}
 	for _, rp := range target.RepoPaths {
 		if strings.TrimSpace(rp) != "" {
-			roots = append(roots, scanRoot{diskPath: rp, explicitScope: core.AssetScopeRepo})
+			roots = append(roots, scanRoot{diskPath: rp, setting: "repo_paths"})
 		}
 	}
 
@@ -624,15 +648,32 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 	var cred credfile.Result
 	if credRoot != "" {
 		cred = credfile.Discover(ctx, credRoot)
+	}
+	// The collector of a running system describes these files and those of applications, with the programs that need them.
+	live := (target.Type == core.TargetTypeLocal || target.Type == "") && target.LocalRoot == "/" && runtime.GOOS == "linux"
+	if !live {
 		facts = append(facts, credfile.BuildFacts(CollectorIDScanner, targetID, credMode, cred.Files, now)...)
 	}
 
-	processFile := func(diskFile string, stripPrefix string, explicitScope core.AssetScope) {
+	unread := map[string][]string{}
+	// On a host, what is closed to the account of KYUU is closed to others as well. A repository has it for everybody.
+	note := func(root scanRoot, path string, err error) {
+		if root.setting != "" && errors.Is(err, fs.ErrPermission) {
+			unread[root.setting] = append(unread[root.setting], path)
+		}
+	}
+
+	processFile := func(diskFile string, root scanRoot) {
+		stripPrefix, repository := root.stripPrefix, root.setting != ""
 		if cred.IsHandled(diskFile) {
 			return
 		}
 		info, err := os.Stat(diskFile)
-		if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxScanFileBytes {
+		if err != nil {
+			note(root, diskFile, err)
+			return
+		}
+		if info.IsDir() || info.Size() <= 0 || info.Size() > maxScanFileBytes {
 			return
 		}
 		virtualLoc := filepath.ToSlash(diskFile)
@@ -642,12 +683,17 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 				virtualLoc = "/" + filepath.ToSlash(rel)
 			}
 		}
-		if shouldSkipPath(virtualLoc) || isInstalledHostKey(virtualLoc, info.Mode()) {
+		if shouldSkipPath(virtualLoc) {
+			return
+		}
+		class := credfile.AppFileClass(virtualLoc)
+		if class != "" && live && !repository {
 			return
 		}
 
 		raw, readErr := os.ReadFile(diskFile)
 		if readErr != nil {
+			note(root, diskFile, readErr)
 			return
 		}
 
@@ -656,12 +702,45 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 			ageDays = int(now.Sub(info.ModTime()).Hours() / 24)
 		}
 
-		scope := explicitScope
-		if !scope.Valid() || isDotEnvFilename(virtualLoc) {
+		scope := core.AssetScopeRepo
+		if !repository || isDotEnvFilename(virtualLoc) {
 			scope = ClassifyPathScope(virtualLoc, target.RepoPaths)
 		}
 
 		hits := ScanContent(virtualLoc, scope, raw, ageDays)
+		var file credfile.FileRecord
+		base := stripPrefix
+		if repository {
+			base = ""
+		}
+		if class != "" || !repository {
+			var ok bool
+			if file, ok = credfile.AppFile(diskFile, virtualLoc, base); !ok {
+				return
+			}
+		}
+		if class != "" {
+			for _, h := range hits {
+				file.Entries = append(file.Entries, credfile.Entry{
+					KeyName: h.KeyName, Line: h.Line, Status: credfile.StatusInline, ValueKind: credfile.ValueKindOf(h.SecretKind),
+				})
+			}
+			if dir, differs := credfile.Repository(diskFile, base); dir != "" {
+				file.Repo, file.RepoDiffers = strings.TrimSuffix(virtualLoc, filepath.ToSlash(strings.TrimPrefix(diskFile, dir))), differs
+			}
+			data := credfile.AppFileData(file, now)
+			data["in_repository"] = repository
+			for _, h := range hits {
+				if hint := fixtureAges[h.Location+"|"+h.KeyName]; hint > 0 {
+					data["estimated_age_days"] = hint
+				}
+			}
+			facts = append(facts, core.NewFact(CollectorIDScanner, targetID, credfile.FactKindAppFile, file.Path, data))
+			return
+		}
+		if !repository && !file.WorldAccessible() {
+			return
+		}
 		for _, h := range hits {
 			if hintedAge, ok := fixtureAges[h.Location+"|"+h.KeyName]; ok {
 				h.EstimatedAgeDays = hintedAge
@@ -680,9 +759,11 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 				"scope":              string(h.Scope),
 				"value_sha256":       h.ValueSHA256,
 				"estimated_age_days": h.EstimatedAgeDays,
+				"in_repository":      repository,
 			}
-			if h.EmbeddedSecretSHA256 != "" {
-				data["embedded_secret_sha256"] = h.EmbeddedSecretSHA256
+			if !repository {
+				// Without /proc, as on a Mac, a command cannot look at a file that it has opened.
+				data["owner_uid"], data["path_is_fixed"] = file.UID, file.PathIsFixed() || runtime.GOOS != "linux"
 			}
 			factKey := h.Location + ":" + intToStr(h.Line) + ":" + h.KeyName
 			facts = append(facts, core.NewFact(CollectorIDScanner, targetID, FactKindSecretMetadata, factKey, data))
@@ -695,14 +776,17 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 		}
 		info, err := os.Stat(root.diskPath)
 		if err != nil {
+			note(root, root.diskPath, err)
 			continue
 		}
 		if !info.IsDir() {
-			processFile(root.diskPath, root.stripPrefix, root.explicitScope)
+			processFile(root.diskPath, root)
 			continue
 		}
+		wholeHost := root.setting == "" && root.stripPrefix != "" && hasSystem(root.diskPath)
 		_ = filepath.WalkDir(root.diskPath, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
+				note(root, path, walkErr)
 				return nil
 			}
 			if ctx.Err() != nil {
@@ -711,7 +795,14 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 			if d.IsDir() {
 				name := d.Name()
 				switch name {
-				case ".git", "node_modules", "vendor", ".kyuu", "proc", "sys", "dev":
+				case ".git", "node_modules", "vendor", "site-packages", "dist-packages", ".kyuu", "proc", "sys", "dev":
+					return filepath.SkipDir
+				case "mod": // Go keeps the modules that it downloaded in pkg/mod
+					if _, err := os.Stat(filepath.Join(path, "cache", "download")); err == nil {
+						return filepath.SkipDir
+					}
+				}
+				if rel, err := filepath.Rel(root.diskPath, path); err == nil && wholeHost && installed("/"+filepath.ToSlash(rel)) {
 					return filepath.SkipDir
 				}
 				return nil
@@ -719,20 +810,54 @@ func (c *ScannerCollector) Collect(ctx context.Context, target core.TargetConfig
 			if d.Type()&fs.ModeSymlink != 0 {
 				return nil
 			}
-			processFile(path, root.stripPrefix, root.explicitScope)
+			processFile(path, root)
 			return nil
 		})
 	}
 
+	var parts []string
+	for _, setting := range []string{"compose_paths", "repo_paths"} {
+		const most = 10
+		if paths := unread[setting]; len(paths) > most {
+			unread[setting] = append(paths[:most:most], fmt.Sprintf("%d more", len(paths)-most))
+		}
+		if len(unread[setting]) > 0 {
+			parts = append(parts, fmt.Sprintf("%s: permission denied on the KYUU host (%s)", setting, strings.Join(unread[setting], ", ")))
+		}
+	}
+	if len(parts) > 0 {
+		facts = append(facts, core.NewFact(CollectorIDScanner, targetID, core.FactKindUnread, targetID, map[string]any{core.HostMetaUnread: parts}))
+	}
 	return facts, nil
 }
 
-var sshHostKeyPattern = regexp.MustCompile(`^/etc/ssh/ssh_host_[a-z0-9_]+_key$`)
+// hasSystem reports whether a directory is the root of a whole system.
+func hasSystem(dir string) bool {
+	return !slices.ContainsFunc([]string{"etc", "usr"}, func(sub string) bool {
+		info, err := os.Stat(filepath.Join(dir, sub))
+		return err != nil || !info.IsDir()
+	})
+}
 
-// isInstalledHostKey reports whether a file is a private key that sshd uses from its own directory and that only its
-// owner, and at most its group (ssh_keys on Red Hat systems), can read. A copy elsewhere or a wider mode is reported.
-func isInstalledHostKey(virtualLoc string, mode fs.FileMode) bool {
-	return mode.Perm()&0o037 == 0 && sshHostKeyPattern.MatchString(virtualLoc)
+// installed reports whether a directory of a host has what packages, images and package managers put there. The passwords
+// in it are those of examples and of the names of settings, and nobody would change them there.
+func installed(dir string) bool {
+	parent, name := path.Split(dir)
+	switch parent {
+	case "/":
+		return strings.HasPrefix(name, "lib") || slices.Contains([]string{"bin", "sbin", "boot", "run", "snap"}, name)
+	case "/usr/":
+		return name != "local" && name != "share"
+	case "/usr/share/":
+		return name != "nginx" && name != "caddy" // they have websites
+	case "/var/", "/var/lib/":
+		return slices.Contains([]string{"cache", "dpkg", "rpm", "containerd", "snapd", "flatpak"}, name)
+	case "/var/lib/docker/":
+		return name != "volumes"
+	}
+	return name == "overlay" && strings.HasSuffix(parent, "/containers/storage/") ||
+		strings.HasPrefix(name, "python") && strings.HasSuffix(parent, "/lib/") ||
+		slices.Contains([]string{".cache", ".cargo", ".npm", ".nvm", ".pyenv", ".rustup"}, name)
 }
 
 func shouldSkipPath(virtualLoc string) bool {

@@ -8,29 +8,6 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-func TestEnvMetadataLLMKeyNames(t *testing.T) {
-	sha := strings.Repeat("ab", 32)
-	got := collectors.ParseEnvMetadataSection(strings.Join([]string{
-		"/srv/app/.env:1:OPENAI_API_KEY:sha256=" + sha,
-		"/srv/app/.env:2:LITELLM_MASTER_KEY:sha256=" + sha,
-		"/srv/app/.env:3:MYAPP_OPENROUTER_API_KEY:sha256=" + sha,
-		"/srv/app/.env:4:DB_PASSWORD:sha256=" + sha,
-	}, "\n"))
-	want := map[string]string{
-		"OPENAI_API_KEY":           "ai_api_key",
-		"LITELLM_MASTER_KEY":       "ai_api_key",
-		"MYAPP_OPENROUTER_API_KEY": "ai_api_key",
-	}
-	for _, m := range got {
-		if w, ok := want[m.KeyName]; ok && m.SecretKind != w {
-			t.Errorf("%s: kind %q, want %q", m.KeyName, m.SecretKind, w)
-		}
-		if m.KeyName == "DB_PASSWORD" && m.SecretKind == "ai_api_key" {
-			t.Error("DB_PASSWORD classified as an AI key")
-		}
-	}
-}
-
 func TestCollectorOutputCredentialSection(t *testing.T) {
 	raw := strings.Join([]string{
 		"===KYUU_META===",

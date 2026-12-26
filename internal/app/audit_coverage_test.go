@@ -53,27 +53,34 @@ func TestAuditHeaderCountsCollectedTargets(t *testing.T) {
 	}
 }
 
-func TestTrapPlanContinuesPastPartialBootstrapAudit(t *testing.T) {
-	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"),
-		core.TargetConfig{ID: "host-02", Type: core.TargetTypeFixture, FixturePath: filepath.Join(t.TempDir(), "missing")})
+// The plan covers the hosts that were read, and names the others whether trap plan ran the audit or not.
+func TestTrapPlanNamesHostsWithoutAPlan(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"), missingTarget(t, "host-02"))
 	savePartialAuditConfig(t, cfgPath, &cfg)
 	var out bytes.Buffer
 	g := partialAuditGlobals(cfgPath, &out)
 
-	res, err := RunTrapPlan(context.Background(), g, TrapPlanOptions{OutputDir: filepath.Join(t.TempDir(), "bundle"), CallbackURL: "https://canary.example.com"})
-	if err != nil {
-		t.Fatalf("trap plan: %v\n%s", err, out.String())
-	}
-	if len(res.Bundle.Traps) == 0 {
-		t.Fatal("trap plan placed no decoys")
-	}
-	text := out.String()
-	failed := strings.Index(text, " Source failed · target host-02 · collectors: stat fixture_path ")
-	if failed < 0 || strings.Index(text, " Trap plan · ") < failed {
-		t.Fatalf("trap plan output:\n%s", text)
-	}
-	if err := ui.ValidateCopy(text); err != nil {
-		t.Fatalf("trap plan output: %v\n%s", err, text)
+	for _, run := range []string{"runs the audit", "uses the stored results"} {
+		out.Reset()
+		res, err := RunTrapPlan(context.Background(), g, TrapPlanOptions{OutputDir: filepath.Join(t.TempDir(), "bundle"), CallbackURL: "https://canary.example.com"})
+		var partial *PartialAuditError
+		if !errors.As(err, &partial) || res == nil {
+			t.Fatalf("%s: %v\n%s", run, err, out.String())
+		}
+		if len(res.Bundle.Traps) == 0 || !reflect.DeepEqual(res.FailedSources, partial.Failed) {
+			t.Fatalf("%s: %d decoys, failed sources %+v", run, len(res.Bundle.Traps), res.FailedSources)
+		}
+		if _, err := os.Stat(filepath.Join(res.OutputDir, "manifest.json")); err != nil {
+			t.Errorf("%s: %v", run, err)
+		}
+		text := out.String()
+		failed := strings.Index(text, " Source failed · target host-02 · collectors: stat fixture_path ")
+		if failed < 0 || strings.Index(text, " Trap plan · ") < failed {
+			t.Errorf("%s:\n%s", run, text)
+		}
+		if err := ui.ValidateCopy(text); err != nil {
+			t.Errorf("%s: %v\n%s", run, err, text)
+		}
 	}
 	hosts := map[string]int{}
 	for _, f := range storedFindings(t, cfg.Storage.DBPath) {
@@ -81,6 +88,20 @@ func TestTrapPlanContinuesPastPartialBootstrapAudit(t *testing.T) {
 	}
 	if hosts["host-01"] == 0 || hosts["host-02"] != 0 {
 		t.Fatalf("stored findings per host: %v", hosts)
+	}
+}
+
+func TestTrapPlanSaysWhyNothingWasPlanned(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t, missingTarget(t, "host-02"))
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	outDir := filepath.Join(t.TempDir(), "bundle")
+	_, err := RunTrapPlan(context.Background(), partialAuditGlobals(cfgPath, io.Discard), TrapPlanOptions{OutputDir: outDir, CallbackURL: "https://canary.example.com"})
+	var partial *PartialAuditError
+	if !errors.As(err, &partial) || !strings.Contains(err.Error(), "no such file or directory") || strings.Contains(err.Error(), "run kyuu audit first") {
+		t.Fatalf("trap plan: %v", err)
+	}
+	if _, err := os.Stat(outDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("trap plan wrote %s: %v", outDir, err)
 	}
 }
 
@@ -163,6 +184,24 @@ func TestServeOnceWithoutSourcesKeepsFindings(t *testing.T) {
 		if was := before[fp].Status; f.Status != was {
 			t.Errorf("%s %s: status %s, was %s", f.RuleID, f.ShortID(), f.Status, was)
 		}
+	}
+}
+
+func TestAuditFailsOnOfflineFactsDirWithoutSnapshots(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "host-01.json.gz"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.OfflineFacts.Paths = []string{dir}
+	var out bytes.Buffer
+	rep, err := RunAuditWithConfig(context.Background(), partialAuditGlobals(cfgPath, &out), &cfg, AuditOptions{NoNotify: true})
+	partial := requirePartial(t, rep, err)
+	if got := failedIDs(partial.Failed); len(got) != 1 || got[0] != dir || !strings.Contains(partial.Error(), "no .json files") {
+		t.Errorf("error %v, want the directory without snapshots", partial)
+	}
+	if !strings.Contains(out.String(), "Source failed · offline facts "+dir) {
+		t.Errorf("output:\n%s", out.String())
 	}
 }
 

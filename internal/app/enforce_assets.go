@@ -7,6 +7,10 @@ import (
 )
 
 const (
+	// targetInitScriptName sets up the read-only account on Linux hosts, with the collector script
+	// next to it.
+	targetInitScriptName = "kyuu-target-init.sh"
+	collectScriptName    = "kyuu-readonly-collect.sh"
 	// enforceScriptName is the enforcement helper installed by `kyuu-target-init.sh --enforce`.
 	enforceScriptName = "kyuu-enforce.sh"
 	// windowsInitScriptName sets up the read-only account on Windows hosts.

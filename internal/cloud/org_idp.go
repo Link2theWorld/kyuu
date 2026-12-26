@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,6 +77,15 @@ func doAuthJSONGet(ctx context.Context, client *http.Client, authHeader, endpoin
 	return nil
 }
 
+// withSecondFactor adds to the data of a member whether they sign in with a second factor. What the service does not say
+// stays out, so that no rule takes it for a no.
+func withSecondFactor(data map[string]any, has, known bool) map[string]any {
+	if known {
+		data["mfa_enabled"], data["two_factor_disabled"] = has, !has
+	}
+	return data
+}
+
 // ============================================================================
 // 1. GitHub Organization Read-Only Collector (v0.2)
 // ============================================================================
@@ -136,7 +146,22 @@ type githubDeployKeyItem struct {
 	Key       string `json:"key"`
 	ReadOnly  bool   `json:"read_only"`
 	CreatedAt string `json:"created_at"`
-	Verified  bool   `json:"verified"`
+	LastUsed  string `json:"last_used"`
+}
+
+// withoutSecondFactor returns the logins that a list of GitHub with the filter 2fa_disabled holds. known is false when
+// GitHub does not say, as it does for everybody but the owners of an organization. One that requires a second factor
+// lets nobody in without it.
+func (c *GitHubOrgCollector) withoutSecondFactor(ctx context.Context, authHeader, list string, headers map[string]string, required bool) (without map[string]bool, known bool) {
+	var people []githubUserItem
+	if !required && doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, list+"?per_page=100&filter=2fa_disabled", headers, &people) != nil {
+		return nil, false
+	}
+	without = make(map[string]bool, len(people))
+	for _, p := range people {
+		without[strings.ToLower(strings.TrimSpace(p.Login))] = true
+	}
+	return without, true
 }
 
 type githubUserKeyItem struct {
@@ -181,14 +206,12 @@ func (c *GitHubOrgCollector) Collect(ctx context.Context, target core.TargetConf
 		}
 	}
 
-	disabled2FASet := make(map[string]bool)
-	var no2FAMembers []githubUserItem
-	no2FAURL := fmt.Sprintf("%s/orgs/%s/members?per_page=100&filter=2fa_disabled", base, url.PathEscape(org))
-	if err := doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, no2FAURL, ghHeaders, &no2FAMembers); err == nil {
-		for _, m := range no2FAMembers {
-			disabled2FASet[strings.ToLower(strings.TrimSpace(m.Login))] = true
-		}
+	var settings struct {
+		TwoFactorRequired bool `json:"two_factor_requirement_enabled"`
 	}
+	_ = doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, fmt.Sprintf("%s/orgs/%s", base, url.PathEscape(org)), ghHeaders, &settings)
+	without, known := c.withoutSecondFactor(ctx, authHeader, fmt.Sprintf("%s/orgs/%s/members", base, url.PathEscape(org)), ghHeaders, settings.TwoFactorRequired)
+	server := ownServer(base)
 
 	var facts []core.Fact
 	seenTrustedKeys := make(map[string]bool)
@@ -203,26 +226,24 @@ func (c *GitHubOrgCollector) Collect(ctx context.Context, target core.TargetConf
 		if adminSet[lowerLogin] || strings.EqualFold(m.Role, "admin") || strings.EqualFold(m.Role, "owner") {
 			role = "admin"
 		}
-		twoFADisabled := disabled2FASet[lowerLogin]
 		suspended := strings.TrimSpace(m.SuspendedAt) != "" ||
 			strings.EqualFold(m.State, "suspended") ||
 			strings.EqualFold(m.State, "disabled") ||
 			strings.EqualFold(m.State, "offboarded")
 		active := !suspended
 
-		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindOrgMember, fmt.Sprintf("github:%s:%s", org, login), map[string]any{
-			"provider":            "github",
-			"org":                 org,
-			"username":            login,
-			"email":               strings.TrimSpace(m.Email),
-			"role":                role,
-			"privileged":          role == "admin",
-			"two_factor_disabled": twoFADisabled,
-			"mfa_enabled":         !twoFADisabled,
-			"active":              active,
-			"suspended":           suspended,
-			"offboarded":          suspended,
-		}))
+		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindOrgMember, fmt.Sprintf("github:%s:%s", org, login), withSecondFactor(map[string]any{
+			"provider":   "github",
+			"org":        org,
+			"username":   login,
+			"email":      strings.TrimSpace(m.Email),
+			"role":       role,
+			"privileged": role == "admin",
+			"active":     active,
+			"suspended":  suspended,
+			"offboarded": suspended,
+			"server":     server,
+		}, !without[lowerLogin], known)))
 
 		// Automatic pull of org members' SSH public keys:
 		// - Active members emit BOTH trust.github_key (feeding orphan SSH key detection) and org.member_ssh_key.
@@ -271,16 +292,8 @@ func (c *GitHubOrgCollector) Collect(ctx context.Context, target core.TargetConf
 		}
 	}
 
-	// 2. Outside collaborators (+ 2fa_disabled check).
-	outsideNo2FA := make(map[string]bool)
-	var outsideNo2FAList []githubUserItem
-	outsideNo2FAURL := fmt.Sprintf("%s/orgs/%s/outside_collaborators?per_page=100&filter=2fa_disabled", base, url.PathEscape(org))
-	if err := doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, outsideNo2FAURL, ghHeaders, &outsideNo2FAList); err == nil {
-		for _, oc := range outsideNo2FAList {
-			outsideNo2FA[strings.ToLower(strings.TrimSpace(oc.Login))] = true
-		}
-	}
-
+	// 2. Outside collaborators.
+	outsideWithout, outsideKnown := c.withoutSecondFactor(ctx, authHeader, fmt.Sprintf("%s/orgs/%s/outside_collaborators", base, url.PathEscape(org)), ghHeaders, settings.TwoFactorRequired)
 	var outsideCollabs []githubUserItem
 	outsideURL := fmt.Sprintf("%s/orgs/%s/outside_collaborators?per_page=100", base, url.PathEscape(org))
 	if err := doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, outsideURL, ghHeaders, &outsideCollabs); err == nil {
@@ -289,14 +302,12 @@ func (c *GitHubOrgCollector) Collect(ctx context.Context, target core.TargetConf
 			if login == "" {
 				continue
 			}
-			no2FA := outsideNo2FA[strings.ToLower(login)]
-			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindOrgOutsideCollaborator, fmt.Sprintf("github:%s:%s", org, login), map[string]any{
-				"provider":            "github",
-				"org":                 org,
-				"username":            login,
-				"two_factor_disabled": no2FA,
-				"mfa_enabled":         !no2FA,
-			}))
+			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindOrgOutsideCollaborator, fmt.Sprintf("github:%s:%s", org, login), withSecondFactor(map[string]any{
+				"provider": "github",
+				"org":      org,
+				"username": login,
+				"server":   server,
+			}, !outsideWithout[strings.ToLower(login)], outsideKnown)))
 		}
 	}
 
@@ -327,16 +338,19 @@ func (c *GitHubOrgCollector) Collect(ctx context.Context, target core.TargetConf
 				}
 				facts = append(facts, core.NewFact(c.ID(), targetID, FactKindOrgDeployKey,
 					fmt.Sprintf("github:%s:%s", repoFull, dkID), map[string]any{
-						"provider":    "github",
-						"org":         org,
-						"repo":        repoFull,
-						"key_id":      dkID,
-						"title":       strings.TrimSpace(dk.Title),
-						"key_type":    keyType,
-						"fingerprint": fp,
-						"read_only":   dk.ReadOnly,
-						"read_write":  !dk.ReadOnly,
-						"created_at":  strings.TrimSpace(dk.CreatedAt),
+						"provider":     "github",
+						"org":          org,
+						"repo":         repoFull,
+						"key_id":       dkID,
+						"title":        strings.TrimSpace(dk.Title),
+						"key_type":     keyType,
+						"public_key":   strings.TrimSpace(dk.Key),
+						"fingerprint":  fp,
+						"read_only":    dk.ReadOnly,
+						"read_write":   !dk.ReadOnly,
+						"created_at":   strings.TrimSpace(dk.CreatedAt),
+						"last_used_at": strings.TrimSpace(dk.LastUsed),
+						"server":       server,
 					}))
 			}
 		}
@@ -448,6 +462,15 @@ func (c *GitLabGroupCollector) Collect(ctx context.Context, target core.TargetCo
 		return nil, err
 	}
 
+	var settings struct {
+		Required      bool `json:"require_two_factor_authentication"`
+		RequiredAbove bool `json:"require_two_factor_authentication_from_ancestor"`
+		GraceHours    int  `json:"two_factor_grace_period"`
+	}
+	_ = doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, fmt.Sprintf("%s/groups/%s", base, url.PathEscape(group)), nil, &settings)
+	required := settings.Required || settings.RequiredAbove
+	server := ownServer(base)
+
 	var facts []core.Fact
 	seenTrustedKeys := make(map[string]bool)
 
@@ -459,21 +482,14 @@ func (c *GitLabGroupCollector) Collect(ctx context.Context, target core.TargetCo
 		email := strings.TrimSpace(m.Email)
 		state := strings.ToLower(strings.TrimSpace(m.State))
 		external := m.External
-		twoFA := true
-		hasTwoFA := false
-		if m.TwoFactorEnabled != nil {
-			twoFA = *m.TwoFactorEnabled
-			hasTwoFA = true
-		}
+		twoFA := m.TwoFactorEnabled
 
 		// Optionally enrich 2FA and external flag via /users/{id} when available to auditor token.
-		if !hasTwoFA && m.ID > 0 {
+		if twoFA == nil && m.ID > 0 {
 			var detail gitlabUserDetail
 			uURL := fmt.Sprintf("%s/users/%d", base, m.ID)
 			if doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, uURL, nil, &detail) == nil {
-				if detail.TwoFactorEnabled != nil {
-					twoFA = *detail.TwoFactorEnabled
-				}
+				twoFA = detail.TwoFactorEnabled
 				if email == "" {
 					email = strings.TrimSpace(detail.Email)
 				}
@@ -493,31 +509,31 @@ func (c *GitLabGroupCollector) Collect(ctx context.Context, target core.TargetCo
 			role = "admin"
 		}
 
+		with, known := required || twoFA != nil && *twoFA, required || twoFA != nil
 		if external {
 			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindOrgOutsideCollaborator,
-				fmt.Sprintf("gitlab:%s:%s", group, username), map[string]any{
-					"provider":            "gitlab",
-					"org":                 group,
-					"username":            username,
-					"email":               email,
-					"two_factor_disabled": !twoFA,
-					"mfa_enabled":         twoFA,
-				}))
+				fmt.Sprintf("gitlab:%s:%s", group, username), withSecondFactor(map[string]any{
+					"provider": "gitlab",
+					"org":      group,
+					"username": username,
+					"email":    email,
+					"server":   server,
+				}, with, known)))
 		} else {
 			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindOrgMember,
-				fmt.Sprintf("gitlab:%s:%s", group, username), map[string]any{
-					"provider":            "gitlab",
-					"org":                 group,
-					"username":            username,
-					"email":               email,
-					"role":                role,
-					"privileged":          role == "admin",
-					"two_factor_disabled": !twoFA,
-					"mfa_enabled":         twoFA,
-					"active":              active,
-					"suspended":           suspended,
-					"offboarded":          suspended,
-				}))
+				fmt.Sprintf("gitlab:%s:%s", group, username), withSecondFactor(map[string]any{
+					"provider":    "gitlab",
+					"org":         group,
+					"username":    username,
+					"email":       email,
+					"role":        role,
+					"privileged":  role == "admin",
+					"active":      active,
+					"suspended":   suspended,
+					"offboarded":  suspended,
+					"server":      server,
+					"grace_hours": settings.GraceHours,
+				}, with, known)))
 		}
 
 		if c.pullSSHKeysEnabled() && m.ID > 0 && !external {
@@ -601,6 +617,7 @@ func (c *GitLabGroupCollector) Collect(ctx context.Context, target core.TargetCo
 						"read_only":   !dk.CanPush,
 						"read_write":  dk.CanPush,
 						"created_at":  strings.TrimSpace(dk.CreatedAt),
+						"server":      server,
 					}))
 			}
 		}
@@ -769,7 +786,6 @@ type entraUsersResponse struct {
 		DeletedDateTime       string `json:"deletedDateTime"`
 		EmployeeLeaveDateTime string `json:"employeeLeaveDateTime"`
 		IsPrivileged          *bool  `json:"isPrivileged,omitempty"`
-		IsMFARegistered       *bool  `json:"isMfaRegistered,omitempty"`
 	} `json:"value"`
 }
 
@@ -835,10 +851,8 @@ func (c *EntraIDCollector) Collect(ctx context.Context, target core.TargetConfig
 
 	mfaByID := make(map[string]bool)
 	mfaByUPN := make(map[string]bool)
-	hasMFAReport := false
 	var mfaResp entraAuthRegResponse
-	if doBearerJSONGet(ctx, c.cfg.HTTPClient, token, base+"/reports/authenticationMethods/userRegistrationDetails", &mfaResp) == nil && len(mfaResp.Value) > 0 {
-		hasMFAReport = true
+	if doBearerJSONGet(ctx, c.cfg.HTTPClient, token, base+"/reports/authenticationMethods/userRegistrationDetails", &mfaResp) == nil {
 		for _, reg := range mfaResp.Value {
 			ok := reg.IsMfaRegistered || reg.IsMfaCapable
 			if reg.ID != "" {
@@ -884,11 +898,9 @@ func (c *EntraIDCollector) Collect(ctx context.Context, target core.TargetConfig
 			privileged = true
 		}
 
-		mfaEnabled := false
-		if u.IsMFARegistered != nil {
-			mfaEnabled = *u.IsMFARegistered
-		} else if hasMFAReport {
-			mfaEnabled = mfaByID[u.ID] || mfaByUPN[upn]
+		mfa, known := mfaByID[u.ID]
+		if !known {
+			mfa, known = mfaByUPN[upn]
 		}
 
 		var aliases []string
@@ -900,18 +912,21 @@ func (c *EntraIDCollector) Collect(ctx context.Context, target core.TargetConfig
 		if email == "" {
 			factKey = "entra_id:" + username
 		}
-		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindIdPUser, factKey, map[string]any{
-			"provider":    "entra_id",
-			"tenant_id":   strings.TrimSpace(c.cfg.TenantID),
-			"user_id":     u.ID,
-			"username":    username,
-			"email":       email,
-			"aliases":     aliases,
-			"status":      status,
-			"offboarded":  offboarded,
-			"privileged":  privileged,
-			"mfa_enabled": mfaEnabled,
-		}))
+		data := map[string]any{
+			"provider":   "entra_id",
+			"tenant_id":  strings.TrimSpace(c.cfg.TenantID),
+			"user_id":    u.ID,
+			"username":   username,
+			"email":      email,
+			"aliases":    aliases,
+			"status":     status,
+			"offboarded": offboarded,
+			"privileged": privileged,
+		}
+		if known {
+			data["mfa_enabled"] = mfa
+		}
+		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindIdPUser, factKey, data))
 	}
 
 	return facts, nil
@@ -1063,19 +1078,10 @@ func (c *OktaCollector) Collect(ctx context.Context, target core.TargetConfig) (
 			}
 		}
 
-		mfaEnabled := false
-		if !offboarded && u.ID != "" {
-			var factors []oktaFactorItem
-			fURL := fmt.Sprintf("%s/api/v1/users/%s/factors", base, url.PathEscape(u.ID))
-			if doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, fURL, nil, &factors) == nil {
-				for _, fac := range factors {
-					if strings.EqualFold(fac.Status, "ACTIVE") {
-						mfaEnabled = true
-						break
-					}
-				}
-			}
-		}
+		var factors []oktaFactorItem
+		known := !offboarded && u.ID != "" &&
+			doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, fmt.Sprintf("%s/api/v1/users/%s/factors", base, url.PathEscape(u.ID)), nil, &factors) == nil
+		mfa := slices.ContainsFunc(factors, func(f oktaFactorItem) bool { return strings.EqualFold(f.Status, "ACTIVE") })
 
 		var aliases []string
 		if login != "" && login != email {
@@ -1085,17 +1091,20 @@ func (c *OktaCollector) Collect(ctx context.Context, target core.TargetConfig) (
 			aliases = append(aliases, sec)
 		}
 
-		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindIdPUser, "okta:"+email, map[string]any{
-			"provider":    "okta",
-			"user_id":     u.ID,
-			"username":    username,
-			"email":       email,
-			"aliases":     aliases,
-			"status":      status,
-			"offboarded":  offboarded,
-			"privileged":  privileged,
-			"mfa_enabled": mfaEnabled,
-		}))
+		data := map[string]any{
+			"provider":   "okta",
+			"user_id":    u.ID,
+			"username":   username,
+			"email":      email,
+			"aliases":    aliases,
+			"status":     status,
+			"offboarded": offboarded,
+			"privileged": privileged,
+		}
+		if known {
+			data["mfa_enabled"] = mfa
+		}
+		facts = append(facts, core.NewFact(c.ID(), targetID, FactKindIdPUser, "okta:"+email, data))
 	}
 
 	return facts, nil

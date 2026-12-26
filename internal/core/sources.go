@@ -19,9 +19,15 @@ const (
 	SourceKindK8s        = "k8s"
 	SourceKindEastWest   = "eastwest"
 	SourceKindAD         = "ad"
+	SourceKindCallback   = "callback"
+	SourceKindLog        = "log"
+	SourceKindTarpit     = "tarpit"
+	SourceKindIntel      = "intel"
+	SourceKindPath       = "path"
+	SourceKindAudit      = "audit" // an audit that stopped before it stored its results
 )
 
-const maxSourceErrorRunes = 240
+const maxSourceErrorRunes = 320
 
 var sourceKindLabels = map[string]string{
 	SourceKindTarget:     "target",
@@ -35,6 +41,12 @@ var sourceKindLabels = map[string]string{
 	SourceKindK8s:        "k8s",
 	SourceKindEastWest:   "east-west",
 	SourceKindAD:         "ad domain",
+	SourceKindCallback:   "callback",
+	SourceKindLog:        "log",
+	SourceKindTarpit:     "tarpit snapshot",
+	SourceKindIntel:      "vulnerability intelligence",
+	SourceKindPath:       "path",
+	SourceKindAudit:      "audit",
 }
 
 // urlQueryPattern matches a URL followed by its query string.
@@ -76,12 +88,18 @@ func (f SourceFailure) Label() string {
 }
 
 // SourceErrorText reduces collector error text to one line: control and format characters become
-// spaces, URL query strings and secret values are removed, and the result is capped at 240 runes.
+// spaces, URL query strings and secret values are removed, and a text over 320 runes loses its middle,
+// because the cause of an error comes last.
 func SourceErrorText(s string) string {
 	out := oneLineText(s, 0)
 	out = urlQueryPattern.ReplaceAllString(out, "$1")
 	out = redactSecretPatternsInString(out)
-	return truncateRunes(out, maxSourceErrorRunes)
+	runes := []rune(out)
+	if len(runes) <= maxSourceErrorRunes {
+		return out
+	}
+	const head = maxSourceErrorRunes / 2
+	return string(runes[:head]) + "…" + string(runes[len(runes)-(maxSourceErrorRunes-head-1):])
 }
 
 // oneLineText replaces control, format, and space characters with single spaces and caps the

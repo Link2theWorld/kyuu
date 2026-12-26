@@ -1,7 +1,9 @@
 package agents
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -137,6 +139,7 @@ type Blackboard struct {
 	newL2NodesSincePlan  int
 	l0Collected          bool
 	l1Collected          bool
+	failures             []core.SourceFailure
 	activeCompromiseFlag bool
 
 	facts        []core.Fact
@@ -418,6 +421,67 @@ func (b *Blackboard) L0Collected() bool {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	return b.l0Collected
+}
+
+// Collectors of the failures that RecordSourceFailure gets for the target of the mission.
+const (
+	CollectorOutside = "outside view"
+	CollectorHost    = "host"
+)
+
+// RecordSourceFailure records something the mission could not look at. A repeated failure counts once.
+func (b *Blackboard) RecordSourceFailure(f core.SourceFailure) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !slices.Contains(b.failures, f) {
+		b.failures = append(b.failures, f)
+	}
+}
+
+// recordAgentFailure records an agent that gave up, unless its cause is recorded already.
+func (b *Blackboard) recordAgentFailure(role AgentRole, err error) {
+	f := core.NewSourceFailure("agent", string(role), "", err)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, have := range b.failures {
+		if strings.Contains(f.Error, have.Error) {
+			return
+		}
+	}
+	b.failures = append(b.failures, f)
+}
+
+// SourceFailures returns what the mission could not look at.
+func (b *Blackboard) SourceFailures() []core.SourceFailure {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return slices.Clone(b.failures)
+}
+
+// Unread returns the parts of the inspected hosts that the collector had no access to, and those that the
+// forensic snapshot of a collected host has no data on.
+func (b *Blackboard) Unread() []core.UnreadPart {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	parts := core.UnreadParts(b.facts)
+	if b.l1Collected && b.forensicSnap != nil {
+		for _, part := range b.forensicSnap.Unread {
+			parts = append(parts, core.UnreadPart{TargetID: b.forensicSnap.TargetID, Part: part})
+		}
+	}
+	return parts
+}
+
+// recordUnseen records the targets in facts that gave no answer or no list of listening ports.
+func (b *Blackboard) recordUnseen(target TargetSpec, facts []core.Fact) {
+	for _, f := range facts {
+		if why := core.HostUnreached(f); why != "" {
+			b.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, target.Raw, CollectorOutside, errors.New(why)))
+		}
+		if core.SocketsUncollected(f) {
+			b.RecordSourceFailure(core.NewSourceFailure(core.SourceKindTarget, target.Raw, CollectorHost, core.ErrSocketsNotRead))
+		}
+	}
 }
 
 // MarkL1Collected flags that L1 host collection has run.
@@ -1569,10 +1633,9 @@ func detectFindingCompromiseMode(f core.Finding) (MissionMode, string) {
 	}
 	ruleLower := strings.ToLower(strings.TrimSpace(f.RuleID))
 	modLower := strings.ToLower(strings.TrimSpace(f.Module))
-	if f.Evidence != nil {
-		if active, ok := f.Evidence["active_compromise"].(bool); ok && active {
-			return ModeEmergencyIR, fmt.Sprintf("finding %s (%s) flagged active_compromise", f.ShortID(), f.RuleID)
-		}
+	active, judged := f.Evidence["active_compromise"].(bool)
+	if active {
+		return ModeEmergencyIR, fmt.Sprintf("finding %s (%s) flagged active_compromise", f.ShortID(), f.RuleID)
 	}
 	for _, marker := range []string{
 		"forensics.deleted_or_memfd_binary",
@@ -1588,7 +1651,7 @@ func detectFindingCompromiseMode(f core.Finding) (MissionMode, string) {
 		"outbound_c2",
 		"ld_preload",
 	} {
-		if strings.Contains(ruleLower, marker) && (f.Severity == core.RiskCritical || f.Severity == core.RiskHigh) {
+		if !judged && strings.Contains(ruleLower, marker) && (f.Severity == core.RiskCritical || f.Severity == core.RiskHigh) {
 			return ModeEmergencyIR, fmt.Sprintf("active compromise rule %s (%s)", f.RuleID, f.Severity)
 		}
 	}
@@ -1692,15 +1755,7 @@ func cloneFinding(f core.Finding) core.Finding {
 		d := *f.HistoryDays
 		cp.HistoryDays = &d
 	}
-	if len(f.Remediation.Params) > 0 {
-		cp.Remediation.Params = make(map[string]string, len(f.Remediation.Params))
-		for k, v := range f.Remediation.Params {
-			cp.Remediation.Params[k] = v
-		}
-	}
-	if len(f.Remediation.Commands) > 0 {
-		cp.Remediation.Commands = append([]string(nil), f.Remediation.Commands...)
-	}
+	cp.Remediation = f.Remediation.Clone()
 	if f.ExpiresAt != nil {
 		t := *f.ExpiresAt
 		cp.ExpiresAt = &t

@@ -173,11 +173,44 @@ FORCED_OPTS="command=\"${COLLECTOR_DEST}\",no-port-forwarding,no-X11-forwarding,
 AUTH_LINE="${FORCED_OPTS} ${PUBKEY}"
 ENFORCE_AUTH_LINE="command=\"/usr/bin/sudo -n ${ENFORCE_DEST}\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ${ENFORCE_PUBKEY}"
 
+# install_package NAME
+install_package() {
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$1"
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y -q "$1"
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y -q "$1"
+    elif command -v apk >/dev/null 2>&1; then
+        apk add --quiet "$1"
+    elif command -v zypper >/dev/null 2>&1; then
+        zypper --non-interactive install "$1"
+    fi
+}
+
+# install_sudoers TMP DEST: puts a file into /etc/sudoers.d if visudo accepts it.
+install_sudoers() {
+    chown root:root "$1"
+    chmod 0440 "$1"
+    if command -v visudo >/dev/null 2>&1 && ! visudo -cf "$1" >/dev/null 2>&1; then
+        # sudo-rs, the default of Ubuntu 26.04, refuses settings that it does not have.
+        rules=$(grep -v -e ' !pam_session$' -e ' !requiretty$' "$1")
+        printf '%s\n' "$rules" > "$1"
+        if ! visudo -cf "$1" >/dev/null 2>&1; then
+            rm -f "$1"
+            echo "error: generated sudoers file $2 failed visudo validation" >&2
+            exit 1
+        fi
+    fi
+    mv -f "$1" "$2"
+}
+
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] Ensure restricted user '${KYUU_USER}' exists (no sudo/wheel/docker group)"
     echo "[dry-run] Install root-owned collector to ${COLLECTOR_DEST} (0755)"
     echo "[dry-run] Write forced-command authorized_keys entry:"
     echo "          ${AUTH_LINE}"
+    command -v sudo >/dev/null 2>&1 || echo "[dry-run] Install the package sudo"
     echo "[dry-run] Validate and install minimal sudoers whitelist to ${SUDOERS_DEST} (0440)"
     if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
         echo "[dry-run] Deploy read-only ${DOCKER_PROXY_IMAGE} (${DOCKER_PROXY_BIND}, POST=0)"
@@ -187,6 +220,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
         echo "[dry-run] Install root-owned ${ENFORCE_SRC} to ${ENFORCE_DEST} (0755)"
         echo "[dry-run] Write root-owned forced-command authorized_keys entry:"
         echo "          ${ENFORCE_AUTH_LINE}"
+        command -v flock >/dev/null 2>&1 || echo "[dry-run] Install the package util-linux"
         echo "[dry-run] Validate and install ${ENFORCE_SUDOERS_DEST} (0440): ${ENFORCE_DEST} as root, no arguments"
     fi
     exit 0
@@ -239,25 +273,20 @@ chmod 0600 "$TMP_AK"
 mv -f "$TMP_AK" "$AUTH_KEYS"
 
 # 4. Write minimal /etc/sudoers.d/kyuu-ro whitelist and verify with visudo -cf
+if ! command -v sudo >/dev/null 2>&1; then
+    echo "Installing sudo: ${KYUU_USER} reads the firewall, the accounts and the SSH settings with it."
+    install_package sudo || true
+    command -v sudo >/dev/null 2>&1 ||
+        echo "warning: sudo could not be installed. KYUU cannot read the firewall, the accounts and the SSH settings of this host." >&2
+fi
 install -d -o root -g root -m 0750 /etc/sudoers.d
 TMP_SUDO=$(mktemp /etc/sudoers.d/.kyuu-ro.tmp.XXXXXX)
 cat > "$TMP_SUDO" <<EOF
-# Managed by kyuu-target-init.sh — strictly read-only collector command whitelist
+# Managed by kyuu-target-init.sh — only the read-only collector, with this argument
 Defaults:${KYUU_USER} !pam_session
-${KYUU_USER} ALL=(root) NOPASSWD: NOEXEC: /usr/bin/ss -tulnp, /usr/sbin/ufw status verbose, /usr/sbin/iptables -S, /usr/sbin/nft list ruleset, /usr/bin/lastlog
 ${KYUU_USER} ALL=(root) NOPASSWD: ${COLLECTOR_DEST} --read-protected
 EOF
-chown root:root "$TMP_SUDO"
-chmod 0440 "$TMP_SUDO"
-
-if command -v visudo >/dev/null 2>&1; then
-    if ! visudo -cf "$TMP_SUDO" >/dev/null 2>&1; then
-        rm -f "$TMP_SUDO"
-        echo "error: generated sudoers file failed visudo validation" >&2
-        exit 1
-    fi
-fi
-mv -f "$TMP_SUDO" "$SUDOERS_DEST"
+install_sudoers "$TMP_SUDO" "$SUDOERS_DEST"
 
 # 5. Optionally deploy read-only tecnativa/docker-socket-proxy (POST=0)
 if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
@@ -323,6 +352,12 @@ if [ "$ENFORCE" -eq 1 ]; then
         exit 1
     fi
 
+    if ! command -v flock >/dev/null 2>&1; then
+        echo "Installing util-linux: its command flock keeps two changes of the firewall apart."
+        install_package util-linux || true
+        command -v flock >/dev/null 2>&1 ||
+            echo "warning: the command flock is missing. KYUU cannot block anything on this host without it." >&2
+    fi
     install -o root -g root -m 0755 "$ENFORCE_SRC" "$ENFORCE_DEST"
 
     # Root-owned so the write identity cannot change its own forced command.
@@ -342,16 +377,7 @@ Defaults:${ENFORCE_USER} !requiretty
 Defaults:${ENFORCE_USER} env_keep += "SSH_CLIENT"
 ${ENFORCE_USER} ALL=(root) NOPASSWD: ${ENFORCE_DEST} ""
 EOF
-    chown root:root "$TMP_ESUDO"
-    chmod 0440 "$TMP_ESUDO"
-    if command -v visudo >/dev/null 2>&1; then
-        if ! visudo -cf "$TMP_ESUDO" >/dev/null 2>&1; then
-            rm -f "$TMP_ESUDO"
-            echo "error: generated kyuu-enforce sudoers file failed visudo validation" >&2
-            exit 1
-        fi
-    fi
-    mv -f "$TMP_ESUDO" "$ENFORCE_SUDOERS_DEST"
+    install_sudoers "$TMP_ESUDO" "$ENFORCE_SUDOERS_DEST"
     echo "KYUU write channel installed for user '${ENFORCE_USER}'."
 fi
 

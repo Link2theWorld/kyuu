@@ -8,12 +8,14 @@ import (
 )
 
 // evalStalePrivileged flags enabled privileged accounts with no logon for StalePrivilegedDays.
-// lastLogonTimestamp replicates with up to 14 days of lag, which the threshold absorbs.
+// lastLogonTimestamp replicates with up to 14 days of lag, which the threshold absorbs. The built-in Administrator is
+// left out: Microsoft keeps it for setting the domain up and for emergencies.
 func evalStalePrivileged(eval core.EvalContext) []core.Finding {
 	now := evalNow(eval)
+	users := usersOf(eval)
 	var out []core.Finding
-	for _, u := range usersOf(eval) {
-		if !u.enabled || !u.privileged || !u.interactiveUser() {
+	for _, u := range users {
+		if !u.enabled || !u.privileged || !u.interactiveUser() || u.rid == ridAdministrator {
 			continue
 		}
 		never := u.lastLogonDays < 0
@@ -37,6 +39,12 @@ func evalStalePrivileged(eval core.EvalContext) []core.Finding {
 		ev := u.evidence()
 		ev["last_logon_age_days"] = u.lastLogonDays
 		ev["threshold_days"] = StalePrivilegedDays
+		if len(u.spnServices) > 0 {
+			ev["spn_service"] = u.spnServices
+		}
+		if others := activeAdmins(users, u); len(others) > 0 {
+			ev["other_admins"] = others
+		}
 		out = append(out, spec{
 			rule:        RuleStalePrivilegedAccount,
 			title:       title,
@@ -45,33 +53,54 @@ func evalStalePrivileged(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT01,
 			asset:       u.asset(),
 			evidence:    ev,
-			plan:        planDisableAccount(u),
+			plan:        core.RemediationPlan{TemplateID: TemplateDisableAccount},
 			explanation: expl,
 		}.finding(now))
 	}
 	return out
 }
 
+// activeAdmins names the domain administrators besides u that signed in lately.
+func activeAdmins(users []userView, u userView) []string {
+	var names []string
+	for _, o := range users {
+		if o.dom.target == u.dom.target && o.sid != u.sid && o.enabled && o.tier0 && o.interactiveUser() &&
+			o.lastLogonDays >= 0 && o.lastLogonDays <= StalePrivilegedDays {
+			names = append(names, o.name)
+		}
+	}
+	sortFold(names)
+	return capList(names, sampleCap)
+}
+
+// evalPrivilegedNeverExpires flags privileged accounts whose password is old and that nothing makes anyone change.
+// That a password never expires is no problem by itself: Microsoft and NIST advise against passwords that expire.
 func evalPrivilegedNeverExpires(eval core.EvalContext) []core.Finding {
 	now := evalNow(eval)
+	doms := domainViews(eval)
 	var out []core.Finding
 	for _, u := range usersOf(eval) {
-		if !u.enabled || !u.privileged || !u.interactiveUser() || !hasUAC(u.uac, UACDontExpirePassword) {
+		if !u.enabled || !u.privileged || !u.interactiveUser() || u.passwordDays <= OldPasswordDays {
 			continue
 		}
 		ev := u.evidence()
-		ev["uac_flags"] = []string{"DONT_EXPIRE_PASSWORD"}
+		if hasUAC(u.uac, UACDontExpirePassword) {
+			ev["uac_flags"] = []string{"DONT_EXPIRE_PASSWORD"}
+		} else if limit, known := fint(doms[u.dom.target].data, "policy_max_age_days"); !known || limit != 0 {
+			continue
+		}
 		ev["password_age_days"] = u.passwordDays
+		ev["threshold_days"] = OldPasswordDays
 		out = append(out, spec{
 			rule:        RulePrivilegedNeverExpires,
-			title:       fmt.Sprintf("Password never expires on privileged account %s", titleName(u.name)),
+			title:       fmt.Sprintf("Password of privileged account %s unchanged for %d d", titleName(u.name), u.passwordDays),
 			severity:    core.RiskMedium,
 			impact:      core.ImpactRootOrEscape,
 			law:         core.LawZT01,
 			asset:       u.asset(),
 			evidence:    ev,
-			plan:        planPasswordExpires(u),
-			explanation: fmt.Sprintf("%s belongs to %s and its password never expires.", u.name, groupList(u.groups)),
+			plan:        core.RemediationPlan{TemplateID: TemplateRenewPassword},
+			explanation: fmt.Sprintf("%s belongs to %s. Its password is %d days old and never expires.", u.name, groupList(u.groups), u.passwordDays),
 		}.finding(now))
 	}
 	return out
@@ -94,18 +123,25 @@ func evalPrivilegedNotRequired(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT01,
 			asset:       u.asset(),
 			evidence:    ev,
-			plan:        planPasswordRequired(u),
+			plan:        core.RemediationPlan{TemplateID: TemplatePasswordRequired},
 			explanation: fmt.Sprintf("%s belongs to %s and has PASSWD_NOTREQD set, so its password may be empty.", u.name, groupList(u.groups)),
 		}.finding(now))
 	}
 	return out
 }
 
+// strongKeys reports whether tickets for the account are made with AES only, from a password that somebody set within
+// a year. An older one can be from before the change to AES.
+func (u userView) strongKeys() bool {
+	return u.encTypes >= 0 && u.encTypes&encMask != 0 && u.encTypes&(encDESCRC|encDESMD5|encRC4) == 0 &&
+		u.passwordDays >= 0 && u.passwordDays <= OldPasswordDays
+}
+
 func evalKerberoastable(eval core.EvalContext) []core.Finding {
 	now := evalNow(eval)
 	var out []core.Finding
 	for _, u := range usersOf(eval) {
-		if !u.enabled || u.spnCount <= 0 || !u.interactiveUser() {
+		if !u.enabled || u.spnCount <= 0 || !u.interactiveUser() || u.strongKeys() {
 			continue
 		}
 		sev, impact := core.RiskMedium, core.ImpactDataExposure
@@ -133,7 +169,7 @@ func evalKerberoastable(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT01,
 			asset:       u.asset(),
 			evidence:    ev,
-			plan:        planKerberoast(u),
+			plan:        core.RemediationPlan{TemplateID: TemplateKerberoast},
 			explanation: expl,
 			attackPath:  []string{"any domain account", "TGS request for SPN of " + u.name, "offline password cracking"},
 		}.finding(now))
@@ -168,7 +204,7 @@ func evalASREPRoastable(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT01,
 			asset:       u.asset(),
 			evidence:    ev,
-			plan:        planPreauth(u),
+			plan:        core.RemediationPlan{TemplateID: TemplatePreauth},
 			explanation: expl,
 			attackPath:  []string{"network access to a domain controller", "AS-REQ for " + u.name + " without pre-authentication", "offline password cracking"},
 			reach:       &reach,
@@ -223,7 +259,7 @@ func evalUnconstrainedDelegation(eval core.EvalContext) []core.Finding {
 				Scope:    core.AssetScopeHost,
 			},
 			evidence:    ev,
-			plan:        planDelegation("Set-ADComputer", sid, cleanText(fstr(d, "account_name"), maxNameLen)),
+			plan:        core.RemediationPlan{TemplateID: TemplateDelegation},
 			explanation: fmt.Sprintf("%s is trusted for unconstrained delegation. Every account that authenticates to it leaves a reusable ticket there, including domain controllers that can be coerced to connect.", host),
 			attackPath:  []string{"compromise of " + host, "coerced authentication from a domain controller", "reuse of the cached ticket"},
 		}.finding(now))
@@ -242,7 +278,7 @@ func evalUnconstrainedDelegation(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT05,
 			asset:       u.asset(),
 			evidence:    ev,
-			plan:        planDelegation("Set-ADUser", u.sid, u.name),
+			plan:        core.RemediationPlan{TemplateID: TemplateDelegation},
 			explanation: fmt.Sprintf("%s is trusted for unconstrained delegation. Services running as it receive reusable tickets of every user that authenticates to them.", u.name),
 		}.finding(now))
 	}
@@ -270,7 +306,7 @@ func evalAdminCountOrphan(eval core.EvalContext) []core.Finding {
 			impact:      core.ImpactLow,
 			asset:       u.asset(),
 			evidence:    ev,
-			plan:        planAdminCount(u),
+			plan:        core.RemediationPlan{TemplateID: TemplateAdminCount},
 			explanation: expl,
 		}.finding(now))
 	}
@@ -312,7 +348,7 @@ func evalReversibleEncryption(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT01,
 			asset:       u.asset(),
 			evidence:    ev,
-			plan:        planReversible(u),
+			plan:        core.RemediationPlan{TemplateID: TemplateReversible},
 			explanation: fmt.Sprintf("%s stores its password with reversible encryption. Anyone who reads the directory database recovers the password itself.", u.name),
 		}.finding(now))
 	}
@@ -350,7 +386,7 @@ func evalDESOnly(eval core.EvalContext) []core.Finding {
 			law:         core.LawZT01,
 			asset:       u.asset(),
 			evidence:    ev,
-			plan:        planDES(u),
+			plan:        core.RemediationPlan{TemplateID: TemplateDES},
 			explanation: fmt.Sprintf("%s is limited to DES Kerberos keys, which can be broken quickly.", u.name),
 		}.finding(now))
 	}

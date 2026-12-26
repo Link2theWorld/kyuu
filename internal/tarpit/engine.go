@@ -184,7 +184,7 @@ type lruCacheEntry struct {
 }
 
 type ipBudgetState struct {
-	sourceIP   string
+	client     string
 	callTimes  []time.Time
 	day        string
 	dayTokens  int
@@ -498,7 +498,7 @@ func (e *Engine) tryReserveLLMBudget(now time.Time, sourceIP string, estimatedTo
 	}
 
 	// Per-IP call-rate and daily-token check first so a single noisy source IP cannot starve other telemetry or drain budget.
-	ipState := e.getOrCreateIPBudgetLocked(sourceIP)
+	ipState := e.getOrCreateIPBudgetLocked(core.ClientKey(sourceIP))
 	if ipState.day != day {
 		ipState.day = day
 		ipState.dayTokens = 0
@@ -546,7 +546,7 @@ func (e *Engine) finalizeLLMBudget(now time.Time, sourceIP string, reservedToken
 		}
 	}
 
-	if ipState, ok := e.ipBudgets[sourceIP]; ok && ipState.day == day {
+	if ipState, ok := e.ipBudgets[core.ClientKey(sourceIP)]; ok && ipState.day == day {
 		ipState.dayTokens = ipState.dayTokens - reservedTokens + actualTokens
 		if ipState.dayTokens < 0 {
 			ipState.dayTokens = 0
@@ -558,8 +558,8 @@ func (e *Engine) finalizeLLMBudget(now time.Time, sourceIP string, reservedToken
 	}
 }
 
-func (e *Engine) getOrCreateIPBudgetLocked(sourceIP string) *ipBudgetState {
-	if existing, ok := e.ipBudgets[sourceIP]; ok {
+func (e *Engine) getOrCreateIPBudgetLocked(client string) *ipBudgetState {
+	if existing, ok := e.ipBudgets[client]; ok {
 		e.ipLRU.MoveToFront(existing.lruElement)
 		return existing
 	}
@@ -568,12 +568,12 @@ func (e *Engine) getOrCreateIPBudgetLocked(sourceIP string) *ipBudgetState {
 		if tail := e.ipLRU.Back(); tail != nil {
 			evicted := tail.Value.(*ipBudgetState)
 			e.ipLRU.Remove(tail)
-			delete(e.ipBudgets, evicted.sourceIP)
+			delete(e.ipBudgets, evicted.client)
 		}
 	}
-	st := &ipBudgetState{sourceIP: sourceIP}
+	st := &ipBudgetState{client: client}
 	st.lruElement = e.ipLRU.PushFront(st)
-	e.ipBudgets[sourceIP] = st
+	e.ipBudgets[client] = st
 	return st
 }
 
@@ -1196,61 +1196,6 @@ func isGraphQLIntrospection(path, queryParam, rawBody string) bool {
 
 func containsFuzzMarkers(raw string) bool {
 	return ContainsFuzzMarkers(raw)
-}
-
-// ContainsFuzzMarkers reports whether raw contains common parameter-fuzzing or injection probe patterns.
-func ContainsFuzzMarkers(raw string) bool {
-	if raw == "" {
-		return false
-	}
-	lower := strings.ToLower(raw)
-	markers := []string{
-		"../", "..%2f", "' or ", "\" or ", "union select",
-		"${jndi:", "{{7*7}}", "<script", "__proto__", ";cat /etc/passwd",
-	}
-	for _, m := range markers {
-		if strings.Contains(lower, m) {
-			return true
-		}
-	}
-	return false
-}
-
-// ContainsExploitMarkers reports whether raw contains high-confidence active exploitation payloads
-// (SSRF metadata probing, RCE/shell command injection, LFI, SQLi timing/schema extraction, XXE, webshells).
-func ContainsExploitMarkers(raw string) bool {
-	if raw == "" {
-		return false
-	}
-	lower := strings.ToLower(raw)
-	markers := []string{
-		// Cloud metadata / SSRF
-		"169.254.169.254", "169.254.170.2", "metadata.google.internal", "100.100.100.200",
-		// Log4Shell / JNDI / Shellshock / SSTI / XXE
-		"${jndi:", "() { :;};", "<!entity ", "php://filter", "php://input", "expect://",
-		// LFI / secret file reads
-		"/etc/passwd", "/etc/shadow", "/proc/self/environ", "/proc/self/cmdline",
-		"..%252f", "..%c0%af",
-		// RCE / command injection / reverse shell / webshell
-		";id;", ";whoami", "|sh", "| sh", "|bash", "| bash", "/bin/sh", "/bin/bash",
-		"/dev/tcp/", "pty.spawn", "eval(base64_decode", "system($_", "passthru($_",
-		"curl ", "wget ",
-		// SQLi extraction / blind timing
-		"union select", "information_schema", "waitfor delay", "pg_sleep(", "sleep(", "benchmark(",
-	}
-	for _, m := range markers {
-		if strings.Contains(lower, m) {
-			// Guard curl/wget false positives: only treat as RCE when piped or chained with shell separators.
-			if m == "curl " || m == "wget " {
-				if strings.Contains(lower, "|") || strings.Contains(lower, ";") || strings.Contains(lower, "$(") || strings.Contains(lower, "`") {
-					return true
-				}
-				continue
-			}
-			return true
-		}
-	}
-	return false
 }
 
 func containsExploitHeaders(h http.Header) bool {

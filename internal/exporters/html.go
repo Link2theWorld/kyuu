@@ -60,6 +60,7 @@ type htmlReportView struct {
 	Laws                   []htmlLawView
 	Intrusions             []htmlIntrusionView
 	FailedSources          []htmlSourceFailureView
+	Unread                 []htmlSourceFailureView
 	Findings               []htmlFindingView
 	Counts                 htmlSeverityCounts
 	IntrusionCount         int
@@ -102,7 +103,7 @@ type htmlFindingView struct {
 	AIExplanation       string
 	RemediationTemplate string
 	RemediationNotes    string
-	Commands            []string
+	Plan                []htmlPlanPart
 	AttackPath          []string
 	EvidenceJSON        string
 	HasEvidence         bool
@@ -236,6 +237,10 @@ func buildHTMLReportView(report *core.AuditReport, cfg htmlConfig) (htmlReportVi
 		})
 	}
 
+	for _, u := range report.Unread {
+		view.Unread = append(view.Unread, htmlSourceFailureView{Label: cleanHTMLText(u.TargetID), Error: cleanHTMLText(u.Part)})
+	}
+
 	for i, raw := range report.Findings {
 		clean := sanitizeFindingForExport(raw)
 		if err := core.ValidateEvidence(clean.Evidence); err != nil {
@@ -257,7 +262,7 @@ func buildHTMLReportView(report *core.AuditReport, cfg htmlConfig) (htmlReportVi
 			AIExplanation:       clean.AIExplanation,
 			RemediationTemplate: clean.Remediation.TemplateID,
 			RemediationNotes:    clean.Remediation.Notes,
-			Commands:            clean.Remediation.Commands,
+			Plan:                htmlPlan(clean.Remediation),
 			AttackPath:          clean.AttackPath,
 			FirstSeenAt:         formatHTMLTime(clean.FirstSeenAt),
 			LastSeenAt:          formatHTMLTime(clean.LastSeenAt),
@@ -348,6 +353,25 @@ func htmlSeverityClass(severity core.RiskLevel) string {
 	default:
 		return "severity-other"
 	}
+}
+
+// htmlPlanPart is a part of a plan. Label is empty when the plan has no other part.
+type htmlPlanPart struct {
+	Label string
+	core.PlanPart
+}
+
+func htmlPlan(p core.RemediationPlan) []htmlPlanPart {
+	var out []htmlPlanPart
+	parts := p.Parts()
+	for _, part := range parts {
+		h := htmlPlanPart{PlanPart: part}
+		if len(parts) > 1 {
+			h.Label = part.Kind.Label()
+		}
+		out = append(out, h)
+	}
+	return out
 }
 
 func htmlAssetLabel(asset core.Asset) string {
@@ -551,13 +575,21 @@ footer { color: var(--muted); font-size: 0.82rem; margin: 26px 4px 0; }
     {{ end }}
   </section>
 
-  {{ if .FailedSources }}
+  {{ if or .FailedSources .Unread }}
   <section class="panel warning">
     <h2>Incomplete collection</h2>
+    {{ if .FailedSources }}
     <p>This report covers the sources that were collected successfully. These sources failed:</p>
     <ul>
       {{ range .FailedSources }}<li><strong>{{ .Label }}</strong> — {{ .Error }}</li>{{ end }}
     </ul>
+    {{ end }}
+    {{ if .Unread }}
+    <p>Not read:</p>
+    <ul>
+      {{ range .Unread }}<li><strong>{{ .Label }}</strong> — {{ .Error }}</li>{{ end }}
+    </ul>
+    {{ end }}
   </section>
   {{ end }}
 
@@ -584,10 +616,11 @@ footer { color: var(--muted); font-size: 0.82rem; margin: 26px 4px 0; }
       {{ if .Explanation }}<div class="finding-section"><strong>Why it matters</strong><p>{{ .Explanation }}</p></div>{{ end }}
       {{ if .AIExplanation }}<div class="finding-section"><strong>AI explanation</strong><p>{{ .AIExplanation }}</p></div>{{ end }}
       {{ if .AttackPath }}<div class="finding-section"><strong>Attack path</strong><ol>{{ range .AttackPath }}<li>{{ . }}</li>{{ end }}</ol></div>{{ end }}
-      {{ if or .Commands .RemediationNotes }}
+      {{ if or .Plan .RemediationNotes }}
       <div class="finding-section"><strong>Remediation{{ if .RemediationTemplate }} · {{ .RemediationTemplate }}{{ end }}</strong>
+        {{ range .Plan }}{{ if .Label }}<p><strong>{{ .Label }}</strong></p>{{ end }}{{ range .Notes }}<p>{{ .Text }}</p>{{ end }}
         {{ if .Commands }}<pre>{{ range .Commands }}{{ . }}
-{{ end }}</pre>{{ end }}
+{{ end }}</pre>{{ end }}{{ end }}
         {{ if .RemediationNotes }}<p>{{ .RemediationNotes }}</p>{{ end }}
       </div>
       {{ end }}

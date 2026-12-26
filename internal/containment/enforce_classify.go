@@ -137,6 +137,13 @@ var (
 		netip.MustParsePrefix("192.168.0.0/16"),
 		netip.MustParsePrefix("fc00::/7"),
 	}
+	// Prefixes of IPv6 that stand for all of IPv4.
+	ipv4InIPv6 = []netip.Prefix{
+		netip.MustParsePrefix("::ffff:0:0/96"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("::/96"),
+	}
 	protectedRootDomains = []string{"cloudflare.com", "cfargotunnel.com"}
 	cloudflareEdge       = egress.CloudflareEdgePrefixes()
 	noAuthByDefault      = map[string]bool{"ollama": true, "mcp-inspector": true}
@@ -170,8 +177,10 @@ func decide(v Verdict, reason, detail string) Decision {
 	return Decision{Verdict: v, Reason: reason, Detail: detail}
 }
 
+func ask(why core.AskReason, detail string) Decision { return decide(VerdictAsk, string(why), detail) }
+
 // Classify returns Execute, Ask or Deny for one candidate. Order: invalid or deny rule, anti-lockout guard
-// (no rule overrides it), ask rule, allow rule, then the default judgement of the action kind.
+// (no rule overrides it), the doubts of the candidate, ask rule, allow rule, then the default judgement of the action kind.
 func Classify(c Candidate, cfg ClassifierConfig) Decision {
 	if err := c.Validate(); err != nil {
 		return decide(VerdictDeny, "invalid", err.Error())
@@ -184,17 +193,36 @@ func Classify(c Candidate, cfg ClassifierConfig) Decision {
 	if reason, detail := guardCheck(c, cfg); reason != "" {
 		return decide(VerdictDeny, reason, detail)
 	}
+	if c.Ask != "" {
+		return ask(c.Ask, c.Ask.String())
+	}
 	if rule, ok := firstMatch(cfg.Rules.Ask, c); ok {
-		d := decide(VerdictAsk, "rule_ask", "operator ask rule")
+		d := ask(core.AskByRule, "operator ask rule")
 		d.Rule = rule
 		return d
 	}
 	if rule, ok := firstMatch(cfg.Rules.Allow, c); ok {
+		if p, isSource := c.SourcePrefix(); isSource && !strings.Contains(rule, "(") {
+			// A rule for every source is not meant for the proxy that all visitors come through.
+			if label, shared := cfg.sharedRange(p); shared {
+				return ask(core.AskSharedRange, label)
+			}
+		}
 		d := decide(VerdictExecute, "rule_allow", "operator allow rule")
 		d.Rule = rule
 		return d
 	}
 	return defaultJudgement(c, cfg)
+}
+
+func (cfg ClassifierConfig) sharedRange(p netip.Prefix) (string, bool) {
+	if label, ok := BuiltinSharedRange(p); ok {
+		return label + " network", true
+	}
+	if cfg.Shared != nil {
+		return cfg.Shared(p)
+	}
+	return "", false
 }
 
 func guardCheck(c Candidate, cfg ClassifierConfig) (string, string) {
@@ -231,7 +259,7 @@ func guardCheck(c Candidate, cfg ClassifierConfig) (string, string) {
 			return "too_broad", "network wider than /8 (IPv4) or /32 (IPv6)"
 		}
 		if p.Addr().Is6() {
-			for _, emb := range localIPv4EmbeddedV6CIDRs {
+			for _, emb := range ipv4InIPv6 {
 				if p.Overlaps(emb) {
 					return "protected_address", "IPv6 source overlaps IPv4-embedded/mapped prefix"
 				}
@@ -270,50 +298,50 @@ func defaultJudgement(c Candidate, cfg ClassifierConfig) Decision {
 	switch c.Kind {
 	case ActionRestrictServicePort:
 		if !severityAtLeast(c.Severity, core.RiskHigh) {
-			return decide(VerdictAsk, "evidence_below_high", "exposure finding below HIGH")
+			return ask(core.AskBelowHigh, "exposure finding below HIGH")
 		}
 		if c.AuthOff {
 			return decide(VerdictExecute, "no_auth", "service has no auth by default or auth is off")
 		}
-		return decide(VerdictAsk, "auth_unknown", "service may enforce its own login")
+		return ask(core.AskAuthUnknown, "service may enforce its own login")
 	case ActionRateLimitPort:
 		if c.Confirmed || severityAtLeast(c.Severity, core.RiskHigh) {
 			return decide(VerdictExecute, "anomaly_rate_limit", "rate-limit port in response to high-severity anomaly")
 		}
-		return decide(VerdictAsk, "evidence_below_high", "rate-limit trigger below HIGH")
+		return ask(core.AskBelowHigh, "rate-limit trigger below HIGH")
 	case ActionBlockOOBEgress:
 		if c.NonCoreHost {
-			return decide(VerdictAsk, "non_core_host", "host is marked non-core")
+			return ask(core.AskNonCoreHost, "host is marked non-core")
 		}
 		if !severityAtLeast(c.Severity, core.RiskHigh) {
-			return decide(VerdictAsk, "evidence_below_high", "finding below HIGH")
+			return ask(core.AskBelowHigh, "finding below HIGH")
 		}
 		return decide(VerdictExecute, "oob_core_host", "core host reached an out-of-band capture service")
+	case ActionBlockSources:
+		return decide(VerdictExecute, "attack_goes_on", "more sources of an attack that KYUU blocks") // see vet
 	case ActionBlockSource:
 		if !c.Confirmed {
-			return decide(VerdictAsk, "unconfirmed", "source address not verified")
+			return ask(core.AskUnconfirmed, "source address not verified")
 		}
 		p, _ := c.SourcePrefix()
-		if p.Bits() != p.Addr().BitLen() {
-			return decide(VerdictAsk, "network_range", "network-level block")
+		if !core.OneClient(p) {
+			return ask(core.AskNetworkRange, "network-level block")
 		}
-		if label, ok := BuiltinSharedRange(p); ok {
-			return decide(VerdictAsk, "shared_range", label+" network")
+		if label, ok := cfg.sharedRange(p); ok {
+			return ask(core.AskSharedRange, label)
 		}
-		if cfg.Shared != nil {
-			if label, ok := cfg.Shared(p); ok {
-				return decide(VerdictAsk, "shared_range", label)
-			}
+		if c.Source != SourceTrapIntrusion {
+			return decide(VerdictExecute, "attack_seen", "a log shows an attack from this client")
 		}
-		return decide(VerdictExecute, "decoy_used", "single address used an internal decoy")
+		return decide(VerdictExecute, "decoy_used", "one client used an internal decoy")
 	case ActionDisableChatUIItem, ActionBlockGatewayKey:
 		if !severityAtLeast(c.Severity, core.RiskCritical) {
-			return decide(VerdictAsk, "below_critical", "indicators below CRITICAL")
+			return ask(core.AskBelowCritical, "indicators below CRITICAL")
 		}
 		if !c.Reversible() {
-			return decide(VerdictAsk, "irreversible", "no rollback path")
+			return ask(core.AskIrreversible, "no rollback path")
 		}
 		return decide(VerdictExecute, "critical_reversible", "CRITICAL indicators, reversible action")
 	}
-	return decide(VerdictAsk, "unknown_kind", "")
+	return ask(core.AskUnknownKind, "")
 }

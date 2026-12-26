@@ -68,25 +68,25 @@ func TestParseListeningSocketsNetstat(t *testing.T) {
 		want []collectors.SocketEntry
 	}{
 		"busybox -tulnp": {busyboxNetstat, []collectors.SocketEntry{
-			{Proto: "tcp", BindAddress: "0.0.0.0", Port: 5432},
+			{Proto: "tcp", BindAddress: "0.0.0.0", Port: 5432, Service: "postgresql", ServiceGuess: true},
 			{Proto: "tcp", BindAddress: "127.0.0.11", Port: 41347},
-			{Proto: "tcp", BindAddress: "::", Port: 5432},
-			{Proto: "tcp", BindAddress: "::", Port: 22},
-			{Proto: "tcp", BindAddress: "::ffff:127.100.100.100", Port: 50000, Process: "nc"},
+			{Proto: "tcp", BindAddress: "::", Port: 5432, Service: "postgresql", ServiceGuess: true},
+			{Proto: "tcp", BindAddress: "::", Port: 22, Service: "ssh", ServiceGuess: true},
+			{Proto: "tcp", BindAddress: "::ffff:127.100.100.100", Port: 50000, Process: "nc", PID: 7},
 			{Proto: "udp", BindAddress: "127.0.0.11", Port: 54597},
 		}},
 		"net-tools -tulnp": {netToolsNetstat, []collectors.SocketEntry{
-			{Proto: "tcp", BindAddress: "0.0.0.0", Port: 22, Process: "sshd", Service: "ssh"},
-			{Proto: "tcp", BindAddress: "127.0.0.1", Port: 5432, Process: "postgres", Service: "postgresql"},
-			{Proto: "tcp", BindAddress: "0.0.0.0", Port: 80, Process: "nginx", Service: "nginx"},
-			{Proto: "tcp", BindAddress: "0.0.0.0", Port: 11434, Service: "ollama"},
-			{Proto: "tcp", BindAddress: "::", Port: 22, Process: "sshd", Service: "ssh"},
-			{Proto: "tcp", BindAddress: "::1", Port: 6379, Process: "redis-server", Service: "redis"},
-			{Proto: "udp", BindAddress: "0.0.0.0", Port: 68, Process: "dhclient"},
-			{Proto: "udp", BindAddress: "fe80::1", Port: 546, Process: "dhclient"},
+			{Proto: "tcp", BindAddress: "0.0.0.0", Port: 22, Process: "sshd", PID: 812, Service: "ssh"},
+			{Proto: "tcp", BindAddress: "127.0.0.1", Port: 5432, Process: "postgres", PID: 920, Service: "postgresql"},
+			{Proto: "tcp", BindAddress: "0.0.0.0", Port: 80, Process: "nginx", PID: 77, Service: "nginx"},
+			{Proto: "tcp", BindAddress: "0.0.0.0", Port: 11434, Service: "ollama", ServiceGuess: true},
+			{Proto: "tcp", BindAddress: "::", Port: 22, Process: "sshd", PID: 812, Service: "ssh"},
+			{Proto: "tcp", BindAddress: "::1", Port: 6379, Process: "redis-server", PID: 1288, Service: "redis"},
+			{Proto: "udp", BindAddress: "0.0.0.0", Port: 68, Process: "dhclient", PID: 640},
+			{Proto: "udp", BindAddress: "fe80::1", Port: 546, Process: "dhclient", PID: 640},
 		}},
 		"-an": {netstatAll, []collectors.SocketEntry{
-			{Proto: "tcp", BindAddress: "0.0.0.0", Port: 5432},
+			{Proto: "tcp", BindAddress: "0.0.0.0", Port: 5432, Service: "postgresql", ServiceGuess: true},
 			{Proto: "udp", BindAddress: "0.0.0.0", Port: 68},
 		}},
 	} {

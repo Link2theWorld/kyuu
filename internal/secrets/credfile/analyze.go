@@ -2,6 +2,7 @@ package credfile
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -12,11 +13,23 @@ import (
 
 var (
 	sanitizeRe     = regexp.MustCompile(`[^A-Za-z0-9_.@/:-]+`)
-	uriPasswordRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://[^/@:]*:[^/@]+@`)
+	uriPasswordRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://(?:\$\{[^}]*\}|\$[^/@:{]|[^/@:$])*:((?:\$\{[^}]*\}|\$[^/@{]|[^/@$])+)@`)
+	dbPasswordRe   = regexp.MustCompile(`(?i)(?:^|[?&; \t])(?:password|passwd|pwd)=([^?&; \t]+)`)
+	defaultRe      = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^{}]+|\$\{[^{}]*\})\}$`)
+	nothingRe      = regexp.MustCompile(`^(?:(?i:null|none|nil|true|false|~|undefined)|[*•]+)?$`)
+	variableRe     = regexp.MustCompile(`^\$(?:[A-Za-z_]+$|[A-Z_][A-Z0-9_]*(?:[^A-Za-z0-9_]|$))`)
+	pathRe         = regexp.MustCompile(`^/(?:[a-z_-]*(?:\.[a-z0-9.]+)?/?$|[A-Za-z0-9._@:,(){} $~-]+/[A-Za-z0-9._@:,(){} $~/-]+$)`)
+	digitsRe       = regexp.MustCompile(`^[0-9]+$`)
 	githubPrefixRe = regexp.MustCompile(`^gh[pousr]_`)
 	slackPrefixRe  = regexp.MustCompile(`^xox[abprs]-`)
 	awsKeyIDRe     = regexp.MustCompile(`^A[KS]IA[A-Z0-9]+$`)
 	blockScalarRe  = regexp.MustCompile(`^[|>][-+0-9]*$`)
+	addressRe      = regexp.MustCompile(`(?s)[?=]|://.*@`)
+	longWordRe     = regexp.MustCompile(`[A-Za-z0-9]{20,}`)
+	mixedWordRe    = regexp.MustCompile(`[0-9][A-Za-z]|[A-Za-z][0-9]`)
+	lastNameRe     = regexp.MustCompile(`[A-Za-z0-9_.-]+$`)
+	setsNameRe     = regexp.MustCompile(`(^|[ \t;&(\x22\x27])(export|env|set)[ \t]+[^ \t]*$`)
+	schemeRe       = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
 	pemBeginRe     = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 	gatewayRe      = regexp.MustCompile(`(?m)^(model_list|litellm_settings|general_settings|router_settings):`)
 )
@@ -29,7 +42,7 @@ const (
 )
 
 var (
-	nameExcludeSuffixes = strings.Fields("id ids type uri url urls file path name names expiry expiresat expiresin expireson expires expiration scope scopes hint endpoint enabled count length region user username email version fingerprint kind mode prefix helper format command env var")
+	nameExcludeSuffixes = strings.Fields("id ids type uri url urls file path name names expiry expiresat expiresin expireson expires expiration scope scopes hint endpoint enabled count length region user username email version fingerprint kind mode prefix helper format command env var age ttl lifetime seconds minutes hours days limit timeout interval duration secure httponly samesite domain issuer audience algorithm header provider tokenizer users")
 	nameIncludeTokens   = strings.Fields("token secret passw apikey privatekey accesskey masterkey keydata credential passphrase authorization bearer cookie sessionkey")
 )
 
@@ -64,9 +77,39 @@ func sanitizeName(s string) string {
 	return sanitizeRe.ReplaceAllString(s, "_")
 }
 
+// hiddenName mirrors awk hidden(): a name can be a key itself, or an address with a password.
+func hiddenName(s string) bool {
+	return valueKind(s) != ValueOther || addressRe.MatchString(s) || random(s)
+}
+
+// random mirrors awk random(): a word of 20 letters and digits or more is a key, not a name.
+func random(s string) bool {
+	return slices.ContainsFunc(longWordRe.FindAllString(s, -1), mixedWordRe.MatchString)
+}
+
 // sanitizeComponent mirrors awk sanc().
 func sanitizeComponent(s string) string {
+	if hiddenName(s) {
+		return "_"
+	}
 	return truncate(sanitizeName(s), MaxComponentLen)
+}
+
+// lastName mirrors awk lastname(): what stands before "=" or ":" is a name, or a command or an address that ends with
+// one. The rest can hold passwords.
+func lastName(k, v string) string {
+	at := lastNameRe.FindStringIndex(k)
+	if at == nil || at[0] > 0 && strings.Contains(k, "://") && strings.Contains(v, "@") {
+		return ""
+	}
+	if at[0] == 0 {
+		return k
+	}
+	w, c := k[at[0]:], k[at[0]-1]
+	if strings.IndexByte("\"'`?&;,{([", c) >= 0 || (c == ' ' || c == '\t') && (w[0] == '-' || setsNameRe.MatchString(k)) {
+		return w
+	}
+	return ""
 }
 
 // normalizeName lowercases and keeps only [a-z0-9].
@@ -114,33 +157,61 @@ func classifyValue(v string) (string, string) {
 	} else if hasPrefixFold(v, "basic ") || hasPrefixFold(v, "token ") {
 		v = strings.TrimLeft(v[6:], " \t")
 	}
-	switch strings.ToLower(v) {
-	case "", "null", "none", "nil", "true", "false", "~", "undefined":
-		return "", v
-	}
-	if strings.HasPrefix(v, "<") || strings.HasPrefix(v, "[REDACTED") {
-		return "", v
-	}
-	if strings.HasPrefix(v, "${") || strings.HasPrefix(v, "{{") || strings.HasPrefix(v, "os.environ/") ||
-		strings.HasPrefix(v, "/") || strings.HasPrefix(v, "./") || strings.HasPrefix(v, "~/") {
+	d := unwrap(v)
+	if refers(d) {
 		return StatusRef, v
 	}
-	if len(v) >= 2 && v[0] == '$' {
-		c := v[1]
-		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' {
+	if nothing(d) || len(d) < 6 {
+		if d != v {
 			return StatusRef, v
 		}
-	}
-	if len(v) < 6 {
 		return "", v
 	}
-	return StatusInline, v
+	return StatusInline, d
+}
+
+// unwrap mirrors awk unwrap(): the default of a variable is a value that stands in the file.
+func unwrap(v string) string {
+	for {
+		m := defaultRe.FindStringSubmatch(v)
+		if m == nil {
+			return v
+		}
+		v = m[1]
+	}
+}
+
+// nothing mirrors awk nothing().
+func nothing(v string) bool {
+	return nothingRe.MatchString(v) || strings.HasPrefix(v, "<") || strings.HasPrefix(v, "[REDACTED")
+}
+
+// refers mirrors awk refers(): what says where the value is. Passwords begin with "/" and "$", too.
+func refers(v string) bool {
+	for _, begin := range []string{"${", "$(", "{{", "./", "~/", "os.environ/"} {
+		if strings.HasPrefix(v, begin) {
+			return true
+		}
+	}
+	return variableRe.MatchString(v) || pathRe.MatchString(v) && !random(v)
+}
+
+// within mirrors awk within(): the password in an address, or in the words that open the connection to a database.
+func within(v string) string {
+	if m := uriPasswordRe.FindStringSubmatch(v); m != nil {
+		return m[1]
+	}
+	if m := dbPasswordRe.FindStringSubmatch(v); m != nil {
+		return m[1]
+	}
+	return ""
 }
 
 // valueKind mirrors awk vk().
 func valueKind(v string) string {
+	password := unwrap(within(v))
 	switch {
-	case uriPasswordRe.MatchString(v):
+	case !nothing(password) && !refers(password):
 		return ValueURIUserinfo
 	case strings.HasPrefix(v, "-----BEGIN"):
 		return ValuePEM
@@ -174,7 +245,7 @@ func (s *entrySink) candidate(path, nearestKey, raw string, line int) bool {
 		return true
 	}
 	status, v := classifyValue(raw)
-	if status == "" {
+	if status == "" || status == StatusInline && digitsRe.MatchString(v) && strings.Contains(normalizeName(nearestKey), "tokens") {
 		return true
 	}
 	if !SensitiveName(nearestKey) {
@@ -348,6 +419,10 @@ func analyzeKV(b []byte) []Entry {
 		ind := len(line) - len(t)
 		tt := strings.TrimRight(t, " \t")
 		if t[0] == '[' && strings.HasSuffix(tt, "]") && len(tt) >= 2 {
+			// In YAML it is a list, which has quotes or commas or stands below its key.
+			if ind > 0 || strings.ContainsAny(tt, `",'`) {
+				continue
+			}
 			sect = sanitizeComponent(strings.Trim(tt[1:len(tt)-1], " \t"))
 			stack = stack[:0]
 			continue
@@ -389,15 +464,18 @@ func analyzeKV(b []byte) []Entry {
 		if len(k) >= 2 && (k[0] == '"' || k[0] == '\'') && k[len(k)-1] == k[0] {
 			k = k[1 : len(k)-1]
 		}
-		if k == "" {
-			continue
-		}
-		k = sanitizeComponent(k)
 		for len(stack) > 0 && stack[len(stack)-1].ind >= ind {
 			stack = stack[:len(stack)-1]
 		}
-		if v == "" || blockScalarRe.MatchString(v) {
+		if k = lastName(k, v); k == "" {
+			continue
+		}
+		k = sanitizeComponent(k)
+		if v == "" && sep == pc || blockScalarRe.MatchString(v) {
 			stack = append(stack, frame{key: k, ind: ind})
+			continue
+		}
+		if v == "" {
 			continue
 		}
 		if v[0] == '"' || v[0] == '\'' {
@@ -445,15 +523,19 @@ func analyzeGitCred(b []byte) []Entry {
 			continue
 		}
 		scheme, rest := line[:j], line[j+3:]
-		hp := rest
-		if k := strings.IndexByte(rest, '/'); k >= 0 {
-			hp = rest[:k]
+		if !schemeRe.MatchString(scheme) {
+			continue
 		}
+		hp, path, _ := strings.Cut(rest, "/")
 		at := strings.LastIndexByte(hp, '@')
 		if at < 0 {
 			continue
 		}
 		ui, host := hp[:at], hp[at+1:]
+		// With an "@" after the "/", what looks like the host can be a part of the password.
+		if strings.Contains(path, "@") {
+			host = "_"
+		}
 		c := strings.IndexByte(ui, ':')
 		if c < 0 {
 			continue

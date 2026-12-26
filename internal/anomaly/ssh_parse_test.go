@@ -30,20 +30,20 @@ func TestParseSSHAuthLogLine_Formats(t *testing.T) {
 			sshAuthRecord{ts: at.Add(250 * time.Millisecond), ip: testAttacker, port: 40001, kind: sshKindFailedAuth, method: "password", user: "root", count: 1}},
 		{"journald short-full", "Wed 2026-04-15 10:00:00 UTC edge-01 sshd[101]: Failed password for root from 198.51.100.20 port 40001 ssh2",
 			sshAuthRecord{ts: at, ip: testAttacker, port: 40001, kind: sshKindFailedAuth, method: "password", user: "root", count: 1}},
-		{"journald json", `{"__REALTIME_TIMESTAMP":"1776247200000000","SYSLOG_IDENTIFIER":"sshd-session","MESSAGE":"Accepted password for deploy from 198.51.100.20 port 40001 ssh2"}`,
+		{"journald json", `{"__REALTIME_TIMESTAMP":"1776247200000000","SYSLOG_IDENTIFIER":"sshd-session","_HOSTNAME":"edge-01","MESSAGE":"Accepted password for deploy from 198.51.100.20 port 40001 ssh2"}`,
 			sshAuthRecord{ts: at, ip: testAttacker, port: 40001, kind: sshKindAccepted, method: "password", user: "deploy", count: 1}},
 		{"rfc5424", "<38>1 2026-04-15T10:00:00Z edge-01 sshd 101 - - Failed password for root from 198.51.100.20 port 40001 ssh2",
 			sshAuthRecord{ts: at, ip: testAttacker, port: 40001, kind: sshKindFailedAuth, method: "password", user: "root", count: 1}},
 		{"keyboard-interactive submethod failure", "2026-04-15T10:00:00Z edge-01 sshd[101]: Failed keyboard-interactive/pam for invalid user ops from 198.51.100.20 port 40001 ssh2",
-			sshAuthRecord{ts: at, ip: testAttacker, port: 40001, kind: sshKindFailedAuth, method: "keyboard-interactive/pam", user: "ops", count: 1}},
+			sshAuthRecord{ts: at, ip: testAttacker, port: 40001, kind: sshKindFailedAuth, method: "keyboard-interactive/pam", user: "ops", unknown: true, count: 1}},
 		{"rsyslog repeat", "2026-04-15T10:00:00Z edge-01 sshd[101]: message repeated 2 times: [ Failed password for root from 198.51.100.20 port 40001 ssh2]",
 			sshAuthRecord{ts: at, ip: testAttacker, port: 40001, kind: sshKindFailedAuth, method: "password", user: "root", count: 2}},
 		{"rsyslog repeat is capped", "2026-04-15T10:00:00Z edge-01 sshd[101]: message repeated 99999 times: [ Failed password for root from 198.51.100.20 port 40001 ssh2]",
 			sshAuthRecord{ts: at, ip: testAttacker, port: 40001, kind: sshKindFailedAuth, method: "password", user: "root", count: maxSSHRepeatCount}},
 		{"empty user name", "2026-04-15T10:00:00Z edge-01 sshd[101]: Invalid user  from 198.51.100.20 port 40001",
-			sshAuthRecord{ts: at, ip: testAttacker, port: 40001, kind: sshKindInvalidUser, count: 1}},
+			sshAuthRecord{ts: at, ip: testAttacker, port: 40001, kind: sshKindInvalidUser, unknown: true, count: 1}},
 		{"invalid user without port", "2026-04-15T10:00:00Z edge-01 sshd[101]: Invalid user ops from 198.51.100.20",
-			sshAuthRecord{ts: at, ip: testAttacker, kind: sshKindInvalidUser, user: "ops", count: 1}},
+			sshAuthRecord{ts: at, ip: testAttacker, kind: sshKindInvalidUser, user: "ops", unknown: true, count: 1}},
 		{"reset of an authenticating user", "2026-04-15T10:00:00Z edge-01 sshd[101]: Connection reset by authenticating user root 198.51.100.20 port 40001 [preauth]",
 			sshAuthRecord{ts: at, ip: testAttacker, port: 40001, kind: sshKindBannerErr, user: "root", count: 1}},
 		{"banner over IPv6", "2026-04-15T10:00:00Z edge-01 sshd[101]: banner exchange: Connection from 2001:db8::20 port 40001: invalid format",
@@ -51,6 +51,7 @@ func TestParseSSHAuthLogLine_Formats(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.want.host = "edge-01"
 			got, ok := parseSSHAuthLogLine(tc.line, now)
 			if !ok || got != tc.want {
 				t.Fatalf("ok=%v\n got %+v\nwant %+v", ok, got, tc.want)

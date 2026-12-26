@@ -516,8 +516,11 @@ func (x *exchange) record(status int) {
 		captureID = x.capture(keyed)
 	}
 	stage := core.InferenceStageProbe
-	if x.prompt {
+	switch {
+	case x.prompt:
 		stage = core.InferenceStageUsed
+	case keyed && x.unknown:
+		stage = core.InferenceStageCall
 	}
 	x.event(stage, captureID)
 }

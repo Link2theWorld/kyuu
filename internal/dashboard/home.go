@@ -6,22 +6,45 @@ import (
 	"encoding/hex"
 	"net/http"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/forensics"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 const (
 	maxHomeEvents  = 12
 	maxHomeSources = 5
-	maxHomeActions = 100
 )
+
+// Values of HomeResponse.Audit.
+const (
+	AuditNone    = "none"    // nothing was audited
+	AuditRunning = "running" // the first audit runs
+	AuditFailed  = "failed"  // the last audit stopped before it stored its results
+)
+
+// Audits are the regular audits of the process that serves the console.
+type Audits interface {
+	State() AuditState
+	// Request has an audit begin now, or as soon as the one that runs has ended.
+	Request()
+}
+
+// AuditState is what the console says about them.
+type AuditState struct {
+	First     bool      // no audit has ended yet
+	Requested bool      // the audit from Request has not ended
+	Last      time.Time // when the last audit that ended began
+}
 
 // HomeResponse is returned by GET /api/v1/home. It carries everything the Web Console pages draw.
 // It holds data and copy keys only: the browser writes the sentences in the chosen language.
@@ -29,9 +52,16 @@ type HomeResponse struct {
 	GeneratedAt string                  `json:"generated_at"`
 	Interactive bool                    `json:"interactive"`
 	Identity    string                  `json:"identity"` // the name under which this page approves actions
+	Audit       string                  `json:"audit"`    // why there are no results; empty after an audit
+	Audits      *HomeAudits             `json:"audits"`   // null when this process has nothing to audit
+	Locked      bool                    `json:"locked"`   // the terminal of this process asks for the passphrase of the vault
+	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Alerts      []HomeAlert             `json:"alerts"`
+	Fixed       int                     `json:"fixed"` // problems that an audit found and a later one did not
 	Servers     []HomeServer            `json:"servers"`
+	Checked     int                     `json:"checked"` // servers that the last audit read
+	Missed      []HomeMiss              `json:"missed"`
 	Sites       []string                `json:"sites"`
 	Score       *int                    `json:"score"`
 	Laws        []*int                  `json:"laws"`
@@ -43,8 +73,25 @@ type HomeResponse struct {
 	Decoys      []HomeDecoy             `json:"decoys"`
 	Blocking    HomeBlocking            `json:"blocking"`
 	Actions     []EnforcementActionView `json:"actions"`
+	Abuse       *HomeAbuse              `json:"abuse,omitempty"` // missing when this process prepares no reports
 	Engine      string                  `json:"engine"`
 	Engines     []ChatEngine            `json:"engines"`
+}
+
+// HomeAudits is the state of the audits that this process runs.
+type HomeAudits struct {
+	Running bool   `json:"running"` // one was asked for on the page and has not ended
+	Last    string `json:"last"`    // when the last one that ended began; it did not read what an alert with an older Seen is about
+}
+
+// HomeCommands are KYUU commands for a terminal in the directory where this process was started.
+type HomeCommands struct {
+	Init     string `json:"init"`
+	Setup    string `json:"setup"` // lists again what kyuu init listed
+	Audit    string `json:"audit"`
+	Sync     string `json:"sync"` // looks up the packages of the servers
+	TrapPlan string `json:"trapPlan"`
+	Serve    string `json:"serve"` // with the controls of the console
 }
 
 // HomeIntrusion groups every use of internal decoys by one address on one host. At and File describe the latest use.
@@ -69,8 +116,15 @@ type HomeAlert struct {
 	Rule     string            `json:"rule"`
 	Vars     map[string]string `json:"vars,omitempty"`
 	Raw      string            `json:"raw"`
+	Before   []core.PlanNote   `json:"before,omitempty"`
 	Commands []string          `json:"cmd"`
+	Tried    []core.PlanNote   `json:"tried,omitempty"`
+	Confirm  []string          `json:"confirm,omitempty"`
+	After    []core.PlanNote   `json:"after,omitempty"`
+	Undo     []string          `json:"undo,omitempty"`
+	Again    []string          `json:"again,omitempty"` // sees whether it is gone, where an audit cannot tell
 	Since    string            `json:"since"`
+	Seen     string            `json:"seen"` // the last audit that found it
 	AI       string            `json:"ai,omitempty"`
 	Ticket   string            `json:"ticket,omitempty"`
 }
@@ -82,13 +136,19 @@ type HomePort struct {
 	Alert string `json:"a,omitempty"`
 }
 
-// HomeServer is one server with the ports the internet can reach and the ones it cannot.
+// HomeServer is one server with the ports the internet can reach and the ones it cannot. Why is the reason
+// that the last audit could not read it, and Unread the parts that it could not read. With Setup, the commands
+// that kyuu init lists make some of these parts readable, and with Sync the command of that name.
 type HomeServer struct {
 	ID     string     `json:"id"`
 	OS     string     `json:"os,omitempty"`
 	Open   []HomePort `json:"open"`
 	Inside []HomePort `json:"inside"`
 	Apps   []string   `json:"apps"`
+	Why    string     `json:"why,omitempty"`
+	Unread []string   `json:"unread"`
+	Setup  bool       `json:"setup,omitempty"`
+	Sync   bool       `json:"sync,omitempty"`
 }
 
 // HomeSource counts the last 24 hours of probes from one country.
@@ -115,24 +175,39 @@ type HomeDecoy struct {
 	Hits int    `json:"hits"`
 }
 
-// HomeBlocking is the enforcement mode in effect and the most permissive one kyuu.yaml allows.
-type HomeBlocking struct {
-	Enabled bool   `json:"enabled"`
-	Mode    string `json:"mode"`
-	Limit   string `json:"limit"`
-}
-
 func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/api/v1/home" {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return
 	}
+	s.writeHome(w, r, http.StatusOK)
+}
+
+func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 	home, err := s.buildHome(r.Context(), requestAuditActor(r))
 	if err != nil {
 		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
 		return
 	}
-	s.writeJSON(w, http.StatusOK, home)
+	s.writeJSON(w, status, home)
+}
+
+// handleAPIAudits has the regular audit begin now: POST /api/v1/audits.
+func (s *Server) handleAPIAudits(w http.ResponseWriter, r *http.Request) {
+	if !s.allowMutation(w, r) {
+		return
+	}
+	if s.cfg.Audits == nil {
+		s.writeJSONError(w, http.StatusConflict, "This console has nothing to audit")
+		return
+	}
+	if err := s.recordConsoleLedger("dashboard.audit", "targets", requestAuditActor(r), nil); err != nil {
+		s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+		return
+	}
+	s.cfg.Audits.Request()
+	s.PublishEvent(StreamEvent{Kind: "mission_progress", Summary: "Audit requested"})
+	s.writeHome(w, r, http.StatusAccepted)
 }
 
 // Home returns the data behind GET /api/v1/home.
@@ -140,14 +215,41 @@ func (s *Server) Home(ctx context.Context) (HomeResponse, error) { return s.buil
 
 func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, error) {
 	now := s.now()
-	findings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
-	if err != nil {
-		return HomeResponse{}, err
+	var audits AuditState // read before the results: they are complete when the first audit has ended
+	if s.cfg.Audits != nil {
+		audits = s.cfg.Audits.State()
 	}
+	// An audit stores its facts last: when they are here, so are its findings.
 	facts, err := s.cfg.Store.ListFacts(ctx, "", "")
 	if err != nil {
 		return HomeResponse{}, err
 	}
+	cov, err := s.cfg.Coverage(ctx)
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	findings, err := s.cfg.Store.ListFindings(ctx, store.FindingFilter{})
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	alerts := s.homeAlerts(findings)
+	audit := ""
+	switch {
+	case audits.First && !slices.ContainsFunc(findings, func(f core.Finding) bool { return !f.Live() }):
+		audit = AuditRunning
+		facts, cov = nil, core.Coverage{}
+	case !cov.Audited:
+		audit = AuditNone
+	}
+	facts, findings = cov.Read(facts, findings)
+	fixed := 0
+	for _, f := range findings {
+		// An unconfirmed change also goes away by coming undone.
+		if f.Status == core.StatusFixed && !f.Live() && f.RuleID != zerotrust.RuleUnconfirmedChange {
+			fixed++
+		}
+	}
+
 	decoys, err := s.cfg.Store.ListTraps(ctx, "", false)
 	if err != nil {
 		return HomeResponse{}, err
@@ -156,7 +258,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	if err != nil {
 		return HomeResponse{}, err
 	}
-	topo, err := s.buildTopology(ctx, topology.FilterOptions{})
+	topo, err := s.topologyOf(ctx, facts, findings, topology.FilterOptions{})
 	if err != nil {
 		return HomeResponse{}, err
 	}
@@ -169,18 +271,27 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		GeneratedAt: now.Format(time.RFC3339),
 		Interactive: s.interactiveEnabled(),
 		Identity:    actor,
-		Alerts:      s.homeAlerts(findings),
-		Actions:     defense.RecentActions,
-		Blocking: HomeBlocking{
-			Enabled: defense.Capabilities.EnforcementEnabled,
-			Mode:    defense.EffectiveMode,
-			Limit:   defense.ConfiguredMode,
+		Audit:       audit,
+		Locked:      s.cfg.Locked != nil && s.cfg.Locked(),
+		Commands: HomeCommands{
+			Init:     s.command("init"),
+			Setup:    s.command("init", "--ssh-key-only"),
+			Audit:    s.command("audit"),
+			Sync:     s.command("intel", "sync", "--inventory"),
+			TrapPlan: s.command("trap", "plan"),
+			Serve:    s.command("serve", "--dashboard", "--dashboard-interactive"),
 		},
-		Engine:  "rules",
-		Engines: []ChatEngine{},
+		Alerts:   alerts,
+		Fixed:    fixed,
+		Checked:  core.HostsRead(facts),
+		Missed:   []HomeMiss{},
+		Actions:  defense.RecentActions,
+		Blocking: defense.Blocking,
+		Engine:   "rules",
+		Engines:  []ChatEngine{},
 	}
-	if len(out.Actions) > maxHomeActions {
-		out.Actions = out.Actions[:maxHomeActions]
+	if s.cfg.Audits != nil {
+		out.Audits = &HomeAudits{Running: audits.Requested, Last: formatTimestampUTC(audits.Last, time.Time{})}
 	}
 
 	zt := s.buildZeroTrustView(facts, findings, now)
@@ -204,7 +315,16 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	}
 	s.fillDecoyActivity(&out, decoys, events, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
-	return out, nil
+	out.addMissed(cov, facts)
+	out.Abuse, err = s.homeAbuse(ctx)
+	return out, err
+}
+
+func (s *Server) command(args ...string) string {
+	if s.cfg.Command == nil {
+		return "kyuu " + strings.Join(args, " ")
+	}
+	return s.cfg.Command(args...)
 }
 
 func urgencyOf(sev core.RiskLevel) string {
@@ -216,6 +336,14 @@ func urgencyOf(sev core.RiskLevel) string {
 	default:
 		return "later"
 	}
+}
+
+// checksAgain returns the command that looks for f again when the audits do not look for it.
+func (s *Server) checksAgain(f core.Finding) []string {
+	if f.Module != forensics.ModuleName || f.Live() || f.Asset.Host == "" {
+		return nil
+	}
+	return []string{s.command("defend", f.Asset.Host, "--mode", "hunt")}
 }
 
 func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
@@ -244,8 +372,15 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			Rule:     v.RuleID,
 			Vars:     alertVars(f, v),
 			Raw:      v.Title,
+			Before:   v.Before,
 			Commands: commands,
+			Tried:    v.Tried,
+			Confirm:  v.Confirm,
+			After:    v.After,
+			Undo:     v.Undo,
+			Again:    s.checksAgain(f),
 			Since:    formatTimestampUTC(f.FirstSeenAt, s.now()),
+			Seen:     formatTimestampUTC(f.LastSeenAt, s.now()),
 			AI:       v.AIExplanation,
 			Ticket:   v.TicketURL,
 		})
@@ -289,22 +424,37 @@ func alertVars(f core.Finding, v FindingView) map[string]string {
 			vars[key] = val
 		}
 	}
+	if f.Live() {
+		put("ip", first("client"))
+		put("f", first("file"))
+		put("n", first("requests_per_minute", "clients", "count"))
+		return vars
+	}
 	put("u", firstNonEmpty(first("username", "principal", "user", "account"), f.Asset.Name))
 	if v.Vuln != nil && v.Vuln.Package != "" {
-		put("p", firstNonEmpty(productNames[strings.ToLower(v.Vuln.Package)], v.Vuln.Package))
+		name := v.Vuln.Package
+		if svc, ok := core.ServiceNamed(name); ok {
+			name = svc.Display
+		}
+		put("p", name)
 		put("v", v.Vuln.FixedVersion)
 	} else {
 		put("p", firstNonEmpty(
 			serviceName(first("service"), first("process"), first("package"), portOf(first("port"))),
-			first("container", "workload", "package"), f.Asset.Name))
+			first("container", "workload", "package", "tool", "parent_comm", "process_name", "comm"), f.Asset.Name))
 	}
 	put("port", first("port"))
+	kind := exposureKind(ev)
+	if v.Vuln != nil && f.IsKEV() && (!f.Reachability.IsPublic() || f.Vuln.Local || ev["loaded_by"] != nil) {
+		kind = "used" // strangers are not known to reach it
+	}
+	put("kind", kind)
 	if file := first("location", "path", "compose_path", "manifest_path", "file"); file != "" {
 		put("f", path.Base(strings.ReplaceAll(file, `\`, "/")))
 	} else if f.Asset.Location != "" {
 		put("f", path.Base(strings.ReplaceAll(f.Asset.Location, `\`, "/")))
 	}
-	put("n", strconv.Itoa(max(1, listLen(ev["privileged_containers"]), listLen(ev["docker_sock_containers"]))))
+	put("n", strconv.Itoa(max(1, listLen(ev["containers"]), listLen(ev["privileged_containers"]), listLen(ev["docker_sock_containers"]))))
 	return vars
 }
 
@@ -324,39 +474,29 @@ func portOf(raw string) int {
 	return n
 }
 
-var productNames = map[string]string{
-	"redis": "Redis", "redis-server": "Redis", "valkey": "Valkey",
-	"postgres": "PostgreSQL", "postgresql": "PostgreSQL",
-	"mysql": "MySQL", "mysqld": "MySQL", "mariadb": "MariaDB", "mariadbd": "MariaDB",
-	"mongo": "MongoDB", "mongod": "MongoDB", "mongodb": "MongoDB",
-	"elasticsearch": "Elasticsearch", "opensearch": "OpenSearch", "clickhouse": "ClickHouse", "clickhouse-server": "ClickHouse",
-	"memcached": "Memcached", "rabbitmq": "RabbitMQ", "minio": "MinIO", "etcd": "etcd",
-	"jenkins": "Jenkins", "grafana": "Grafana", "grafana-server": "Grafana", "prometheus": "Prometheus", "kibana": "Kibana",
-	"coolify": "Coolify", "coolify-panel": "Coolify", "portainer": "Portainer", "dokploy": "Dokploy", "gitlab": "GitLab",
-	"docker": "Docker", "docker-proxy": "Docker", "dockerd": "Docker", "kubelet": "Kubernetes", "kube-apiserver": "Kubernetes",
-	"ollama": "Ollama", "open-webui": "Open WebUI", "litellm": "LiteLLM", "vllm": "vLLM", "comfyui": "ComfyUI", "n8n": "n8n",
-}
+// localNames are the copy keys of products whose Chinese name differs.
+var localNames = map[string]string{"bt-panel": "p:bt", "qinglong": "p:qinglong", "safeline": "p:safeline", "xunlei": "p:xunlei"}
 
 // serviceName names a port. A "p:" prefix is a copy key the browser translates; anything else is a product name.
 func serviceName(service, process, pkg string, port int) string {
 	for _, raw := range []string{service, process, pkg} {
-		if name, ok := productNames[strings.ToLower(strings.TrimSpace(raw))]; ok {
-			return name
+		switch svc, ok := core.ServiceNamed(raw); {
+		case !ok:
+		case svc.Kind == core.ServiceSSH:
+			return "p:ssh"
+		case svc.Kind == core.ServiceWeb:
+			return "p:web"
+		case localNames[svc.Slug] != "":
+			return localNames[svc.Slug]
+		default:
+			return svc.Display
 		}
 	}
 	id := strings.ToLower(strings.TrimSpace(service + " " + process))
-	has := func(words ...string) bool {
-		for _, w := range words {
-			if strings.Contains(id, w) {
-				return true
-			}
-		}
-		return false
-	}
 	switch {
-	case port == 22 || has("ssh"):
+	case port == 22 || strings.Contains(id, "ssh"):
 		return "p:ssh"
-	case port == 80 || port == 443 || has("nginx", "caddy", "traefik", "apache", "httpd", "haproxy", "envoy", "coolify-proxy"):
+	case port == 80 || port == 443 || strings.Contains(id, "haproxy") || strings.Contains(id, "envoy"):
 		return "p:web"
 	case port == 3389:
 		return "p:rdp"
@@ -368,8 +508,25 @@ func serviceName(service, process, pkg string, port int) string {
 		return "p:mail"
 	case port == 53:
 		return "p:dns"
+	case process == "docker-proxy" || process == "rootlesskit":
+		return firstNonEmpty(service, "Docker")
+	case core.ContainerProcess(process):
+		return firstNonEmpty(service, "Podman")
 	}
 	return firstNonEmpty(service, process)
+}
+
+// exposureKind says what strangers reach, for the title of the alert: the kind of the service, "_open" added when it asks
+// for no login, or "guess" when only the number of the port speaks for the service.
+func exposureKind(ev map[string]any) string {
+	if guess, _ := ev["service_guess"].(bool); guess {
+		return "guess"
+	}
+	kind, _ := ev["service_kind"].(string)
+	if asks, known := ev["auth_enabled"].(bool); known && !asks && kind != "" {
+		kind += "_open"
+	}
+	return kind
 }
 
 func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, []string) {
@@ -404,6 +561,7 @@ func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, [
 			Open:   []HomePort{},
 			Inside: []HomePort{},
 			Apps:   []string{},
+			Unread: []string{},
 		}
 		order = append(order, id)
 	}
@@ -568,8 +726,10 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 	seen := make(map[string]int)
 	blocked := make(map[[2]string]bool) // target ID and address
 	for _, a := range out.Actions {
-		if a.Kind == "block_source" && a.Status == string(core.EnforcementActive) {
-			blocked[[2]string{a.TargetID, a.Subject}] = true
+		if a.Status == string(core.EnforcementActive) {
+			for _, source := range a.listed {
+				blocked[[2]string{a.TargetID, source}] = true
+			}
 		}
 	}
 
