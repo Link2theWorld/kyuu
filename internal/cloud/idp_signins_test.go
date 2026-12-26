@@ -120,7 +120,9 @@ func graphUser(i int, when time.Time, addr, user string, code int) map[string]an
 	return map[string]any{
 		"id": fmt.Sprintf("e%d", i), "createdDateTime": when.Format(time.RFC3339), "userPrincipalName": user, "userId": "0b6f6a3e-0000-4000-8000-" + fmt.Sprintf("%012d", i%1000),
 		"appId": "04b07795-8ddb-461a-bbee-02f9e1bf7b46", "appDisplayName": "Azure CLI", "ipAddress": addr, "clientAppUsed": "Mobile Apps and Desktop clients",
-		"status": map[string]any{"errorCode": code}, "deviceDetail": map[string]any{"operatingSystem": "Linux", "browser": "Python Requests 2.32"},
+		"isInteractive": true, "conditionalAccessStatus": "notApplied", "riskEventTypes": []any{},
+		"status":       map[string]any{"errorCode": code, "failureReason": nil, "additionalDetails": nil},
+		"deviceDetail": map[string]any{"deviceId": "", "displayName": nil, "operatingSystem": "Linux", "browser": "Python Requests 2.32", "isCompliant": nil},
 	}
 }
 
@@ -446,6 +448,20 @@ func TestSignInThrottling(t *testing.T) {
 			t.Fatalf("waits %v", log.waits)
 		}
 	})
+	t.Run("Okta out of time", func(t *testing.T) {
+		srv := newLogServer(t, func(w http.ResponseWriter, _ *http.Request, n int) {
+			if n > 1 {
+				writeText(w, `[]`)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			writeText(w, `{"errorCode":"E0000009","errorSummary":"The request took too long","errorId":"oae1"}`)
+		})
+		col, log := signInCollector(t, "okta", srv.URL, core.IdPSignInLogsConfig{})
+		if _, _, errText := collectSignIns(t, col); errText != "" || len(log.waits) != 1 || log.waits[0] != oktaSlowWait {
+			t.Fatalf("%s waits %v", errText, log.waits)
+		}
+	})
 	t.Run("Graph pacing", func(t *testing.T) {
 		var srv *logServer
 		srv = newLogServer(t, func(w http.ResponseWriter, r *http.Request, n int) {
@@ -479,7 +495,8 @@ func TestEntraServicePrincipalsAndAudits(t *testing.T) {
 	const oldKey, newKey = "44444444-0000-4000-8000-000000000004", "55555555-0000-4000-8000-000000000005"
 	sp := func(i int, when time.Time, code int) map[string]any {
 		return map[string]any{"id": fmt.Sprintf("sp%d", i), "createdDateTime": when.Format(time.RFC3339), "appId": appID, "servicePrincipalId": spID,
-			"servicePrincipalName": "billing", "ipAddress": "203.0.113.9", "status": map[string]any{"errorCode": code}}
+			"servicePrincipalName": "billing", "ipAddress": "203.0.113.9", "status": map[string]any{"errorCode": code}, "userId": "", "userPrincipalName": "",
+			"signInEventTypes": []any{"servicePrincipal"}, "autonomousSystemNumber": 64500, "userAgent": ""}
 	}
 	desc := func(ids ...string) string {
 		var parts []string
@@ -490,11 +507,12 @@ func TestEntraServicePrincipalsAndAudits(t *testing.T) {
 	}
 	audit := func(activity, before, after, result string, initiator map[string]any) map[string]any {
 		return map[string]any{"id": "a", "activityDateTime": at(21 * time.Hour).Format(time.RFC3339), "activityDisplayName": activity, "result": result, "initiatedBy": initiator,
-			"targetResources": []any{map[string]any{"id": objectID, "displayName": "payroll", "type": "Application",
+			"category": "ApplicationManagement", "loggedByService": "Core Directory", "resultReason": "", "additionalDetails": []any{},
+			"targetResources": []any{map[string]any{"id": objectID, "displayName": "payroll", "type": "Application", "userPrincipalName": nil, "groupType": nil,
 				"modifiedProperties": []any{map[string]any{"displayName": "KeyDescription", "oldValue": before, "newValue": after}}}}}
 	}
-	admin := map[string]any{"user": map[string]any{"id": "u1", "userPrincipalName": "admin@example.com", "ipAddress": "198.51.100.7"}}
-	byApp := map[string]any{"app": map[string]any{"appId": appID, "displayName": "billing", "servicePrincipalId": spID}}
+	admin := map[string]any{"user": map[string]any{"id": "u1", "displayName": nil, "userPrincipalName": "admin@example.com", "ipAddress": "198.51.100.7"}, "app": nil}
+	byApp := map[string]any{"app": map[string]any{"appId": appID, "displayName": "billing", "servicePrincipalId": spID, "servicePrincipalName": nil}, "user": nil}
 	onService := func(a map[string]any) map[string]any {
 		a["targetResources"].([]any)[0].(map[string]any)["type"] = "ServicePrincipal"
 		return a
@@ -632,10 +650,13 @@ func TestSignInResponseSizeLimit(t *testing.T) {
 func oktaEvent(i int, when time.Time, eventType, user, result, reason string) map[string]any {
 	return map[string]any{
 		"uuid": fmt.Sprintf("o%d", i), "published": when.Format("2006-01-02T15:04:05.000Z"), "eventType": eventType,
-		"actor":   map[string]any{"id": "00u" + strconv.Itoa(i%1000), "type": "User", "alternateId": user, "displayName": "Person"},
-		"client":  map[string]any{"ipAddress": "203.0.113.9", "userAgent": map[string]any{"rawUserAgent": "python-requests/2.32"}},
-		"outcome": map[string]any{"result": result, "reason": reason}, "securityContext": map[string]any{"asNumber": 64500},
-		"transaction": map[string]any{"id": fmt.Sprintf("t%d", i)},
+		"version": "0", "severity": "INFO", "displayMessage": "", "legacyEventType": nil, "target": nil,
+		"actor":   map[string]any{"id": "00u" + strconv.Itoa(i%1000), "type": "User", "alternateId": user, "displayName": "Person", "detailEntry": nil},
+		"client":  map[string]any{"ipAddress": "203.0.113.9", "device": "Unknown", "zone": "null", "id": nil, "userAgent": map[string]any{"rawUserAgent": "python-requests/2.32", "os": "Unknown", "browser": "UNKNOWN"}},
+		"outcome": map[string]any{"result": result, "reason": reason}, "securityContext": map[string]any{"asNumber": 64500, "asOrg": nil, "isProxy": false},
+		"authenticationContext": map[string]any{"authenticationStep": 0, "credentialType": nil, "credentialProvider": nil, "externalSessionId": "unknown"},
+		"debugContext":          map[string]any{"debugData": map[string]any{"requestUri": "/idp/idx/identify"}},
+		"transaction":           map[string]any{"id": fmt.Sprintf("t%d", i), "type": "WEB", "detail": map[string]any{}},
 	}
 }
 
@@ -655,8 +676,12 @@ func TestOktaSignIns(t *testing.T) {
 	push := oktaEvent(201, at(20*time.Hour+11*time.Minute), "user.authentication.auth_via_mfa", user(9), "SUCCESS", "")
 	push["debugContext"] = map[string]any{"debugData": map[string]any{"factor": "OKTA_VERIFY_PUSH"}}
 	add(push)
+	// The same in Classic Engine, which names the credential in another field.
+	code := oktaEvent(202, at(20*time.Hour+12*time.Minute), "user.authentication.auth_via_mfa", user(9), "FAILURE", "INVALID_CREDENTIALS")
+	code["authenticationContext"] = map[string]any{"authenticationStep": 0, "credentialType": "OTP", "credentialProvider": "GOOGLE"}
+	add(code)
 	token := oktaEvent(300, at(20*time.Hour+20*time.Minute), "system.api_token.create", user(7), "SUCCESS", "")
-	token["target"] = []any{map[string]any{"id": "00T1", "type": "Token", "displayName": "backup"}}
+	token["target"] = []any{map[string]any{"id": "00u7", "type": "User", "displayName": "Person"}, map[string]any{"id": "00T1", "type": "Token", "displayName": "backup"}}
 
 	var srv *logServer
 	srv = newLogServer(t, func(w http.ResponseWriter, r *http.Request, _ int) {
@@ -665,7 +690,8 @@ func TestOktaSignIns(t *testing.T) {
 			t.Errorf("request %s", r.URL)
 		}
 		if strings.Contains(q.Get("filter"), "api_token") {
-			writeJSON(w, []any{token})
+			// Whatever else a page has, such as after a link without the filter, is no new key.
+			writeJSON(w, []any{oktaEvent(301, at(20*time.Hour+21*time.Minute), "policy.lifecycle.update", user(7), "SUCCESS", ""), token})
 			return
 		}
 		if q.Get("after") == "" && (q.Get("since") != "2026-06-01T00:00:00.000Z" || q.Get("until") != "2026-06-02T00:05:00.000Z" || q.Get("sortOrder") != "DESCENDING" || q.Get("limit") != "1000") {
@@ -707,4 +733,20 @@ func TestOktaSignIns(t *testing.T) {
 			t.Fatal(errText)
 		}
 	})
+}
+
+// Entra ID has one user ID for all names that it does not know. Without a name, that is not one person.
+func TestUnknownUsersAreNotOnePerson(t *testing.T) {
+	var got []signInEvent
+	s := &signInSession{since: signInBase, until: signInBase.Add(time.Hour), texts: map[string]string{}}
+	body := fmt.Sprintf(`{"value":[
+		{"id":"1","createdDateTime":%[1]q,"userId":%[2]q,"userPrincipalName":"","ipAddress":"203.0.113.9","status":{"errorCode":50034}},
+		{"id":"2","createdDateTime":%[1]q,"userId":%[2]q,"userPrincipalName":"kim@example.com","ipAddress":"203.0.113.9","status":{"errorCode":50034}}
+	]}`, signInBase.Format(time.RFC3339), zeroGUID)
+	if _, err := s.graphSignIns(&got, false)([]byte(body), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].user != "kim@example.com" || got[0].userID != "" {
+		t.Fatalf("%+v", got)
+	}
 }

@@ -26,17 +26,20 @@ var peopleAnswers = map[string]map[string]string{
 		"/groups/shop/web/members/all": `[{"id":1,"username":"ann","access_level":50,"state":"active","two_factor_enabled":false},{"id":2,"username":"bo","access_level":30,"state":"active","two_factor_enabled":false}]`,
 	},
 	"google_workspace": {
-		"/admin/directory/v1/users": `{"users":[{"id":"1","primaryEmail":"ann@example.com","isAdmin":true},{"id":"2","primaryEmail":"bo@example.com"}]}`,
+		"/admin/directory/v1/users": `{"kind":"admin#directory#users","users":[{"id":"1","primaryEmail":"ann@example.com","isAdmin":true,"isEnrolledIn2Sv":false},{"id":"2","primaryEmail":"bo@example.com","isAdmin":false,"isEnrolledIn2Sv":false}]}`,
 	},
 	"entra_id": {
-		"/users":          `{"value":[{"id":"1","userPrincipalName":"ann@example.com"},{"id":"2","userPrincipalName":"bo@example.com"}]}`,
-		"/directoryRoles": `{"value":[{"id":"r","displayName":"Global Administrator","members":[{"id":"1"}]}]}`,
+		"/users":                    `{"value":[{"id":"1","userPrincipalName":"ann@example.com","accountEnabled":true},{"id":"2","userPrincipalName":"bo@example.com","accountEnabled":true}]}`,
+		"/directoryRoles":           `{"value":[{"id":"r","displayName":"Global Administrator"}]}`,
+		"/directoryRoles/r/members": `{"value":[{"@odata.type":"#microsoft.graph.user","id":"1"}]}`,
 		"/reports/authenticationMethods/userRegistrationDetails": `{"value":[{"id":"1","isMfaRegistered":false},{"id":"2","isMfaRegistered":false}]}`,
 	},
 	"okta": {
-		"/api/v1/users": `[{"id":"1","status":"ACTIVE","isAdmin":true,"profile":{"login":"ann@example.com"}},{"id":"2","status":"ACTIVE","isAdmin":false,"profile":{"login":"bo@example.com"}}]`,
+		"/api/v1/users":                           `[{"id":"1","status":"ACTIVE","profile":{"login":"ann@example.com"}},{"id":"2","status":"ACTIVE","profile":{"login":"bo@example.com"}}]`,
+		"/api/v1/iam/assignees/users":             `{"value":[{"id":"1","orn":"orn:okta:directory:00o1:users:1"}],"_links":{}}`,
+		"/api/v1/users/2/roles":                   `[]`,
 		`/api/v1/users?status eq "DEPROVISIONED"`: `[]`,
-		"/api/v1/users/1/factors":                 `[]`,
+		"/api/v1/users/1/factors":                 `[{"id":"f1","factorType":"question","provider":"OKTA","status":"ACTIVE"}]`,
 		"/api/v1/users/2/factors":                 `[]`,
 	},
 	"aws": {

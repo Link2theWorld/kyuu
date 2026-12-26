@@ -185,6 +185,9 @@ func afterSprayFinding(f core.Fact) core.Finding {
 		// The password is known to the source; MFA or Conditional Access stopped the session.
 		severity, title = core.RiskHigh, "Password accepted after password spray · "
 		what = "passed the password check, and another control stopped the sign-in,"
+	} else if strVal(d, "provider") == "okta" {
+		// user.session.start says so before a second factor or a policy ends the sign-in.
+		title, what = "Sign-in accepted after password spray · ", "passed the check that starts a session"
 	}
 	attempts, _ := intVal(d, "attempts")
 	users, _ := intVal(d, "distinct_users")

@@ -3,6 +3,7 @@ package cloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -676,9 +677,19 @@ type workspaceUsersResponse struct {
 			Key string `json:"key"`
 		} `json:"sshPublicKeys"`
 	} `json:"users"`
+	NextPageToken string `json:"nextPageToken"`
 }
 
-// Collect reads Google Workspace directory users using a read-only OAuth bearer token from Vault.
+// maxIdPInventoryTime ends the reading of a list of people. Part of a list says nothing about who is not in it.
+const maxIdPInventoryTime = 10 * time.Minute
+
+// idpSession returns what reads the lists of people of a service, with the waits that the service asks for.
+func idpSession(client *http.Client, provider, auth string) *signInSession {
+	return &signInSession{client: withoutRedirects(client), provider: provider, auth: auth, sleep: sleepContext}
+}
+
+// Collect reads all users of the directory, 500 at a time, with a token for the scope admin.directory.user.readonly:
+// https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list
 func (c *GoogleWorkspaceCollector) Collect(ctx context.Context, target core.TargetConfig) ([]core.Fact, error) {
 	token, err := resolveVaultCredential(c.cfg.Vault, c.cfg.TokenVaultRef)
 	if err != nil {
@@ -696,10 +707,24 @@ func (c *GoogleWorkspaceCollector) Collect(ctx context.Context, target core.Targ
 		targetID = "idp:google_workspace"
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, maxIdPInventoryTime)
+	defer cancel()
 	var resp workspaceUsersResponse
-	endpoint := base + "/admin/directory/v1/users?" + q.Encode()
-	if err := doBearerJSONGet(ctx, c.cfg.HTTPClient, token, endpoint, &resp); err != nil {
-		return nil, err
+	endpoint := base + "/admin/directory/v1/users?"
+	err = idpSession(c.cfg.HTTPClient, "google_workspace", "Bearer "+token).each(ctx, endpoint+q.Encode(), "admin.directory.user.readonly",
+		func(body []byte, _ http.Header) (string, error) {
+			var page workspaceUsersResponse
+			if err := json.Unmarshal(body, &page); err != nil {
+				return "", errors.New("malformed JSON in response")
+			}
+			if resp.Users = append(resp.Users, page.Users...); page.NextPageToken == "" {
+				return "", nil
+			}
+			q.Set("pageToken", page.NextPageToken)
+			return endpoint + q.Encode(), nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("cloud: google_workspace users: %w", err)
 	}
 
 	var facts []core.Fact
@@ -776,40 +801,45 @@ func NewEntraIDCollector(cfg EntraIDCollectorConfig) *EntraIDCollector {
 
 func (c *EntraIDCollector) ID() string { return CollectorIDEntraID }
 
-type entraUsersResponse struct {
-	Value []struct {
-		ID                    string `json:"id"`
-		UserPrincipalName     string `json:"userPrincipalName"`
-		Mail                  string `json:"mail"`
-		MailNickname          string `json:"mailNickname"`
-		AccountEnabled        *bool  `json:"accountEnabled"`
-		DeletedDateTime       string `json:"deletedDateTime"`
-		EmployeeLeaveDateTime string `json:"employeeLeaveDateTime"`
-		IsPrivileged          *bool  `json:"isPrivileged,omitempty"`
-	} `json:"value"`
+type entraUser struct {
+	ID                string `json:"id"`
+	UserPrincipalName string `json:"userPrincipalName"`
+	Mail              string `json:"mail"`
+	MailNickname      string `json:"mailNickname"`
+	AccountEnabled    *bool  `json:"accountEnabled"`
+	deleted           bool
 }
 
-type entraDirectoryRolesResponse struct {
-	Value []struct {
-		ID          string `json:"id"`
-		DisplayName string `json:"displayName"`
-		Members     []struct {
-			ID                string `json:"id"`
-			UserPrincipalName string `json:"userPrincipalName"`
-		} `json:"members"`
-	} `json:"value"`
+type entraDirectoryRole struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"displayName"`
 }
 
-type entraAuthRegResponse struct {
-	Value []struct {
-		ID                string `json:"id"`
-		UserPrincipalName string `json:"userPrincipalName"`
-		IsMfaRegistered   bool   `json:"isMfaRegistered"`
-		IsMfaCapable      bool   `json:"isMfaCapable"`
-	} `json:"value"`
+type entraAuthReg struct {
+	ID                string `json:"id"`
+	UserPrincipalName string `json:"userPrincipalName"`
+	IsMfaRegistered   bool   `json:"isMfaRegistered"`
+	IsMfaCapable      bool   `json:"isMfaCapable"`
 }
 
-// Collect reads Entra ID users, directory roles, and MFA registration details via Microsoft Graph.
+// graphAll reads all pages of a Graph collection.
+func graphAll[T any](ctx context.Context, s *signInSession, endpoint, needs string) (all []T, err error) {
+	err = s.each(ctx, endpoint, needs, func(body []byte, _ http.Header) (string, error) {
+		items, next, err := graphList[T](body)
+		all = append(all, items...)
+		return next, err
+	})
+	return all, err
+}
+
+// Collect reads the users, the members of the administrator roles, and who registered a second factor. Graph returns
+// accountEnabled and mailNickname only when $select names them, lists deleted users elsewhere, and cuts an expanded
+// list of members after 20: https://learn.microsoft.com/en-us/graph/api/user-list?view=graph-rest-1.0,
+// https://learn.microsoft.com/en-us/graph/api/directory-deleteditems-list?view=graph-rest-1.0,
+// https://learn.microsoft.com/en-us/graph/known-issues
+//
+// The permissions are User.Read.All, RoleManagement.Read.Directory, and AuditLog.Read.All with a Microsoft Entra ID P1
+// license. Without one of the last two it is not known who is an administrator, or who has a second factor.
 func (c *EntraIDCollector) Collect(ctx context.Context, target core.TargetConfig) ([]core.Fact, error) {
 	token, err := resolveVaultCredential(c.cfg.Vault, c.cfg.TokenVaultRef)
 	if err != nil {
@@ -825,20 +855,42 @@ func (c *EntraIDCollector) Collect(ctx context.Context, target core.TargetConfig
 		}
 	}
 
-	var usersResp entraUsersResponse
-	if err := doBearerJSONGet(ctx, c.cfg.HTTPClient, token, base+"/users", &usersResp); err != nil {
-		return nil, err
+	ctx, cancel := context.WithTimeout(ctx, maxIdPInventoryTime)
+	defer cancel()
+	s := idpSession(c.cfg.HTTPClient, "entra_id", "Bearer "+token)
+	const fields = "$top=999&$select=id,userPrincipalName,mail,mailNickname"
+	users, err := graphAll[entraUser](ctx, s, base+"/users?"+fields+",accountEnabled", "User.Read.All")
+	if err != nil {
+		return nil, fmt.Errorf("cloud: entra_id users: %w", err)
+	}
+	if gone, err := graphAll[entraUser](ctx, s, base+"/directory/deletedItems/microsoft.graph.user?"+fields, "User.Read.All"); err == nil {
+		taken := make(map[string]bool)
+		names := func(u entraUser) []string {
+			return []string{emailLocalPart(u.UserPrincipalName), emailLocalPart(u.Mail), emailLocalPart(u.MailNickname)}
+		}
+		for _, u := range users {
+			for _, name := range names(u) {
+				taken[name] = name != ""
+			}
+		}
+		for _, u := range gone {
+			// The name of a deleted user can begin with the ID. Somebody else who has the name now is not the one who left.
+			u.UserPrincipalName, u.deleted = strings.TrimPrefix(u.UserPrincipalName, strings.ReplaceAll(u.ID, "-", "")), true
+			if !slices.ContainsFunc(names(u), func(name string) bool { return taken[name] }) {
+				users = append(users, u)
+			}
+		}
 	}
 
 	privByID := make(map[string]bool)
 	privByUPN := make(map[string]bool)
-	var rolesResp entraDirectoryRolesResponse
-	if doBearerJSONGet(ctx, c.cfg.HTTPClient, token, base+"/directoryRoles?$expand=members", &rolesResp) == nil {
-		for _, role := range rolesResp.Value {
+	if roles, err := graphAll[entraDirectoryRole](ctx, s, base+"/directoryRoles", "RoleManagement.Read.Directory"); err == nil {
+		for _, role := range roles {
 			if !isPrivilegedEntraRole(role.DisplayName) {
 				continue
 			}
-			for _, mem := range role.Members {
+			members, _ := graphAll[entraUser](ctx, s, base+"/directoryRoles/"+url.PathEscape(role.ID)+"/members", "RoleManagement.Read.Directory")
+			for _, mem := range members {
 				if mem.ID != "" {
 					privByID[mem.ID] = true
 				}
@@ -851,9 +903,8 @@ func (c *EntraIDCollector) Collect(ctx context.Context, target core.TargetConfig
 
 	mfaByID := make(map[string]bool)
 	mfaByUPN := make(map[string]bool)
-	var mfaResp entraAuthRegResponse
-	if doBearerJSONGet(ctx, c.cfg.HTTPClient, token, base+"/reports/authenticationMethods/userRegistrationDetails", &mfaResp) == nil {
-		for _, reg := range mfaResp.Value {
+	if regs, err := graphAll[entraAuthReg](ctx, s, base+"/reports/authenticationMethods/userRegistrationDetails", permissionEntraAuditLog); err == nil {
+		for _, reg := range regs {
 			ok := reg.IsMfaRegistered || reg.IsMfaCapable
 			if reg.ID != "" {
 				mfaByID[reg.ID] = ok
@@ -865,7 +916,7 @@ func (c *EntraIDCollector) Collect(ctx context.Context, target core.TargetConfig
 	}
 
 	var facts []core.Fact
-	for _, u := range usersResp.Value {
+	for _, u := range users {
 		upn := strings.ToLower(strings.TrimSpace(u.UserPrincipalName))
 		email := strings.ToLower(strings.TrimSpace(u.Mail))
 		if email == "" {
@@ -885,7 +936,7 @@ func (c *EntraIDCollector) Collect(ctx context.Context, target core.TargetConfig
 		}
 		status := "active"
 		offboarded := false
-		if strings.TrimSpace(u.DeletedDateTime) != "" {
+		if u.deleted {
 			status = "deprovisioned"
 			offboarded = true
 		} else if !enabled {
@@ -894,9 +945,6 @@ func (c *EntraIDCollector) Collect(ctx context.Context, target core.TargetConfig
 		}
 
 		privileged := privByID[u.ID] || privByUPN[upn]
-		if u.IsPrivileged != nil && *u.IsPrivileged {
-			privileged = true
-		}
 
 		mfa, known := mfaByID[u.ID]
 		if !known {
@@ -975,7 +1023,6 @@ func (c *OktaCollector) ID() string { return CollectorIDOkta }
 type oktaUserItem struct {
 	ID      string `json:"id"`
 	Status  string `json:"status"`
-	IsAdmin *bool  `json:"isAdmin,omitempty"`
 	Profile struct {
 		Login       string `json:"login"`
 		Email       string `json:"email"`
@@ -994,7 +1041,52 @@ type oktaRoleItem struct {
 	Status string `json:"status"`
 }
 
-// Collect reads Okta active, suspended, and deprovisioned users, roles, and MFA factors.
+// maxOktaAsked is of how many users KYUU asks for the roles and the factors, one by one. Beyond that it asks for the
+// factors of the administrators only, whom Okta lists together. The reference does not say whether that list has those who
+// are administrators through a group.
+const maxOktaAsked = 200
+
+// oktaAll reads all pages of a list.
+func oktaAll[T any](ctx context.Context, s *signInSession, endpoint, needs string) (all []T, err error) {
+	err = s.each(ctx, endpoint, needs, func(body []byte, h http.Header) (string, error) {
+		var items []T
+		if err := json.Unmarshal(body, &items); err != nil || items == nil {
+			return "", errors.New("malformed JSON in response")
+		}
+		all = append(all, items...)
+		return nextFromLinkHeader(h), nil
+	})
+	return all, err
+}
+
+// oktaAdministrators returns the IDs of the users with a role:
+// https://developer.okta.com/docs/api/openapi/okta-management/management/tags/roleassignmentauser/other/listuserswithroleassignments
+func oktaAdministrators(ctx context.Context, s *signInSession, base string) (map[string]bool, error) {
+	ids := make(map[string]bool)
+	err := s.each(ctx, base+"/api/v1/iam/assignees/users", "okta.roles.read", func(body []byte, _ http.Header) (string, error) {
+		var page struct {
+			Value []struct {
+				ID string `json:"id"`
+			} `json:"value"`
+			Links struct {
+				Next struct {
+					Href string `json:"href"`
+				} `json:"next"`
+			} `json:"_links"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return "", errors.New("malformed JSON in response")
+		}
+		for _, u := range page.Value {
+			ids[u.ID] = true
+		}
+		return page.Links.Next.Href, nil
+	})
+	return ids, err
+}
+
+// Collect reads all users, the roles, and the factors. The scopes are okta.users.read and okta.roles.read:
+// https://developer.okta.com/docs/api/openapi/okta-management/management/tags/user/other/listusers
 func (c *OktaCollector) Collect(ctx context.Context, target core.TargetConfig) ([]core.Fact, error) {
 	token, err := resolveVaultCredential(c.cfg.Vault, c.cfg.TokenVaultRef)
 	if err != nil {
@@ -1013,15 +1105,17 @@ func (c *OktaCollector) Collect(ctx context.Context, target core.TargetConfig) (
 	}
 	authHeader := strings.TrimSpace(c.cfg.AuthScheme) + " " + token
 
-	var users []oktaUserItem
-	if err := doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, base+"/api/v1/users?limit=200", nil, &users); err != nil {
-		return nil, err
+	ctx, cancel := context.WithTimeout(ctx, maxIdPInventoryTime)
+	defer cancel()
+	s := idpSession(c.cfg.HTTPClient, "okta", authHeader)
+	users, err := oktaAll[oktaUserItem](ctx, s, base+"/api/v1/users?limit=200", "okta.users.read")
+	if err != nil {
+		return nil, fmt.Errorf("cloud: okta users: %w", err)
 	}
 
 	// Okta omits DEPROVISIONED users from default /api/v1/users unless explicitly queried via filter.
-	var deprovUsers []oktaUserItem
-	deprovURL := base + "/api/v1/users?filter=" + url.QueryEscape(`status eq "DEPROVISIONED"`)
-	if doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, deprovURL, nil, &deprovUsers) == nil {
+	deprovURL := base + "/api/v1/users?limit=200&filter=" + url.QueryEscape(`status eq "DEPROVISIONED"`)
+	if deprovUsers, err := oktaAll[oktaUserItem](ctx, s, deprovURL, "okta.users.read"); err == nil {
 		seenIDs := make(map[string]bool, len(users))
 		for _, u := range users {
 			seenIDs[u.ID] = true
@@ -1033,8 +1127,10 @@ func (c *OktaCollector) Collect(ctx context.Context, target core.TargetConfig) (
 		}
 	}
 
+	admins, _ := oktaAdministrators(ctx, s, base)
+
 	var facts []core.Fact
-	for _, u := range users {
+	for i, u := range users {
 		email := strings.ToLower(strings.TrimSpace(u.Profile.Email))
 		login := strings.ToLower(strings.TrimSpace(u.Profile.Login))
 		if email == "" {
@@ -1060,28 +1156,27 @@ func (c *OktaCollector) Collect(ctx context.Context, target core.TargetConfig) (
 			offboarded = true
 		}
 
-		privileged := false
-		if u.IsAdmin != nil {
-			privileged = *u.IsAdmin
-		} else if !offboarded && u.ID != "" {
-			var roles []oktaRoleItem
-			rURL := fmt.Sprintf("%s/api/v1/users/%s/roles", base, url.PathEscape(u.ID))
-			if doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, rURL, nil, &roles) == nil {
-				for _, r := range roles {
-					if strings.EqualFold(r.Status, "ACTIVE") || r.Status == "" {
-						if strings.Contains(strings.ToUpper(r.Type), "ADMIN") {
-							privileged = true
-							break
-						}
-					}
-				}
-			}
+		one := fmt.Sprintf("%s/api/v1/users/%s", base, url.PathEscape(u.ID))
+		privileged := admins[u.ID]
+		if !privileged && !offboarded && u.ID != "" && i < maxOktaAsked {
+			roles, _ := oktaAll[oktaRoleItem](ctx, s, one+"/roles", "okta.roles.read")
+			privileged = slices.ContainsFunc(roles, func(r oktaRoleItem) bool {
+				kind := strings.ToUpper(r.Type)
+				return (r.Status == "" || strings.EqualFold(r.Status, "ACTIVE")) && (kind == "CUSTOM" || strings.Contains(kind, "ADMIN"))
+			})
 		}
 
+		// Whoever has not set up the account yet has no password to sign in with.
 		var factors []oktaFactorItem
-		known := !offboarded && u.ID != "" &&
-			doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, fmt.Sprintf("%s/api/v1/users/%s/factors", base, url.PathEscape(u.ID)), nil, &factors) == nil
-		mfa := slices.ContainsFunc(factors, func(f oktaFactorItem) bool { return strings.EqualFold(f.Status, "ACTIVE") })
+		known := !offboarded && u.ID != "" && rawStatus != "STAGED" && rawStatus != "PROVISIONED" && (privileged || i < maxOktaAsked)
+		if known {
+			factors, err = oktaAll[oktaFactorItem](ctx, s, one+"/factors", "okta.users.read")
+			known = err == nil
+		}
+		mfa := slices.ContainsFunc(factors, func(f oktaFactorItem) bool {
+			// The answer to a security question is something to know, like the password.
+			return strings.EqualFold(f.Status, "ACTIVE") && !strings.EqualFold(f.FactorType, "question")
+		})
 
 		var aliases []string
 		if login != "" && login != email {

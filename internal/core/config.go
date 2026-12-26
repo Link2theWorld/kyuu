@@ -401,7 +401,7 @@ type GitOrgConfig struct {
 }
 
 // IdPConfig configures one read-only enterprise IdP collector.
-// Provider is one of google_workspace, entra_id, or okta.
+// Provider is one of google_workspace, entra_id, or okta. docs/AGENTIC_DEFENSE.md has the permissions of the token.
 type IdPConfig struct {
 	Provider      string `json:"provider" yaml:"provider"`
 	Customer      string `json:"customer,omitempty" yaml:"customer,omitempty"`

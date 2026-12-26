@@ -45,11 +45,15 @@ func newFakeIdP(t *testing.T, logs func(w http.ResponseWriter, r *http.Request))
 		case p == "/v1.0/users":
 			writeBody(w, `{"value":[{"id":"u1","displayName":"Admin","mail":"admin@example.com","userPrincipalName":"admin@example.com","accountEnabled":true}]}`)
 		case p == "/v1.0/directoryroles":
-			writeBody(w, `{"value":[{"displayName":"Global Administrator","members":[{"id":"u1","userPrincipalName":"admin@example.com"}]}]}`)
+			writeBody(w, `{"value":[{"id":"r1","displayName":"Global Administrator"}]}`)
+		case p == "/v1.0/directoryroles/r1/members":
+			writeBody(w, `{"value":[{"id":"u1","userPrincipalName":"admin@example.com"}]}`)
 		case p == "/v1.0/reports/authenticationmethods/userregistrationdetails":
 			writeBody(w, `{"value":[{"id":"u1","userPrincipalName":"admin@example.com","isMfaRegistered":false}]}`)
 		case strings.HasPrefix(p, "/v1.0/"):
 			writeBody(w, `{"value":[]}`)
+		case p == "/api/v1/iam/assignees/users":
+			writeBody(w, `{"value":[],"_links":{}}`)
 		default:
 			writeBody(w, `[]`)
 		}
@@ -97,11 +101,14 @@ func emptyLogs(w http.ResponseWriter, r *http.Request) {
 // The disabled option leaves the collected requests as they were before it existed.
 func TestDisabledSignInLogsSendNoExtraRequests(t *testing.T) {
 	inventory := []string{
-		"GET /v1.0/users",
-		"GET /v1.0/directoryRoles?$expand=members",
+		"GET /v1.0/users?$top=999&$select=id,userPrincipalName,mail,mailNickname,accountEnabled",
+		"GET /v1.0/directory/deletedItems/microsoft.graph.user?$top=999&$select=id,userPrincipalName,mail,mailNickname",
+		"GET /v1.0/directoryRoles",
+		"GET /v1.0/directoryRoles/r1/members",
 		"GET /v1.0/reports/authenticationMethods/userRegistrationDetails",
 		"GET /api/v1/users?limit=200",
-		"GET /api/v1/users?filter=status+eq+%22DEPROVISIONED%22",
+		"GET /api/v1/users?limit=200&filter=status+eq+%22DEPROVISIONED%22",
+		"GET /api/v1/iam/assignees/users",
 	}
 	for name, tc := range map[string]struct {
 		logs  core.IdPSignInLogsConfig

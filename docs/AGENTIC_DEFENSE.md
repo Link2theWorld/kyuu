@@ -270,6 +270,23 @@ To run it on its own host, run `kyuu trap inference export-keys --output keys.js
 
 **Sign-in logs.** `cloud.idps[].sign_in_logs.enabled: true` reads Entra ID or Okta sign-in and audit logs and reports password spraying, sign-ins after a spray, service principal misuse, and credentials added to applications. Entra ID needs `AuditLog.Read.All` and a Microsoft Entra ID P1 license. Okta needs `okta.logs.read`. `service_principals_beta` reads a Microsoft Graph beta endpoint that Microsoft does not support for production. Sign-in events are not stored. Detections are kept for 7 days and name only accounts that signed in, or whose password was accepted, after an attack, and accounts that added a credential.
 
+Of Entra ID users KYUU reads the interactive sign-ins only. Sign-ins that apps make for a user in the background (non-interactive) are not read, also not with `service_principals_beta`. An attack that is only there goes unseen.
+
+Okta writes that a session started before a second factor or a policy ends the sign-in. A sign-in after a spray in Okta can therefore be one that did not succeed.
+
+**Users of an identity service.** `cloud.idps[]` reads who has an account, who is an administrator and who has a second factor. It only reads.
+
+| Service | What the token needs | What is missing without it |
+|---|---|---|
+| Google Workspace | `admin.directory.user.readonly` | All of it |
+| Entra ID | `User.Read.All` | All of it |
+| | `RoleManagement.Read.Directory` | Who is an administrator |
+| | `AuditLog.Read.All` and a Microsoft Entra ID P1 license | Who has a second factor |
+| Okta | `okta.users.read` | All of it |
+| | `okta.roles.read` | Who is an administrator |
+
+KYUU asks Okta for the roles and the factors of the first 200 users one by one. Of the others it knows only the administrators whom Okta lists together. An administrator of Entra ID through a group is not recognised.
+
 ### 5-pillar Anti-ARTEX defense blueprint
 
 1. **SSH publickey-only authentication and rate limiting:** Disable password authentication, bind SSH to a private mesh interface (`tailscale0`) or apply atomic per-IP connection rate limits, and restrict non-standard origin ports (such as `8443`) to CDN/VPN CIDRs so direct origin scans cannot bypass edge WAFs.
