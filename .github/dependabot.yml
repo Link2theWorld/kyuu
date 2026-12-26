@@ -30,3 +30,20 @@ updates:
       go:
         patterns: ["*"]
         update-types: [minor, patch]
+
+  # The programs of the demo are old on purpose.
+  - package-ecosystem: npm
+    directory: /demo/fixtures/host-03/apps/web
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
+
+  - package-ecosystem: gomod
+    directory: /demo/fixtures/host-03/apps/worker-go
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: "*"
