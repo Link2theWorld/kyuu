@@ -50,7 +50,11 @@ func fill(text string, value func(name string) string) string {
 	return varPattern.ReplaceAllStringFunc(text, func(m string) string { return value(m[1 : len(m)-1]) })
 }
 
+// of returns a value. That of s is the plural ending of English, by n.
 func (v Vars) of(name string) string {
+	if name == "s" && v.of("n") != "1" {
+		return "s"
+	}
 	if val, ok := v[name]; ok {
 		return fmt.Sprint(val)
 	}
@@ -59,12 +63,7 @@ func (v Vars) of(name string) string {
 
 // Say returns the text for key from the table of messages.
 func (l Lang) Say(key string, v Vars) string {
-	return l.settle(fill(messages()[key][l], func(name string) string {
-		if name == "s" && v.of("n") != "1" {
-			return "s"
-		}
-		return v.of(name)
-	}))
+	return l.settle(fill(messages()[key][l], v.of))
 }
 
 var (

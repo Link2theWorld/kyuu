@@ -244,6 +244,7 @@ func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 			for _, v := range variable.FindAllString(all[i][1]+all[i][2], -1) {
 				out[v] = true
 			}
+			delete(out, "{s}") // the plural ending of English
 			return out
 		}
 		want := vars(0)
