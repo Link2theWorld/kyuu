@@ -228,7 +228,7 @@ func TestProgramsThatLookLikeOutput(t *testing.T) {
 		links: map[string]string{"/proc/500/cwd": "ROOT/home/eve/" + odd, "/home/eve/current": odd}}
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(h.output(t, "emit_programs")), "\n") {
-		if strings.HasPrefix(line, "program|php-fpm|") {
+		if strings.HasPrefix(line, "program|") && !strings.Contains(line, "/home/eve/") {
 			continue // of the computer that the test runs on
 		}
 		if i := strings.LastIndex(line, "/home/eve/"); i >= 0 {

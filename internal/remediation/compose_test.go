@@ -25,6 +25,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
+	"github.com/Link2theWorld/kyuu/internal/shtest"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -283,7 +284,7 @@ func (p *project) read(name string) string {
 
 // sh runs a script with the tools of the project in front of those of the system.
 func (p *project) sh(script string) (string, error) {
-	cmd := exec.Command("/bin/sh", "-c", script)
+	cmd := shtest.Command(p.Context(), p, "/bin/sh", script)
 	cmd.Env = []string{"PATH=" + filepath.Join(p.dir, "bin") + ":/usr/bin:/bin", "TMPDIR=" + p.dir}
 	out, err := cmd.CombinedOutput()
 	return string(out), err

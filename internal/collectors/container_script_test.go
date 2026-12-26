@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/shtest"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -71,7 +71,7 @@ func (h scriptHost) expect(call, want string) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		cmd := exec.CommandContext(ctx, shell, "-c", definitions+"\nPATH=\"$HOST/bin:$PATH\"\n"+call)
+		cmd := shtest.Command(ctx, h, shell, definitions+"\nPATH=\"$HOST/bin:$PATH\"\n"+call)
 		cmd.Env = []string{"LC_ALL=C", "HOST=" + h.dir, "HOME=/root"}
 		cmd.WaitDelay = time.Second
 		raw, err := cmd.CombinedOutput()

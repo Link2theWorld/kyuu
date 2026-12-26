@@ -5,13 +5,13 @@ package website
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/shtest"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -61,7 +61,7 @@ func TestWebServerInAContainer(t *testing.T) {
 			definitions, _, _ := strings.Cut(scripts.ReadonlyCollect, "\nis_root() {\n")
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", strings.ReplaceAll(definitions, "/proc/", "$ROOT/")+`
+			cmd := shtest.Command(ctx, t, "/bin/sh", strings.ReplaceAll(definitions, "/proc/", "$ROOT/")+`
 				PATH=$ROOT/bin:$PATH
 				is_root() { true; }
 				cred_stat() { echo '755|0|0|0|0'; }

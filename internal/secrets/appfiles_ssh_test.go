@@ -17,6 +17,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
+	"github.com/Link2theWorld/kyuu/internal/shtest"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -241,7 +242,7 @@ func appFiles(t *testing.T, root, containers, bin string) []string {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "set -- --fixture-root \"$ROOT\"\n"+definitions+"\nemit_app_files \"$ROOT\" \"$CONTAINERS\"")
+	cmd := shtest.Command(ctx, t, "/bin/sh", "set -- --fixture-root \"$ROOT\"\n"+definitions+"\nemit_app_files \"$ROOT\" \"$CONTAINERS\"")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ROOT=" + root, "CONTAINERS=" + containers}

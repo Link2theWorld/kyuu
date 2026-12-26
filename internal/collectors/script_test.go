@@ -12,6 +12,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/shtest"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -27,7 +28,7 @@ func runScript(t *testing.T, proc, commands string, check func(t *testing.T, out
 			continue
 		}
 		t.Run(shell, func(t *testing.T) {
-			out, err := exec.Command(shell, "-c", strings.ReplaceAll(definitions, "/proc/", proc+"/")+"\n"+commands).Output()
+			out, err := shtest.Command(t.Context(), t, shell, strings.ReplaceAll(definitions, "/proc/", proc+"/")+"\n"+commands).Output()
 			if err != nil {
 				t.Fatal(err)
 			}

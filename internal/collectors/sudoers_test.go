@@ -1,11 +1,11 @@
 package collectors
 
 import (
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Link2theWorld/kyuu/internal/shtest"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -24,7 +24,7 @@ func TestSudoCommands(t *testing.T) {
 		"%admin ALL=(ALL : ALL) NOPASSWD:ALL #hunter2":                                                                   {"ALL"},
 		"ops ALL=(ALL:ALL) NOPASSWD: SETENV: ALL, !/bin/su":                                                              {"ALL", "!/bin/su"},
 	} {
-		cmd := exec.Command("sh", "-c", definitions+"\nsudoers_rules /dev/stdin")
+		cmd := shtest.Command(t.Context(), t, "sh", definitions+"\nsudoers_rules /dev/stdin")
 		cmd.Stdin = strings.NewReader(rule + "\n")
 		out, err := cmd.Output()
 		if err != nil {

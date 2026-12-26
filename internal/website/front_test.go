@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
-	"os/exec"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/Link2theWorld/kyuu/internal/shtest"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -36,7 +36,7 @@ func settings(t *testing.T, kind string, files ...string) string {
 	var b strings.Builder
 	definitions, _, _ := strings.Cut(scripts.ReadonlyCollect, "\nis_root() {\n")
 	for i := 0; i < len(files); i += 2 {
-		cmd := exec.Command("sh", "-c", definitions+"\nawk -v SQ=\"'\" \"$WEB_MORE_"+strings.ToUpper(kind)+"\"")
+		cmd := shtest.Command(t.Context(), t, "sh", definitions+"\nawk -v SQ=\"'\" \"$WEB_MORE_"+strings.ToUpper(kind)+"\"")
 		cmd.Stdin = strings.NewReader(files[i+1])
 		out, err := cmd.Output()
 		if err != nil {
@@ -148,7 +148,7 @@ func TestFilesThatOthersCanChange(t *testing.T) {
 	dir := t.TempDir()
 	definitions, _, _ := strings.Cut(scripts.ReadonlyCollect, "\nis_root() {\n")
 	changeable := func(file string) string {
-		cmd := exec.Command("sh", "-c", definitions+"\nchangeable \"$FILE\"")
+		cmd := shtest.Command(t.Context(), t, "sh", definitions+"\nchangeable \"$FILE\"")
 		cmd.Env = append(os.Environ(), "FILE="+file)
 		out, err := cmd.Output()
 		if err != nil {

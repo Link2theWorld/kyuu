@@ -3,12 +3,12 @@ package website
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Link2theWorld/kyuu/internal/shtest"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -20,7 +20,7 @@ func reduced(t *testing.T, kind string, files ...string) string {
 	fmt.Fprintf(&b, "server|%s|/usr/sbin/x|%s|-\n", kind, conf)
 	definitions, _, _ := strings.Cut(scripts.ReadonlyCollect, "\nis_root() {\n")
 	for i := 0; i < len(files); i += 2 {
-		cmd := exec.Command("sh", "-c", definitions+"\nawk -v SQ=\"'\" \"$WEB_AWK_"+strings.ToUpper(kind)+"\"")
+		cmd := shtest.Command(t.Context(), t, "sh", definitions+"\nawk -v SQ=\"'\" \"$WEB_AWK_"+strings.ToUpper(kind)+"\"")
 		cmd.Stdin = strings.NewReader(files[i+1])
 		out, err := cmd.Output()
 		if err != nil {
@@ -264,7 +264,7 @@ func TestSettingsWithoutAnEnd(t *testing.T) {
 			if err := os.WriteFile(file, []byte(blocks[0]+strings.Repeat(blocks[1], ends)), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("sh", "-c", definitions+"\nws_name="+kind+"; web_files \"$WEB_AWK_"+strings.ToUpper(kind)+"\" '' \"$FILE\" ''")
+			cmd := shtest.Command(t.Context(), t, "sh", definitions+"\nws_name="+kind+"; web_files \"$WEB_AWK_"+strings.ToUpper(kind)+"\" '' \"$FILE\" ''")
 			cmd.Env = append(os.Environ(), "FILE="+file)
 			out, err := cmd.Output()
 			if err != nil {
@@ -285,7 +285,7 @@ func TestSettingsWithoutAnEnd(t *testing.T) {
 // A server whose settings are not where the collector looks says so.
 func TestSettingsThatAreNotThere(t *testing.T) {
 	definitions, _, _ := strings.Cut(scripts.ReadonlyCollect, "\nis_root() {\n")
-	out, err := exec.Command("sh", "-c", definitions+"\nws_name=caddy; web_files \"$WEB_AWK_CADDY\" '' /srv/nothing/Caddyfile ''").Output()
+	out, err := shtest.Command(t.Context(), t, "sh", definitions+"\nws_name=caddy; web_files \"$WEB_AWK_CADDY\" '' /srv/nothing/Caddyfile ''").Output()
 	if want := "unread|the settings of caddy in /srv/nothing/Caddyfile|no such file\n"; err != nil || string(out) != want {
 		t.Errorf("printed %q, %v, want %q", out, err, want)
 	}

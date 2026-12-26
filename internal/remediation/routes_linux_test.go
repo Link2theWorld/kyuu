@@ -25,9 +25,12 @@ func TestRulesOfTwoPanelsInOneFile(t *testing.T) {
 			site["name"], site["url"], site["config_path"], site["line"], site["sum"] = name, "https://"+name+"/", p.dir+"/shop/sites", line, strings.TrimSpace(sum)
 		})
 	}
+	sh := func(command string) (string, error) { // only root writes to /run
+		return p.sh(strings.ReplaceAll(command, "/run/kyuu-", p.dir+"/kyuu-"))
+	}
 	do := func(command string) string {
 		t.Helper()
-		if out, err := p.sh(command); err != nil {
+		if out, err := sh(command); err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}
 		return p.read("shop/sites")
@@ -50,12 +53,12 @@ func TestRulesOfTwoPanelsInOneFile(t *testing.T) {
 
 	// Somebody changed the file since the audit, or put a link to another file there.
 	p.write("shop/sites", "# new\n"+settings)
-	if out, err := p.sh(first.Commands[0]); err == nil || !strings.Contains(out, "has changed since the audit") {
+	if out, err := sh(first.Commands[0]); err == nil || !strings.Contains(out, "has changed since the audit") {
 		t.Errorf("%v: %s", err, out)
 	}
 	p.write("other/file", "mine "+first.Commands[0])
 	before := p.read("other/file")
-	if out, err := p.sh("mv sites ../sites; ln -s ../other/file sites; " + first.Undo[0]); err == nil || p.read("other/file") != before {
+	if out, err := sh("mv sites ../sites; ln -s ../other/file sites; " + first.Undo[0]); err == nil || p.read("other/file") != before {
 		t.Errorf("a link: %v: %s", err, out)
 	}
 }

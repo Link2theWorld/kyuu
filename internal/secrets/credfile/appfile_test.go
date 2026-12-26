@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Link2theWorld/kyuu/internal/secrets/credfile"
+	"github.com/Link2theWorld/kyuu/internal/shtest"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
 
@@ -45,7 +46,7 @@ func TestValuesOfApplicationFiles(t *testing.T) {
 		},
 	} {
 		for _, line := range lines {
-			cmd := exec.Command("/bin/sh", "-c", definitions+"\n"+`awk -v APP="$CLASS" -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV"`)
+			cmd := shtest.Command(t.Context(), t, "/bin/sh", definitions+"\n"+`awk -v APP="$CLASS" -v MAXE=64 -v MAXK=160 -v SQ="'" "$CRED_AWK_LIB$CRED_AWK_KV"`)
 			cmd.Env, cmd.Stdin = append(os.Environ(), "LC_ALL=C", "CLASS="+class), strings.NewReader(line[0]+"\n")
 			out, err := cmd.CombinedOutput()
 			got := ""
