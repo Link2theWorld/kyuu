@@ -186,6 +186,9 @@ func (c *Chat) Explain(ctx context.Context, message, lang string, facts ChatFact
 		out.Tasks = nil
 	}
 	if err == nil && out.Answer == "" && len(out.Tasks) == 0 {
+		if c.Session != nil {
+			*c.Session = Session{}
+		}
 		err = ErrEmptyExplanation
 	}
 	return out, err
@@ -202,6 +205,9 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 	}
 	for _, g := range facts.NotChecked {
 		redactor.RedactHost(g.ID)
+	}
+	for _, d := range facts.Decoys {
+		redactor.RedactHost(d.Host)
 	}
 	for _, x := range facts.Intrusions {
 		redactor.RedactHost(x.Host)
@@ -220,21 +226,27 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 		redactor.PreserveLiteral(a.ID)
 	}
 	session := c.Session
-	if CLIExecutable(c.Client.Provider()) == "" {
+	if c.Redactor == nil || CLIExecutable(c.Client.Provider()) == "" {
 		session = nil
+	} else if session != nil && session.redactor != redactor {
+		*session = Session{redactor: redactor}
 	}
 	req := CompletionRequest{SystemPrompt: system, MaxTokens: chatMaxTokens, Session: session}
 	if c.OnAnswer != nil {
 		req.OnText = func(raw string) {
 			fields := partialFields(raw)
-			if text := unfinished.ReplaceAllString(fields["answer"], ""); text != "" && (!routing || fields["topic"] == "answer") {
-				c.OnAnswer(chatProse(redactor, text, maxChatAnswerRunes))
+			if routing && fields["topic"] != "answer" {
+				return
+			}
+			text := unfinished.ReplaceAllString(fields["answer"], "")
+			if prose := chatProse(redactor, text, maxChatAnswerRunes); prose != "" {
+				c.OnAnswer(prose)
 			}
 		}
 	}
 	block := func(v any) (string, error) {
-		raw, err := json.Marshal(v)
-		return UntrustedDataBegin + "\n" + neutralizeDelimiters(redactor.RedactText(string(raw)), maxChatContextRunes) + "\n" + UntrustedDataEnd, err
+		text, err := redactor.JSON(v)
+		return UntrustedDataBegin + "\n" + neutralizeDelimiters(text, maxChatContextRunes) + "\n" + UntrustedDataEnd, err
 	}
 	reports, history := facts.Reports, facts.History
 	facts.Reports, facts.History = nil, nil
@@ -272,22 +284,31 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 	if c.Now != nil {
 		now = c.Now().UTC()
 	}
-	if c.Budget != nil && (c.Config.DailyTokenBudget > 0 || c.Config.MonthlyTokenBudget > 0) {
+	checkBudget := func() error {
+		if c.Budget == nil || (c.Config.DailyTokenBudget <= 0 && c.Config.MonthlyTokenBudget <= 0) {
+			return nil
+		}
 		estimated := EstimateTokens(system) + EstimateTokens(req.UserPrompt) + chatMaxTokens
 		ok, _, err := c.Budget.CheckTokenBudget(ctx, now, estimated, c.Config.DailyTokenBudget, c.Config.MonthlyTokenBudget)
 		if err != nil {
-			return ChatDecision{}, err
+			return err
 		}
 		if !ok {
-			return ChatDecision{}, ErrChatBudget
+			return ErrChatBudget
 		}
+		return nil
+	}
+	if err := checkBudget(); err != nil {
+		return ChatDecision{}, err
 	}
 	continued := session != nil && session.ID != ""
 	resp, err := c.Client.Complete(ctx, req)
 	if err != nil && continued && ctx.Err() == nil { // the client may have dropped the conversation
 		*session = Session{}
 		if req.UserPrompt, err = prompt(); err == nil {
-			resp, err = c.Client.Complete(ctx, req)
+			if err = checkBudget(); err == nil {
+				resp, err = c.Client.Complete(ctx, req)
+			}
 		}
 	}
 	if err != nil {
@@ -295,9 +316,6 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 			*session = Session{}
 		}
 		return ChatDecision{}, err
-	}
-	if session != nil {
-		session.data = state
 	}
 	if c.Budget != nil {
 		model := resp.Model
@@ -308,12 +326,18 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 	}
 	var out ChatDecision
 	if err := decodeStrictJSON(unwrapOptionalJSONFence(resp.Content), &out); err != nil {
+		if session != nil {
+			*session = Session{}
+		}
 		return ChatDecision{}, fmt.Errorf("llm: unreadable reply: %w", err)
 	}
 	out.Answer = chatProse(redactor, out.Answer, maxChatAnswerRunes)
 	out.Server = strings.TrimSpace(redactor.Restore(out.Server))
 	for i, t := range out.Tasks {
 		out.Tasks[i] = ChatTask{Agent: strings.ToLower(strings.TrimSpace(t.Agent)), Goal: chatProse(redactor, t.Goal, maxChatGoalRunes)}
+	}
+	if session != nil {
+		session.data, session.redactor = state, redactor
 	}
 	return out, nil
 }
@@ -332,6 +356,12 @@ var unfinished = regexp.MustCompile(`[A-Z][A-Z0-9_]*$`)
 // partialFields reads the text fields at the top of a JSON object that may stop anywhere.
 func partialFields(raw string) map[string]string {
 	out := make(map[string]string)
+	raw = strings.TrimLeft(raw, " \t\r\n")
+	if strings.HasPrefix(raw, "```") {
+		if _, after, ok := strings.Cut(raw, "\n"); ok {
+			raw = after
+		}
+	}
 	dec := json.NewDecoder(strings.NewReader(raw))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
 		return out

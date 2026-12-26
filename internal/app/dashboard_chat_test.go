@@ -608,6 +608,77 @@ func TestDashboardChatAIAnswersWithoutSeeingNames(t *testing.T) {
 			t.Errorf("the prompt contains %q:\n%s", secret, ai.prompts[0])
 		}
 	}
+
+	// Non-identity alert accounts, decoy-only hosts, and JSON-escaped names are masked too.
+	ai2 := &chatTestAI{reply: func(llm.CompletionRequest) (string, error) {
+		return `{"topic":"answer","answer":"ok"}`, nil
+	}}
+	e2 := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		withChatAI(ai2)(c)
+		c.Home = func(context.Context) (dashboard.HomeResponse, error) {
+			return dashboard.HomeResponse{
+				Servers: []dashboard.HomeServer{{ID: "web&edge"}},
+				Decoys:  []dashboard.HomeDecoy{{Kind: "dDoc", Host: "payrollbox"}},
+				Alerts: []dashboard.HomeAlert{{
+					ID: "f1a2b3", Host: "web&edge", Rule: "ad.kerberoastable_user",
+					Raw:  `Kerberoastable account CORP\svc_billing on web&edge`,
+					Vars: map[string]string{"u": `CORP\svc_billing`},
+				}},
+			}, nil
+		}
+	})
+	e2.ask(t, `check CORP\svc_billing on web&edge and payrollbox`, "")
+	for _, secret := range []string{"web&edge", `web\u0026edge`, "payrollbox", "svc_billing"} {
+		if strings.Contains(ai2.prompts[0], secret) {
+			t.Errorf("the prompt contains %q:\n%s", secret, ai2.prompts[0])
+		}
+	}
+}
+
+func TestDashboardChatDropsPreRestartHistory(t *testing.T) {
+	home := dashboard.HomeResponse{
+		Servers: []dashboard.HomeServer{{ID: "payrollbox"}},
+		Alerts:  []dashboard.HomeAlert{{ID: "a1b2c3", Host: "payrollbox", Rule: "identity.stale_account", Raw: "account alice_ops", Vars: map[string]string{"u": "alice_ops"}}},
+	}
+	ai := &chatTestAI{reply: func(req llm.CompletionRequest) (string, error) {
+		if strings.Contains(req.UserPrompt, "HOST_01") && strings.Contains(req.UserPrompt, "USER_01") {
+			return `{"topic":"answer","answer":"HOST_01 had account USER_01."}`, nil
+		}
+		return `{"topic":"answer","answer":"follow-up reply"}`, nil
+	}}
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		withChatAI(ai)(c)
+		c.Home = func(context.Context) (dashboard.HomeResponse, error) { return home, nil }
+	})
+	ch := e.ask(t, "check payrollbox and alice_ops", "")
+	e.chat.flush()
+
+	// Restart with different servers so pre-restart names no longer have placeholders.
+	home = dashboard.HomeResponse{Servers: []dashboard.HomeServer{{ID: "web-new"}}}
+	ai.prompts = nil
+	next, err := newDashboardChat(e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	e.chat = next
+	for _, msg := range []string{"first after restart", "second after restart"} {
+		sent, err := next.Send(context.Background(), dashboard.ChatRequest{ChatID: ch.ID, Text: msg, Lang: "en"}, "tester")
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.wait(t, sent.ID)
+	}
+	for i, p := range ai.prompts {
+		for _, secret := range []string{"payrollbox", "alice_ops"} {
+			if strings.Contains(p, secret) {
+				t.Errorf("post-restart run %d leaked %q:\n%s", i+1, secret, p)
+			}
+		}
+	}
+	if !strings.Contains(ai.prompts[1], "first after restart") || !strings.Contains(ai.prompts[1], "follow-up reply") {
+		t.Errorf("post-restart run 2 dropped post-restart history:\n%s", ai.prompts[1])
+	}
 }
 
 func TestDashboardChatAISplitsTheRequest(t *testing.T) {

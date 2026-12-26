@@ -97,15 +97,17 @@ type dashboardChat struct {
 	path string
 	wg   sync.WaitGroup
 
-	mu    sync.Mutex
-	state consoleState
-	runs  map[string]*chatRun
-	names map[string]*llm.Redactor // placeholders of each conversation, kept in memory only
+	mu        sync.Mutex
+	state     consoleState
+	runs      map[string]*chatRun
+	names     map[string]*llm.Redactor // placeholders of each conversation, kept in memory only
+	knownFrom map[string]int           // first message index whose names have placeholders
 	// What a CLI remembers of a conversation holds these placeholders, so it is not used after a restart either.
 	sessions map[string]chatSession
 	vault    *security.Vault // with the key of state.API
 	dirty    map[string]bool
 	flushes  *time.Timer
+	closed   bool
 	saveErr  error
 	saveMu   sync.Mutex
 	flushMu  sync.Mutex
@@ -120,7 +122,7 @@ func newDashboardChat(cfg dashboardChatConfig) (*dashboardChat, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultChatRunTimeout
 	}
-	c := &dashboardChat{cfg: cfg, runs: make(map[string]*chatRun), names: make(map[string]*llm.Redactor), sessions: make(map[string]chatSession), vault: cfg.Vault, dirty: make(map[string]bool), news: make(chan struct{}, 1)}
+	c := &dashboardChat{cfg: cfg, runs: make(map[string]*chatRun), names: make(map[string]*llm.Redactor), knownFrom: make(map[string]int), sessions: make(map[string]chatSession), vault: cfg.Vault, dirty: make(map[string]bool), news: make(chan struct{}, 1)}
 	if cfg.Config != nil {
 		if db := strings.TrimSpace(cfg.Config.Storage.DBPath); db != "" && !strings.Contains(db, ":memory:") {
 			c.path = filepath.Join(filepath.Dir(db), consoleStateFile)
@@ -141,6 +143,7 @@ func (c *dashboardChat) Close() {
 		c.unwatch()
 	}
 	c.mu.Lock()
+	c.closed = true
 	for _, r := range c.runs {
 		r.cancel(context.Canceled)
 	}
@@ -227,7 +230,7 @@ func (c *dashboardChat) save() error {
 // touchLocked schedules one save and one push for a burst of changes.
 func (c *dashboardChat) touchLocked(id string) {
 	c.dirty[id] = true
-	if c.flushes == nil {
+	if !c.closed && c.flushes == nil {
 		c.flushes = time.AfterFunc(chatFlushInterval, c.flush)
 	}
 }
@@ -238,7 +241,10 @@ func (c *dashboardChat) flush() {
 	c.flushMu.Lock()
 	defer c.flushMu.Unlock()
 	c.mu.Lock()
-	c.flushes = nil
+	if c.flushes != nil {
+		c.flushes.Stop()
+		c.flushes = nil
+	}
 	changed := c.dirty
 	c.dirty = make(map[string]bool)
 	running := make(map[string]bool, len(changed))
@@ -471,6 +477,13 @@ func (c *dashboardChat) lead(chatID string) (*llm.Chat, core.LLMConfig, error) {
 	return &llm.Chat{Client: client, Config: cfg, Budget: c.cfg.Store, Now: c.now, Redactor: names, Session: c.session(chatID, engine)}, cfg, nil
 }
 
+// dropSession makes the next question start a new conversation of the CLI, with all that was said here.
+func (c *dashboardChat) dropSession(chatID string) {
+	c.mu.Lock()
+	delete(c.sessions, chatID)
+	c.mu.Unlock()
+}
+
 type chatSession struct {
 	*llm.Session
 	engine string
@@ -682,6 +695,9 @@ func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return dashboard.Chat{}, context.Canceled
+	}
 	if err := c.cfg.ParentCtx.Err(); err != nil {
 		return dashboard.Chat{}, err
 	}
@@ -706,15 +722,15 @@ func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor
 	ch.Running, ch.Failed = true, false
 	ch.Agents = make(map[string]dashboard.ChatAgent)
 	c.promoteLocked(ch)
+	if c.names[ch.ID] == nil {
+		c.names[ch.ID] = llm.NewRedactor()
+		c.knownFrom[ch.ID] = len(ch.Messages)
+	}
 	c.addLocked(ch, dashboard.ChatMessage{Kind: dashboard.ChatKindMe, Text: &dashboard.ChatText{Raw: text}})
 
 	ctx, stopTimer := context.WithTimeout(c.cfg.ParentCtx, c.cfg.Timeout)
 	runCtx, cancel := context.WithCancelCause(ctx)
-	known := c.names[ch.ID] != nil
-	if !known {
-		c.names[ch.ID] = llm.NewRedactor()
-	}
-	run := &chatRun{c: c, id: ch.ID, known: known, text: text, lang: req.Lang, actor: actor, cancel: cancel, done: make(chan struct{})}
+	run := &chatRun{c: c, id: ch.ID, text: text, lang: req.Lang, actor: actor, cancel: cancel, done: make(chan struct{})}
 	c.runs[ch.ID] = run
 	c.wg.Add(1)
 	go func() {
@@ -754,6 +770,7 @@ func (c *dashboardChat) promoteLocked(ch *dashboard.Chat) {
 			list = append(list, other)
 		} else if other != ch {
 			delete(c.names, other.ID)
+			delete(c.knownFrom, other.ID)
 			delete(c.sessions, other.ID)
 		}
 	}
@@ -766,6 +783,9 @@ func (c *dashboardChat) addLocked(ch *dashboard.Chat, m dashboard.ChatMessage) {
 	ch.Messages = append(ch.Messages, m)
 	if extra := len(ch.Messages) - maxChatMessages; extra > 0 {
 		ch.Messages = append([]dashboard.ChatMessage(nil), ch.Messages[extra:]...)
+		if from := c.knownFrom[ch.ID]; from > 0 {
+			c.knownFrom[ch.ID] = max(0, from-extra)
+		}
 	}
 	c.touchLocked(ch.ID)
 }

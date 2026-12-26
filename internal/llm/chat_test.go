@@ -80,6 +80,25 @@ func TestChatRouteRedactsAndRestores(t *testing.T) {
 	if budget.used != 10 {
 		t.Errorf("recorded %d tokens", budget.used)
 	}
+
+	// Names with JSON-escaped characters and decoy-only hosts must still be masked before encoding.
+	cl2 := &chatClient{reply: `{"topic":"answer","answer":"HOST_01"}`}
+	c2 := &Chat{Client: cl2}
+	escaped := ChatFacts{
+		Servers: []ChatServer{{ID: "web&edge"}},
+		Decoys:  []ChatDecoy{{Kind: "document", Host: "payrollbox"}},
+		Alerts:  []ChatAlert{{Host: "web&edge", User: `CORP\alice_admin`, Title: `account CORP\alice_admin on web&edge`}},
+		History: []ChatTurn{{From: "person", Text: `check CORP\alice_admin on web&edge and payrollbox`}},
+		Reports: []ChatReport{{Agent: "identity", Text: `CORP\alice_admin on web&edge`}},
+	}
+	if _, err := c2.Route(context.Background(), `check CORP\alice_admin on web&edge and payrollbox`, "English", escaped); err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"web&edge", `web\u0026edge`, `CORP\alice_admin`, `CORP\\alice_admin`, "payrollbox"} {
+		if strings.Contains(cl2.sent[0].UserPrompt, secret) {
+			t.Errorf("%q was sent to the model:\n%s", secret, cl2.sent[0].UserPrompt)
+		}
+	}
 }
 
 func TestChatStopsAtBudgetAndRejectsBadReplies(t *testing.T) {
@@ -165,5 +184,23 @@ func TestChatAnswerGrowsInOneSession(t *testing.T) {
 	client.reply, client.lost, parts = `{"topic":"check","answer":"soon","tasks":[]}`, false, nil
 	if ask("fifth"); len(parts) > 0 {
 		t.Fatalf("the page showed %q", parts)
+	}
+
+	// An unreadable reply or empty explanation resets the session so the next turn sends data and history again.
+	client.reply = "not json at all"
+	if _, err := chat.Route(context.Background(), "sixth", "English", facts); err == nil || chat.Session.ID != "" {
+		t.Fatalf("bad reply kept session %+v (err=%v)", chat.Session, err)
+	}
+	client.reply = `{"topic":"answer","answer":"ok"}`
+	if sent := ask("seventh"); !strings.Contains(sent, "Data:\n") || !strings.Contains(sent, "Earlier messages (history):") {
+		t.Fatalf("next turn after bad reply omitted data or history: %s", sent)
+	}
+	client.reply = `{"answer":""}`
+	if _, err := chat.Explain(context.Background(), "eighth", "English", facts, false); !errors.Is(err, ErrEmptyExplanation) || chat.Session.ID != "" {
+		t.Fatalf("empty explanation kept session %+v (err=%v)", chat.Session, err)
+	}
+	client.reply = `{"topic":"answer","answer":"ok"}`
+	if sent := ask("ninth"); !strings.Contains(sent, "Data:\n") || !strings.Contains(sent, "Earlier messages (history):") {
+		t.Fatalf("next turn after empty explanation omitted data or history: %s", sent)
 	}
 }

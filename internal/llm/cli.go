@@ -211,10 +211,11 @@ func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (Comple
 	if err := output.take(output.pending); err != nil {
 		return CompletionResponse{}, err
 	}
-	if req.Session != nil {
+	resp, err := reply.response(c.Model(), string(input))
+	if err == nil && req.Session != nil && reply.session != "" {
 		req.Session.ID = reply.session
 	}
-	return reply.response(c.Model(), string(input))
+	return resp, err
 }
 
 type cliUsage struct {

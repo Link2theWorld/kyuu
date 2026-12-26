@@ -42,8 +42,9 @@ type CompletionRequest struct {
 
 // Session is a conversation that a CLI client keeps under its own sign-in. An empty ID starts one.
 type Session struct {
-	ID   string
-	data string // what Chat sent last
+	ID       string
+	data     string    // what Chat sent last
+	redactor *Redactor // whose placeholders the session holds
 }
 
 // CompletionResponse returns raw model content and token usage metrics.
@@ -296,22 +297,30 @@ func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (Com
 		MaxTokens:      maxTok,
 		ResponseFormat: openAIResponseFormat{Type: "json_object"},
 	}
-	var status *StatusError
+	badRequest := func(err error) bool {
+		var status *StatusError
+		return errors.As(err, &status) && status.Code == http.StatusBadRequest
+	}
+	send := func(stream bool) (CompletionResponse, error) {
+		p := payload
+		if stream {
+			p.Stream, p.StreamOptions = true, &openAIStreamOptions{IncludeUsage: true}
+		}
+		out, err := c.post(ctx, req, p)
+		if c.Provider() == ProviderOpenAI && badRequest(err) {
+			// Reasoning models take no temperature and count their thinking against the limit, which has another name.
+			p.Temperature, p.MaxTokens, p.MaxCompletionTokens = nil, 0, maxTok+reasoningTokens
+			out, err = c.post(ctx, req, p)
+		}
+		return out, err
+	}
 	if req.OnText != nil {
-		payload.Stream, payload.StreamOptions = true, &openAIStreamOptions{IncludeUsage: true}
-		out, err := c.post(ctx, req, payload)
-		if !errors.As(err, &status) || status.Code != http.StatusBadRequest {
+		out, err := send(true)
+		if !badRequest(err) {
 			return out, err
 		}
-		payload.Stream, payload.StreamOptions = false, nil // not every compatible endpoint can stream
 	}
-	out, err := c.post(ctx, req, payload)
-	if c.Provider() == ProviderOpenAI && errors.As(err, &status) && status.Code == http.StatusBadRequest {
-		// Reasoning models take no temperature and count their thinking against the limit, which has another name.
-		payload.Temperature, payload.MaxTokens, payload.MaxCompletionTokens = nil, 0, maxTok+reasoningTokens
-		out, err = c.post(ctx, req, payload)
-	}
-	return out, err
+	return send(false)
 }
 
 func (c *OpenAIClient) post(ctx context.Context, req CompletionRequest, payload openAIChatRequest) (CompletionResponse, error) {
@@ -433,8 +442,11 @@ func readOpenAIStream(body io.Reader, onText func(string)) (openAIChatResponse, 
 		if part.Model != "" {
 			out.Model = part.Model
 		}
-		if part.Usage.TotalTokens > 0 {
-			out.Usage = part.Usage
+		if part.Usage.PromptTokens > 0 {
+			out.Usage.PromptTokens = part.Usage.PromptTokens
+		}
+		if part.Usage.CompletionTokens > 0 {
+			out.Usage.CompletionTokens = part.Usage.CompletionTokens
 		}
 		if len(part.Choices) > 0 && part.Choices[0].Delta.Content != "" {
 			text.WriteString(part.Choices[0].Delta.Content)

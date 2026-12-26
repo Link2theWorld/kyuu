@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -49,9 +48,9 @@ type chatRun struct {
 
 	ai      *llm.Chat
 	llmCfg  core.LLMConfig
-	known   bool // the names in earlier answers have placeholders
+	usedAI  bool // the CLI session saw this turn
 	reports []llm.ChatReport
-	seen    string // decoys and intrusions, for the specialists
+	seen    map[string]any // decoys and intrusions, for the specialists
 	wrote   time.Time
 }
 
@@ -126,11 +125,16 @@ func (r *chatRun) team(goals map[string]string, roles ...string) {
 
 /* ---------- Choosing what to do ---------- */
 
-func (r *chatRun) start(ctx context.Context, topic string) error {
+func (r *chatRun) start(ctx context.Context, topic string) (err error) {
+	defer func() {
+		if !r.usedAI || err != nil {
+			r.c.dropSession(r.id)
+		}
+	}()
 	r.agent(chatRoleLead, dashboard.ChatAgentWork, "")
-	ai, cfg, err := r.c.lead(r.id)
-	if err != nil {
-		r.aiFailed(err)
+	ai, cfg, leadErr := r.c.lead(r.id)
+	if leadErr != nil {
+		r.aiFailed(leadErr)
 	}
 	r.ai, r.llmCfg = ai, cfg
 	if ai != nil {
@@ -198,7 +202,7 @@ func (r *chatRun) start(ctx context.Context, topic string) error {
 
 // aiFailed says once that the built-in rules take over.
 func (r *chatRun) aiFailed(err error) {
-	r.ai, r.llmCfg = nil, core.LLMConfig{NoLLM: true}
+	r.ai, r.llmCfg, r.usedAI = nil, core.LLMConfig{NoLLM: true}, false
 	key := "lNoAI"
 	if errors.Is(err, llm.ErrChatBudget) {
 		key = "lNoBudget"
@@ -220,6 +224,7 @@ func (r *chatRun) route(ctx context.Context, home dashboard.HomeResponse) (topic
 		r.aiFailed(err)
 		return guessTopic(r.text, home, r.about()), guessWork(r.text, home), ""
 	}
+	r.usedAI = true
 	if d.Topic == "answer" && d.Answer != "" {
 		return "", work, d.Answer
 	}
@@ -287,6 +292,17 @@ func chatLanguage(lang string) string {
 	}
 }
 
+// alertHasAccount reports whether Vars["u"] holds an account name rather than a service or file.
+func alertHasAccount(rule string) bool {
+	module, _, _ := strings.Cut(rule, ".")
+	switch module {
+	case "identity", "ad", "idp", "org", "zt01", "zt03", "zt05", "forensics":
+		return rule != "forensics.old_version_running"
+	default:
+		return strings.HasPrefix(rule, "cloud.iam_") || rule == "k8s.cluster_admin_binding"
+	}
+}
+
 var chatDecoys = map[string]string{"dEnv": "settings file with a key", "dDoc": "document", "dWeb": "web address", "dKey": "cloud key"}
 
 func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
@@ -316,7 +332,7 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 			break
 		}
 		fact := llm.ChatAlert{ID: a.ID, Urgency: a.Urgency, Host: a.Host, Rule: a.Rule, Title: a.Raw}
-		if strings.HasPrefix(a.Rule, "identity.") {
+		if alertHasAccount(a.Rule) {
 			fact.User = a.Vars["u"]
 		}
 		out.Alerts = append(out.Alerts, fact)
@@ -335,21 +351,18 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 	for _, m := range home.Missed {
 		out.NotChecked = append(out.NotChecked, llm.ChatGap{Kind: m.Kind, ID: m.ID, Why: m.Why})
 	}
-	if seen, err := json.Marshal(map[string]any{"decoys": out.Decoys, "intrusions": out.Intrusions}); err == nil {
-		r.seen = string(seen)
-	}
+	r.seen = map[string]any{"decoys": out.Decoys, "intrusions": out.Intrusions}
 	r.c.mu.Lock()
 	defer r.c.mu.Unlock()
 	if ch := r.c.findLocked(r.id); ch != nil {
-		for _, m := range ch.Messages {
+		// Messages from before a restart carry names that have no placeholder any more.
+		for _, m := range ch.Messages[min(r.c.knownFrom[r.id], len(ch.Messages)):] {
 			if m.Text == nil || m.Text.Raw == "" {
 				continue
 			}
 			from := "kyuu"
 			if m.Kind == dashboard.ChatKindMe {
 				from = "person"
-			} else if !r.known {
-				continue // written before a restart: names in it have no placeholder any more
 			}
 			out.History = append(out.History, llm.ChatTurn{From: from, Text: m.Text.Raw})
 		}
@@ -372,6 +385,14 @@ func (r *chatRun) explain(ctx context.Context, home dashboard.HomeResponse) {
 	}
 }
 
+// reload adds what this run did. Without an answer of the store, the AI explains what was known before.
+func (r *chatRun) reload(ctx context.Context, home dashboard.HomeResponse) dashboard.HomeResponse {
+	if now, err := r.c.cfg.Home(ctx); err == nil {
+		return now
+	}
+	return home
+}
+
 // conclude lets the AI answer from the result. With more, it may name further tasks instead.
 func (r *chatRun) conclude(ctx context.Context, home dashboard.HomeResponse, more bool) llm.ChatDecision {
 	if r.ai == nil || ctx.Err() != nil {
@@ -384,6 +405,7 @@ func (r *chatRun) conclude(ctx context.Context, home dashboard.HomeResponse, mor
 		}
 		return llm.ChatDecision{}
 	}
+	r.usedAI = true
 	return d
 }
 
@@ -510,6 +532,9 @@ func (r *chatRun) check(ctx context.Context, home dashboard.HomeResponse, work c
 			}
 		}
 		d := r.conclude(ctx, home, round < maxChatRounds)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if work = plannedWork(d, home, all.tasks); len(work.tasks) > 0 {
 			all.tasks = append(all.tasks, work.tasks...)
 			if work.server != all.server {
@@ -519,6 +544,9 @@ func (r *chatRun) check(ctx context.Context, home dashboard.HomeResponse, work c
 		}
 		if d.Answer == "" {
 			d = r.conclude(ctx, home, false)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 		r.sayFound(home, all)
 		if d.Answer != "" {
@@ -705,7 +733,7 @@ func (r *chatRun) respond(ctx context.Context, home dashboard.HomeResponse, atta
 		r.say(copyText("lByHand"), "intrusions")
 	}
 	r.showActions(actions)
-	r.explain(ctx, home)
+	r.explain(ctx, r.reload(ctx, home))
 	return nil
 }
 
@@ -873,7 +901,7 @@ func (r *chatRun) fix(ctx context.Context, home dashboard.HomeResponse) error {
 		}
 	}
 	r.sayMissed(home)
-	r.explain(ctx, home)
+	r.explain(ctx, r.reload(ctx, home))
 	return nil
 }
 
@@ -1095,7 +1123,13 @@ func (r *chatRun) mission(
 	}
 	if r.ai != nil {
 		orchestra.Redactor = r.ai.Redactor
-		req.Language, req.Known = chatLanguage(r.lang), r.seen
+		req.Language = chatLanguage(r.lang)
+		if r.seen != nil {
+			var err error
+			if req.Known, err = r.ai.Redactor.JSON(r.seen); err != nil {
+				return nil, err
+			}
+		}
 	}
 	orch := agents.NewOrchestrator(orchestra)
 	req.Target = spec.Raw
