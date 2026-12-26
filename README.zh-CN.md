@@ -222,7 +222,7 @@ KYUU 坚持**零反攻（Strictly No Hack-Back）**红线，在暴露面管理�
 | Agentic 攻击阶段 | KYUU 如何抬高攻击成本并阻断链路 |
 |---|---|
 | **机器速度侦察与 AI 服务探测** | 按公网真实可达性排序 N-day 漏洞（OSV + CISA KEV + EPSS），重点审计暴露的 **Ollama、Open WebUI、LiteLLM、vLLM 与 MCP Inspector**（`ZT-02`）及其认证配置（`ENABLE_SIGNUP`、`WEBUI_AUTH`、`DANGEROUSLY_OMIT_AUTH`）。 |
-| **抢占无鉴权端口** | `kyuu serve` 通过独立的 `kyuu-enforce` 写入身份自动收口公网可达的无鉴权 AI 端口，内置防锁死保护、规则到期自动失效与一键回滚（`kyuu enforce rollback`）。 |
+| **抢占无鉴权端口** | `kyuu serve` 通过独立的 `kyuu-enforce` 写入身份收口公网可达的无鉴权 AI 端口，默认先经批准，内置防锁死保护、规则到期自动失效与一键回滚（`kyuu enforce rollback`）。 |
 | **自动化凭据窃取与秒级重放** | 布设两层内部金丝雀（假 `.env`、运维文档、LLM 网关密钥、Postgres `DATABASE_URL`、SMTP 账号）；已验证的外部来源一旦使用内部诱饵，立即在主机与 Cloudflare WAF 边缘双层封锁。 |
 | **自主代理持续试探循环** | 隔离式 DMZ `kyuu tarpit` 无任何出站权限并带每日 LLM Token 硬上限，用假后台、无限分页和 MFA 死循环消耗代理算力，同时识别爬虫 UA 轮换（`crawler_ua_rotation`）、跨网段重放（`distributed_replay`）与 AI API 探测（`ai_api_discovery`）。 |
 | **绕过技巧与口令猜解** | 从访问日志与 SSH 日志识别：先请求不存在的路径做基线、按 200/403 差异探测、批量试登录路径、滥用找回密码、伪造 OAuth 回调、变换路径写法绕过、大量失败后登录成功（[信号列表](docs/AGENTIC_DEFENSE.md#behaviour-signals)）。 |
