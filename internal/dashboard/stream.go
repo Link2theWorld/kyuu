@@ -26,7 +26,7 @@ const (
 type StreamEvent struct {
 	ID        string         `json:"id"`
 	Seq       uint64         `json:"seq"`
-	Kind      string         `json:"kind"` // "connected" | "intrusion" | "anomaly_wake" | "enforcement_update" | "mission_progress" | "audit_complete" | "chat" | "info"
+	Kind      string         `json:"kind"` // "connected" | "intrusion" | "anomaly_wake" | "enforcement_update" | "mission_progress" | "audit_complete" | "chat" | "chat_text" | "info"
 	Timestamp string         `json:"timestamp"`
 	Target    string         `json:"target,omitempty"`
 	Severity  string         `json:"severity,omitempty"`
@@ -66,9 +66,19 @@ func (b *EventBus) now() time.Time {
 	return time.Now().UTC()
 }
 
+// StreamChatText is the kind of an event with what the AI has written of an answer so far. Nobody needs it later: it is
+// not kept, and the finished answer comes with the conversation.
+const StreamChatText = "chat_text"
+
 // Publish sanitizes ev, stores it in the bounded ring buffer, and fans it out non-blockingly.
 func (b *EventBus) Publish(ev StreamEvent) StreamEvent {
 	if b == nil {
+		return ev
+	}
+	if ev.Kind == StreamChatText {
+		b.mu.Lock()
+		b.sendLocked(ev)
+		b.mu.Unlock()
 		return ev
 	}
 	sanitized := sanitizeStreamEvent(ev, b.now())
@@ -85,9 +95,15 @@ func (b *EventBus) Publish(ev StreamEvent) StreamEvent {
 	} else {
 		b.history = append(b.history, sanitized)
 	}
+	b.sendLocked(sanitized)
+	b.mu.Unlock()
+	return sanitized
+}
+
+func (b *EventBus) sendLocked(ev StreamEvent) {
 	for _, ch := range b.subs {
 		select {
-		case ch <- sanitized:
+		case ch <- ev:
 		default:
 			// Drop oldest queued event for slow subscriber, then enqueue latest non-blockingly.
 			select {
@@ -95,13 +111,11 @@ func (b *EventBus) Publish(ev StreamEvent) StreamEvent {
 			default:
 			}
 			select {
-			case ch <- sanitized:
+			case ch <- ev:
 			default:
 			}
 		}
 	}
-	b.mu.Unlock()
-	return sanitized
 }
 
 // Recent returns up to limit recent events in chronological order (oldest first).

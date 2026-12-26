@@ -77,8 +77,12 @@ func TestCLIRejectsInvalidResponsesAndConflictingConfig(t *testing.T) {
 		ProviderCodex:       `{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}`,
 		ProviderAntigravity: `{"event":"result","result":{"status":"ERROR","response":"secret-error"}}`,
 	} {
-		c := cliClient{provider: name}
-		if _, err := c.decode([]byte(raw), ""); !errors.Is(err, errCLIResponse) {
+		r := cliReply{provider: name}
+		err := r.read([]byte(raw))
+		if err == nil {
+			_, err = r.response("", "")
+		}
+		if !errors.Is(err, errCLIResponse) {
 			t.Errorf("%s accepted an incomplete response", name)
 		}
 	}

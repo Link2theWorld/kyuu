@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -55,7 +55,7 @@ func (c *cliClient) Model() string {
 	return c.model
 }
 
-// Build single-turn requests. Only the already-redacted prompt goes on stdin.
+// Build requests of one turn. Only the already-redacted prompt goes on stdin.
 // Disable external tools, project instructions and session persistence where
 // supported. The temporary working directory contains no KYUU files.
 func (c *cliClient) request(req CompletionRequest) ([]string, []byte, error) {
@@ -68,16 +68,31 @@ func (c *cliClient) request(req CompletionRequest) ([]string, []byte, error) {
 	var args []string
 	switch c.provider {
 	case ProviderClaudeCode:
-		args = []string{"-p", "--output-format", "json", "--tools", "", "--no-session-persistence",
+		args = []string{"-p", "--output-format", "stream-json", "--verbose", "--tools", "",
 			"--max-turns", "1", "--permission-mode", "dontAsk", "--disable-slash-commands",
 			"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--settings", `{"disableAllHooks":true}`}
+		if req.OnText != nil {
+			args = append(args, "--include-partial-messages")
+		}
+		switch {
+		case req.Session == nil:
+			args = append(args, "--no-session-persistence")
+		case req.Session.ID != "":
+			args = append(args, "--resume", req.Session.ID)
+		}
 	case ProviderCodex:
-		args = []string{"exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only",
+		args = []string{"exec", "--skip-git-repo-check", "--sandbox", "read-only",
 			"--ignore-user-config", "--json", "-c", "features.shell_tool=false", "-c", "features.unified_exec=false"}
+		if req.Session == nil {
+			args = append(args, "--ephemeral")
+		}
 	case ProviderAntigravity:
 		args = []string{"--input-format", "stream-json", "--output-format", "stream-json",
 			"--disable-slash-commands", "--mode", "plan", "--sandbox", "--settings",
 			`{"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","mcp(*)"]}}`}
+		if req.Session != nil && req.Session.ID != "" {
+			args = append(args, "--conversation", req.Session.ID)
+		}
 		// agy takes -p's value from argv. Its stream protocol accepts stdin instead.
 		frame, err := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"content": prompt}})
 		if err != nil {
@@ -91,6 +106,9 @@ func (c *cliClient) request(req CompletionRequest) ([]string, []byte, error) {
 		args = append(args, "--model", c.model)
 	}
 	if c.provider == ProviderCodex {
+		if req.Session != nil && req.Session.ID != "" {
+			args = append(args, "resume", req.Session.ID)
+		}
 		args = append(args, "-")
 	}
 	return args, input, nil
@@ -114,15 +132,39 @@ func cliEnvironment() []string {
 	return env
 }
 
+// cliOutput hands on what a client prints line by line.
 type cliOutput struct {
-	buf bytes.Buffer
+	line    func([]byte) error
+	pending []byte
+	size    int
 }
 
-func (b *cliOutput) Write(p []byte) (int, error) {
-	if len(p) > maxLLMResponseBytes-b.buf.Len() {
+func (o *cliOutput) Write(p []byte) (int, error) {
+	if o.size += len(p); o.size > maxStreamBytes {
 		return 0, errors.New("llm: CLI response too large")
 	}
-	return b.buf.Write(p)
+	o.pending = append(o.pending, p...)
+	for {
+		i := bytes.IndexByte(o.pending, '\n')
+		if i < 0 {
+			break
+		}
+		if err := o.take(o.pending[:i]); err != nil {
+			return 0, err
+		}
+		o.pending = o.pending[i+1:]
+	}
+	if len(o.pending) > maxLLMResponseBytes {
+		return 0, errors.New("llm: CLI response too large")
+	}
+	return len(p), nil
+}
+
+func (o *cliOutput) take(line []byte) error {
+	if line = bytes.TrimSpace(line); len(line) == 0 {
+		return nil
+	}
+	return o.line(line)
 }
 
 func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
@@ -138,7 +180,8 @@ func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (Comple
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	var output cliOutput
+	reply := cliReply{provider: c.provider, onText: req.OnText}
+	output := cliOutput{line: reply.read}
 	cmd := exec.CommandContext(ctx, c.path, args...)
 	cmd.Dir, cmd.Env = dir, cliEnvironment()
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(input), &output
@@ -150,78 +193,129 @@ func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (Comple
 		}
 		return CompletionResponse{}, fmt.Errorf("llm: %s failed, check the local CLI version and sign-in", c.provider)
 	}
-	return c.decode(output.buf.Bytes(), string(input))
+	if err := output.take(output.pending); err != nil {
+		return CompletionResponse{}, err
+	}
+	if req.Session != nil {
+		req.Session.Provider, req.Session.ID = c.provider, reply.session
+	}
+	return reply.response(c.Model(), string(input))
 }
 
 type cliUsage struct {
-	Input    int `json:"input_tokens"`
 	Output   int `json:"output_tokens"`
 	Thinking int `json:"thinking_tokens"`
 }
 
 var errCLIResponse = errors.New("llm: missing or unsuccessful CLI response")
 
-func (c *cliClient) decode(raw []byte, input string) (CompletionResponse, error) {
-	var content string
-	var usage cliUsage
-	var complete bool
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	for {
-		var event struct {
-			Event   string          `json:"event"`
-			Type    string          `json:"type"`
-			IsError bool            `json:"is_error"`
-			Usage   cliUsage        `json:"usage"`
-			Result  json.RawMessage `json:"result"`
-			Item    struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"item"`
-		}
-		if err := dec.Decode(&event); err == io.EOF {
-			break
-		} else if err != nil || event.IsError || event.Type == "error" || event.Type == "turn.failed" {
-			return CompletionResponse{}, errCLIResponse
-		}
-		switch c.provider {
-		case ProviderClaudeCode:
-			if event.Type != "result" || json.Unmarshal(event.Result, &content) != nil {
-				return CompletionResponse{}, errCLIResponse
-			}
-			usage, complete = event.Usage, true
-		case ProviderCodex:
-			if event.Type == "item.completed" && event.Item.Type == "agent_message" {
-				content = event.Item.Text
-			}
-			if event.Type == "turn.completed" {
-				usage, complete = event.Usage, true
-			}
-		case ProviderAntigravity:
-			if event.Event != "result" {
-				continue
-			}
-			var result struct {
-				Status   string   `json:"status"`
-				Response string   `json:"response"`
-				Usage    cliUsage `json:"usage"`
-			}
-			if json.Unmarshal(event.Result, &result) != nil || result.Status != "SUCCESS" {
-				return CompletionResponse{}, errCLIResponse
-			}
-			content, usage, complete = result.Response, result.Usage, true
+var cliSessionID = regexp.MustCompile(`^[0-9A-Za-z-]{8,64}$`)
+
+// cliReply collects the answer from the events that a client prints, one JSON object to a line.
+type cliReply struct {
+	provider string
+	onText   func(string)
+	soFar    strings.Builder
+	content  string
+	usage    cliUsage
+	session  string
+	complete bool
+}
+
+func (r *cliReply) read(line []byte) error {
+	var event struct {
+		Event        string          `json:"event"`
+		Type         string          `json:"type"`
+		IsError      bool            `json:"is_error"`
+		Usage        cliUsage        `json:"usage"`
+		Result       json.RawMessage `json:"result"`
+		Session      string          `json:"session_id"`
+		Thread       string          `json:"thread_id"`
+		Conversation string          `json:"conversation_id"`
+		Item         struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"item"`
+		StepUpdate struct {
+			StepType string `json:"step_type"`
+			Text     string `json:"text_delta"`
+		} `json:"step_update"`
+	}
+	if err := json.Unmarshal(line, &event); err != nil || event.IsError || event.Type == "error" || event.Type == "turn.failed" {
+		return errCLIResponse
+	}
+	for _, id := range []string{event.Session, event.Thread, event.Conversation} {
+		if cliSessionID.MatchString(id) {
+			r.session = id
 		}
 	}
-	content = strings.TrimSpace(content)
-	if !complete || content == "" {
+	switch r.provider {
+	case ProviderClaudeCode:
+		switch event.Type {
+		case "stream_event":
+			var part struct {
+				Event struct {
+					Delta struct {
+						Text string `json:"text"`
+					} `json:"delta"`
+				} `json:"event"`
+			}
+			if json.Unmarshal(line, &part) == nil {
+				r.wrote(part.Event.Delta.Text)
+			}
+		case "result":
+			if json.Unmarshal(event.Result, &r.content) != nil {
+				return errCLIResponse
+			}
+			r.usage, r.complete = event.Usage, true
+		}
+	case ProviderCodex:
+		if event.Type == "item.completed" && event.Item.Type == "agent_message" {
+			r.content = event.Item.Text
+		}
+		if event.Type == "turn.completed" {
+			r.usage, r.complete = event.Usage, true
+		}
+	case ProviderAntigravity:
+		if event.Event == "step_update" && event.StepUpdate.StepType == "agent_response" {
+			r.wrote(event.StepUpdate.Text)
+		}
+		if event.Event != "result" {
+			return nil
+		}
+		var result struct {
+			Status   string   `json:"status"`
+			Response string   `json:"response"`
+			Usage    cliUsage `json:"usage"`
+		}
+		if json.Unmarshal(event.Result, &result) != nil || result.Status != "SUCCESS" {
+			return errCLIResponse
+		}
+		r.content, r.usage, r.complete = result.Response, result.Usage, true
+	}
+	return nil
+}
+
+func (r *cliReply) wrote(text string) {
+	if r.onText == nil || text == "" {
+		return
+	}
+	r.soFar.WriteString(text)
+	r.onText(r.soFar.String())
+}
+
+func (r *cliReply) response(model, input string) (CompletionResponse, error) {
+	content := strings.TrimSpace(r.content)
+	if !r.complete || content == "" {
 		return CompletionResponse{}, errCLIResponse
 	}
-	// Clients count their own instructions too, or leave out what they cached. This is what KYUU sent.
-	usage.Input = EstimateTokens(input)
-	if usage.Output <= 0 {
-		usage.Output = EstimateTokens(content)
+	if r.usage.Output <= 0 {
+		r.usage.Output = EstimateTokens(content)
 	}
 	return CompletionResponse{
-		Content: content, Model: c.Model(), PromptTokens: usage.Input,
-		CompletionTokens: usage.Output + max(0, usage.Thinking),
+		Content: content, Model: model,
+		// Clients count their own instructions too, or leave out what they cached. This is what KYUU sent.
+		PromptTokens:     EstimateTokens(input),
+		CompletionTokens: r.usage.Output + max(0, r.usage.Thinking),
 	}, nil
 }
