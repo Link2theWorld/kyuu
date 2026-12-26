@@ -30,6 +30,7 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 | `internal/secrets` | Module 2 read-only static credential scanner emitting SHA-256 fingerprints and metadata without retaining plaintext secret values |
 | `internal/egress` | Module 3 outbound policy parsers (`iptables`, `nftables`, `ufw`, Docker networks, cloud security groups), connection and DNS aggregation, anomaly rules, optional RDAP check, and `ufw` / `nftables` allowlist and rollback generator |
 | `internal/cloudflare` | Read-only DNS / zone exposure collector, `WAFApprovalGate` (opt-in Managed Challenge), `CrowdSecClient`, and Caddy / Nginx / Cloudflare WAF virtual-patch drafts (`NDAY-03/temporary-virtual-patch`) |
+| `internal/board` | Rows of the public leaderboard: the prefilled GitHub issue, its strict parser, and `kyuu-board`, which `.github/workflows/board.yml` runs |
 | `internal/cloud` | Read-only AWS, Hetzner, DigitalOcean, Vultr, and GCP collectors; GitHub Org, GitLab Group, Google Workspace, Entra ID, and Okta collectors; cloud IAM and security group rules; cross-source offboarded identity correlation |
 | `internal/k8s` | Read-only K3s / Kubernetes ServiceAccount collector (pods, workloads, services, Ingress, ClusterRoleBindings, Secret metadata only) and runtime least-privilege rules |
 | `internal/zerotrust` | v0.1 Zero Trust rules (`ZT-02`, `ZT-06`, plus `ZT-01` secret linkage) and coverage-paired scorer |

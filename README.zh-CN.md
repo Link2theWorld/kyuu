@@ -60,7 +60,7 @@ chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm
 ```
 
-没有安全基础，可以从闯关开始：运行 `./kyuu serve --dashboard`，在浏览器打开 <http://127.0.0.1:8787/levels>。五个小关卡，每关讲一件事；最后一关修好自己服务器上的第一个问题。
+没有安全基础，可以从闯关开始：运行 `./kyuu serve --dashboard`，在浏览器打开 <http://127.0.0.1:8787/levels>。五个小关卡，每关讲一件事；最后一关修好自己服务器上的第一个问题。地图下面是战绩：段位按真实服务器上做过的事算，可以存成图片，图片里没有服务器名和地址。排行榜点了才会从项目网站读取；登记要自己在 GitHub 上提交，内容公开。
 
 <details>
 <summary>用 <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> 校验下载的文件</summary>

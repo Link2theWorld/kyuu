@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/netip"
 	"path"
 	"slices"
 	"sort"
@@ -359,11 +360,181 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	if err != nil {
 		return HomeResponse{}, err
 	}
-	s.fillDecoyActivity(&out, decoys, events, verified, steps, now)
+	used := s.fillDecoyActivity(&out, decoys, events, verified, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
-	out.Abuse, err = s.homeAbuse(ctx)
-	return out, err
+
+	var reports []core.AbuseReport
+	switch {
+	case s.cfg.Abuse != nil:
+		reports, err = s.cfg.Store.ListAbuseReports(ctx)
+		if err != nil {
+			return HomeResponse{}, err
+		}
+		out.Abuse = s.homeAbuseFrom(reports)
+	case !out.Sample && !out.Locked:
+		reports, err = s.cfg.Store.ListAbuseReports(ctx, core.AbuseSent, core.AbuseByHand)
+		if err != nil {
+			return HomeResponse{}, err
+		}
+	}
+	if !out.Sample && !out.Locked {
+		out.Record, err = s.homeRecord(ctx, out.Checked, facts, findings, fixed, decoys, used, events, reports, defense.Blocking.Owners, now)
+		if err != nil {
+			return HomeResponse{}, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) homeRecord(
+	ctx context.Context,
+	checked int,
+	facts []core.Fact,
+	findings []core.Finding,
+	fixed int,
+	decoys []core.IssuedTrap,
+	used map[string]bool,
+	events []core.TrapTriggerEvent,
+	reports []core.AbuseReport,
+	liveOwners []HomeOwner,
+	now time.Time,
+) (*HomeRecord, error) {
+	hist, err := s.cfg.Store.RecordHistory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	own, err := s.recordOwnPrefixes(ctx, liveOwners)
+	if err != nil {
+		return nil, err
+	}
+
+	earliest := hist.Since
+	earlier := func(t time.Time) {
+		if !t.IsZero() && (earliest.IsZero() || t.Before(earliest)) {
+			earliest = t.UTC()
+		}
+	}
+
+	audited := checked > 0 || hist.Audited
+	if checked > 0 {
+		for _, f := range facts {
+			if f.Kind == "host.meta" {
+				earlier(f.CollectedAt)
+			}
+		}
+	}
+	for _, f := range findings {
+		if f.Status == core.StatusFixed && !f.Live() && f.RuleID != zerotrust.RuleUnconfirmedChange {
+			earlier(f.FirstSeenAt)
+		}
+	}
+
+	decoysCount := 0
+	for _, t := range decoys {
+		if !t.Active && !used[t.ID] {
+			continue
+		}
+		decoysCount++
+		earlier(t.CreatedAt)
+	}
+
+	caught := make(map[string]bool)
+	for _, ev := range events {
+		if ev.SelfTest || ev.PublicScanner || ev.TriggeredAt.After(now) {
+			continue
+		}
+		intrusion := ev.Tier == core.TrapTierInternal && ev.Kind == core.TrapEventIntrusion
+		probe := ev.Tier == core.TrapTierExternal && ev.Kind == core.TrapEventRecon
+		if !intrusion && !probe {
+			continue
+		}
+		src := strings.TrimSpace(ev.SourceIP)
+		if src == "" {
+			continue
+		}
+		if p, err := core.ParseAddrOrPrefix(src); err == nil && slices.ContainsFunc(own, p.Overlaps) {
+			continue
+		}
+		caught[core.ClientKey(src)] = true
+		earlier(ev.TriggeredAt)
+	}
+
+	reported := 0
+	for _, r := range reports {
+		if r.Status != core.AbuseSent && r.Status != core.AbuseByHand {
+			continue
+		}
+		reported++
+		if !r.SentAt.IsZero() {
+			earlier(r.SentAt)
+		} else {
+			earlier(r.CreatedAt)
+		}
+	}
+
+	rec := &HomeRecord{
+		Fixed:    fixed + hist.Fixed,
+		Decoys:   decoysCount,
+		Caught:   len(caught) + hist.Caught,
+		Reported: reported,
+	}
+	if !earliest.IsZero() {
+		rec.Since = earliest.UTC().Format("2006-01-02")
+	}
+	if audited {
+		rec.Rank = 1
+		if rec.Fixed > 0 {
+			rec.Rank = 2
+			if rec.Decoys > 0 {
+				rec.Rank = 3
+				if rec.Caught > 0 {
+					rec.Rank = 4
+					if rec.Reported > 0 {
+						rec.Rank = 5
+					}
+				}
+			}
+		}
+	}
+	return rec, nil
+}
+
+// recordOwnPrefixes lists the owner and allowlisted networks excluded from HomeRecord.Caught.
+func (s *Server) recordOwnPrefixes(ctx context.Context, liveOwners []HomeOwner) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	add := func(raw string) {
+		if p, err := core.ParseAddrOrPrefix(raw); err == nil {
+			out = append(out, p)
+		}
+	}
+	if s.cfg.AppConfig != nil {
+		for _, raw := range s.cfg.AppConfig.Enforcement.AllowCIDRs {
+			add(raw)
+		}
+		for _, raw := range s.cfg.AppConfig.AutoDefense.IgnoreCIDRs {
+			add(raw)
+		}
+		for _, t := range s.cfg.AppConfig.Targets {
+			add(t.Host)
+			add(t.PublicIP)
+		}
+	}
+	owners, err := s.cfg.Store.Owners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range owners {
+		if !o.Removed && o.How != core.SeenVisitors {
+			add(o.Address)
+		}
+	}
+	for _, o := range liveOwners {
+		if o.How != core.SeenVisitors {
+			add(o.Address)
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) command(args ...string) string {
@@ -669,7 +840,7 @@ func incidentsOf(intrusions []HomeIntrusion, attacks map[string]*incident.Attack
 	return out
 }
 
-func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, events []core.TrapTriggerEvent, verified map[string]bool, steps map[string]IntrusionProgress, now time.Time) {
+func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, events []core.TrapTriggerEvent, verified map[string]bool, steps map[string]IntrusionProgress, now time.Time) map[string]bool {
 	byID := make(map[string]core.IssuedTrap, len(decoys))
 	byToken := make(map[string]core.IssuedTrap, len(decoys))
 	for _, t := range decoys {
@@ -803,4 +974,5 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 		}
 		return a.Host < b.Host
 	})
+	return used
 }

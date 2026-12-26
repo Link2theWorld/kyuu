@@ -1,0 +1,79 @@
+name: Leaderboard
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  update:
+    # Off unless the repository variable BOARD is "true".
+    if: vars.BOARD == 'true' && startsWith(github.event.issue.title, '[board]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: board
+      queue: max
+    permissions:
+      contents: write
+      issues: write
+      pages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check out gh-pages
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          path: .board-pages # with the token, for the push below
+
+      - name: Put the entry into the board
+        id: merge
+        env:
+          BOARD_ISSUE_BODY: ${{ github.event.issue.body }}
+          BOARD_ACCOUNT_ID: ${{ github.event.issue.user.id }}
+        run: |
+          go build -o "$RUNNER_TEMP/kyuu-board" ./internal/board/cmd/kyuu-board
+          status=0
+          "$RUNNER_TEMP/kyuu-board" .board-pages/board.json || status=$?
+          case "$status" in
+            0) echo "accepted=true" >> "$GITHUB_OUTPUT" ;;
+            2) echo "accepted=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+      # A push with the token of a workflow does not start a build of the site, so the last step asks for one.
+      - name: Publish the board
+        if: steps.merge.outputs.accepted == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd .board-pages
+          git add board.json
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "chore(board): update board.json"
+          git push origin HEAD:gh-pages
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent
+
+      - name: Close issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ACCEPTED: ${{ steps.merge.outputs.accepted }}
+        run: |
+          if [ "$ACCEPTED" = "true" ]; then
+            gh issue close "$ISSUE_NUMBER" --reason completed --comment "The entry is on the board."
+          else
+            gh issue close "$ISSUE_NUMBER" --reason "not planned" --comment "This is not an entry that the console made."
+          fi

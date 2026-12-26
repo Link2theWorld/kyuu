@@ -138,6 +138,47 @@ export const TEXT = {
   listAgain: ['再看一遍这些命令', 'List these commands again', '이 명령 다시 보기', 'コマンドをもう一度表示する'],
   regular: ['想让 KYUU 定时体检，在它的终端里输入口令。', 'For regular checks, type the passphrase into the terminal of KYUU.', '정기 점검을 하려면 KYUU의 터미널에 암호를 입력하세요.', '定期的に点検するには、KYUU のターミナルにパスフレーズを入力します。'],
   openPage: ['打开「{page}」', 'Open {page}', '“{page}” 열기', '「{page}」を開く'],
+
+  // Rank, record picture and leaderboard
+  recordTitle: ['战绩', 'Record', '기록', '戦績'],
+  rankNow: ['当前段位', 'Current rank', '현재 단계', '現在のランク'],
+  rankNames: {
+    0: ['尚无段位', 'No rank yet', '단계 없음', 'ランクなし'],
+    1: ['看门人', 'Gatekeeper', '문지기', '門番'],
+    2: ['修理匠', 'Fixer', '수리공', '修理屋'],
+    3: ['布阵者', 'Setter', '배치자', '配置者'],
+    4: ['捕手', 'Catcher', '포획자', '捕獲者'],
+    5: ['守护者', 'Guardian', '수호자', '守護者'],
+  },
+  statFixed: ['修好', 'Fixed', '고침', '修正'],
+  statCaught: ['抓到', 'Caught', '포획', '捕獲'],
+  statReported: ['举报', 'Reported', '신고', '通報'],
+  next1: ['下一步：体检读一遍自己的服务器', 'Next: a check reads your server', '다음: 내 서버를 점검합니다', '次：自分のサーバーを点検します'],
+  next2: ['下一步：修好一个问题', 'Next: fix one problem', '다음: 문제 하나 고치기', '次：問題を1つ直す'],
+  next3: ['下一步：放一份诱饵', 'Next: put a decoy in place', '다음: 미끼 놓기', '次：おとりを置く'],
+  next4: ['下一步：诱饵抓到攻击者', 'Next: a decoy catches an attacker', '다음: 미끼로 공격자를 잡습니다', '次：おとりで攻撃者を捕らえます'],
+  next5: ['下一步：向攻击者的服务商举报', 'Next: report the attacker to their provider', '다음: 공격자의 제공업체에 신고하기', '次：攻撃者の事業者に通報する'],
+  allDone: ['已到最高段位', 'Highest rank reached', '최고 단계 도달', '最高ランク到達'],
+  saveImage: ['保存图片', 'Save image', '이미지 저장', '画像を保存'],
+  copyImage: ['复制图片', 'Copy image', '이미지 복사', '画像をコピー'],
+  imageSaved: ['图片已保存', 'Image saved', '이미지를 저장했습니다', '画像を保存しました'],
+  sinceLabel: ['开始日', 'Since', '시작일', '開始日'],
+
+  // Leaderboard
+  boardTitle: ['排行榜', 'Leaderboard', '순위표', 'ランキング'],
+  boardOpen: ['看看大家的', 'Show the board', '순위 보기', 'ランキングを見る'],
+  boardClosed: ['排行榜还没有开放', 'The leaderboard is not open yet', '순위표가 아직 열리지 않았습니다', 'ランキングはまだ公開されていません'],
+  placeCol: ['名次', 'Place', '순위', '順位'],
+  nicknameLabel: ['昵称', 'Nickname', '닉네임', 'ニックネーム'],
+  meBadge: ['你', 'You', '나', '自分'],
+  boardJoin: ['去登记', 'Join the board', '등록하기', '登録する'],
+  boardFacts: [
+    '登记公开可见，包含昵称、抓到和举报的数字，以及你的 GitHub 名字。',
+    'The entry is public. It shows the nickname, the two numbers and your GitHub name.',
+    '공개된 목록에 올라가며, 닉네임과 두 숫자, GitHub 이름이 표시됩니다.',
+    '登録は公開され、ニックネームと2つの数字、GitHub 名が表示されます。',
+  ],
+  openFormLink: ['打开 GitHub 表单', 'Open the GitHub form', 'GitHub 양식 열기', 'GitHub フォームを開く'],
 };
 
 // What to do about a server that the last check did not read, by reason. The reasons are in i18n.js under "w:".

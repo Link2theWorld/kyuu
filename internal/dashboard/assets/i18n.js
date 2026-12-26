@@ -254,6 +254,7 @@ const T = {
   xDry: ['只演练，没有执行', 'Dry run, not applied', '모의 실행만 함', '予行のみ、未実行'],
   xRefused: ['安全规则不允许', 'Stopped by safety rules', '안전 규칙이 막음', '安全規則により中止'],
   xFailed: ['没有成功', 'Failed', '실패', '失敗'],
+  badName: ['昵称要 2 到 20 个字，只用文字、数字、空格和短横', '2 to 20 letters, digits, spaces or hyphens', '글자, 숫자, 공백, 하이픈으로 2~20자', '文字、数字、空白、ハイフンで2～20文字'],
 
   // Why something is not possible
   noRuntime: ['拦截还没开启。在 kyuu.yaml 里把 enforcement.mode 设为 approve_only，再重启 KYUU。', 'Blocking is not set up. Set enforcement.mode to approve_only in kyuu.yaml, then restart KYUU.', '차단이 설정되지 않았습니다. kyuu.yaml에서 enforcement.mode를 approve_only로 설정하고 KYUU를 다시 시작하세요.', 'ブロックが未設定です。kyuu.yaml の enforcement.mode を approve_only にして、KYUU を再起動してください。'],
@@ -395,7 +396,7 @@ export const REASONS = {
   waf_modify: 'noModify', approver: 'noApprover', paused: 'notNow', handled: 'handled', late: 'xLate',
   refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', old_script: 'oldScript', address: 'notAddress',
   server: 'notServer', no_key_file: 'noKeyFile', passphrase: 'wrongPassphrase', has_blocks: 'hasBlocks',
-  unknown_key: 'unknownKey', key_refused: 'keyRefused', no_answer: 'noAnswer', busy: 'chatBusy', sign_in: 'signIn', offline: 'offline',
+  unknown_key: 'unknownKey', key_refused: 'keyRefused', no_answer: 'noAnswer', busy: 'chatBusy', bad_name: 'badName', sign_in: 'signIn', offline: 'offline',
 };
 
 export const fill = (text, v) => text.replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');

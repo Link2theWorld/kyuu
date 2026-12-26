@@ -31,6 +31,7 @@ const (
 	CodeUnknownKey    = "unknown_key" // nothing about the API key says whose it is
 	CodeKeyRefused    = "key_refused" // the AI provider does not accept the API key
 	CodeNoAnswer      = "no_answer"   // the AI provider did not answer the test question
+	CodeBadName       = "bad_name"    // a name that the leaderboard does not take
 	CodeSignIn        = "sign_in"
 )
 
