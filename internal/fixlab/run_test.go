@@ -405,10 +405,14 @@ func (r *run) expect(problem bool) {
 	if r.attack == nil {
 		return
 	}
-	if err := r.attack(r.h); (err == nil) != problem {
-		if problem {
-			r.fatalf("a stranger cannot do it: %v", err)
-		}
+	err := r.attack(r.h)
+	for until := time.Now().Add(30 * time.Second); problem && err != nil && time.Now().Before(until); err = r.attack(r.h) {
+		time.Sleep(time.Second) // a service has just started
+	}
+	if problem && err != nil {
+		r.fatalf("a stranger cannot do it: %v", err)
+	}
+	if !problem && err == nil {
 		r.fatalf("a stranger can still do it")
 	}
 }

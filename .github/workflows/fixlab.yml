@@ -80,8 +80,11 @@ jobs:
           FIXLAB_RESULTS: ${{ runner.temp }}/results
           RUN: TestFixes/${{ matrix.fix }}/${{ inputs.setup || '.*' }}/${{ matrix.system }}
         # The servers write as root. Docker on one of them loads br_netfilter, and the rules of the runner would then
-        # drop what the machines of the lab send each other.
+        # drop what the machines of the lab send each other. The profiles of AppArmor on the runner go by the path of a
+        # program, also in the servers.
         run: |
+          find /etc/apparmor.d -maxdepth 1 -type f -exec sudo apparmor_parser -R {} \; 2>/dev/null || true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo modprobe br_netfilter
           sudo sysctl -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0
           sudo -E env "PATH=$PATH" go test -tags fixlab -timeout 0 ./internal/fixlab -v -run "$RUN"
