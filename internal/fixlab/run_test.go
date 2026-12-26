@@ -262,7 +262,7 @@ func (r *run) try(l *lab, sys System) {
 		r.typeAll(plan.Commands)
 	}
 	if r.setup.after != nil {
-		if real() { // its port opens later than that of a stand-in
+		if r.works != nil {
 			r.h.wait("the service to start", patience(time.Minute), func() error { return r.works(r.h) })
 		}
 		r.sameReach(r.closes) // by the commands alone
