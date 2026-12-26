@@ -151,7 +151,7 @@ $setups = @(
         State = { Get-Firewall }; Works = { Connect-Port 3389; Connect-Port 22 }
     },
     @{
-        Name = 'WIN-02/enable-firewall-profile: the firewall is off'; Rule = 'zt02.windows_firewall_disabled'; Asset = 'win:firewall'
+        Name = 'WIN-02/enable-firewall-profile: the firewall is off'; Rule = 'zt02.windows_firewall_disabled'; Asset = 'win:firewall'; Guarded = $true
         Make = { Set-NetFirewallProfile -Profile Private, Public -Enabled False }
         State = { Get-Firewall }
     },
@@ -162,6 +162,7 @@ $setups = @(
     },
     @{
         Name = 'WIN-06/disable-smb1: file sharing with SMB 1'; Rule = 'zt05.windows_smb1_enabled'; Asset = 'win:smb1'
+        Missing = { (Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol).State -ne 'Enabled' } # installing it takes a restart
         Make = { Set-SmbServerConfiguration -EnableSMB1Protocol $true -Force }
         State = { (Get-SmbServerConfiguration).EnableSMB1Protocol }
     },
@@ -192,7 +193,9 @@ $failed = 0
 $summary = "| Fix | $((Get-CimInstance Win32_OperatingSystem).Caption) |`n| --- | --- |`n"
 foreach ($setup in $setups) {
     Write-Host "=== $($setup.Name)"
-    try { Test-Setup $setup; $outcome = 'pass' } catch { $failed++; $outcome = 'fail'; Write-Host ($_ | Out-String) }
+    try {
+        if ($setup.Missing -and (& $setup.Missing)) { $outcome = 'n/a, this system comes without it' } else { Test-Setup $setup; $outcome = 'pass' }
+    } catch { $failed++; $outcome = 'fail'; Write-Host ($_ | Out-String) }
     Write-Host "--- $outcome"
     $summary += "| $($setup.Name) | $outcome |`n"
 }
