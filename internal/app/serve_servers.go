@@ -245,6 +245,7 @@ end() {
     [ "$status" -eq 0 ] || printf '\n%%s\n' %[4]s
 }
 trap end EXIT
+trap 'exit 130' INT TERM HUP
 printf '%%s\n' %[5]s
 
 # 1. Log in and read the identity of the server.

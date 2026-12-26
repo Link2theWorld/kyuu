@@ -3,7 +3,7 @@
 Last updated: 2026-12-25
 Website: https://link2theworld.github.io/kyuu/
 Repository: https://github.com/Link2theWorld/kyuu
-Latest Release: v0.9.0 (2026-12-26)
+Latest Release: v0.10.0 (2026-12-26)
 License: Apache-2.0 (from v0.5.2 onward; v0.3.0–v0.5.1 remain AGPL-3.0-only)
 
 ---
@@ -62,4 +62,4 @@ Six design red lines:
 
 ## 5. 中文核心摘要
 
-KYUU（v0.9.0，Apache-2.0）是面向独立开发者、站点运营者、Homelab 与精简工程团队的开源自托管 CTEM、VPS 安全审计与自托管 AI 安全防御平台（轻量级 Wazuh 替代方案）：单静态 Go 二进制 + 嵌入式 SQLite（空闲时约 `35 MB` 内存），零 Elasticsearch/Kafka/Neo4j 依赖，无需在目标机安装常驻 Agent。通过只读 SSH（`kyuu-ro`）与只读 API 审计 Linux/Windows/Docker/K8s/云账号/AD 及自托管 AI 服务（Ollama、Open WebUI、LiteLLM、vLLM、MCP Inspector），结合 OSV/KEV/EPSS 按真实可达性排序 N-day，内置 6 条务实零信任评分、出站白名单生成、两级金丝雀诱饵（HTTP/Postgres/SMTP）、隔离 DMZ AI 焦油坑、独立写身份（`kyuu-enforce`）防锁死可逆限时阻断、Ed25519 + STIX 2.1 取证证据包、多语言 Web 控制台与只读脱敏 MCP 服务。支持 `--no-llm` 完全确定性运行，严格零反攻（no hack-back）。
+KYUU（v0.10.0，Apache-2.0）是面向独立开发者、站点运营者、Homelab 与精简工程团队的开源自托管 CTEM、VPS 安全审计与自托管 AI 安全防御平台（轻量级 Wazuh 替代方案）：单静态 Go 二进制 + 嵌入式 SQLite（空闲时约 `35 MB` 内存），零 Elasticsearch/Kafka/Neo4j 依赖，无需在目标机安装常驻 Agent。通过只读 SSH（`kyuu-ro`）与只读 API 审计 Linux/Windows/Docker/K8s/云账号/AD 及自托管 AI 服务（Ollama、Open WebUI、LiteLLM、vLLM、MCP Inspector），结合 OSV/KEV/EPSS 按真实可达性排序 N-day，内置 6 条务实零信任评分、出站白名单生成、两级金丝雀诱饵（HTTP/Postgres/SMTP）、隔离 DMZ AI 焦油坑、独立写身份（`kyuu-enforce`）防锁死可逆限时阻断、Ed25519 + STIX 2.1 取证证据包、多语言 Web 控制台与只读脱敏 MCP 服务。支持 `--no-llm` 完全确定性运行，严格零反攻（no hack-back）。
