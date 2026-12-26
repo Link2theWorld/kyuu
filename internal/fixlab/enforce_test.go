@@ -3,9 +3,11 @@
 package fixlab
 
 import (
+	"bufio"
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +21,10 @@ import (
 )
 
 const (
-	goneV4 = "203.0.113.249" // a server in kyuu.yaml that is switched off
-	phone  = "192.0.2.77"    // where the administrator is on the road, see phoneTerminal
+	goneV4  = "203.0.113.249"     // a server in kyuu.yaml that is switched off
+	phone   = "192.0.2.77"        // where the administrator is on the road, see phoneTerminal
+	phoneV6 = "2001:db8:51:1::77" // the same over IPv6
+	adminV6 = "2001:db8:50::50"   // the laptop over IPv6, see overIPv6
 
 	ttl = "1h"
 )
@@ -33,11 +37,13 @@ var enforceCases = []struct {
 }{
 	{"guesser", nil, blocksTheGuesser},
 	{"owner", nil, leavesTheOwnerAlone},
-	{"botnet", nil, blocksABotnet},
+	{"ipv6", overIPv6, blocksOverIPv6},
+	{"botnet", twoContainers, blocksABotnet},
 	{"expiry", nil, endsWithoutKYUU},
 	{"lost-rules", nil, putsLostRulesBack},
 	{"limit", nil, limitsOneSource},
 	{"container-port", twoContainers, closesTheRightPort},
+	{"container-source", withIptables, keepsSourcesOutOfContainers},
 	{"stop", nil, stopsAtOnce},
 }
 
@@ -194,11 +200,17 @@ func (h *host) foreign() string {
 // reaches says which of the ports 22, 80, 8080 and 8081 a stranger can connect to: "v4:80 v6:80".
 func (h *host) reaches() string {
 	h.t.Helper()
-	out, err := h.stranger(`
+	return h.reachesFrom(strangerV4, strangerV6)
+}
+
+// reachesFrom does the same for two addresses of the machine of the stranger.
+func (h *host) reachesFrom(v4, v6 string) string {
+	h.t.Helper()
+	out, err := h.stranger(fmt.Sprintf(`
 		for p in 22 80 8080 8081; do
-			( timeout 2 bash -c ": < /dev/tcp/$V4/$p" 2>/dev/null && echo v4:$p ) &
-			( timeout 2 bash -c ": < /dev/tcp/$V6/$p" 2>/dev/null && echo v6:$p ) &
-		done; wait`)
+			( nc -z -w2 -s %s "$V4" $p 2>/dev/null && echo v4:$p ) &
+			( nc -z -w2 -s %s "$V6" $p 2>/dev/null && echo v6:$p ) &
+		done; wait`, v4, v6))
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -217,6 +229,14 @@ func (h *host) wantReach(when, want string) {
 	}
 }
 
+// wantOthersReach checks what somebody reaches who is not blocked.
+func (h *host) wantOthersReach(when, want string) {
+	h.t.Helper()
+	if got := h.reachesFrom(shopV4, shopV6); got != want {
+		h.t.Fatalf("%s: others reach %q, want %q", when, got, want)
+	}
+}
+
 func (h *host) waitReach(what string, limit time.Duration, want string) {
 	h.t.Helper()
 	h.wait(what, limit, func() error {
@@ -227,20 +247,21 @@ func (h *host) waitReach(what string, limit time.Duration, want string) {
 	})
 }
 
-// guess tries passwords for many accounts, from the machine that run runs scripts on.
-func (h *host) guess(run func(string) (string, error), options string) {
+// guess tries passwords for many accounts at an address of the host, from the machine that run runs scripts on.
+func (h *host) guess(run func(string) (string, error), at, options string) {
 	h.t.Helper()
 	if _, err := run(fmt.Sprintf(`
 		for u in root admin test oracle ubuntu git deploy mysql postgres www backup nagios ftp guest; do
 			timeout 15 sshpass -p wrong ssh %s -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 				-o LogLevel=ERROR -o ConnectTimeout=5 -o NumberOfPasswordPrompts=1 $u@%s true || true
-		done`, options, h.v4)); err != nil {
+		done`, options, at)); err != nil {
 		h.t.Fatal(err)
 	}
 }
 
 const (
 	all    = "v4:22 v4:80 v6:22 v6:80"
+	onlyV4 = "v4:22 v4:80"
 	onlyV6 = "v6:22 v6:80"
 )
 
@@ -251,22 +272,12 @@ func blocksTheGuesser(h *host) {
 	h.serve("--auto-defend --auto-defense-mode auto --allow-firewall-hot-deploy --ssh-log ssh.log")
 	admin := h.terminal()
 	h.wantReach("before", all)
-	h.guess(h.stranger, "")
+	h.guess(h.stranger, h.v4, "")
 	h.waitReach("KYUU to block the stranger", 3*time.Minute, onlyV6)
 	if _, status := admin.typeCommand("true"); status != "0" {
 		h.t.Error("the open terminal of the administrator is gone")
 	}
-	var id string
-	h.wait("the end of the trial", time.Minute, func() error {
-		for _, r := range h.actions() {
-			if r.Subject == strangerV4 && r.Status == core.EnforcementActive && r.Auto && r.Trial != nil && r.Trial.Result == core.TrialPassed {
-				id = r.ID
-				return nil
-			}
-		}
-		return fmt.Errorf("actions: %+v", h.actions())
-	})
-	if out, err := h.kyuu("enforce rollback " + id + " --mistake"); err != nil {
+	if out, err := h.kyuu("enforce rollback " + h.blockedByItself(strangerV4) + " --mistake"); err != nil {
 		h.t.Fatalf("%v\n%s", err, out)
 	}
 	h.wantReach("after the undo", all)
@@ -279,16 +290,34 @@ func blocksTheGuesser(h *host) {
 	}
 }
 
+// blockedByItself waits until KYUU has blocked a source without a person and is done with the trial, and returns the action.
+func (h *host) blockedByItself(source string) (id string) {
+	h.t.Helper()
+	h.wait("the end of the trial", time.Minute, func() error {
+		for _, r := range h.actions() {
+			if r.Subject == source && r.Status == core.EnforcementActive && r.Auto && r.Trial != nil && r.Trial.Result == core.TrialPassed {
+				id = r.ID
+				return nil
+			}
+		}
+		return fmt.Errorf("actions: %+v", h.actions())
+	})
+	return id
+}
+
 // phoneTerminal opens a login of the administrator from another machine than the one that runs KYUU. The laptop answers
 // for its address without having it, so KYUU does not take it for its own.
-func (h *host) phoneTerminal() (*terminal, func() error) {
+func (h *host) phoneTerminal(from, to string) (*terminal, func() error) {
 	h.t.Helper()
-	h.laptop("ip route replace local " + phone + "/32 dev lo")
-	laptop, _ := addresses(h.lab.admin, wanName)
-	if _, err := docker(nil, "exec", h.lab.outer, "ip", "route", "replace", phone, "via", laptop); err != nil {
+	h.laptop("ip route replace local " + from + " dev lo")
+	laptop, laptop6 := addresses(h.lab.admin, wanName)
+	if strings.Contains(from, ":") {
+		laptop = laptop6
+	}
+	if _, err := docker(nil, "exec", h.lab.outer, "ip", "route", "replace", from, "via", laptop); err != nil {
 		h.t.Fatal(err)
 	}
-	args := append([]string{"-b", phone}, h.sshArgs(h.v4)...)
+	args := append([]string{"-b", from}, h.sshArgs(to)...)
 	term := h.newTerminal(append([]string{"ssh", "-tt"}, args...)...)
 	h.t.Cleanup(func() { term.stop(); <-term.ended })
 	return term, func() error {
@@ -303,18 +332,30 @@ func leavesTheOwnerAlone(h *host) {
 	h.sshLog()
 	h.serve("--auto-defend --auto-defense-mode auto --allow-firewall-hot-deploy --ssh-log ssh.log")
 	desk := h.terminal()
-	mobile, newLogin := h.phoneTerminal()
-	h.guess(h.tryLaptop, "-b "+phone)
+	mobile, newLogin := h.phoneTerminal(phone, h.v4)
+	h.guess(h.tryLaptop, h.v4, "-b "+phone)
+	h.asksAbout(phone)
+	h.blockAround("192.0.2.64/27", newLogin, mobile, desk)
+}
+
+// asksAbout waits for the request to block an address of the owner.
+func (h *host) asksAbout(source string) {
+	h.t.Helper()
 	h.wait("KYUU to ask about the owner", 3*time.Minute, func() error {
 		for _, r := range h.actions() {
-			if r.Subject == phone && r.Status == core.EnforcementPending && r.Owner != nil && r.Owner.How == core.OwnerByKey {
+			if r.Subject == source && r.Status == core.EnforcementPending && r.Owner != nil && r.Owner.How == core.OwnerByKey {
 				return nil
 			}
 		}
 		return fmt.Errorf("actions: %+v", h.actions())
 	})
+}
 
-	out, _ := h.kyuu("enforce apply --target web --mode auto --allow-firewall-hot-deploy --confirmed --json --kind block_source --source 192.0.2.64/27 --ttl " + ttl)
+// blockAround lets a person block a network in which the administrator has a login. Every open one goes on, and a new one is
+// refused until the undo.
+func (h *host) blockAround(network string, newLogin func() error, open ...*terminal) {
+	h.t.Helper()
+	out, _ := h.kyuu("enforce apply --target web --mode auto --allow-firewall-hot-deploy --confirmed --json --kind block_source --source " + network + " --ttl " + ttl)
 	var res struct {
 		ID     string `json:"action_id"`
 		Status string `json:"status"`
@@ -328,9 +369,9 @@ func leavesTheOwnerAlone(h *host) {
 	if err := newLogin(); err == nil || !strings.Contains(err.Error(), "timed out") {
 		h.t.Errorf("the network is not blocked: %v", err)
 	}
-	for name, term := range map[string]*terminal{"in the blocked network": mobile, "elsewhere": desk} {
+	for i, term := range open {
 		if out, status := term.typeCommand("uname -s"); status != "0" || !strings.Contains(out, "Linux") {
-			h.t.Errorf("the open terminal %s: %q", name, out)
+			h.t.Errorf("open terminal %d: %q", i, out)
 		}
 	}
 	for _, r := range h.actions() {
@@ -344,16 +385,75 @@ func leavesTheOwnerAlone(h *host) {
 	h.wait("a new login after the undo", time.Minute, newLogin) // OpenSSH 9.8 and later refuse whoever mistyped for some seconds
 }
 
-// Seventy addresses look for secret files, and that of the administrator is among them. One answer blocks all but his with
-// one list. A person unblocks one address, and the stop ends the rest.
+// overIPv6 lets KYUU log in to the server over IPv6, from a network that is not that of the server.
+func overIPv6(h *host) {
+	h.laptop(fmt.Sprintf(`ip addr replace %[1]s/128 dev lo && ip route replace 2001:db8:113::/64 dev eth0 src %[1]s metric 10`, adminV6))
+	_, laptop := addresses(h.lab.admin, wanName)
+	if _, err := docker(nil, "exec", h.lab.outer, "ip", "route", "replace", adminV6, "via", laptop); err != nil {
+		h.t.Fatal(err)
+	}
+	h.laptop(fmt.Sprintf(`cd /lab/%s
+		sed -i 's/%s$/"%s"/' kyuu.yaml && grep -q 'host: "%[3]s"' kyuu.yaml
+		ssh-keyscan -T 5 %[3]s 2>/dev/null > known_hosts && test -s known_hosts`, h.work, strings.ReplaceAll(h.v4, ".", `\.`), h.v6))
+}
+
+// A stranger guesses passwords over IPv6. KYUU blocks his whole /64, in which he can take any address. The administrator
+// works over IPv6 too, and so does KYUU.
+func blocksOverIPv6(h *host) {
+	h.sshLog()
+	h.serve("--auto-defend --auto-defense-mode auto --allow-firewall-hot-deploy --ssh-log ssh.log")
+	mobile, newLogin := h.phoneTerminal(phoneV6, h.v6)
+	h.wantReach("before", all)
+	h.guess(h.stranger, h.v6, "")
+	h.waitReach("KYUU to block the stranger", 3*time.Minute, onlyV4)
+	if got := h.reachesFrom(strangerV4, otherV6); got != onlyV4 {
+		h.t.Errorf("with another address the stranger reaches %q", got)
+	}
+	h.wantOthersReach("while he is blocked", all)
+	if _, status := mobile.typeCommand("true"); status != "0" {
+		h.t.Error("the open terminal of the administrator is gone")
+	}
+	if err := newLogin(); err != nil {
+		h.t.Errorf("a new login of the administrator: %v", err)
+	}
+	h.blockedByItself("2001:db8:77::/64")
+	if out, err := h.kyuu("enforce rollback " + otherV6 + " --mistake"); err != nil {
+		h.t.Fatalf("%v\n%s", err, out)
+	}
+	h.wantReach("after the undo", all)
+
+	h.guess(h.tryLaptop, h.v6, "-b "+phoneV6)
+	h.asksAbout("2001:db8:51:1::/64")
+	h.blockAround("2001:db8:51::/48", newLogin, mobile)
+
+	// The server does not let KYUU block itself.
+	if out, err := h.enforce("op=apply", "id=enf_00000000000a", "kind=block_source", "src=2001:db8:50::/64", "expires=2030-01-01T00:00:00Z", "ttl=600"); err == nil ||
+		!strings.Contains(out, "error=ssh_client\n") {
+		h.t.Errorf("a block of the address of KYUU: %v\n%s", err, out)
+	}
+}
+
+// enforce sends a request to the server as KYUU does, and returns the receipt.
+func (h *host) enforce(lines ...string) (string, error) {
+	return h.tryLaptop(fmt.Sprintf(`cd /lab/%s
+		at=$(awk '$1 == "host:" { gsub(/"/, "", $2); print $2; exit }' kyuu.yaml)
+		printf '%%s\n' KYUU-ENFORCE/1 '%s' end | ssh -i enforce -o UserKnownHostsFile=known_hosts -o BatchMode=yes kyuu-enforce@$at`, h.work, strings.Join(lines, "' '")))
+}
+
+// Over a hundred addresses look for secret files, and those of the administrator are among them. One answer blocks all but
+// his with one list, also from the ports that Docker publishes. A person unblocks one address, and the stop ends the rest.
 func blocksABotnet(h *host) {
 	log := "/lab/" + h.work + "/access.log"
 	h.laptop(": > " + log)
 	h.serve("--auto-defend --auto-defense-mode approve_only --allow-firewall-hot-deploy --access-log access.log")
-	mobile, newLogin := h.phoneTerminal()
-	sources := []string{strangerV4, phone}
+	mobile, newLogin := h.phoneTerminal(phone, h.v4)
+	mobile6, newLogin6 := h.phoneTerminal(phoneV6, h.v6)
+	sources, theirs := []string{strangerV4, strangerV6, phone, phoneV6}, 2
 	for n := range 70 {
 		sources = append(sources, fmt.Sprintf("198.51.100.%d", 101+n))
+	}
+	for n := range 40 {
+		sources = append(sources, fmt.Sprintf("2001:db8:66:%x::%x", n+1, n+7))
 	}
 	var lines strings.Builder
 	for _, path := range []string{"/.env", "/.git/config", "/.aws/credentials", "/wp-config.php.bak", "/backup.sql"} {
@@ -372,30 +472,41 @@ func blocksABotnet(h *host) {
 		return nil
 	})
 	time.Sleep(time.Minute) // for the rest of the log
-	h.wantReach("before the answer", all)
+	h.wantReach("before the answer", withContainers)
+	talk, talk6 := h.talk(h.v4, "8080"), h.talk(h.v6, "8081")
 	if out, err := h.kyuu("enforce approve " + attack); err != nil {
 		h.t.Fatalf("%v\n%s", err, out)
 	}
-	h.waitReach("the block", time.Minute, onlyV6)
+	h.waitReach("the block", time.Minute, "")
+	h.wantOthersReach("while the botnet is blocked", withContainers)
+	if talk() || talk6() {
+		h.t.Error("a connection to a container goes on")
+	}
 	var got []string
 	for _, r := range h.actions() {
 		if r.Status == core.EnforcementActive {
 			got = append(got, r.Listed()...)
 		}
 	}
-	if slices.Sort(got); len(slices.Compact(got)) != len(sources)-1 || slices.Contains(got, phone) {
+	if slices.Sort(got); len(slices.Compact(got)) != len(sources)-theirs || slices.Contains(got, phone) || slices.Contains(got, "2001:db8:51:1::/64") {
 		h.t.Errorf("%d of %d sources are blocked: %v", len(got), len(sources), got)
 	}
-	if err := newLogin(); err != nil {
-		h.t.Errorf("a new login of the administrator: %v", err)
+	for _, try := range []func() error{newLogin, newLogin6} {
+		if err := try(); err != nil {
+			h.t.Errorf("a new login of the administrator: %v", err)
+		}
 	}
-	if _, status := mobile.typeCommand("true"); status != "0" {
-		h.t.Error("the open terminal of the administrator is gone")
+	for _, term := range []*terminal{mobile, mobile6} {
+		if _, status := term.typeCommand("true"); status != "0" {
+			h.t.Error("the open terminal of the administrator is gone")
+		}
 	}
-	if out, err := h.kyuu("enforce rollback " + strangerV4); err != nil {
-		h.t.Fatalf("%v\n%s", err, out)
+	for _, let := range []struct{ source, reach string }{{strangerV4, "v4:22 v4:80 v4:8080 v4:8081"}, {otherV6, withContainers}} {
+		if out, err := h.kyuu("enforce rollback " + let.source); err != nil {
+			h.t.Fatalf("%v\n%s", err, out)
+		}
+		h.wantReach(let.source+" unblocked", let.reach)
 	}
-	h.wantReach("unblocked", all)
 	_, _ = h.kyuu("enforce off") // names the server that does not answer
 	h.noTrace("-i kyuu")
 }
@@ -532,14 +643,104 @@ func limitsOneSource(h *host) {
 
 const withContainers = "v4:22 v4:80 v4:8080 v4:8081 v6:22 v6:80 v6:8080 v6:8081"
 
-// twoContainers have crossed ports: 8080 leads to port 80 of the first, 8081 to port 8080 of the second.
+// twoContainers have crossed ports: 8080 leads to port 80 of the first, 8081 to port 8080 of the second. The second has an
+// address of IPv6, to which the kernel passes on what comes over IPv6. For the first a program of Docker on the host does.
 func twoContainers(h *host) {
 	h.root("systemctl enable -q --now docker")
 	h.load("docker", redisImage)
 	h.root(fmt.Sprintf(`
+		docker network create --ipv6 --subnet fd00:77::/64 six
 		docker run -d --name first -p 8080:80 %[1]s redis-server --port 80 --protected-mode no
-		docker run -d --name second -p 8081:8080 %[1]s redis-server --port 8080 --protected-mode no`, redisImage))
+		docker run -d --name second --network six -p 8081:8080 %[1]s redis-server --port 8080 --protected-mode no`, redisImage))
 	h.waitReach("the containers", time.Minute, withContainers)
+}
+
+// withIptables adds the chains of iptables that its first rule would make, so that what KYUU leaves can be compared.
+func withIptables(h *host) {
+	twoContainers(h)
+	h.root(`
+		for b in iptables ip6tables; do
+			for c in 'filter INPUT' 'filter OUTPUT' 'mangle FORWARD'; do
+				$b -w -t ${c% *} -A ${c#* } -j ACCEPT && $b -w -t ${c% *} -D ${c#* } -j ACCEPT
+			done
+		done`)
+}
+
+// talk opens a connection of the stranger to a Redis, and returns what tells whether it still answers there.
+func (h *host) talk(at, port string) (answers func() bool) {
+	h.t.Helper()
+	cmd := exec.Command("docker", "exec", "-i", h.lab.outer, "bash", "-c",
+		`exec 3<>/dev/tcp/$0/$1 || exit; while read -r _; do printf 'PING\r\n' >&3; read -r -t 3 said <&3; echo "$said"; said=; done`, at, port)
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.t.Cleanup(func() { _ = in.Close(); _ = cmd.Wait() })
+	lines := bufio.NewScanner(out)
+	answers = func() bool {
+		_, _ = io.WriteString(in, "\n")
+		return lines.Scan() && strings.HasPrefix(lines.Text(), "+PONG")
+	}
+	if !answers() {
+		h.t.Fatalf("no answer from %s port %s", at, port)
+	}
+	return answers
+}
+
+// Whoever is blocked reaches no port that Docker publishes, and what he has open there gets no answer any more. The others
+// notice nothing.
+func keepsSourcesOutOfContainers(h *host) {
+	const noV4, noV6 = "v6:22 v6:80 v6:8080 v6:8081", "v4:22 v4:80 v4:8080 v4:8081"
+	check := func(what, left string, block, undo func() (string, error)) {
+		h.t.Helper()
+		type call struct {
+			at, port string
+			answers  func() bool
+		}
+		var calls []call
+		for _, at := range []string{h.v4, h.v6} {
+			for _, port := range []string{"8080", "8081"} {
+				calls = append(calls, call{at, port, h.talk(at, port)})
+			}
+		}
+		if out, err := block(); err != nil {
+			h.t.Fatalf("%s: %v\n%s", what, err, out)
+		}
+		h.wantReach(what, left)
+		h.wantOthersReach(what, withContainers)
+		for _, c := range calls {
+			family := map[string]string{h.v4: "v4:", h.v6: "v6:"}[c.at]
+			if got, want := c.answers(), strings.Contains(left, family+c.port); got != want {
+				h.t.Errorf("%s: an open connection to %s%s answers: %t, want %t", what, family, c.port, got, want)
+			}
+		}
+		if out, err := undo(); err != nil {
+			h.t.Fatalf("%s: %v\n%s", what, err, out)
+		}
+		h.wantReach(what+", undone", withContainers)
+	}
+	for _, firewall := range []string{"nftables", "iptables"} {
+		for _, b := range []struct{ source, left string }{{strangerV4, noV4}, {strangerV6, noV6}, {"2001:db8:77::/64", noV6}} {
+			var id string
+			check(firewall+", "+b.source, b.left, func() (string, error) {
+				id = h.apply("--kind block_source --backend " + firewall + " --source " + b.source + " --ttl " + ttl)
+				return "", nil
+			}, func() (string, error) { return h.kyuu("enforce rollback " + id) })
+		}
+		check(firewall+", a list", "", func() (string, error) {
+			return h.enforce("op=apply", "backend="+firewall, "id=enf_00000000000a", "kind=block_sources", "owner="+shopV4,
+				"expires=2030-01-01T00:00:00Z", "ttl=600", "sources=3", strangerV4+" 600", "2001:db8:77::/64 600", shopV4+" 600")
+		}, func() (string, error) { return h.enforce("op=rollback", "id=enf_00000000000a") })
+	}
+	_, _ = h.kyuu("enforce off") // names the server that does not answer
+	h.noTrace("-i kyuu")
 }
 
 // Closing a port closes the one that is published, whatever the port in the container is.
