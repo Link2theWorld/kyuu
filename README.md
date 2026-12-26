@@ -532,6 +532,18 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.9.0/kyuu_v0
 
 Saves KYUU in the current directory, where the other commands run too. Replace `linux_amd64` with `darwin_arm64` on a Mac with Apple silicon, `darwin_amd64` on an Intel Mac, or `linux_arm64` on ARM Linux.
 
+Connect a server on the page, or in the terminal with steps 2 to 6.
+
+### Connect a server on the page
+
+```sh
+./kyuu serve --dashboard --dashboard-interactive
+```
+
+Open <http://127.0.0.1:8787> in a browser on this computer and choose "Add a server". Enter the address of the server and your login, and set a passphrase for the vault. Keep it: KYUU needs it at the next start.
+
+The page shows one command to run in a terminal on this computer. It logs in with your account and adds the read-only account `kyuu-ro`. At the first login the terminal shows the fingerprint of the server; compare it and type `yes`. Passwords are typed in the terminal only. The first audit then starts by itself.
+
 ### 2. Initialize configuration and encrypted vault
 
 ```sh
@@ -644,7 +656,7 @@ Looks up the software of the server for known holes and audits again. The first 
 ./kyuu serve --dashboard
 ```
 
-Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). With `--dashboard-interactive`, "Check again" on the page starts an audit. Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. The overview page names the source and the reason. `kyuu serve --once` exits `1` after such a cycle.
+Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). With `--dashboard-interactive`, the page can add servers, and "Check again" starts an audit. Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. The overview page names the source and the reason. `kyuu serve --once` exits `1` after such a cycle.
 
 When `kyuu init` adds a server or a trusted login key meanwhile, KYUU starts again with the new `kyuu.yaml` by itself. If it does not have the passphrase of the vault yet, it asks for it in its terminal. Other changes to `kyuu.yaml` wait for the next start.
 

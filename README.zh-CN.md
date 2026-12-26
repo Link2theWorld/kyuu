@@ -117,6 +117,18 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.9.0/kyuu_v0
 
 把 KYUU 下载到当前目录并允许它运行，后面的命令也在这个目录里运行。苹果芯片的 Mac 把 `linux_amd64` 换成 `darwin_arm64`，英特尔芯片的 Mac 换成 `darwin_amd64`，ARM 芯片的 Linux 换成 `linux_arm64`。
 
+接下来可以在页面上接入，也可以用命令行，做第 2 到第 6 步。
+
+### 在页面上接入
+
+```sh
+./kyuu serve --dashboard --dashboard-interactive
+```
+
+在这台电脑的浏览器里打开 <http://127.0.0.1:8787>，点「添加服务器」，填服务器的地址和登录账号，设一个保险箱口令。记下口令，以后运行 KYUU 时还要输入。
+
+页面会给出一条命令，在这台电脑的终端里运行。它用你的账号登录服务器，新建只读账号 `kyuu-ro`；第一次登录时终端会显示服务器的指纹，核对后输入 `yes`。密码只在终端里输入。运行完，第一次体检自动开始。
+
 ### 2. 初始化
 
 ```sh
@@ -187,7 +199,7 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 ./kyuu serve --dashboard
 ```
 
-启动网页控制台，在浏览器打开 <http://127.0.0.1:8787>。启动后先体检一次，之后每 15 分钟一次。没查到的服务器会列在首页，并写明原因。在「告警」页点开一个问题，可以看到修复命令。加上 `--dashboard-interactive`，修完可以在页面上点「再体检一次」。按 Ctrl+C 停止。
+启动网页控制台，在浏览器打开 <http://127.0.0.1:8787>。启动后先体检一次，之后每 15 分钟一次。没查到的服务器会列在首页，并写明原因。在「告警」页点开一个问题，可以看到修复命令。加上 `--dashboard-interactive`，可以在页面上添加服务器，修完可以点「再体检一次」。按 Ctrl+C 停止。
 
 控制台开着的时候，用 `kyuu init` 接入了服务器或登记了登录钥匙，KYUU 会自己按新的 `kyuu.yaml` 重新开始；它还没有口令时，会在自己的终端里问。`kyuu.yaml` 的其他改动，下次启动时生效。
 

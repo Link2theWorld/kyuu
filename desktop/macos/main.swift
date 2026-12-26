@@ -1,17 +1,45 @@
-// KYUU for the Mac: the console in a window of its own, with the sample data of kyuu demo.
+// KYUU for the Mac: the console in a window of its own, for the servers of its user or with the sample data of kyuu demo.
 import Cocoa
+import Security
 import WebKit
 
 let chinese = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") ?? false
 func say(_ zh: String, _ en: String) -> String { chinese ? zh : en }
+
+enum Shows: String { case mine, sample }
+
+struct KeychainError: LocalizedError {
+    let status: OSStatus
+    var errorDescription: String? { SecCopyErrorMessageString(status, nil) as String? }
+}
+
+// The passphrase of the vault with the login key for the servers. The keychain of the Mac holds it.
+func vaultPassphrase() throws -> String {
+    let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "KYUU", kSecAttrAccount: "vault"]
+    var found: CFTypeRef?
+    let status = SecItemCopyMatching(item.merging([kSecReturnData: true]) { $1 } as CFDictionary, &found)
+    if status == errSecSuccess, let raw = found as? Data, let text = String(data: raw, encoding: .utf8) { return text }
+    guard status == errSecItemNotFound else { throw KeychainError(status: status) }
+    var bytes = [UInt8](repeating: 0, count: 32)
+    let made = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+    guard made == errSecSuccess else { throw KeychainError(status: made) }
+    let text = bytes.map { String(format: "%02x", $0) }.joined()
+    let added = SecItemAdd(item.merging([kSecValueData: Data(text.utf8)]) { $1 } as CFDictionary, nil)
+    guard added == errSecSuccess else { throw KeychainError(status: added) }
+    return text
+}
 
 // Runs the kyuu program of the bundle. It ends with the app, also when the app crashes: the script then reads the end
 // of its input.
 final class Server {
     static let script = """
     exec 3<&0
-    [ -f kyuu.yaml ] || "$KYUU" demo --work-dir "$PWD" --simulate-intrusion --no-llm --no-color </dev/null || exit 1
-    "$KYUU" serve --listen "$ADDRESS" --dashboard --dashboard-interactive --no-llm --no-color </dev/null 3<&- &
+    [ -f kyuu.yaml ] || if [ "$SHOWS" = sample ]; then
+        "$KYUU" demo --work-dir "$PWD" --simulate-intrusion --no-llm --no-color </dev/null
+    else
+        "$KYUU" init --config "$PWD/kyuu.yaml" --non-interactive --no-color </dev/null
+    fi || exit 1
+    "$KYUU" serve --config "$PWD/kyuu.yaml" --listen "$ADDRESS" --dashboard --dashboard-interactive --no-llm --no-color </dev/null 3<&- &
     server=$!
     { read -r _; kill "$server"; } <&3 &
     watch=$!
@@ -20,7 +48,13 @@ final class Server {
     kill "$watch" 2>/dev/null
     exit "$status"
     """
-    let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("KYUU/demo")
+    let shows: Shows
+    var folder: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(shows == .sample ? "KYUU/demo" : "KYUU/servers")
+    }
+    // The console writes it when somebody connects a server.
+    var connect: URL { folder.appendingPathComponent(".kyuu/connect.sh") }
     var log: URL { folder.appendingPathComponent("kyuu.log") }
     // The page keeps its language and the finished levels per address, so the port stays the same where it can.
     let port = (47878...47887).first(where: isFree) ?? 47878
@@ -28,7 +62,11 @@ final class Server {
     private let shell = Process()
     private let input = Pipe()
 
+    init(_ shows: Shows) { self.shows = shows }
+
     func start(ended: @escaping () -> Void) throws {
+        // That of kyuu demo is public.
+        let passphrase = shows == .sample ? "kyuu-demo-ephemeral-passphrase" : try vaultPassphrase()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
         let output = try FileHandle(forWritingTo: log)
@@ -38,7 +76,7 @@ final class Server {
         shell.environment = [
             "HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "ADDRESS": "127.0.0.1:\(port)",
             "KYUU": Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/kyuu").path,
-            "KYUU_PASSPHRASE": "kyuu-demo-ephemeral-passphrase", // the public one of kyuu demo
+            "KYUU_PASSPHRASE": passphrase, "SHOWS": shows.rawValue,
         ]
         shell.standardInput = input
         shell.standardOutput = output
@@ -76,16 +114,18 @@ final class Handle: NSView {
     }
 }
 
-final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
-    private let server = Server()
-    private let web: WKWebView = {
+final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSMenuItemValidation {
+    private var server = Server(UserDefaults.standard.string(forKey: "shows").flatMap(Shows.init) ?? .mine)
+    private lazy var web: WKWebView = {
         let settings = WKWebViewConfiguration()
+        settings.userContentController.add(self, name: "kyuu")
         // The page leaves room for the buttons of the window.
         settings.userContentController.addUserScript(WKUserScript(
             source: "document.documentElement.dataset.shell = 'mac'", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         return WKWebView(frame: .zero, configuration: settings)
     }()
     private let note = NSTextField(labelWithString: say("正在启动…", "Starting…"))
+    private var changing = false // from one server to the next
     private var window: NSWindow!
     private var color: NSKeyValueObservation?
 
@@ -93,7 +133,6 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         NSApp.mainMenu = menu()
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.title = say("KYUU（示例数据）", "KYUU (sample data)")
         window.minSize = NSSize(width: 420, height: 480)
         window.center()
         window.setFrameAutosaveName("console")
@@ -122,12 +161,43 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         note.centerYAnchor.constraint(equalTo: content.centerYAnchor).isActive = true
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        start()
+    }
+
+    private func start() {
+        window.title = server.shows == .sample ? say("KYUU（示例数据）", "KYUU (sample data)") : "KYUU"
         do {
             try server.start { [weak self] in self?.fail() }
             open(until: Date() + 60)
         } catch {
-            fail()
+            fail(error)
         }
+    }
+
+    private func show(_ shows: Shows) {
+        guard shows != server.shows, !changing else { return }
+        changing = true
+        web.isHidden = true
+        note.isHidden = false
+        UserDefaults.standard.set(shows.rawValue, forKey: "shows")
+        DispatchQueue.global().async { [self] in
+            server.stop()
+            DispatchQueue.main.async { [self] in
+                server = Server(shows)
+                start()
+                changing = false
+            }
+        }
+    }
+
+    // What the page asks for, see servers.js. The page names no file and no program.
+    func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
+        let from = message.frameInfo.securityOrigin
+        guard message.frameInfo.isMainFrame, from.host == server.page.host, from.port == server.page.port, let text = message.body as? String else { return }
+        if let shows = Shows(rawValue: text) { return show(shows) }
+        guard text == "terminal", FileManager.default.fileExists(atPath: server.connect.path),
+              let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
+        NSWorkspace.shared.open([server.connect], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
     }
 
     // The first start makes the sample data, which takes a few seconds.
@@ -145,17 +215,17 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         }.resume()
     }
 
-    private func fail() {
+    private func fail(_ error: Error? = nil) {
         let alert = NSAlert()
         alert.messageText = say("KYUU 没有启动成功", "KYUU did not start")
-        alert.informativeText = String((try? String(contentsOf: server.log, encoding: .utf8))?.suffix(600) ?? "")
+        alert.informativeText = error?.localizedDescription ?? String((try? String(contentsOf: server.log, encoding: .utf8))?.suffix(600) ?? "")
         alert.addButton(withTitle: say("退出", "Quit"))
         alert.runModal()
         NSApp.terminate(nil)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_: Notification) { server.stop() }
+    func applicationWillTerminate(_: Notification) { if !changing { server.stop() } }
 
     func webView(_: WKWebView, didFinish _: WKNavigation!) {
         note.isHidden = true
@@ -173,6 +243,12 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     }
 
     @objc private func reload() { web.reload() }
+    @objc private func showMine() { show(.mine) }
+    @objc private func showSample() { show(.sample) }
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.state = item.action == (server.shows == .mine ? #selector(showMine) : #selector(showSample)) ? .on : .off
+        return true
+    }
 
     private func menu() -> NSMenu {
         let bar = NSMenu()
@@ -204,10 +280,15 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             item(say("粘贴", "Paste"), #selector(NSText.paste(_:)), "v"),
             item(say("全选", "Select All"), #selector(NSText.selectAll(_:)), "a"),
         ])
-        let again = item(say("刷新", "Reload"), #selector(reload), "r")
-        again.target = self
+        let view = [
+            item(say("我的服务器", "My Servers"), #selector(showMine), "1"),
+            item(say("示例数据", "Sample Data"), #selector(showSample), "2"),
+            .separator(),
+            item(say("刷新", "Reload"), #selector(reload), "r"),
+        ]
+        for own in view { own.target = self }
+        add(say("显示", "View"), view)
         add(say("窗口", "Window"), [
-            again,
             item(say("最小化", "Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
             item(say("关闭", "Close"), #selector(NSWindow.performClose(_:)), "w"),
         ])

@@ -248,7 +248,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		audit = AuditNone
 	}
 	facts, findings = cov.Read(facts, findings)
-	if audit == "" && len(facts) == 0 && len(cov.FailedSources) == 0 {
+	if audit == "" && len(facts)+len(findings)+len(cov.FailedSources) == 0 {
 		audit = AuditNone // the servers that were audited are gone
 	}
 	fixed := 0
