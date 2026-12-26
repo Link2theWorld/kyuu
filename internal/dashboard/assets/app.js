@@ -5,6 +5,7 @@ import { allowed, ask, askOwner, askUndo, attack, automatic, comparison, owners,
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
+import { morph, turnTheme, watchFocus } from './motion.js';
 import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, groups, inOrder, isNew, keepFocus, languages, lookUp, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
 
 const $ = (id) => document.getElementById(id);
@@ -109,9 +110,10 @@ const chat = createChat({
   plan: (a, title) => html`${plan(t, a, title)}${undo(t, a)}`,
   again: () => auditButton(t, d, 'btn small') || command(t, 'audit', d.commands.audit),
   onChange: () => {
-    if (ui.page !== 'chat') return side();
-    chat.repaint($);
-    side();
+    morph(() => {
+      if (ui.page === 'chat') chat.repaint($);
+      side();
+    });
   },
 });
 
@@ -156,8 +158,8 @@ function gauge() {
   const arc = 'M42.300 157.700A81.500 81.500 0 1 1 157.700 157.700';
   const [tone] = verdict();
   return html`<div class="gauge"><svg viewBox="0 0 200 178" fill="none" stroke-width="15" stroke-linecap="round" aria-hidden="true">
-    <path d="${arc}" stroke="var(--inset)"/><path d="${arc}" stroke="var(--${tone || 'later'})" pathLength="100" stroke-dasharray="${d.score} 200"/></svg>
-    <div class="gauge-in"><b>${d.score}</b><span class="muted">/ 100</span></div></div>`;
+    <path d="${arc}" stroke="var(--inset)"/><path d="${arc}" stroke="var(--${tone || 'later'})" pathLength="100" stroke-dasharray="${d.score} 200" data-arc="${d.score}"/></svg>
+    <div class="gauge-in"><b>${num(d.score)}</b><span class="muted">/ 100</span></div></div>`;
 }
 const meters = () =>
   html`<div class="meters">${d.laws.map((s, i) => html`<div class="meter"><span>${t(`law${i + 1}`)}</span>${s === null ? html`<span class="muted">${t('notChecked')}</span>` : html`<b class="num">${s}</b>`}<div class="track">${s === null ? '' : html`<i class="${s >= 80 ? 'good' : ''}" data-w="${s}"></i>`}</div></div>`)}</div>`;
@@ -207,6 +209,8 @@ const levelsLink = (cls = '') => (d.intrusion ? '' : html`<a class="${cls}" href
 const blind = () => !d.servers.length && !d.decoys.length;
 const calm = () => (!blind() ? 'noIntrusion' : d.locked ? 'locked' : { running: 'firstCheck', failed: 'firstCheckFailed' }[d.audit] || 'noServers');
 const count = (n) => n || (unsure(d) ? '–' : 0);
+// A number that runs up as the page arrives.
+const num = (n) => (typeof n === 'number' ? html`<span data-n="${n}">${n}</span>` : n);
 const nextCheck = (heading) => (canAudit(d) ? html`<div class="hero-foot">${auditButton(t, d, 'btn')}</div>` : command(t, 'audit', d.commands.audit, heading));
 function hero() {
   const urgent = d.alerts.filter((a) => a.u !== 'later').length;
@@ -283,11 +287,11 @@ const VIEWS = {
     return html`<div class="grid">${hero()}
       <a class="card c4" href="#protection"><div class="score">${gauge()}<b>${t('score')}</b>${scorePill()}</div></a>
       ${gapLine(d.intrusion || d.alerts.some((a) => a.u !== 'later'))}
-      <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${d.intrusions.length}<small>${recent ? when(recent.at) : t(blind() ? 'notChecked' : 'noIntrusion')}</small></p><br>${hours()}</section>
-      <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${count(d.alerts.length)}</p><br>${d.alerts.length ? html`${split(c)}<br>${splitLegend(c)}` : unsure(d) ? html`<span class="pill">${t(unsure(d))}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
-      <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${serverCount()}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
+      <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${num(d.intrusions.length)}<small>${recent ? when(recent.at) : t(blind() ? 'notChecked' : 'noIntrusion')}</small></p><br>${hours()}</section>
+      <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${num(count(d.alerts.length))}</p><br>${d.alerts.length ? html`${split(c)}<br>${splitLegend(c)}` : unsure(d) ? html`<span class="pill">${t(unsure(d))}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
+      <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${num(serverCount())}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
       <section class="card c7">${head('list', t('todo'), 'alerts')}${d.alerts.length ? html`<ul class="rows">${d.alerts.slice(0, 4).map(alertRow)}</ul>${more(d.alerts.length - 4, 'alerts')}` : noAlerts()}</section>
-      <section class="card c5">${head('globe', `${t('probes24')} · ${t('sources')}`, 'intrusions')}<p class="big">${d.probes}</p><br>${sources()}</section></div>${levelsLink('more-link')}`;
+      <section class="card c5">${head('globe', `${t('probes24')} · ${t('sources')}`, 'intrusions')}<p class="big">${num(d.probes)}</p><br>${sources()}</section></div>${levelsLink('more-link')}`;
   },
   intrusions() {
     const x = d.intrusions.find((i) => i.id === ui.open) || d.intrusion || d.intrusions[0];
@@ -319,7 +323,7 @@ const VIEWS = {
       const k = countBy(items);
       return html`<div class="stackrow"><span title="${host}">${host}</span><div class="stack" data-w="${(items.length / byHost[0][1].length) * 100}">${URGENCY.filter((u) => k[u]).map((u) => html`<i class="${u}" data-grow="${k[u]}" data-tip="${`${host}\n${t(u)} ${k[u]}`}"></i>`)}</div><b class="num">${items.length}</b></div>`;
     });
-    return html`<div class="grid">${notice}<section class="card c5">${head('alerts', t('alerts'))}<p class="big">${d.alerts.length}</p><br>${split(c)}<br>${splitLegend(c)}</section>
+    return html`<div class="grid">${notice}<section class="card c5">${head('alerts', t('alerts'))}<p class="big">${num(d.alerts.length)}</p><br>${split(c)}<br>${splitLegend(c)}</section>
       <section class="card c7">${head('assets', t('byServer'))}${rows}</section>
       <section class="card c12"><div class="segs">${seg('all', d.alerts.length)}${URGENCY.map((u) => seg(u, c[u]))}</div><br><ul class="rows">${list.map(alertRow)}</ul></section></div>`;
   },
@@ -404,9 +408,16 @@ function topBar() {
     ${ui.page === 'overview' || ui.page === 'alerts' ? auditButton(t, d, 'round') : ''}
     ${languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}`);
 }
+let onShow; // the page that was drawn last
 function render() {
   t = makeT(ui.lang);
   ui.page = pick(location.hash.slice(1), PAGES, landing);
+  const arriving = ui.page !== onShow;
+  onShow = ui.page;
+  morph(draw, arriving);
+  if (ui.page === 'chat' && d.interactive) chat.toEnd($);
+}
+function draw() {
   document.documentElement.lang = t.lang.tag;
   document.documentElement.dataset.theme = ui.theme;
   document.title = `${t(ui.page)} · KYUU`;
@@ -418,19 +429,23 @@ function render() {
   // The text box is new and holds the draft.
   composing = false;
   stale = 0;
-  for (const el of document.querySelectorAll('[data-h]')) el.style.height = `${el.dataset.h}%`;
+  document.querySelectorAll('[data-h]').forEach((el, i) => {
+    el.style.height = `${el.dataset.h}%`;
+    el.style.animationDelay = `${i * 12}ms`;
+  });
   for (const el of document.querySelectorAll('[data-w]')) el.style.width = `${el.dataset.w}%`;
   for (const el of document.querySelectorAll('[data-grow]')) el.style.flexGrow = el.dataset.grow;
   $('tip').hidden = true;
-  if (ui.page === 'chat' && d.interactive) chat.toEnd($);
 }
 // Redraws after new data without moving the focus or the text being typed.
 function repaint() {
   if (ui.page === 'chat' && d.interactive) {
-    chat.bind(t, d);
-    chat.repaint($);
-    side();
-    keepFocus(topBar);
+    morph(() => {
+      chat.bind(t, d);
+      chat.repaint($);
+      side();
+      keepFocus(topBar);
+    });
     return;
   }
   keepFocus(render);
@@ -477,7 +492,10 @@ document.addEventListener('click', async (e) => {
     return;
   }
   else if (k.lang) ui.lang = saved('kyuuLang', k.lang);
-  else if ('themeToggle' in k) ui.theme = saved('kyuuTheme', ui.theme === 'dark' ? 'light' : 'dark');
+  else if ('themeToggle' in k) {
+    turnTheme();
+    ui.theme = saved('kyuuTheme', ui.theme === 'dark' ? 'light' : 'dark');
+  }
   else if (k.open) { ui.open = ui.open === k.open ? null : k.open; ui.missing = ''; }
   else if (k.urgency) ui.urgency = k.urgency;
   else if (k.mode || k.engine || k.verb || k.step || k.abuse || 'audit' in k || 'owner' in k) {
@@ -512,6 +530,7 @@ document.addEventListener('compositionstart', () => { composing = true; });
 document.addEventListener('compositionend', () => { composing = false; setTimeout(dropStale); });
 
 showTips();
+watchFocus();
 addEventListener('hashchange', () => { ui.open = null; ui.missing = ''; render(); scrollTo(0, 0); });
 
 /* ---------- Start ---------- */
