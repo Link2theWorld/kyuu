@@ -6,7 +6,7 @@ import { choose, ending, settle, stateOf, VIEWS } from './own.js';
 import { REASONS } from '../i18n.js';
 import { html, put } from '../html.js';
 import { icon, mark } from '../icons.js';
-import { api, copyNear, isNew, keepFocus, languages, menu, onNews, openIntrusion, saved, showTip, showTips, story, themes, unsure } from '../page.js';
+import { api, copyNear, inOrder, isNew, keepFocus, languages, menu, onNews, openIntrusion, saved, showTip, showTips, story, themes, unsure } from '../page.js';
 import { $, OWN, bird, cleared, fill, hearts, keep, newRun, parts, run, save, setLang, sky, still, t, town, tx, ui } from './stage.js';
 
 let d;
@@ -14,28 +14,38 @@ let game = null;
 let screen;
 let state; // of the own server
 let shown; // the markup of the page, as long as only new data redraws it
-let latest = 0;
 
 /* ---------- Data ---------- */
-// Answers can arrive out of order. Only the newest request may change what is on screen.
+const begin = inOrder();
+// Whether the data changed. undefined: too late, as an answer or as a failure.
 async function load(path, body) {
-  const mine = ++latest;
-  const home = await api(path, body);
-  if (mine !== latest) return false;
+  let newest = begin();
+  let home;
+  try {
+    home = await api(path, body);
+  } catch (e) {
+    if (body || newest()) throw e;
+    return undefined;
+  }
+  if (body) newest = begin(); // the answer to an action is newer than every request before it
+  if (!newest()) return undefined;
   const before = JSON.stringify(save.own);
   await settle(home);
+  if (!newest()) return undefined;
   d = home;
   return isNew(home) || JSON.stringify(save.own) !== before;
 }
 async function refresh() {
-  const was = ui.offline;
-  let changed = false;
+  let changed;
+  let offline = false;
   try {
     changed = await load('home');
-    ui.offline = false;
+    if (changed === undefined) return;
   } catch {
-    ui.offline = true;
+    offline = true;
   }
+  const was = ui.offline;
+  ui.offline = offline;
   if (Boolean(openIntrusion(d)) !== (screen === 'stop')) go();
   else if (changed && DRAW[screen]) keepFocus(DRAW[screen]);
   if (was !== ui.offline) keepFocus(top);

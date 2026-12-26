@@ -430,6 +430,28 @@ process.exit(0); // the page would go on
 `))
 }
 
+// The second reproduction from issue #80, on /levels.
+func TestLevelsIgnoreALateFailure(t *testing.T) {
+	runScript(t, levelsPage(t, `
+const offline = (await import('./i18n.js')).makeT('en')('offline');
+globalThis.fetch = async () => ({ ok: true, json: async () => quiet });
+await import('./levels/main.js');
+await until(() => news, 'first screen');
+const waiting = [];
+globalThis.fetch = () => new Promise((yes, no) => { waiting.push({ yes, no }); });
+news();
+await until(() => waiting.length === 1, 'the older request');
+news();
+await until(() => waiting.length === 2, 'the newer request');
+waiting[1].yes({ ok: true, json: async () => seeded });
+await until(() => document.body.dataset.screen === 'stop', 'the newer answer');
+waiting[0].no(new TypeError('no connection'));
+await new Promise((done) => setTimeout(done, 20));
+assert.ok(!page['#top'].innerHTML.includes(offline), 'a late failure shows a lost connection');
+process.exit(0); // the page would go on
+`))
+}
+
 // A real break-in takes the place of the game at once, also in the middle of a level.
 func TestIntrusionStopsTheLevels(t *testing.T) {
 	runScript(t, levelsPage(t, `
