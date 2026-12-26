@@ -142,8 +142,7 @@ About the logs and what they show:
 
 - For full coverage, log `$request_uri` rather than `$uri`. JSON logs can also include `http_x_artx_key` and `http_x_implant_token`.
 - Each line has to begin with the address of the visitor, as in the default formats of Nginx and Apache, or with the site and then the address, as in `other_vhosts_access.log`. KYUU says so if it finds no address.
-- Behind a proxy or a CDN, let the web server take the address from the proxy: `real_ip_header` in Nginx, `RemoteIPHeader` in Apache, `trusted_proxies` in Caddy. Otherwise all visitors count as one source.
-- The firewall of a server behind a proxy sees the address of the proxy only. A `block_source` there does not stop a visitor who comes through the proxy. A website rule does.
+- Behind a proxy or a CDN, the log can hold the address of the proxy in place of the visitor's. See [Sites behind a proxy](#sites-behind-a-proxy).
 - A visitor can write any address into a line that begins with `X-Forwarded-For`. KYUU asks before it blocks an address from such a line, in every mode.
 - Do not name the log of the tarpit here. It answers `/.env` with a made-up file, which would look like one of yours.
 - Not covered: sign-in pages other than WordPress that answer 200 to a failed attempt. For HTTP Basic, API keys and token endpoints see `live.refused` below.
@@ -163,9 +162,30 @@ go test -count=1 -v -run TestFieldReportCoverage ./internal/fieldreplay
 
 `TestVariantsAreRecognised` replays attacks that mix with ordinary requests, `TestNoticesReachTheOwner` what is told and not blocked. `TestOrdinaryDays` replays whole days of made-up visitors, offices, crawlers and monitors; `KYUU_DAYS` and `KYUU_DAY_PEOPLE` make it larger.
 
+### Sites behind a proxy
+
+The firewall of a server sees only who connects. For a visitor who comes through Cloudflare or a proxy on another machine, that is the proxy.
+
+| The log of the site has | What KYUU does |
+|---|---|
+| the address of a proxy: loopback, a private network or Cloudflare | It blocks nobody and tells the owner (`live.behind_proxy`) |
+| the visitor, who came through a proxy on the same server | It blocks him with the firewall or with a website rule, as for everybody else |
+| the visitor, who came through Cloudflare or another machine | It writes a website rule, at Cloudflare or with the Nginx or Caddy next to KYUU. Without either it tells the owner that only such a rule would do |
+
+- A machine of the private network that attacks a website looks like a proxy. KYUU tells the owner about it and does not block it for what the website logged.
+- KYUU knows that a visitor came through a proxy from the log line (`remote_ip` of Caddy, `realip_remote_addr` in a JSON log of Nginx), from its own hourly visit to the site, which shows whether Cloudflare answers, or from web server settings that trust a single private address.
+- Cloudflare is the only CDN whose addresses KYUU knows. Behind another one, KYUU asks before it blocks, once its own visit has shown the address of the CDN.
+
+`kyuu audit` reports a web server whose log has a proxy in place of the visitors (`proxy.visitors_hidden`), with commands for Nginx, Apache and Caddy 2.8 or later. The web server then takes the address from `CF-Connecting-IP` if Cloudflare connects, and from the end of `X-Forwarded-For` if the proxy does. What a visitor writes into these headers himself does not count.
+
+- The audit reads the last megabyte of each access log that the web server has open as a file. It takes at least 100 requests of 10 different browsers there, 95 of 100 from the proxy. Output to the journal or to `docker logs` is not read.
+- The collector counts on the server. Networks of visitors (`/24`, `/32` for IPv6), private addresses and numbers leave it, no lines of the log.
+- An office behind one public address, the router of the private network, a monitor and colleagues with an address each are no proxies.
+- For a web server in a container the finding holds the lines to add, and no commands.
+
 ### Told, not blocked
 
-Some lines need a person who knows the site. With `--access-log`, KYUU lists these as problems of the server and sends a message. Nobody is blocked for them.
+Some lines need a person who knows the site. With `--access-log`, KYUU lists these as problems of the server and sends a message. Nobody is blocked for them. For the last three KYUU can ask about [a rule for the page](#a-page-that-thousands-of-networks-attack).
 
 | In the access log | Rule |
 |---|---|
@@ -174,6 +194,7 @@ Some lines need a person who knows the site. With `--access-log`, KYUU lists the
 | One client signs in after ten or more wrong passwords. `--ssh-log` shows that for the server too | `live.signed_in` |
 | An attack comes from a server in `targets` of `kyuu.yaml`. Somebody uses it, or it passes on the requests of others | `live.own_server` |
 | One client registers five or more accounts within two hours | `live.sign_ups` |
+| An attack comes through a proxy, and KYUU has nothing that stops it. See [Sites behind a proxy](#sites-behind-a-proxy) | `live.behind_proxy` |
 | The site turns down the password or key of one client 100 times in a row within ten minutes. It can be a guess, or a program of yours whose key ran out | `live.refused` |
 | Forty or more addresses of different providers come once each within an hour, only to register or claim something | `live.crowd_claims` |
 | The same to try a password or two | `live.crowd_sign_ins` |

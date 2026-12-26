@@ -1039,6 +1039,12 @@ func nginxSince(at time.Time) string {
 
 // CompileCaddyWAFRule renders a deterministic, injection-safe Caddyfile drop-in snippet.
 func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) string {
+	return compileCaddyWAFRule(ruleID, spec, expiresAt, "remote_ip")
+}
+
+// compileCaddyWAFRule takes the matcher for the address of a client: client_ip where Caddy has it from a proxy, for which
+// remote_ip would be the proxy.
+func compileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time, address string) string {
 	safeID := localWAFIdent(ruleID)
 	matcher := "@" + localWAFName(ruleID)
 	statusCode := nginxStatusForAction(spec.Action, spec.RateLimit != nil)
@@ -1057,7 +1063,7 @@ func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 		fmt.Fprintf(&b, "    host %s\n", strings.Join(p.Hostnames, " "))
 	}
 	if len(p.SourceCIDRs) > 0 {
-		fmt.Fprintf(&b, "    remote_ip %s\n", strings.Join(p.SourceCIDRs, " "))
+		fmt.Fprintf(&b, "    %s %s\n", address, strings.Join(p.SourceCIDRs, " "))
 	}
 	if len(p.PathPrefixes) > 0 && len(p.PathContains) == 0 {
 		wild := make([]string, len(p.PathPrefixes))
@@ -1108,7 +1114,7 @@ func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 	}
 	fmt.Fprintf(&b, "    expression `%s`\n", expression)
 	if len(p.ExcludeCIDRs) > 0 {
-		fmt.Fprintf(&b, "    not remote_ip %s\n", strings.Join(p.ExcludeCIDRs, " "))
+		fmt.Fprintf(&b, "    not %s %s\n", address, strings.Join(p.ExcludeCIDRs, " "))
 	}
 	if len(p.ExcludePaths) > 0 {
 		wild := make([]string, len(p.ExcludePaths))

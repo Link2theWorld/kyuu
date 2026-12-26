@@ -278,7 +278,11 @@ func (d *LocalWAFDriver) UpsertRule(ctx context.Context, spec WAFRuleSpec, guard
 
 	var snippet string
 	if d.backend == WAFBackendLocalCaddy {
-		snippet = CompileCaddyWAFRule(ruleID, norm, expiresAt)
+		address := "remote_ip"
+		if config, err := d.run(ctx, "adapt"); err == nil && strings.Contains(config, `"trusted_proxies":{`) {
+			address = "client_ip"
+		}
+		snippet = compileCaddyWAFRule(ruleID, norm, expiresAt, address)
 	} else {
 		snippet = CompileNginxWAFRule(ruleID, norm, expiresAt)
 	}

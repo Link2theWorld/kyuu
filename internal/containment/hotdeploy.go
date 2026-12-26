@@ -1206,6 +1206,11 @@ func (c *HotDeployController) resolveWAFBackend(raw string) (string, error) {
 	return cloudflare.WAFBackendCloudflare, nil
 }
 
+// CanStopVisitors reports whether a rule of the website has somewhere to go: Cloudflare, or the nginx or Caddy beside KYUU.
+func (c *HotDeployController) CanStopVisitors() bool {
+	return c.cfg.CloudflareGate != nil && c.cfg.CloudflareGate.Enabled() || c.cfg.LocalWAF != nil && c.cfg.LocalWAF.Enabled()
+}
+
 // reusesOpenAction reports whether an action that is already open stands in for the same request. In auto mode this
 // holds for automatic defense only: a person who applies a rule again wants the new lifetime.
 func reusesOpenAction(mode Mode, actor string) bool {

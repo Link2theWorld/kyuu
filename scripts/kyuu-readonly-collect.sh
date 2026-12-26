@@ -2544,6 +2544,8 @@ function put(end,   d, i, out) {
         for (i = 2; i <= n; i++) out = out "\t" name(W[i])
         say(out)
     }
+    # Whether the last address that the next program finds in the header is that of whoever connected here.
+    else if (d == "proxy_set_header") say(d "\t" (tolower(W[2]) != "x-forwarded-for" ? "_" : "x-forwarded-for\t" (W[3] ~ /\$(proxy_add_x_forwarded_for|remote_addr)$/ ? "visitor" : "_")))
 }
 END { for (i = 1; i <= lines; i++) if (!(i in of) || of[i] in used) print L[i] }
 '"$AWK_PLACE$NGINX_AWK"
@@ -2552,15 +2554,17 @@ WEB_MORE_APACHE="$AWK_RANDOM$AWK_PLACE"'
     line = $0; sub(/\r$/, "", line)
     if (more != "") { line = more " " line; more = "" }
     if (line ~ /\\$/) { more = substr(line, 1, length(line) - 1); next }
-    sub(/^[ \t]+/, "", line); gsub(/"/, "", line)
+    sub(/^[ \t]+/, "", line); raw = line; gsub(/"/, "", line)
     if (line ~ /^</ && match(line, /.*>/)) line = substr(line, 1, RLENGTH - 1)
     n = split(line, W, /[ \t]+/); d = tolower(W[1])
-    if (d == "proxypass") { i = (W[2] ~ /^\// ? 3 : 2); if (n >= i) print NR "\t" d "\t" (i > 2 ? address(name(W[2])) : "") "\t" (W[i] == "!" ? "!" : place(W[i])) }
+    # Whether a log format begins with %h, and whether it is one that Apache comes with.
+    if (d == "logformat") print NR "\t" d "\t" (raw !~ /%h/ ? "_" : raw ~ /^LogFormat "%h %l %u %t \\"%r\\" %>s %b( \\"%\{Referer\}i\\" \\"%\{User-Agent\}i\\"( %I %O)?)?" (common|combined|combinedio)$/ ? "stock" : "own")
+    else if (d == "proxypass") { i = (W[2] ~ /^\// ? 3 : 2); if (n >= i) print NR "\t" d "\t" (i > 2 ? address(name(W[2])) : "") "\t" (W[i] == "!" ? "!" : place(W[i])) }
     else if (d == "rewriterule" && W[4] ~ /[[,](P|proxy)[],]/) { sub(/%\{REQUEST_URI\}.*/, "", W[3]); print NR "\tpasses\t" place(W[3]) }
     else if (d == "rewritecond" && W[2] ~ /^%\{[A-Za-z_]+(:[A-Za-z-]+)?\}$/ && W[2] !~ /REQUEST_(URI|FILENAME)/) print NR "\t" d "\t" W[2]
     else if (d ~ /^<proxy(match)?$/) { i = (W[2] == "~" ? 3 : 2); print NR "\t" (i > 2 ? "<proxymatch" : d) "\t" (W[i] ~ /@/ ? "_" : address(name(W[i]))) }
     else if (d ~ /^<(if|elseif|else)$/) print NR "\t<if"
-    else if (d ~ /^(servertokens|sslengine|sslcertificatefile|sslverifyclient|remoteipinternalproxy)$/) {
+    else if (d ~ /^(servertokens|sslengine|sslcertificatefile|sslverifyclient|remoteip(internal|trusted)proxy)$/) {
         line = d
         for (i = 2; i <= n; i++) line = line "\t" name(W[i])
         print NR "\t" line
@@ -2573,11 +2577,74 @@ WEB_MORE_CADDY="$AWK_RANDOM$AWK_PLACE"'
     if (text != "") { if ($1 == text) text = ""; next }
     if (match($0, /<<[A-Za-z0-9_-]+[ \t]*$/)) { text = substr($0, RSTART + 2); sub(/[ \t]+$/, "", text); next }
     if ($1 == "tls" && $2 ~ /^\//) print NR "\ttls\t" name($2)
+    if ($1 == "servers" && $NF == "{") print NR "\tservers"
+    if ($1 == "trusted_proxies" && $2 == "static") for (i = 3; i <= NF && $i !~ /^#/; i++) print NR "\ttrusted_proxies\t" name($i)
     if ($1 == "reverse_proxy") at = NR
     else if ($1 != "to" || !at) next
     for (i = 2; i <= NF && $i !~ /^[{#]/; i++) if (i > 2 || $i !~ /^([\/@]|\*$)/) print at "\tpasses\t" place($i)
 }
 '
+
+# How many of the last requests in an access log came from where. A visitor is counted in his network, an address of this
+# machine and of a private network by itself. Different browsers are different visitors. Programs do not call themselves one.
+WEB_VISITORS='
+function plain(s) {
+    sub(/^::ffff:/, "", s); sub(/,$/, "", s)
+    return s ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || s ~ /^[0-9a-fA-F:]+$/ && s ~ /:.*:/ ? tolower(s) : ""
+}
+function near(s) {
+    return s ~ /^(127|10|192\.168|169\.254|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\./ || s ~ /^(::1$|f[cd]|fe[89ab])/
+}
+function value(key,   v) {
+    if (!match($0, "\"" key "\": ?\\[?\"[^\"]*\"")) return ""
+    v = substr($0, RSTART, RLENGTH - 1); sub(/^.*"/, "", v)
+    return v
+}
+NR == 1 { next } # of which only the end may be there
+{
+    if ($0 ~ /^\{/) {
+        who = value("client_ip"); if (who == "") who = value("remote_ip"); if (who == "") who = value("remote_addr")
+        browser = value("User-Agent"); if (browser == "") browser = value("http_user_agent")
+        sent = value("X-Forwarded-For")
+        if (who == "") next
+    } else {
+        if (split($0, Q, "\"") < 3) next
+        who = (plain($1) != "" ? $1 : $2); browser = Q[6]; sent = Q[8]
+        if ($1 ~ /,$/) who = "-"
+    }
+    if (browser !~ /^Mozilla\//) browser = ""
+    all++
+    if (browser != "" && !((0, browser) in seen)) { seen[0, browser] = 1; browsers++ }
+    who = plain(who)
+    if (who == "") next
+    if (!near(who)) {
+        if (who ~ /:/) { split(who, P, ":"); who = P[1] ":" P[2] "::" } else sub(/[0-9]+$/, "0", who)
+    }
+    n[who]++
+    if (sent == "-") without[who]++; else if (sent ~ /[0-9a-fA-F][.:]/) with[who]++
+    if (browser != "" && !((who, browser) in seen)) { seen[who, browser] = 1; b[who]++ }
+}
+END { if (all) print "log|" all + 0 "|" browsers + 0; for (who in n) print "from|" who "|" n[who] "|" b[who] + 0 "|" with[who] + 0 "|" without[who] + 0 }
+'
+
+# web_visitors PID: where the requests in the access logs came from that a web server has open, and the router of its network.
+web_visitors() {
+    vi_gate=$(awk '$2 == "00000000" && $3 != "00000000" { for (i = 7; i > 0; i -= 2) print "0x" substr($3, i, 2); exit }' "/proc/$1/net/route" 2>/dev/null) || vi_gate=""
+    # shellcheck disable=SC2086
+    if [ -n "$vi_gate" ]; then printf 'gateway|%d.%d.%d.%d\n' $vi_gate; fi
+    vi_seen="|"; vi_n=0
+    for vi_fd in "/proc/$1/fd/"*; do
+        vi_to=$(readlink "$vi_fd" 2>/dev/null) || continue
+        case "$vi_to" in *error*|*"|"*|*[[:cntrl:]]*) continue ;; *log*) ;; *) continue ;; esac
+        case "$vi_seen" in *"|$vi_to|"*) continue ;; esac
+        if [ ! -f "$vi_fd" ] || late "" >/dev/null; then continue; fi
+        vi_seen="$vi_seen$vi_to|"; vi_n=$((vi_n + 1))
+        if [ "$vi_n" -gt 10 ]; then break; fi
+        # shellcheck disable=SC2086
+        vi_out=$($ws_run tail -c 1000000 "$vi_fd" 2>/dev/null | awk "$WEB_VISITORS" 2>/dev/null | sort -t'|' -k1,1r -k3,3nr | head -n 400)
+        case "$vi_out" in log*) printf 'log|%s|%s\n' "$vi_to" "${vi_out#log|}" ;; esac
+    done
+}
 
 # certificate_names FILE: the names in a certificate, with commas, and "|cloudflare" when only Cloudflare trusts it.
 certificate_names() {
@@ -2631,6 +2698,17 @@ emit_web_servers() {
             # shellcheck disable=SC2086
             if $ws_run grep -q ssl_reject_handshake "$wv_pre$rp_path" 2>/dev/null; then echo "rejects"; fi
         fi
+        # shellcheck disable=SC2086
+        if [ "$wv_kind" = "apache" ] && disk_file "$wv_pre" "$wv_exe"; then printf 'version|%s\n' "$($ws_run grep -a -o 'Apache/[0-9][0-9.]*' "$wv_pre$rp_path" 2>/dev/null | head -n 1)"; fi
+        # shellcheck disable=SC2086
+        if [ "$wv_kind" = "caddy" ] && disk_file "$wv_pre" "$wv_exe" && $ws_run grep -q trusted_proxies_strict "$wv_pre$rp_path" 2>/dev/null; then echo "strict"; fi
+        if [ "$wv_id" = "-" ]; then
+            for wv_p in $(for wv_n in $wv_names; do web_pids "$wv_n"; done); do
+                [ "$(readlink "/proc/$wv_p/exe" 2>/dev/null | sed 's/ (deleted)$//')" = "$wv_exe" ] || continue
+                # shellcheck disable=SC3013
+                if [ "/proc/$wv_p/root" -ef /proc/1/root ]; then break; fi
+            done
+        fi
         # A line for each file and each directory of files: its name, and where it is without links.
         wv_files=$(printf '%s\n' "$1" | awk -F'|' '$1 == "server" { on = ($0 == ENVIRON["WV_LINE"]) } on && $1 == "conf" { print $2 "|" $3 }')
         wv_dirs=$(printf '%s\n' "$1" | awk -F'\t' -v dir="${wv_conf%/*}" '
@@ -2671,6 +2749,7 @@ emit_web_servers() {
             case "$wv_c" in /*) wv_at="$wv_c" ;; *) wv_at="${wv_conf%/*}/$wv_c" ;; esac
             if disk_file "$wv_pre" "$wv_at"; then printf 'cert|%s|%s\n' "$wv_c" "$(certificate_names "$wv_pre$rp_path")"; fi
         done
+        web_visitors "${wv_p:-0}"
     done
     return 0
 }

@@ -231,8 +231,33 @@ func TestLocalWAFDriverCaddy(t *testing.T) {
 		t.Fatalf("unexpected caddy snippet: err=%v body=%q", err, string(raw))
 	}
 	calls := runner.snapshotCalls()
-	if len(calls) != 3 || calls[0][1] != "validate" || calls[1][1] != "adapt" || calls[2][1] != "reload" {
+	if len(calls) != 4 || calls[1][1] != "validate" || calls[2][1] != "adapt" || calls[3][1] != "reload" {
 		t.Fatalf("expected caddy validate, adapt and reload, got %v", calls)
+	}
+	if !strings.Contains(string(raw), " remote_ip 198.51.100.7") {
+		t.Fatalf("not the address of the client: %s", raw)
+	}
+
+	// Behind a proxy, only client_ip has the visitor.
+	runner.stub = func(string, ...string) ([]byte, error) {
+		out := `{"trusted_proxies":{"source":"static"}}`
+		files, _ := filepath.Glob(dir + "/*.caddy")
+		for _, f := range files {
+			out += filepath.Base(f)
+		}
+		return []byte(strings.ReplaceAll(out, "-", "_")), nil
+	}
+	one := blockScanner
+	one.Predicate.SourceIPs = []string{"198.51.100.8"}
+	behind, err := drv.UpsertRule(context.Background(), one, WAFRuleGuard{}, AutoDefenseApproverID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "kyuu-waf-"+behind.RuleID+".caddy")); strings.Contains(string(raw), "remote_ip") || !strings.Contains(string(raw), "client_ip") {
+		t.Fatalf("behind a proxy: %s", raw)
+	}
+	if _, err := drv.RollbackRule(context.Background(), behind.RuleID, AutoDefenseApproverID); err != nil {
+		t.Fatal(err)
 	}
 
 	// A Caddyfile that does not import the directory.

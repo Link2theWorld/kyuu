@@ -506,7 +506,7 @@ func isZT05Finding(f core.Finding) bool {
 		return true
 	}
 	switch f.RuleID {
-	case RuleL0AIReconMetadataLeak, RuleProxyVersionShown:
+	case RuleL0AIReconMetadataLeak, RuleProxyVersionShown, RuleProxyVisitorsHidden:
 		return true
 	}
 	return strVal(f.Evidence, "zt_law") == string(core.LawZT05)

@@ -75,6 +75,7 @@ var fixes = []fix{
 	{template: remediation.TemplateZT01SecretInCode, title: "Take a secret out of code", untried: "it is a change in the code of a program"},
 	{template: remediation.TemplateProxyRejectBareIPTLS, title: "Show nobody a certificate who names no website"},
 	{template: remediation.TemplateProxyHideVersion, title: "Keep the version of the web server out of its answers"},
+	{template: remediation.TemplateProxyVisitorAddress, title: "Log the address of the visitor in place of the proxy's"},
 	{template: remediation.TemplateReconHideMetadata, title: "Hide the description of an API", untried: "it is a setting in the code of a program"},
 	{template: remediation.TemplateReconRemoveSourceMaps, title: "Leave source maps out of a website", untried: "it is a setting of the program that builds a website"},
 	{template: remediation.TemplateReconRotateBundleKey, title: "Take a key out of a website", untried: "it is a change in the code of a website"},

@@ -682,6 +682,7 @@ type parsedAccessLog struct {
 	ResponseBytes int
 	UserAgent     string
 	Forwarded     string // the visitor that a proxy names
+	Peer          string // who connected, when the line has that next to SourceIP
 	ContentType   string
 	Upgrade       string
 	HasJWTAlgNone bool
@@ -783,6 +784,7 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 	if flood > 0 && !entry.Unsure {
 		w.news.flooders = append(w.news.flooders, Flooder{
 			Client: core.ClientKey(entry.SourceIP), At: entry.Timestamp, TargetID: w.targetID, Hostname: host, LogHost: logHost, Requests: flood,
+			Through: entry.through(), Peer: entry.Peer,
 		})
 	}
 	for i := range events {
@@ -793,6 +795,7 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		if entry.Unsure {
 			ev.AskFirst = core.AskUnsureSource
 		}
+		ev.Through, ev.Peer = entry.through(), entry.Peer
 		if logHost != "" {
 			ev.Metadata[MetaLogHost] = logHost
 		}
@@ -822,6 +825,23 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 	return events
 }
 
+// through returns how the request reached the site, as far as its line tells. The firewall of the server sees a client who
+// comes through a proxy on the same machine.
+func (e *parsedAccessLog) through() Through {
+	peer, err := netip.ParseAddr(e.Peer)
+	switch {
+	case sharedSource(e.SourceIP):
+		return ThroughHidden
+	case err != nil || e.Peer == e.SourceIP || peer.IsLoopback():
+		return ""
+	case core.OfCloudflare(peer):
+		return ThroughCloudflare
+	case sharedSource(e.Peer):
+		return ThroughProxy
+	}
+	return ""
+}
+
 // cloudNetwork holds addresses that no visitor has: those of load balancers of some clouds, and of Tailscale.
 var cloudNetwork = netip.MustParsePrefix("100.64.0.0/10")
 
@@ -832,8 +852,7 @@ func sharedSource(ip string) bool {
 	if err != nil {
 		return false
 	}
-	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || cloudNetwork.Contains(addr) ||
-		slices.ContainsFunc(core.CloudflareNetworks, func(p netip.Prefix) bool { return p.Contains(addr) })
+	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || cloudNetwork.Contains(addr) || core.OfCloudflare(addr)
 }
 
 func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) {
@@ -1070,6 +1089,7 @@ func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog
 
 	if reqMap != nil {
 		out.SourceIP = extractIPField(reqMap, "client_ip", "remote_ip", "remote_addr")
+		out.Peer = extractIPField(reqMap, "remote_ip")
 		out.Host = stringField(reqMap, "host")
 		out.Method = strings.ToUpper(stringField(reqMap, "method"))
 		rawURI := stringField(reqMap, "uri", "path")
@@ -1085,6 +1105,7 @@ func parseJSONAccessLogLine(line string, fallbackNow time.Time) (parsedAccessLog
 
 	if out.SourceIP == "" {
 		out.SourceIP = extractIPField(raw, "remote_addr", "client_ip", "remote_ip", "source_ip")
+		out.Peer = extractIPField(raw, "realip_remote_addr")
 	}
 	if out.Host == "" {
 		out.Host = stringField(raw, "host", "http_host", "server_name")

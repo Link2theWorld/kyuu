@@ -34,6 +34,7 @@ const (
 	TemplateNDAY02UpgradeDependency     = "NDAY-02/upgrade-dependency"
 	TemplateProxyRejectBareIPTLS        = "PROXY-01/nginx-ssl-reject-handshake"
 	TemplateProxyHideVersion            = "PROXY-02/hide-version"
+	TemplateProxyVisitorAddress         = "PROXY-03/visitor-address"
 	TemplateReconHideMetadata           = "RECON-01/hide-api-description"
 	TemplateReconRemoveSourceMaps       = "RECON-02/remove-public-source-maps"
 	TemplateReconRotateBundleKey        = "RECON-03/rotate-bundle-key"
@@ -146,6 +147,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateNDAY02UpgradeDependency, render: renderUpgradeDependency},
 		hostTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
 		hostTemplate{id: TemplateProxyHideVersion, render: renderHideVersion},
+		hostTemplate{id: TemplateProxyVisitorAddress, render: renderVisitorAddress},
 		dynamicTemplate{id: TemplateReconHideMetadata, render: renderPublicDocs},
 		dynamicTemplate{id: TemplateReconRemoveSourceMaps, render: renderSourceMaps},
 		dynamicTemplate{id: TemplateReconRotateBundleKey, render: renderBundleKey},
@@ -264,6 +266,8 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 		return TemplateProxyRejectBareIPTLS
 	case "proxy.version_shown":
 		return TemplateProxyHideVersion
+	case "proxy.visitors_hidden":
+		return TemplateProxyVisitorAddress
 	default:
 		if f.Vuln != nil {
 			if f.Asset.Scope == core.AssetScopeRepo {
@@ -495,6 +499,8 @@ func FormatExplanation(f core.Finding) string {
 		parts = append(parts, fmt.Sprintf("TLS endpoint on %s responds to bare-IP handshakes without SNI and exposes production certificate hostnames.", hostOrTarget(f)))
 	case "proxy.version_shown":
 		parts = append(parts, fmt.Sprintf("%s on %s sends its version with every answer.", f.Asset.Name, hostOrTarget(f)))
+	case "proxy.visitors_hidden":
+		parts = append(parts, fmt.Sprintf("The log of %s on %s has the address of a proxy in place of the visitors'.", f.Asset.Name, hostOrTarget(f)))
 	case "network.nonstandard_origin_api_exposed":
 		port := paramOrDefault(DefaultParamsForFinding(f), "port", "8443")
 		parts = append(parts, fmt.Sprintf("Non-standard origin port %s on %s is directly reachable from the public internet, bypassing CDN WAF controls.", port, hostOrTarget(f)))

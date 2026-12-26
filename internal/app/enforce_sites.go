@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"slices"
 	"strings"
@@ -26,6 +27,8 @@ type siteCheck struct {
 	store   *store.Store
 	targets []core.TargetConfig
 	client  *http.Client // nil for one of its own
+	// answered hears which address answered for a site. It may be nil.
+	answered func(server, site string, at netip.Addr)
 }
 
 // sites lists the sites that the last audit saw on a server, by the URL that a visitor uses.
@@ -130,6 +133,13 @@ func (c siteCheck) visit(ctx context.Context, server, query string) map[string]i
 			}
 			req.URL.RawQuery = query
 			req.Header.Set("User-Agent", "KYUU-BlueTeam-Defender/1.0 (site check)")
+			if c.answered != nil {
+				req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) {
+					if at, err := netip.ParseAddrPort(info.Conn.RemoteAddr().String()); err == nil {
+						c.answered(server, site, at.Addr())
+					}
+				}}))
+			}
 			if resp, err := client.Do(req); err == nil {
 				_ = resp.Body.Close()
 				status[i] = resp.StatusCode

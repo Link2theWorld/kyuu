@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"net/netip"
@@ -119,6 +120,9 @@ func (s *AutoDefenseService) noteOverLimit(ev anomaly.AnomalyEvent) {
 		return
 	}
 	server, sure := s.wakeTarget(context.Background(), anomaly.AnomalyEvidenceBundle{Events: []anomaly.AnomalyEvent{ev}})
+	if s.wayOf(context.Background(), server, []anomaly.AnomalyEvent{ev}) != "" {
+		return
+	}
 	s.lists.add(ev.SourceIP, containment.Attackers{Server: server, Deed: deed, Severity: ev.Severity, Summary: ev.Summary, SourceRef: ev.ID, TTL: s.policy.DefaultTTL, Ask: askWhere(sure)})
 }
 
@@ -127,6 +131,9 @@ func (s *AutoDefenseService) noteFlooder(ctx context.Context, f anomaly.Flooder)
 	server, sure := s.wakeTarget(ctx, anomaly.AnomalyEvidenceBundle{Events: []anomaly.AnomalyEvent{{
 		TargetID: f.TargetID, Hostname: f.Hostname, Metadata: map[string]string{anomaly.MetaLogHost: f.LogHost},
 	}}})
+	if s.wayIn(ctx, server, cmp.Or(f.Hostname, f.LogHost), f.Through, f.Peer) != "" {
+		return
+	}
 	s.lists.add(f.Client, containment.Attackers{Server: server, Deed: core.DeedFlood, Severity: core.RiskHigh, Summary: "Part of a flood of requests", TTL: blockFloodFor, Ask: askWhere(sure)})
 }
 
