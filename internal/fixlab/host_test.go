@@ -438,7 +438,8 @@ func (h *host) terminal() *terminal {
 			program = []string{"sshpass", "-p", adminPassword, "ssh", "-tt", "-o", "PubkeyAuthentication=no",
 				"-o", "UserKnownHostsFile=/lab/" + h.work + "/known_hosts", h.user + "@" + h.login}
 		}
-		h.term = h.newTerminal(program...)
+		// A window has a size. Without one, and in a terminal as plain as this, bash of Rocky Linux 9 crashes at some commands.
+		h.term = h.newTerminal("script", "-q", "-c", "stty rows 24 cols 80; exec '"+strings.Join(program, "' '")+"'", "/dev/null")
 		h.t.Cleanup(h.hangUp)
 	}
 	return h.term
