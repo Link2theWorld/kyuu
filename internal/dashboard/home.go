@@ -76,9 +76,20 @@ type HomeResponse struct {
 	Blocking    HomeBlocking            `json:"blocking"`
 	Actions     []EnforcementActionView `json:"actions"`
 	Abuse       *HomeAbuse              `json:"abuse,omitempty"` // missing when this process prepares no reports
+	Record      *HomeRecord             `json:"record"`          // null for sample data and before the vault is open
 	Engine      string                  `json:"engine"`
 	Engines     []ChatEngine            `json:"engines"`
 	TakesKey    bool                    `json:"takes_key,omitempty"` // this page may enter an API key
+}
+
+// HomeRecord is what the person has done with KYUU so far. It names no server and no address.
+type HomeRecord struct {
+	Since    string `json:"since"`    // day of the first of these, "2006-01-02"
+	Fixed    int    `json:"fixed"`    // problems that an audit found and a later one did not
+	Decoys   int    `json:"decoys"`   // decoys that were put in place
+	Caught   int    `json:"caught"`   // different attackers that touched a decoy
+	Reported int    `json:"reported"` // of these, the ones whose provider got a report
+	Rank     int    `json:"rank"`     // 0 to 5
 }
 
 // HomeAudits is the state of the audits that this process runs.
