@@ -83,7 +83,7 @@ func (c *AnthropicClient) Complete(ctx context.Context, req CompletionRequest) (
 	if err != nil {
 		var apiErr *anthropic.Error
 		if errors.As(err, &apiErr) {
-			return CompletionResponse{}, fmt.Errorf("llm: anthropic endpoint status %d", apiErr.StatusCode)
+			return CompletionResponse{}, &StatusError{Provider: "anthropic", Code: apiErr.StatusCode}
 		}
 		return CompletionResponse{}, fmt.Errorf("llm: anthropic request: %w", err)
 	}

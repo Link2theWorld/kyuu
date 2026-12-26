@@ -379,7 +379,7 @@ kyuu ask "列出高危问题" --provider antigravity
 
 可用 `kyuu init --llm-provider antigravity` 初始化，或在现有配置中设置 `llm.provider` 和 `llm.no_llm: false`，移除 API 地址和密钥引用。CLI 默认使用客户端的模型，也可用 `--llm-model` 指定。原有 `claude` 仍代表 Anthropic API。
 
-每次推理都从标准输入传递脱敏内容。客户端的登录、网络、记录和计费规则照常生效，未返回用量时按文本估算。传入 `--no-llm` 可禁用推理。此功能无需先注册 MCP。
+每次推理都从标准输入传递脱敏内容。客户端的登录、网络、记录和计费规则照常生效，用量上限按 KYUU 发出的文本估算。控制台对话使用命令行客户端时，用量由客户端的订阅限制。传入 `--no-llm` 可禁用推理。此功能无需先注册 MCP。
 
 在 `kyuu ask` 后加 `--json`，查看 `llm_used`。值为 `true` 表示查询使用了模型返回的筛选条件。值为 `false` 表示查询使用了本地规则，例如模型不可用、超出预算或输出格式无效时。
 

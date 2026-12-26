@@ -20,7 +20,7 @@ const ENDED = {
   drafted: 'xDraft', simulated: 'xDry', refused: 'xRefused', failed: 'xFailed',
 };
 
-export function createChat({ api, icon, mark, copy, alertById, plan, again, when, reason, onChange }) {
+export function createChat({ api, icon, mark, copy, alertById, plan, again, when, reason, offers, onChange }) {
   let t;
   let d;
   let list = [];
@@ -143,7 +143,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   function message(m) {
     const face = html`<i class="face">${mark(24)}</i>`;
     if (m.k === 'me') return html`<div class="me">${line(m.text)}</div>`;
-    if (m.k === 'team') return html`<div class="out"><span>${t('teamOut', { n: m.roles.length })}</span>${m.roles.map((r) => html`<span class="chip">${icon(ICON[r], 15)}${t(NAME[r])}</span>`)}</div>`;
+    if (m.k === 'team') return html`<div class="out"><span>${t('teamOut', { n: m.roles.length })}</span>${m.roles.map((r) => html`<span class="chip">${icon(ICON[r], 15)}${t(NAME[r])}${m.goals?.[r] ? html`<span>${m.goals[r]}</span>` : ''}</span>`)}</div>`;
     if (m.k === 'update') return html`<div class="upd"><i>${icon(ICON[m.role], 17)}</i><span><small>${t(NAME[m.role])}</small>${line(m.text)}</span>${icon('check', 17, 2.2)}</div>`;
     if (m.k === 'action') return c.action(actionById(m.action));
     const alert = alertById(m.alert);
@@ -152,10 +152,11 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   }
   const log = () => (current.messages.length
     ? current.messages.map(message)
-    : html`<div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('say')}</h3><div>${Object.keys(QUESTIONS).map((x) => html`<button class="seg" data-ask="${x}">${t(x)}</button>`)}</div></div>`);
+    : html`<div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('say')}</h3><div>${Object.keys(QUESTIONS).map((x) => html`<button class="seg" data-ask="${x}">${t(x)}</button>`)}</div><div>${offers()}</div></div>`);
   const convs = () => html`<button class="new" data-new>${icon('plus', 18, 2)}${t('newChat')}</button><ul>${list.map((v) => html`<li><button data-conv="${v.id}"${v.id === current.id ? html` aria-current="true"` : ''}><b>${v.title}</b><span><i class="dot ${dot[stateOf(v)]}"></i>${t(STATUS[stateOf(v)][0])}</span></button></li>`)}</ul>`;
   const top = () => html`<button class="round hist" data-history aria-expanded="${history}" aria-label="${t('chats')}">${icon('list', 19)}</button><h2>${current.id ? current.title : t('newChat')}</h2>${current.id ? pill(stateOf(current)) : ''}`;
-  const team = () => html`<h2 class="head">${t('team')}</h2><ol class="tree">${['lead', ...ROLES].map((r) => {
+  // Only who has work is here.
+  const team = () => html`<h2 class="head">${t('team')}</h2><ol class="tree">${['lead', ...ROLES.filter((r) => current.agents[r])].map((r) => {
     const a = { s: 'idle', ...current.agents[r] };
     // Response is done only when nothing waits for the person.
     if (r === 'response' && a.s !== 'work' && asking(current)) a.s = 'ask';

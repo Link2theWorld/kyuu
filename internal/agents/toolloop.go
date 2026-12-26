@@ -655,6 +655,7 @@ func BuildRedactedUserPrompt(
 		},
 		"stack":            redactedStack,
 		"facts_total":      len(facts),
+		"facts_by_kind":    factKinds(facts),
 		"facts_sample":     redactedFacts,
 		"findings_total":   len(findings),
 		"findings":         redactedFindings,
@@ -729,6 +730,54 @@ type RedactedToolIO struct {
 	Tool   string `json:"tool"`
 	Result any    `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
+}
+
+// maxFactsPerRead is how many facts RedactToolOutput keeps.
+const maxFactsPerRead = 25
+
+// readFactsTool lets a specialist look through the facts that are already on the blackboard. It reads no server.
+func readFactsTool(bb *Blackboard) ToolSpec {
+	return ToolSpec{
+		Name:        "read_facts",
+		Description: fmt.Sprintf("Read what the last check collected, %d facts at a time. Without a kind it lists every kind with its number of facts.", maxFactsPerRead),
+		ArgsSchema:  `{"kind":"one kind from the list","contains":"optional text the fact must contain","skip":0}`,
+		Handler: func(_ context.Context, args map[string]any) (any, error) {
+			kind, _ := args["kind"].(string)
+			text, _ := args["contains"].(string)
+			skip, _ := args["skip"].(float64)
+			kind, text = strings.TrimSpace(kind), strings.ToLower(strings.TrimSpace(text))
+			if kind == "" {
+				return map[string]any{"kinds": factKinds(bb.Facts())}, nil
+			}
+			var out []core.Fact
+			for _, f := range bb.Facts() {
+				if f.Kind != kind {
+					continue
+				}
+				if text != "" {
+					raw, err := json.Marshal(f.Data)
+					if err != nil || !strings.Contains(strings.ToLower(f.TargetID+" "+f.Key+" "+string(raw)), text) {
+						continue
+					}
+				}
+				if skip--; skip >= 0 {
+					continue
+				}
+				if out = append(out, f); len(out) == maxFactsPerRead {
+					break
+				}
+			}
+			return out, nil
+		},
+	}
+}
+
+func factKinds(facts []core.Fact) map[string]int {
+	kinds := make(map[string]int)
+	for _, f := range facts {
+		kinds[f.Kind]++
+	}
+	return kinds
 }
 
 // RedactToolOutput converts any structured Go tool output into a Layer-1 stripped, Layer-2 placeholder-substituted value

@@ -23,6 +23,7 @@ const (
 	defaultOpenAIBaseURL = "https://api.openai.com"
 	defaultOllamaModel   = "llama3.2"
 	defaultOpenAIModel   = "gpt-4o-mini"
+	reasoningTokens      = 4000
 )
 
 // CompletionRequest describes a single deterministic temperature=0 structured JSON completion call.
@@ -83,7 +84,24 @@ func NewClient(cfg core.LLMConfig, vault *security.Vault, httpClient *http.Clien
 		}
 		apiKey = strings.TrimSpace(secret)
 	}
+	return NewAPIClient(cfg, apiKey, httpClient)
+}
 
+// StatusError is an answer of a model API other than success.
+type StatusError struct {
+	Provider string
+	Code     int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("llm: %s endpoint status %d", e.Provider, e.Code)
+}
+
+// NewAPIClient constructs a client for a model API with a key that is not in the vault yet.
+func NewAPIClient(cfg core.LLMConfig, apiKey string, httpClient *http.Client) (Client, error) {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
 	provider := NormalizeProvider(cfg.Provider)
 	if provider == ProviderAuto {
 		detected, err := DetectProvider(apiKey)
@@ -221,11 +239,12 @@ type openAIResponseFormat struct {
 }
 
 type openAIChatRequest struct {
-	Model          string               `json:"model"`
-	Messages       []openAIChatMessage  `json:"messages"`
-	Temperature    float64              `json:"temperature"`
-	MaxTokens      int                  `json:"max_tokens,omitempty"`
-	ResponseFormat openAIResponseFormat `json:"response_format"`
+	Model               string               `json:"model"`
+	Messages            []openAIChatMessage  `json:"messages"`
+	Temperature         *float64             `json:"temperature,omitempty"`
+	MaxTokens           int                  `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int                  `json:"max_completion_tokens,omitempty"`
+	ResponseFormat      openAIResponseFormat `json:"response_format"`
 }
 
 type openAIChatResponse struct {
@@ -245,16 +264,28 @@ func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (Com
 	if maxTok <= 0 {
 		maxTok = 512
 	}
+	zero := 0.0
 	payload := openAIChatRequest{
 		Model: c.model,
 		Messages: []openAIChatMessage{
 			{Role: "system", Content: req.SystemPrompt},
 			{Role: "user", Content: req.UserPrompt},
 		},
-		Temperature:    0,
+		Temperature:    &zero,
 		MaxTokens:      maxTok,
 		ResponseFormat: openAIResponseFormat{Type: "json_object"},
 	}
+	out, err := c.post(ctx, req, payload)
+	var status *StatusError
+	if c.Provider() == ProviderOpenAI && errors.As(err, &status) && status.Code == http.StatusBadRequest {
+		// Reasoning models take no temperature and count their thinking against the limit, which has another name.
+		payload.Temperature, payload.MaxTokens, payload.MaxCompletionTokens = nil, 0, maxTok+reasoningTokens
+		out, err = c.post(ctx, req, payload)
+	}
+	return out, err
+}
+
+func (c *OpenAIClient) post(ctx context.Context, req CompletionRequest, payload openAIChatRequest) (CompletionResponse, error) {
 	bodyBytes, err := marshalJSONNoEscape(payload)
 	if err != nil {
 		return CompletionResponse{}, err
@@ -280,7 +311,7 @@ func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (Com
 		return CompletionResponse{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return CompletionResponse{}, fmt.Errorf("llm: openai endpoint status %d", resp.StatusCode)
+		return CompletionResponse{}, &StatusError{Provider: "openai", Code: resp.StatusCode}
 	}
 
 	var parsed openAIChatResponse

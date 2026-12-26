@@ -281,7 +281,7 @@ const T = {
   gIdentity: ['正在看账号和钥匙', 'Checking accounts and keys', '계정과 키 확인 중', 'アカウントと鍵を確認中'],
   gDeception: ['正在看诱饵', 'Checking decoys', '미끼 확인 중', 'おとりを確認中'],
   gResponse: ['正在准备处置', 'Preparing the response', '조치 준비 중', '対処を準備中'],
-  gForensics: ['正在封存证据', 'Sealing evidence', '증거 봉인 중', '証拠を保全中'],
+  gForensics: ['正在查入侵痕迹', 'Looking for traces', '침입 흔적 확인 중', '侵入の痕跡を確認中'],
 
   // Chat: frame
   chats: ['对话记录', 'Chats', '대화 목록', 'チャット履歴'],
@@ -307,6 +307,9 @@ const T = {
   aiKey: ['需要密钥', 'Needs a key', '키 필요', 'キーが必要'],
   aiApi: ['密钥接入', 'API key', 'API 키', 'API キー'],
   aiRules: ['固定规则', 'Built-in rules', '내장 규칙', '内蔵ルール'],
+  unknownKey: ['认不出这是哪家的密钥，请选服务商', 'Nothing about this key says whose it is. Choose the provider', '키로 제공업체를 알 수 없습니다. 제공업체를 선택하세요', 'キーからプロバイダーを判別できません。プロバイダーを選んでください'],
+  keyRefused: ['服务商不认这个密钥', 'The provider does not accept this key', '제공업체가 이 키를 거부했습니다', 'プロバイダーがこのキーを受け付けません'],
+  noAnswer: ['没有得到回答，请检查接口地址和模型', 'No answer. Check the address and the model', '응답이 없습니다. 주소와 모델을 확인하세요', '応答がありません。アドレスとモデルを確認してください'],
   aiNone: ['不用 AI', 'No AI', 'AI 미사용', 'AI なし'],
 
   // Chat: suggestions
@@ -325,6 +328,9 @@ const T = {
   uNoTrap: ['还没有诱饵', 'No decoys yet', '아직 미끼가 없습니다', 'おとりはまだありません'],
   uSealed: ['证据已封存', 'Evidence is sealed', '증거를 봉인했습니다', '証拠を保全しました'],
   uNoSeal: ['没有取到证据', 'No evidence collected', '증거를 수집하지 못했습니다', '証拠を取得できませんでした'],
+  uTraces: ['发现 {n} 处可疑痕迹', '{n} suspicious traces found', '의심스러운 흔적 {n}개를 발견했습니다', '不審な痕跡が {n} 件見つかりました'],
+  uNoTraces: ['没有看到可疑痕迹', 'No suspicious traces', '의심스러운 흔적이 없습니다', '不審な痕跡はありません'],
+  uSomeTraces: ['读到的部分没有可疑痕迹，有些内容没读到', 'No suspicious traces in what could be read. Some parts could not be read', '읽은 부분에는 의심스러운 흔적이 없습니다. 읽지 못한 부분이 있습니다', '読めた範囲に不審な痕跡はありません。読めなかった部分があります'],
   uPlan: ['整理了 {n} 条修复命令', '{n} fixes prepared', '수정 명령 {n}개를 정리했습니다', '修正を {n} 件用意しました'],
   uActs: ['准备了 {n} 个拦截动作', '{n} blocking actions prepared', '차단 조치 {n}개를 준비했습니다', 'ブロックを {n} 件用意しました'],
   uMissed: ['没查到：{hosts}', 'Not checked: {hosts}', '점검하지 못함: {hosts}', '確認できず: {hosts}'],
@@ -345,6 +351,8 @@ const T = {
   lCut: ['KYUU 重启过，这次任务中断了。', 'KYUU restarted and this run was cut short.', 'KYUU가 재시작되어 작업이 중단되었습니다.', 'KYUU の再起動により中断しました。'],
   lFound: ['有 {n} 个问题，其中 {m} 个要立即处理。', '{n} problems found, {m} to fix now.', '문제 {n}개 중 {m}개는 즉시 처리해야 합니다.', '問題は {n} 件、うち {m} 件は今すぐ対応が必要です。'],
   lClean: ['没有发现问题。', 'No problems found.', '문제가 없습니다.', '問題はありません。'],
+  lCleanPart: ['这方面没有发现问题。', 'No problems found there.', '해당 부분에서는 문제가 없습니다.', 'その点に問題は見つかっていません。'],
+  lWhich: ['查入侵痕迹要指定一台：{hosts}', 'Name one server to look for traces on: {hosts}', '흔적을 확인할 서버를 하나 지정해 주세요: {hosts}', '痕跡を調べるサーバーを 1 台指定してください: {hosts}'],
   lRest: ['其余的没有发现问题。', 'No problems found on the rest.', '나머지에서는 문제가 없습니다.', 'ほかに問題は見つかっていません。'],
   lNone: ['还没有体检过。', 'Nothing was checked yet.', '아직 점검한 적이 없습니다.', 'まだ点検していません。'],
   lFirst: ['正在做第一次体检，还没有结果。', 'The first check is still running. No results yet.', '첫 점검 중입니다. 아직 결과가 없습니다.', '最初の点検中です。結果はまだありません。'],
@@ -360,7 +368,7 @@ export const REASONS = {
   waf_modify: 'noModify', approver: 'noApprover', paused: 'notNow', handled: 'handled', late: 'xLate',
   refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', old_script: 'oldScript', address: 'notAddress',
   server: 'notServer', no_key_file: 'noKeyFile', passphrase: 'wrongPassphrase', has_blocks: 'hasBlocks',
-  busy: 'chatBusy', sign_in: 'signIn', offline: 'offline',
+  unknown_key: 'unknownKey', key_refused: 'keyRefused', no_answer: 'noAnswer', busy: 'chatBusy', sign_in: 'signIn', offline: 'offline',
 };
 
 export const fill = (text, v) => text.replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');

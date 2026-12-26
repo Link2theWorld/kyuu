@@ -78,6 +78,7 @@ type HomeResponse struct {
 	Abuse       *HomeAbuse              `json:"abuse,omitempty"` // missing when this process prepares no reports
 	Engine      string                  `json:"engine"`
 	Engines     []ChatEngine            `json:"engines"`
+	TakesKey    bool                    `json:"takes_key,omitempty"` // this page may enter an API key
 }
 
 // HomeAudits is the state of the audits that this process runs.
@@ -195,6 +196,7 @@ func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 		setup := s.cfg.Servers.ServerSetup()
 		home.Setup = &setup
 	}
+	home.TakesKey = s.takesAPIKey(r) && slices.ContainsFunc(home.Engines, func(e ChatEngine) bool { return e.ID == "api" })
 	s.writeJSON(w, status, home)
 }
 

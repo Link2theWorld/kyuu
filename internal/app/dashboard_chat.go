@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +44,8 @@ const (
 	chatEngineRules = "rules"
 )
 
+const consoleAPIKeyRef = "llm/console_api_key"
+
 var (
 	errChatStopped = errors.New("stopped")
 	intrusionIDRe  = regexp.MustCompile(`^[0-9a-f]{12}$`)
@@ -69,8 +74,17 @@ type dashboardChatConfig struct {
 // consoleState is what the Web Console keeps between restarts.
 type consoleState struct {
 	Engine string                                 `json:"engine,omitempty"`
+	API    *consoleAPI                            `json:"api,omitempty"`
 	Steps  map[string]dashboard.IntrusionProgress `json:"steps,omitempty"`
 	Chats  []*dashboard.Chat                      `json:"chats,omitempty"` // newest first
+}
+
+// consoleAPI is the model API somebody set up on the page. The vault holds its key.
+type consoleAPI struct {
+	Provider string `json:"provider"`
+	BaseURL  string `json:"base_url,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Daily    int    `json:"daily,omitempty"`
 }
 
 // dashboardChat implements dashboard.ChatController.
@@ -82,6 +96,8 @@ type dashboardChat struct {
 	mu      sync.Mutex
 	state   consoleState
 	runs    map[string]*chatRun
+	names   map[string]*llm.Redactor // placeholders of each conversation, kept in memory only
+	vault   *security.Vault          // with the key of state.API
 	dirty   map[string]bool
 	flushes *time.Timer
 	saveErr error
@@ -96,7 +112,7 @@ func newDashboardChat(cfg dashboardChatConfig) (*dashboardChat, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultChatRunTimeout
 	}
-	c := &dashboardChat{cfg: cfg, runs: make(map[string]*chatRun), dirty: make(map[string]bool)}
+	c := &dashboardChat{cfg: cfg, runs: make(map[string]*chatRun), names: make(map[string]*llm.Redactor), vault: cfg.Vault, dirty: make(map[string]bool)}
 	if cfg.Config != nil {
 		if db := strings.TrimSpace(cfg.Config.Storage.DBPath); db != "" && !strings.Contains(db, ":memory:") {
 			c.path = filepath.Join(filepath.Dir(db), consoleStateFile)
@@ -280,11 +296,22 @@ func (c *dashboardChat) engines() []dashboard.ChatEngine {
 	if configured == llm.ProviderOllama {
 		ollama = "local"
 	}
-	api := "key"
-	if configured == chatEngineAPI {
-		api = "set"
+	api := dashboard.ChatEngine{ID: chatEngineAPI, State: "key"}
+	if c.cfg.Config != nil {
+		api.Daily = c.cfg.Config.LLM.DailyTokenBudget
 	}
-	return append(out, dashboard.ChatEngine{ID: llm.ProviderOllama, State: ollama}, dashboard.ChatEngine{ID: chatEngineAPI, State: api}, rules)
+	if configured == chatEngineAPI {
+		api.State, api.Provider = "set", llm.NormalizeProvider(c.cfg.Config.LLM.Provider)
+	}
+	c.mu.Lock()
+	if own := c.state.API; own != nil {
+		api.State, api.Provider, api.Own = "set", own.Provider, true
+		if own.Daily > 0 {
+			api.Daily = own.Daily
+		}
+	}
+	c.mu.Unlock()
+	return append(out, dashboard.ChatEngine{ID: llm.ProviderOllama, State: ollama}, api, rules)
 }
 
 // SetEngine chooses the AI for new messages.
@@ -304,10 +331,93 @@ func (c *dashboardChat) SetEngine(_ context.Context, id, _ string) error {
 	return fmt.Errorf("%w: unknown AI %q", dashboard.ErrChatInvalid, id)
 }
 
+// SetAPI tries a key with one short question before it keeps it, so that a wrong one shows up here and not in the
+// middle of a conversation.
+func (c *dashboardChat) SetAPI(ctx context.Context, api dashboard.ChatAPI) error {
+	if c.cfg.Global.NoLLM || c.cfg.Config == nil {
+		return fmt.Errorf("%w: KYUU runs with --no-llm", dashboard.ErrChatInvalid)
+	}
+	own := consoleAPI{Provider: llm.NormalizeProvider(api.Provider), BaseURL: strings.TrimSpace(api.BaseURL), Model: strings.TrimSpace(api.Model), Daily: max(0, api.Daily)}
+	if own.BaseURL != "" && !strings.Contains(own.BaseURL, "://") {
+		own.BaseURL = "https://" + own.BaseURL
+	}
+	key := strings.TrimSpace(api.Key)
+	if !api.Remove {
+		if own.Provider == "" || own.Provider == llm.ProviderAuto {
+			detected, err := llm.DetectProvider(key)
+			if err != nil {
+				return &dashboard.CodedError{Code: dashboard.CodeUnknownKey, Err: fmt.Errorf("%w: %w", dashboard.ErrChatInvalid, err)}
+			}
+			own.Provider = detected
+		}
+		if err := tryAPI(ctx, own, key, c.cfg.Global.HTTPClient); err != nil {
+			code := dashboard.CodeNoAnswer
+			var status *llm.StatusError
+			if errors.As(err, &status) && (status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden) {
+				code = dashboard.CodeKeyRefused
+			}
+			return &dashboard.CodedError{Code: code, Err: fmt.Errorf("%w: %w", dashboard.ErrChatInvalid, err)}
+		}
+	}
+
+	g := c.cfg.Global
+	g.NonInteractive = true
+	vault, _, err := openVaultIfNeeded(g, c.cfg.Config, true)
+	if err != nil {
+		return &dashboard.CodedError{Code: dashboard.CodePassphrase, Err: fmt.Errorf("%w: %w", dashboard.ErrChatInvalid, err)}
+	}
+	if api.Remove {
+		if vault.Has(consoleAPIKeyRef) {
+			err = vault.Delete(consoleAPIKeyRef)
+		}
+	} else {
+		err = vault.Set(consoleAPIKeyRef, key)
+	}
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.vault = vault
+	if api.Remove {
+		c.state.API = nil
+		if c.state.Engine == chatEngineAPI {
+			c.state.Engine = ""
+		}
+	} else {
+		c.state.API, c.state.Engine = &own, chatEngineAPI
+	}
+	c.mu.Unlock()
+	return c.save()
+}
+
+func tryAPI(ctx context.Context, own consoleAPI, key string, client *http.Client) error {
+	switch own.Provider {
+	case llm.ProviderAnthropic, llm.ProviderOpenAI, llm.ProviderGemini, llm.ProviderDeepSeek, llm.ProviderOpenAICompatible:
+	default:
+		return fmt.Errorf("unknown provider %q", own.Provider)
+	}
+	if own.BaseURL != "" {
+		u, err := url.Parse(own.BaseURL)
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return errors.New("the address of the API is not a URL")
+		}
+		if ip := net.ParseIP(u.Hostname()); u.Scheme == "http" && u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback() && !ip.IsPrivate()) {
+			return errors.New("the key would cross the internet unencrypted, use https")
+		}
+	}
+	ai, err := llm.NewAPIClient(core.LLMConfig{Provider: own.Provider, BaseURL: own.BaseURL, Model: own.Model}, key, client)
+	if err != nil {
+		return err
+	}
+	_, err = ai.Complete(ctx, llm.CompletionRequest{SystemPrompt: "Reply with one JSON object and nothing else.", UserPrompt: `Reply with {"answer":"ok"}`, MaxTokens: 20})
+	return err
+}
+
 // lead builds the AI for one run. A nil Chat means the built-in rules.
-func (c *dashboardChat) lead() (*llm.Chat, core.LLMConfig, error) {
+func (c *dashboardChat) lead(chatID string) (*llm.Chat, core.LLMConfig, error) {
 	c.mu.Lock()
 	engine := c.engineLocked()
+	names, own, vault := c.names[chatID], c.state.API, c.vault
 	c.mu.Unlock()
 	off := core.LLMConfig{NoLLM: true}
 	if engine == chatEngineRules || c.cfg.Config == nil {
@@ -319,17 +429,26 @@ func (c *dashboardChat) lead() (*llm.Chat, core.LLMConfig, error) {
 		// Another provider's key, endpoint and model do not carry over.
 		cfg.Provider, cfg.BaseURL, cfg.APIKeyVaultRef, cfg.Model = engine, "", "", ""
 	}
+	if engine == chatEngineAPI && own != nil {
+		cfg.Provider, cfg.BaseURL, cfg.APIKeyVaultRef, cfg.Model = own.Provider, own.BaseURL, consoleAPIKeyRef, own.Model
+		if own.Daily > 0 {
+			cfg.DailyTokenBudget, cfg.MonthlyTokenBudget = own.Daily, 31*own.Daily
+		}
+	}
+	if llm.CLIExecutable(cfg.Provider) != "" { // the subscription of the person has its own limits
+		cfg.DailyTokenBudget, cfg.MonthlyTokenBudget = 0, 0
+	}
 	client := c.cfg.LLMClient
 	if client == nil {
 		var err error
-		if client, err = llm.NewClient(cfg, c.cfg.Vault, c.cfg.Global.HTTPClient); err != nil {
+		if client, err = llm.NewClient(cfg, vault, c.cfg.Global.HTTPClient); err != nil {
 			return nil, off, err
 		}
 	}
 	if client == nil {
 		return nil, off, nil
 	}
-	return &llm.Chat{Client: client, Config: cfg, Budget: c.cfg.Store, Now: c.now}, cfg, nil
+	return &llm.Chat{Client: client, Config: cfg, Budget: c.cfg.Store, Now: c.now, Redactor: names}, cfg, nil
 }
 
 /* ---------- Blocking and response steps ---------- */
@@ -513,7 +632,11 @@ func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor
 
 	ctx, stopTimer := context.WithTimeout(c.cfg.ParentCtx, c.cfg.Timeout)
 	runCtx, cancel := context.WithCancelCause(ctx)
-	run := &chatRun{c: c, id: ch.ID, text: text, lang: req.Lang, actor: actor, cancel: cancel, done: make(chan struct{})}
+	known := c.names[ch.ID] != nil
+	if !known {
+		c.names[ch.ID] = llm.NewRedactor()
+	}
+	run := &chatRun{c: c, id: ch.ID, known: known, text: text, lang: req.Lang, actor: actor, cancel: cancel, done: make(chan struct{})}
 	c.runs[ch.ID] = run
 	c.wg.Add(1)
 	go func() {
@@ -551,6 +674,8 @@ func (c *dashboardChat) promoteLocked(ch *dashboard.Chat) {
 	for _, other := range c.state.Chats {
 		if other != ch && (len(list) < maxChats || other.Running) {
 			list = append(list, other)
+		} else if other != ch {
+			delete(c.names, other.ID)
 		}
 	}
 	c.state.Chats = list

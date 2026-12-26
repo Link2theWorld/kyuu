@@ -218,7 +218,7 @@ func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
-	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"]
+	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"] + scripts["ai.js"]
 	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
 	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
 	variable := regexp.MustCompile(`\{\w+\}`)
@@ -395,6 +395,12 @@ func (s *stubChat) log(parts ...string) {
 func (s *stubChat) Engines() (string, []dashboard.ChatEngine) {
 	return "claude-code", []dashboard.ChatEngine{{ID: "claude-code", State: "ready"}, {ID: "codex", State: "missing"}, {ID: "rules", State: "none"}}
 }
+
+func (s *stubChat) SetAPI(_ context.Context, api dashboard.ChatAPI) error {
+	s.log("api", api.Provider)
+	return nil
+}
+
 func (s *stubChat) SetEngine(_ context.Context, id, actor string) error {
 	s.log("engine", id, actor)
 	if id == "codex" {

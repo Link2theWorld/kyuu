@@ -69,14 +69,15 @@ type ChatAgent struct {
 
 // ChatMessage is one entry in a conversation.
 type ChatMessage struct {
-	Kind   string    `json:"k"`
-	Role   string    `json:"role,omitempty"`
-	Roles  []string  `json:"roles,omitempty"`
-	Text   *ChatText `json:"text,omitempty"`
-	Link   string    `json:"to,omitempty"`    // page to open
-	Alert  string    `json:"alert,omitempty"` // alert whose commands to show
-	Action string    `json:"action,omitempty"`
-	At     string    `json:"at"`
+	Kind   string            `json:"k"`
+	Role   string            `json:"role,omitempty"`
+	Roles  []string          `json:"roles,omitempty"`
+	Goals  map[string]string `json:"goals,omitempty"` // what each role has to find out, in the person's language
+	Text   *ChatText         `json:"text,omitempty"`
+	Link   string            `json:"to,omitempty"`    // page to open
+	Alert  string            `json:"alert,omitempty"` // alert whose commands to show
+	Action string            `json:"action,omitempty"`
+	At     string            `json:"at"`
 }
 
 // ChatSummary is one row in the conversation list.
@@ -99,8 +100,21 @@ type Chat struct {
 
 // ChatEngine is one AI the lead agent can use. State is "ready", "set", "local", "missing", "key" or "none".
 type ChatEngine struct {
-	ID    string `json:"id"`
-	State string `json:"state"`
+	ID       string `json:"id"`
+	State    string `json:"state"`
+	Provider string `json:"provider,omitempty"` // whose API key is set
+	Own      bool   `json:"own,omitempty"`      // the key was entered on the page
+	Daily    int    `json:"daily,omitempty"`    // tokens a day, for an API
+}
+
+// ChatAPI is the API key a person enters on the page. An empty provider is detected from the key.
+type ChatAPI struct {
+	Provider string `json:"provider"`
+	Key      string `json:"key"`
+	BaseURL  string `json:"base_url"`
+	Model    string `json:"model"`
+	Daily    int    `json:"daily"` // tokens a day, 0 for the limit of kyuu.yaml
+	Remove   bool   `json:"remove"`
 }
 
 // ChatRequest is one message from the Web Console. ChatID is empty for a new conversation.
@@ -116,6 +130,8 @@ type ChatRequest struct {
 type ChatController interface {
 	Engines() (current string, engines []ChatEngine)
 	SetEngine(ctx context.Context, id, actor string) error
+	// SetAPI tries an API key, keeps it in the vault and uses it from then on.
+	SetAPI(ctx context.Context, api ChatAPI) error
 	SetBlockingMode(ctx context.Context, mode, actor string) error
 	IntrusionSteps() map[string]IntrusionProgress
 	SetIntrusionStep(ctx context.Context, id string, step int, done bool, actor string) error
@@ -226,9 +242,42 @@ func (s *Server) handleAPIChats(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleAPISettings serves POST /api/v1/settings/engine and /api/v1/settings/blocking.
+// takesAPIKey reports whether this page may enter an API key: it crosses no network. The vault of the sample data has
+// a public passphrase.
+func (s *Server) takesAPIKey(r *http.Request) bool {
+	return s.chatEnabled() && !s.cfg.Sample && onThisComputer(r)
+}
+
+func (s *Server) handleAPIKey(w http.ResponseWriter, r *http.Request) {
+	if !s.takesAPIKey(r) {
+		s.writeJSONError(w, http.StatusForbidden, "API keys are entered on the computer that runs KYUU")
+		return
+	}
+	var req ChatAPI
+	if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+		s.writeJSONError(w, http.StatusBadRequest, "Invalid request")
+		return
+	}
+	if err := s.recordConsoleLedger("dashboard.settings.api", "api", requestAuditActor(r), map[string]string{
+		"provider": escapeUntrustedField(req.Provider, 32), "remove": strconv.FormatBool(req.Remove),
+	}); err != nil {
+		s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+		return
+	}
+	if err := s.cfg.Chat.SetAPI(r.Context(), req); err != nil {
+		s.writeChatError(w, err)
+		return
+	}
+	s.writeHomeAfterChange(w, r)
+}
+
+// handleAPISettings serves POST /api/v1/settings/engine, /api/v1/settings/blocking and /api/v1/settings/api.
 func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
+		return
+	}
+	if r.URL.Path == "/api/v1/settings/api" {
+		s.handleAPIKey(w, r)
 		return
 	}
 	var req struct {

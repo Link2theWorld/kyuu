@@ -95,11 +95,11 @@ func TestChatStopsAtBudgetAndRejectsBadReplies(t *testing.T) {
 			t.Errorf("%q was accepted: %+v", reply, got)
 		}
 	}
-	if _, err := (&Chat{Client: &chatClient{reply: `{"answer":" "}`}}).Explain(ctx, "hi", "English", ChatFacts{}); !errors.Is(err, ErrEmptyExplanation) {
+	if _, err := (&Chat{Client: &chatClient{reply: `{"answer":" "}`}}).Explain(ctx, "hi", "English", ChatFacts{}, false); !errors.Is(err, ErrEmptyExplanation) {
 		t.Errorf("empty explanation: %v", err)
 	}
 	long := &chatClient{reply: `{"answer":"` + strings.Repeat("长", maxChatAnswerRunes+50) + `"}`}
-	if got, err := (&Chat{Client: long}).Explain(ctx, "hi", "Chinese", ChatFacts{}); err != nil || len([]rune(got)) != maxChatAnswerRunes {
-		t.Errorf("long answer: %d runes, %v", len([]rune(got)), err)
+	if got, err := (&Chat{Client: long}).Explain(ctx, "hi", "Chinese", ChatFacts{}, false); err != nil || len([]rune(got.Answer)) != maxChatAnswerRunes {
+		t.Errorf("long answer: %d runes, %v", len([]rune(got.Answer)), err)
 	}
 }

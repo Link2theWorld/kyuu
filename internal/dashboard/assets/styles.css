@@ -398,6 +398,7 @@ dialog:has(section) { width: min(500px, calc(100vw - 32px)); }
 dialog section { display: grid; gap: 14px; margin-top: 18px; }
 dialog section p { margin-top: -4px; font-size: 14px; }
 dialog label { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
+dialog select { width: 100%; min-height: 46px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-block); background: var(--block); color: inherit; font: inherit; font-weight: 400; font-size: 16px; }
 dialog label input { margin-top: 0; font-weight: 400; font-size: 16px; }
 dialog .pair { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 12px; }
 dialog .bad { color: var(--on-warn-soft); font-weight: 600; }
@@ -429,6 +430,8 @@ dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; borde
 .me { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 20px 20px 6px 20px; background: var(--accent-soft); color: var(--on-accent-soft); overflow-wrap: anywhere; white-space: pre-wrap; }
 .out { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .out > :first-child { margin-right: 4px; }
+.out .chip { flex-wrap: wrap; border-radius: 14px; color: var(--ink); }
+.out .chip > span { color: var(--muted); overflow-wrap: anywhere; }
 .upd { display: flex; align-items: center; gap: 12px; }
 .upd + .upd { margin-top: -4px; }
 .upd > i { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 12px; background: var(--block); }
@@ -491,7 +494,7 @@ dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; borde
 .tree button > span { display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 2px 8px; flex: 1; min-width: 0; min-height: 40px; }
 .tree b { flex: 1; font-weight: 600; }
 .tree .pill { padding: 2px 9px; font-size: 12px; }
-.tree small { width: 100%; font-size: 13px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.tree small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; width: 100%; font-size: 13px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
 .tools { display: grid; gap: 5px; padding: 0 8px 8px 59px; color: var(--muted); }
 .tools li { display: flex; align-items: center; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
 .tools svg { color: var(--good); }
@@ -502,7 +505,7 @@ dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; borde
   .chat { position: relative; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .chat > .crew { order: -1; padding: 8px 10px; }
   .crew .head, .tree small, .tree .pill, .tools { display: none; }
-  .tree { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .tree { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
   .tree > li, .tree > li + li { padding: 0; }
   .tree > li + li::before { left: calc(-50% + 24px); top: 27px; width: calc(100% - 48px); height: 2px; border-width: 2px 0 0; border-radius: 0; }
   .tree > li + li:not(:last-child)::after { display: none; }

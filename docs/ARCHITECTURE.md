@@ -560,12 +560,16 @@ flowchart LR
 
 ### Chat (`internal/app/dashboard_chat.go`, `dashboard_chat_run.go`)
 
-A message becomes one of five topics: check, most urgent, intrusion, fix, alert. Keywords choose the topic, or the selected AI does. The AI may also answer in plain text. It has no tools here, sees redacted names and addresses, counts against the token budget, and falls back to the keywords when it fails.
+A message becomes one of five topics: check, most urgent, intrusion, fix, alert. Keywords choose the topic, or the selected AI does. The AI may also answer in plain text. It has no tools here, sees redacted names and addresses, and falls back to the keywords when it fails.
+
+A check runs only the agents that the message needs. The AI splits the message into one task per agent and may send others once, after it has read the reports. Without an AI, keywords pick the agents. Forensics needs one server. Response joins when the servers in question have problems with commands.
+
+The AI is a CLI that the user is signed in to, Ollama, or an API. An API key entered on the page is tried first and then kept in the vault, as `llm/console_api_key`. This works only on the computer that runs KYUU. APIs count against the token budget. A CLI is limited by its subscription.
 
 | Topic | What runs |
 | --- | --- |
-| Check | A full audit, then the agent team over the stored facts |
-| Intrusion | The team in `emergency_ir` with evidence capture for configured servers, then enforcement for the attacker's address and the evidence findings |
+| Check | The agents for the tasks, over the facts of the last audit. A new audit first when the message asks for one |
+| Intrusion | Forensics with evidence capture for configured servers, and identity when there are facts, then enforcement for the attacker's address and the evidence findings |
 | Fix, alert | Enforcement for the active findings, plus commands for the rest |
 
 - Agents read stored facts and propose. Only the enforcer changes anything, through the same classifier and limits as `kyuu enforce`.

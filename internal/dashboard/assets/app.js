@@ -1,5 +1,6 @@
 import { REASONS, makeT } from './i18n.js';
 import { report, reports, waitingReports } from './abuse.js';
+import { createKeyForm, keyItem, offers, providerName } from './ai.js';
 import { alertCopy } from './alerts.js';
 import { allowed, ask, askOwner, askUndo, attack, automatic, comparison, owners, requests } from './blocking.js';
 import { createChat } from './chat.js';
@@ -92,6 +93,15 @@ const servers = createServers($('ask'), {
   words: (code) => reason(code),
 });
 
+const keyForm = createKeyForm($('ask'), {
+  send: async (path, body) => {
+    setHome(await api(path, body));
+    repaint();
+    if (ui.page === 'chat') render(); // repaint leaves the menu of the text box alone
+  },
+  words: (code) => reason(code),
+});
+
 const DECOY_ICON = { dEnv: 'file', dDoc: 'doc', dWeb: 'web', dKey: 'key' };
 
 /* ---------- Formatting ---------- */
@@ -118,6 +128,7 @@ const menu = (id, ...rest) => choices(ui.menu === id, id, ...rest);
 
 const chat = createChat({
   api, icon, mark, copy, alertById, when, reason,
+  offers: () => offers(t, d, engineName),
   plan: (a, title) => html`${plan(t, a, title)}${undo(t, a)}`,
   again: () => auditButton(t, d, 'btn small') || command(t, 'audit', d.commands.audit),
   onChange: () => {
@@ -390,7 +401,7 @@ const modeMenu = () => menu('mode', html`${icon('protection', 17)}${t(MODES[d.bl
 const ENGINE_NAME = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', ollama: 'Ollama' };
 const ENGINE_NOTE = { ready: 'aiReady', set: 'aiSet', missing: 'aiMissing', local: 'aiLocal', key: 'aiKey', none: 'aiNone' };
 const engineName = (id) => ENGINE_NAME[id] || t(id === 'rules' ? 'aiRules' : 'aiApi');
-const engineMenu = () => menu('engine', html`${icon('spark', 17)}${engineName(d.engine)}`, t('aiEngine'), d.engines.map((e) => ({ attr: html`data-engine="${e.id}"${e.state === 'missing' || e.state === 'key' ? ' disabled' : ''}`, label: engineName(e.id), note: t(ENGINE_NOTE[e.state]), on: e.id === d.engine })));
+const engineMenu = () => menu('engine', html`${icon('spark', 17)}${engineName(d.engine)}`, t('aiEngine'), d.engines.map((e) => ({ attr: html`data-engine="${e.id}"${e.state === 'missing' || e.state === 'key' ? ' disabled' : ''}`, label: engineName(e.id), note: providerName(e.provider) || t(ENGINE_NOTE[e.state]), on: e.id === d.engine })).concat(keyItem(t, d)));
 async function change(b, k) {
   if ('audit' in k) setHome(await api('audits', {}));
   else if ('owner' in k) {
@@ -512,6 +523,11 @@ document.addEventListener('click', async (e) => {
   }
   else if ('server' in k) {
     servers.open(t, d, k.server);
+    return;
+  } else if ('apikey' in k) {
+    ui.menu = null;
+    render();
+    keyForm.open(t, d);
     return;
   } else if (k.shell) {
     toShell(k.shell);

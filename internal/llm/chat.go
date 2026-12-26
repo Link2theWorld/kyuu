@@ -14,6 +14,7 @@ import (
 const (
 	maxChatContextRunes = 12000
 	maxChatAnswerRunes  = 1200
+	maxChatGoalRunes    = 160
 	chatMaxTokens       = 700
 )
 
@@ -25,10 +26,18 @@ type ChatFacts struct {
 	Audit      string          `json:"audit,omitempty"` // why there are no results: "none" | "running" | "failed"
 	NotChecked []ChatGap       `json:"not_checked,omitempty"`
 	Intrusions []ChatIntrusion `json:"intrusions"`
+	Decoys     []ChatDecoy     `json:"decoys"` // in place now
 	Alerts     []ChatAlert     `json:"alerts"`
 	Servers    []ChatServer    `json:"servers"`
 	Blocking   string          `json:"blocking"`
 	History    []ChatTurn      `json:"history,omitempty"`
+	Reports    []ChatReport    `json:"reports,omitempty"` // of the specialists in this run
+}
+
+// ChatReport is what one specialist found.
+type ChatReport struct {
+	Agent string `json:"agent"`
+	Text  string `json:"text"`
 }
 
 // ChatGap is a server or another source that the last audit could not read.
@@ -45,6 +54,13 @@ type ChatIntrusion struct {
 	IP      string `json:"ip"`
 	At      string `json:"at"`
 	Handled bool   `json:"handled"`
+}
+
+// ChatDecoy is one decoy on a server.
+type ChatDecoy struct {
+	Kind string `json:"kind"`
+	Host string `json:"host"`
+	Used bool   `json:"used"`
 }
 
 // ChatAlert is one active finding.
@@ -71,21 +87,38 @@ type ChatTurn struct {
 	Text string `json:"text"`
 }
 
-// ChatDecision is what the lead agent chose to do with a message.
-type ChatDecision struct {
-	Topic  string `json:"topic"`
-	ID     string `json:"id"`
-	Answer string `json:"answer"`
+// ChatTask is one part of a request, for one specialist.
+type ChatTask struct {
+	Agent string `json:"agent"`
+	Goal  string `json:"goal"`
 }
 
-// Chat lets the lead agent read a message and phrase answers. It has no tools: it picks one of a fixed
-// set of topics or writes plain text.
+// ChatDecision is what the lead agent chose to do with a message.
+type ChatDecision struct {
+	Topic  string     `json:"topic"`
+	ID     string     `json:"id"`
+	Answer string     `json:"answer"`
+	Server string     `json:"server"` // empty for every server
+	Scan   bool       `json:"scan"`   // read the servers again first
+	Tasks  []ChatTask `json:"tasks"`
+}
+
+// Chat lets the lead agent read a message, split it into tasks and phrase answers. It has no tools: it picks one of a
+// fixed set of topics and specialists, or writes plain text.
 type Chat struct {
 	Client Client
 	Config core.LLMConfig
 	Budget BudgetTracker
 	Now    func() time.Time
+	// Redactor holds the placeholders of the conversation. Nil starts a new one for each call.
+	Redactor *Redactor
 }
+
+const chatSpecialists = "surface: ports open to the internet, firewall, websites, certificates, known vulnerabilities\n" +
+	"identity: accounts, SSH keys, admin rights, passwords and secrets left in files\n" +
+	"deception: plans new decoys. Those in place and their use are in decoys and intrusions of the data already\n" +
+	"forensics: traces of a break-in in the processes, connections, logins and start-up entries of one server; needs server\n" +
+	"response: prepares the fixes for what the others find\n"
 
 func chatRules(lang string) string {
 	return fmt.Sprintf(
@@ -103,30 +136,49 @@ func chatRules(lang string) string {
 func (c *Chat) Route(ctx context.Context, message, lang string, facts ChatFacts) (ChatDecision, error) {
 	system := chatRules(lang) +
 		"Choose the topic that does what the person asks:\n" +
-		"check: scan every server again\n" +
-		"top: name the most urgent problem\n" +
-		"intrusion: with an empty id, tell whether someone broke in; with an intrusion id, respond to that intrusion\n" +
+		"check: send specialists to look into something. Split the request into tasks, one for each specialist it needs. " +
+		"Name only those: most requests need one or two, and only a check of everything needs surface, identity and response. " +
+		"goal says what to find out, in one plain sentence of at most 12 words, without repeating the data. " +
+		"server is the id of the one server the request is about, or empty. " +
+		"scan is true when the person wants the servers read again, and false when the last check is enough\n" +
+		"top: name the most urgent problem; an intrusion that is not handled comes first; answer says why in at most 3 short sentences\n" +
+		"intrusion: with an empty id, tell whether someone broke in, and answer says what is known in at most 3 short sentences; with an intrusion id, respond to that intrusion\n" +
 		"fix: apply the fixes KYUU can apply itself\n" +
 		"alert: with an alert id, handle that alert\n" +
-		"answer: anything else; write the answer in at most 4 short sentences\n" +
-		`Format: {"topic":"","id":"","answer":""}`
+		"answer: anything the data already answers, and anything else; write the answer in at most 4 short sentences\n" +
+		"Specialists:\n" + chatSpecialists +
+		`Format: {"topic":"","id":"","answer":"","server":"","scan":false,"tasks":[{"agent":"","goal":""}]}`
 	return c.complete(ctx, system, message, facts)
 }
 
-// Explain writes a short comment on the result of a run.
-func (c *Chat) Explain(ctx context.Context, message, lang string, facts ChatFacts) (string, error) {
+// Explain answers the message from the result of a run. With more, the lead agent may ask for tasks instead when the
+// result leaves the request open.
+func (c *Chat) Explain(ctx context.Context, message, lang string, facts ChatFacts, more bool) (ChatDecision, error) {
 	system := chatRules(lang) +
-		"The run the person asked for has finished and the data is its result. In at most 3 short sentences, say what it means for them and what to do first.\n" +
-		`Format: {"answer":""}`
+		"The run the person asked for has finished and the data is its result. reports is what the specialists found. " +
+		"In at most 3 short sentences, answer the person, and say what to do first when there is something to do.\n"
+	if more {
+		system += "Only when the result leaves the request open and a specialist who has not reported could settle it, leave answer empty and give that specialist a task. " +
+			"goal says what to find out, in one plain sentence of at most 12 words. server is the id of one server, or empty.\nSpecialists:\n" + chatSpecialists +
+			`Format: {"answer":"","server":"","tasks":[{"agent":"","goal":""}]}`
+	} else {
+		system += `Format: {"answer":""}`
+	}
 	out, err := c.complete(ctx, system, message, facts)
-	if err == nil && out.Answer == "" {
+	if !more {
+		out.Tasks = nil
+	}
+	if err == nil && out.Answer == "" && len(out.Tasks) == 0 {
 		err = ErrEmptyExplanation
 	}
-	return out.Answer, err
+	return out, err
 }
 
 func (c *Chat) complete(ctx context.Context, system, message string, facts ChatFacts) (ChatDecision, error) {
-	redactor := NewRedactor()
+	redactor := c.Redactor
+	if redactor == nil {
+		redactor = NewRedactor()
+	}
 	for _, s := range facts.Servers {
 		redactor.RedactHost(s.ID)
 	}
@@ -184,11 +236,18 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 	if err := decodeStrictJSON(unwrapOptionalJSONFence(resp.Content), &out); err != nil {
 		return ChatDecision{}, fmt.Errorf("llm: unreadable reply: %w", err)
 	}
-	answer := []rune(strings.TrimSpace(redactor.Restore(FlattenCommandFormatting(out.Answer))))
-	if len(answer) > maxChatAnswerRunes {
-		answer = append(answer[:maxChatAnswerRunes-1], '…')
+	prose := func(s string, limit int) string {
+		text := []rune(strings.TrimSpace(redactor.Restore(FlattenCommandFormatting(s))))
+		if len(text) > limit {
+			text = append(text[:limit-1], '…')
+		}
+		return string(text)
 	}
-	out.Answer = string(answer)
+	out.Answer = prose(out.Answer, maxChatAnswerRunes)
+	out.Server = strings.TrimSpace(redactor.Restore(out.Server))
+	for i, t := range out.Tasks {
+		out.Tasks[i] = ChatTask{Agent: strings.ToLower(strings.TrimSpace(t.Agent)), Goal: prose(t.Goal, maxChatGoalRunes)}
+	}
 	return out, nil
 }
 

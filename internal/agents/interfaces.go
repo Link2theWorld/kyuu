@@ -754,6 +754,13 @@ type MissionRequest struct {
 	EncryptForensicBundle bool                    `json:"encrypt_forensic_bundle,omitempty"`
 	MissionTokenBudget    int                     `json:"mission_token_budget,omitempty"`
 	Now                   time.Time               `json:"now,omitempty"`
+	// Tasks names the specialists to run, each on its own objective. Nobody else runs. Without tasks the commander
+	// plans for the whole team.
+	Tasks []SpecialistTask `json:"tasks,omitempty"`
+	// Language is the one that specialists report in when an LLM runs them. Empty is English for operators.
+	Language string `json:"language,omitempty"`
+	// Known is what the caller knows and the facts do not hold, such as the decoys in place. LLM specialists read it.
+	Known string `json:"known,omitempty"`
 }
 
 // MissionReport is the comprehensive, locally restored blue-team mission output returned by Orchestrator.RunMission.

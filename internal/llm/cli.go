@@ -215,9 +215,8 @@ func (c *cliClient) decode(raw []byte, input string) (CompletionResponse, error)
 	if !complete || content == "" {
 		return CompletionResponse{}, errCLIResponse
 	}
-	if usage.Input <= 0 {
-		usage.Input = EstimateTokens(input)
-	}
+	// Clients count their own instructions too, or leave out what they cached. This is what KYUU sent.
+	usage.Input = EstimateTokens(input)
 	if usage.Output <= 0 {
 		usage.Output = EstimateTokens(content)
 	}

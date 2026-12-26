@@ -59,7 +59,7 @@ cat <<'REPLY'
 				}
 			}
 			res, err := client.Complete(context.Background(), req)
-			if err != nil || res.Content != "answer" || res.Model != "demo-model" || res.PromptTokens != 5 || res.CompletionTokens != 3 {
+			if err != nil || res.Content != "answer" || res.Model != "demo-model" || res.PromptTokens < 20 || res.CompletionTokens != 3 {
 				t.Fatalf("response %+v, error %v", res, err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
