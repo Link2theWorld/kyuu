@@ -309,7 +309,7 @@ func (e *Enforcer) legs(c Candidate) []string {
 	var legs []string
 	hostOK := e.cfg.Host != nil && c.TargetID != "" && e.cfg.Host.Available(c.TargetID)
 	switch c.Kind {
-	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress:
+	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress, ActionBlockSources:
 		if hostOK {
 			legs = append(legs, LegHost)
 		}
@@ -319,10 +319,6 @@ func (e *Enforcer) legs(c Candidate) []string {
 		}
 		if c.Block != nil && c.Block.Edge && e.edgeEnabled() {
 			legs = append(legs, LegEdge)
-		}
-	case ActionBlockSources:
-		if l := localFirewall(e.cfg.Host, c.TargetID); hostOK && (l == nil || !l.pf()) {
-			legs = append(legs, LegHost)
 		}
 	case ActionDisableChatUIItem:
 		if e.cfg.AIApps != nil && c.ChatItem != nil && c.ChatItem.App != "" {

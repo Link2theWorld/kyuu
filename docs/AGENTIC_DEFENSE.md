@@ -292,9 +292,11 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 - `kyuu enforce owners` lists both, `add <ip-or-cidr>` and `remove <ip-or-cidr>` change the list. The console shows it under Protection.
 - When a person approves a block of a network that holds one of these addresses, connections that are open from there go on. New ones are refused.
 
-**A trial.** An action that KYUU takes by itself is sent with a life of 5 minutes. KYUU then logs in to the server again and requests the sites that its web server serves. When a login or a site that worked before does not work any more, KYUU undoes the action. Otherwise the action gets its full life. When KYUU is cut off in between, the kernel ends the rule after the 5 minutes. An action that a person takes or approves has no trial. PF cannot end a rule by itself: there KYUU asks before every action.
+**What a block covers.** A block of an address holds for every port of the server, also for one that Docker forwards into a container, and it ends the connections that are open. For IPv6, KYUU blocks the /64 of the address, which belongs to one connection to the internet. A person who types one IPv6 address blocks that address only.
 
-**Many sources at once.** An attack that keeps coming from new addresses gets one action, `block_sources`, with a list of up to 20,000 addresses. KYUU makes it when more than 12 sources of one attack come within an hour, and adds new ones every 10 seconds. Each address gets its own trial and its own end. Addresses of yours, shared ones and ones that a person let go stay off the list. PF has no such list.
+**A trial.** An action that KYUU takes by itself is sent with a life of 5 minutes. KYUU then logs in to the server again and requests the sites that its web server serves. When a login or a site that worked before does not work any more, KYUU undoes the action. Otherwise the action gets its full life. When KYUU is cut off in between, the kernel ends the rule after the 5 minutes. An action that a person takes or approves has no trial.
+
+**Many sources at once.** An attack that keeps coming from new addresses gets one action, `block_sources`, with a list of up to 20,000 addresses. KYUU makes it when more than 12 sources of one attack come within an hour, and adds new ones every 10 seconds. Each address gets its own trial and its own end. Addresses of yours, shared ones and ones that a person let go stay off the list.
 
 **A flood.** When a site suddenly gets far more requests than usual (`live.traffic_surge`), KYUU collects the clients that send 60 or more within two minutes, were not there before the flood and open no page with its files. It asks once in every mode, and after an approval blocks them for an hour each. A link that many people open at the same moment can look the same.
 
@@ -307,10 +309,34 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 | Where | What ends it |
 |---|---|
 | nftables, iptables | the kernel, also without KYUU |
+| pf on a Mac | a process for each action that looks at the clock every 10 seconds, also without KYUU. If it is stopped, `kyuu serve` |
 | Local nginx, local Caddy | the web server, also without KYUU |
-| Cloudflare, PF, Open WebUI, LiteLLM | `kyuu serve` |
+| Cloudflare, Open WebUI, LiteLLM | `kyuu serve` |
 
 `cloudflare.waf.enabled: false` stops new rules at Cloudflare. Those that are there still end, as long as the zone and the token stay in `kyuu.yaml`.
+
+**On a Mac.** pf reads the rules of KYUU only when it is on and `/etc/pf.conf` holds the line `anchor "com.kyuu/*"`. KYUU does not change that file. When something is missing, `kyuu enforce` and the console show these commands:
+
+```sh
+grep -qxF 'anchor "com.kyuu/*"' /etc/pf.conf || printf '\n%s\n' 'anchor "com.kyuu/*"' | sudo tee -a /etc/pf.conf
+sudo pfctl -nf /etc/pf.conf && sudo pfctl -f /etc/pf.conf
+sudo pfctl -E 2>&1 | sudo tee /var/run/kyuu-pf.token
+```
+
+To undo them:
+
+```sh
+sudo sed -i '' '/^anchor "com\.kyuu\/\*"$/d' /etc/pf.conf
+sudo pfctl -f /etc/pf.conf
+sudo pfctl -X "$(awk '/^Token/ { print $3 }' /var/run/kyuu-pf.token)"
+```
+
+- Loading `/etc/pf.conf` drops rules that other programs added since, until they add them again.
+- After a restart of the Mac pf is off: run the last of the three commands again. An update of macOS can replace the file.
+- KYUU cannot read who logs in to a Mac, so a person decides about every action there, also in mode `auto`.
+- A list does not grow while it is in effect. An address that attacks later waits for a decision of its own.
+- An address that is connected to the SSH server at that moment stays off a list, also one that is guessing passwords.
+- pf has no rate limit that KYUU could use.
 
 **Undo.** `kyuu enforce rollback <action-id>` ends an action now, `kyuu enforce rollback <ip>` lets one address go, and `--mistake` notes that it was wrong. `kyuu enforce status` counts what KYUU did without a person in the last 30 days, and how much of that was wrong. After an undo KYUU asks before it does the same again. After a denial it does not ask again until `max_ttl` has passed.
 

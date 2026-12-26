@@ -203,8 +203,21 @@ func runEnforceRecordOp(g GlobalOptions, rt *enforcementRuntime, opts EnforceOpt
 		}
 	} else if opErr == nil {
 		_, _ = fmt.Fprintf(g.stdout(), " %s %s · %s %s · %s\n", verb, rec.ID, rec.Kind, rec.Subject, renderEnforceState(rec))
+	} else {
+		_, _ = fmt.Fprint(g.stdout(), pfHelp(opErr.Error()))
 	}
 	return &rec, opErr
+}
+
+// pfHelp lists what to run in the terminal of a Mac when that is why KYUU does not block there.
+func pfHelp(why string) string {
+	if !strings.Contains(why, containment.ErrPFNotInUse.Error()) {
+		return ""
+	}
+	do, undo := containment.PFSetup()
+	return " To make pf read the rules of KYUU, run in the terminal of this Mac:\n   " + strings.Join(do, "\n   ") +
+		"\n The second command loads /etc/pf.conf again. Rules that other programs added since are lost until they add them again." +
+		"\n After a restart of the Mac, run the last one again.\n To undo it:\n   " + strings.Join(undo, "\n   ") + "\n"
 }
 
 // RunEnforceOwners lists the addresses that KYUU does not block without a person, those that a person removed marked.
@@ -403,7 +416,7 @@ func renderEnforceStatus(s *EnforceStatus) string {
 	}
 	fmt.Fprintf(&b, " Write channel · %s\n", channel)
 	for _, c := range s.Checks {
-		fmt.Fprintf(&b, " Check · %s · %s\n", c.Server, renderServerCheck(c))
+		fmt.Fprintf(&b, " Check · %s · %s\n%s", c.Server, renderServerCheck(c), pfHelp(c.Error))
 	}
 	fmt.Fprintf(&b, " Cloudflare edge · %s\n", onOff(s.Edge))
 	fmt.Fprintf(&b, " AI apps · %s\n", onOff(s.AIApps))
@@ -616,6 +629,9 @@ func RunEnforceApply(ctx context.Context, g GlobalOptions, opts EnforceApplyOpti
 	}
 	if res.ActionID != "" || res.Status != "" {
 		_, _ = fmt.Fprint(g.stdout(), renderEnforceApplyResult(res))
+	}
+	if deployErr != nil {
+		_, _ = fmt.Fprint(g.stdout(), pfHelp(deployErr.Error()))
 	}
 	return &res, deployErr
 }

@@ -2,7 +2,7 @@ import { REASONS, makeT } from './i18n.js';
 import { report, reports, waitingReports } from './abuse.js';
 import { createKeyForm, keyItem, offers, providerName } from './ai.js';
 import { alertCopy } from './alerts.js';
-import { allowed, ask, askOwner, askUndo, attack, automatic, comparison, owners, requests } from './blocking.js';
+import { allowed, ask, askOwner, askUndo, attack, automatic, comparison, firewall, owners, requests } from './blocking.js';
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
@@ -400,7 +400,7 @@ const VIEWS = {
     return html`<div class="grid"><section class="card c4"><div class="score">${gauge()}<b>${t('score')}</b><span class="muted">${t('checked', { n })}</span></div></section>
       <section class="card c8">${head('protection', t('sixAreas'))}${meters()}</section>
       ${gapLine(true)}
-      <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}${comparison(t, d.blocking, when)}</section>
+      <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}${comparison(t, d.blocking, when)}${firewall(t, d, command, undo)}</section>
       ${list('list', 'waiting', asked.alone, asked.count, attacks, others(asked.count - attacks.length - asked.alone.length))}${list('block', 'blocked', active, d.blocking.active, allowed(t, d, when), html`${others(d.blocking.active - active.length)}${automatic(t, d, chat.action)}`)}${owners(t, d, head, when)}${reports(t, d, head, when)}</div>`;
   },
   chat: () => (d.interactive ? chat.view() : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),

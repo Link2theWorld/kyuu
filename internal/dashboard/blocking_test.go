@@ -284,6 +284,14 @@ text = await show({ ...same, blocking: blocking({ rules: [{ ...rules[0], read: f
 assert.ok(!text.includes('difference'), 'numbers without a server that was read');
 text = await show({ ...same, blocking: blocking() }, '#protection');
 assert.ok(!text.includes('difference') && !text.includes('automatic blocks'), 'numbers without a server');
+
+// What makes the firewall of a Mac read the rules is on the page until a block works there.
+const pf = { pf_setup: ['turn on', 'load'], pf_undo: ['turn off'] };
+text = await show({ ...same, blocking: blocking({ ...pf, rules: [{ ...rules[0], read: false, why: 'pf' }] }) }, '#protection');
+for (const s of [t('pfUnread').slice(0, -1), 'turn on\nload', 'turn off']) assert.ok(text.includes(s), 'lacks ' + s + '\n' + text);
+const failed = block('a1', { status: 'failed', can_rollback: false, failure: 'pf' });
+assert.ok((await show({ ...same, actions: [failed], blocking: blocking(pf) }, '#protection')).includes('turn on'));
+assert.ok(!(await show({ ...same, actions: [block('a2'), failed], blocking: blocking(pf) }, '#protection')).includes('turn on'));
 `)
 }
 

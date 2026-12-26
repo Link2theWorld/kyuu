@@ -21,6 +21,11 @@ const T = {
   'f:sources': ['名单里的地址都不能封', 'None of the addresses in the list can be blocked', '목록의 주소를 모두 차단할 수 없음', 'リストのアドレスはどれもブロックできません'],
   'f:other': ['运行 kyuu enforce status 看原因', 'Run kyuu enforce status for the reason', 'kyuu enforce status를 실행해 원인 확인', 'kyuu enforce status を実行して原因を確認'],
 
+  // The firewall of a Mac that does not read the rules
+  pf: ['让 Mac 的防火墙读取 KYUU 的规则', 'Make the firewall of the Mac read the rules of KYUU', 'Mac의 방화벽이 KYUU의 규칙을 읽게 하기', 'Mac のファイアウォールに KYUU のルールを読み込ませる'],
+  pfCost: ['第二条命令会重新载入 /etc/pf.conf，别的程序后来加进去的规则会丢失，要等它们再加一次。', 'The second command loads /etc/pf.conf again. Rules that other programs added since are lost until they add them again.', '두 번째 명령은 /etc/pf.conf를 다시 불러옵니다. 다른 프로그램이 그 뒤에 추가한 규칙은 다시 추가할 때까지 사라집니다.', '2 番目のコマンドは /etc/pf.conf を読み込み直します。ほかのプログラムが後から加えたルールは、もう一度加えられるまで失われます。'],
+  pfAgain: ['Mac 重启后，再运行一次最后一条。', 'After a restart of the Mac, run the last one again.', 'Mac을 다시 시작한 뒤에는 마지막 명령을 다시 실행하세요.', 'Mac を再起動したら、最後のコマンドをもう一度実行してください。'],
+
   // States of an open action
   undoing: ['还没撤掉，KYUU 每分钟再试一次', 'Not undone yet. KYUU tries again every minute', '아직 해제되지 않음. KYUU가 1분마다 다시 시도', 'まだ解除できていません。KYUU が 1 分ごとに再試行します'],
   trial: ['试用中，服务器和网站都正常才会留下', 'On trial. It stays if the server and its sites still answer', '시험 중. 서버와 사이트가 정상이면 유지', '試用中。サーバーとサイトが正常なら残します'],
@@ -77,7 +82,7 @@ const T = {
   'y:worse_before': ['上次拦截后，服务器或网站打不开', 'After the last block the server or a site did not answer', '지난번 차단 뒤 서버나 사이트가 응답하지 않음', '前回のブロック後、サーバーかサイトが応答しませんでした'],
   'y:logins_unread': ['读不到这台服务器的登录记录', 'KYUU could not read who signs in to the server', '이 서버의 로그인 기록을 읽을 수 없음', 'このサーバーのログイン記録を読み取れません'],
   'y:unsure_server': ['日志没写是哪台服务器', 'The log does not say which server it is about', '로그에 어느 서버인지 적혀 있지 않음', 'ログにどのサーバーか書かれていません'],
-  'y:no_expiry': ['这台机器的防火墙不能到时自动解除', 'The firewall of this machine cannot lift it by itself', '이 컴퓨터의 방화벽은 시간이 되어도 스스로 해제하지 못함', 'このマシンのファイアウォールは時間が来ても自動で解除できません'],
+  'y:no_expiry': ['在 Mac 上，KYUU 每次都先问你', 'On a Mac KYUU always asks you first', 'Mac에서는 KYUU가 항상 먼저 확인', 'Mac では KYUU が毎回先に確認します'],
   'y:maybe_owner': ['可能是管理这台服务器的人', 'It may be somebody who runs the server', '이 서버를 관리하는 사람일 수 있음', 'このサーバーを管理する人かもしれません'],
   'y:many_people': ['好几个人从这个地址登录过', 'Several people signed in from this address', '여러 사람이 이 주소에서 로그인함', '複数の人がこのアドレスからログインしました'],
   'y:known_account': ['可能是服务器上有账号的人', 'It may be somebody with an account on the server', '서버에 계정이 있는 사람일 수 있음', 'サーバーにアカウントを持つ人かもしれません'],
@@ -121,7 +126,7 @@ const T = {
 const say = (t, key, v) => fill(T[key][t.at], v);
 // Copy for a name that the server sends, or nothing.
 const about = (t, kind, name, v) => (T[`${kind}:${name}`] ? say(t, `${kind}:${name}`, v) : '');
-const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
+const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : code === 'pf' ? t('pfUnread') : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
 const join = (list) => list.filter(Boolean).join(' · ').replace(/[。.] · /g, ' · ');
 
 /* ---------- Records and rules ---------- */
@@ -136,6 +141,14 @@ export function comparison(t, { rules }, when) {
   ])}</span></span></li>`);
   const oldest = read.map((r) => r.at).sort()[0];
   return html`${oldest ? html`<p class="hint">${say(t, 'same', { ledger: sum('ledger'), rules: sum('rules'), differ: sum('differ') })} <span class="muted">· ${say(t, 'comparedAt', { time: when(oldest) })}</span></p>` : ''}${rows.length ? html`<ul class="rows">${rows}</ul>` : ''}`;
+}
+// The commands for a Mac whose firewall does not read the rules, until something works there.
+export function firewall(t, d, command, undo) {
+  const tried = d.actions.filter((a) => a.failure || a.status !== 'pending');
+  const last = tried.filter((a, i) => tried.findIndex((b) => b.target_id === a.target_id) === i);
+  if (![...last.map((a) => a.failure), ...d.blocking.attacks.map((k) => k.failure), ...d.blocking.rules.map((r) => r.why)].includes('pf')) return '';
+  const notes = ['pfCost', 'pfAgain'].map((k) => html`<p>${say(t, k)}</p>`);
+  return html`<div class="hint">${command(t, 'pf', d.blocking.pf_setup.join('\n'), say(t, 'pf'), notes)}${undo(t, { id: 'pf', undo: d.blocking.pf_undo })}</div>`;
 }
 // What KYUU did by itself, and what of it was wrong.
 export function automatic(t, d, card) {

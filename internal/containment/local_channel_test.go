@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -155,12 +159,25 @@ type fakePF struct {
 	main    string
 	anchors map[string]string
 	ignore  bool
+	// states and connected are what pfctl and netstat list, and enders the processes that end rules.
+	states, connected string
+	enders            []pfEnds
 	// fails are the commands that pfctl does not carry out: an anchor and what is asked of it.
 	fails  map[string]bool
 	killed []string
 }
 
+// pfEnds is what the process that ends rules is told: the anchor, the mark, the time and the sources that go before.
+type pfEnds struct{ anchor, mark, at, early string }
+
 func (p *fakePF) run(_ context.Context, stdin string, argv ...string) (string, error) {
+	switch argv[0] {
+	case "/bin/sh":
+		p.enders = append(p.enders, pfEnds{argv[4], argv[5], argv[6], stdin})
+		return "", nil
+	case "/usr/sbin/netstat":
+		return p.connected, nil
+	}
 	args := strings.Join(argv[1:], " ")
 	anchor := ""
 	if argv[1] == "-a" {
@@ -174,7 +191,14 @@ func (p *fakePF) run(_ context.Context, stdin string, argv ...string) (string, e
 	case args == "-s rules" && anchor == "":
 		return p.main, nil
 	case args == "-s rules":
-		return p.anchors[anchor], nil
+		_, rules, _ := strings.Cut(p.anchors[anchor], "\n")
+		return rules, nil
+	case args == "-t list -T show":
+		_, table, _ := strings.Cut(p.anchors[anchor], "{")
+		table, _, _ = strings.Cut(table, "}")
+		return strings.ReplaceAll(table, ",", "\n"), nil
+	case args == "-s states":
+		return p.states, nil
 	case args == "-s Anchors":
 		var out string
 		for name := range p.anchors {
@@ -241,7 +265,7 @@ func TestPFChangesOneAction(t *testing.T) {
 	enforce(EnforceRequest{Op: EnforceApply, ID: "enf_00000000000b", Kind: ActionRestrictServicePort, Proto: "tcp", Port: 3000, Expires: exp})
 	want := []HostAction{
 		{ID: "enf_00000000000a", State: RulesInEffect, Expires: enforceTime(exp), Rules: 2},
-		{ID: "enf_00000000000b", State: RulesInEffect, Expires: enforceTime(exp), Rules: 2},
+		{ID: "enf_00000000000b", State: RulesInEffect, Expires: enforceTime(exp), Rules: 1},
 	}
 	list := func() []HostAction {
 		rc := enforce(EnforceRequest{Op: EnforceList})
@@ -310,5 +334,173 @@ func TestPFRefuses(t *testing.T) {
 	}
 	if len(pf.anchors) != 0 {
 		t.Fatalf("rules %v", pf.anchors)
+	}
+}
+
+// macWith returns the channel of a Mac with pf, and what its pf holds.
+func macWith(now *time.Time, target string) (*LocalHostChannel, *fakePF) {
+	pf := &fakePF{on: true, main: pfMain + pfLine + " all\n", anchors: map[string]string{}}
+	return NewLocalHostChannel(LocalHostChannelConfig{TargetIDs: []string{target}, OS: "darwin", Run: pf.run, Clock: func() time.Time { return *now }}), pf
+}
+
+func TestPFBlocksAList(t *testing.T) {
+	t.Setenv("SSH_CLIENT", "198.51.100.50 50022 2222")
+	ctx, now := context.Background(), time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	ch, pf := macWith(&now, "mac")
+	pf.connected = "tcp4 0 0 192.0.2.1.22 198.51.100.60.50000 ESTABLISHED\n" +
+		"tcp6 0 0 2001:db8:1::1.2222 2001:db8:60::7.50000 ESTABLISHED\n" +
+		"tcp4 0 0 192.0.2.1.443 203.0.113.7.50000 ESTABLISHED\ntcp4 0 0 *.22 *.* LISTEN\n"
+	pf.states = "ALL tcp 192.0.2.1:443 <- 203.0.113.7:50000       ESTABLISHED:ESTABLISHED\n" +
+		"ALL tcp 192.0.2.1:22 <- 198.51.100.60:50000       ESTABLISHED:ESTABLISHED\n" +
+		"ALL tcp 2001:db8:1::1[443] <- 2001:db8:9::1234[50000]       ESTABLISHED:ESTABLISHED\n"
+	until := now.Add(time.Hour)
+	req := EnforceRequest{
+		Op: EnforceApply, ID: "enf_00000000000a", Kind: ActionBlockSources, Expires: until, Life: 30 * time.Minute,
+		Allow: []string{"198.51.100.128/25"}, Owners: []string{"198.51.100.9", "2001:db8:70::7"},
+		Sources: []SourceBlock{{"203.0.113.7", until}, {"203.0.113.8", now.Add(10 * time.Minute)}, {"2001:db8:9::/64", until}, {"203.0.113.9", time.Time{}}},
+	}
+	want := []string{"2001:db8:9::/64", "203.0.113.7", "203.0.113.8"}
+	spared := map[string]string{
+		"198.51.100.50": "ssh", "198.51.100.60": "ssh", "2001:db8:60::/64": "ssh", "198.51.100.200": "allowed", "192.168.1.7": "allowed",
+		"198.51.100.9": "owner", "2001:db8:70::/64": "owner", "127.0.0.1": "protected", "fe80::/64": "protected",
+	}
+	for source := range spared {
+		req.Sources = append(req.Sources, SourceBlock{source, until})
+	}
+	rc, err := ch.Enforce(ctx, "mac", req)
+	if err != nil || rc.Rules != 2 {
+		t.Fatalf("%+v %v", rc, err)
+	}
+	got := make(map[string]string)
+	for _, s := range rc.Skipped {
+		got[s.Source] = s.Why
+	}
+	if !maps.Equal(got, spared) {
+		t.Fatalf("left out %v, want %v", got, spared)
+	}
+	if rules := pf.anchors[pfAnchor+"/"+req.ID]; !strings.HasPrefix(rules, "table <list> { "+strings.Join(want, ", ")+" }\n") {
+		t.Fatalf("rules %s", rules)
+	}
+	if !slices.Contains(pf.killed, "-k 203.0.113.7") || !slices.Contains(pf.killed, "-k 2001:db8:9::1234") || len(pf.killed) != 4 {
+		t.Fatalf("ended the connections %v", pf.killed)
+	}
+	// The process gets the end by the shorter of the two lives, and what goes before.
+	if e := pf.enders; len(e) != 1 || e[0].at != strconv.FormatInt(now.Add(30*time.Minute).Unix(), 10) ||
+		e[0].early != fmt.Sprintf("%d 203.0.113.8\n", now.Add(10*time.Minute).Unix()) || !strings.Contains(pf.anchors[e[0].anchor], "|"+e[0].mark+`"`) {
+		t.Fatalf("%+v", e)
+	}
+	held, err := ch.Enforce(ctx, "mac", EnforceRequest{Op: EnforceList})
+	if err != nil || !held.Sources[req.ID].Holds(req.Sources[:3], now) {
+		t.Fatalf("%+v %v", held, err)
+	}
+
+	req.Op = EnforceChange
+	if _, err := ch.Enforce(ctx, "mac", req); !errors.Is(err, ErrSourcesNotThere) {
+		t.Fatalf("a change of some sources: %v", err)
+	}
+	req.Op, req.Sources = EnforceApply, req.Sources[4:]
+	if rc, err := ch.Enforce(ctx, "mac", req); !errors.Is(err, ErrNoSources) || len(rc.Skipped) != len(spared) || len(pf.anchors) != 0 {
+		t.Fatalf("a list of which nothing can be blocked: %+v %v, rules %v", rc, err, pf.anchors)
+	}
+}
+
+// pfEnder runs here with a pfctl that keeps its rules in a file, and looks every tenth of a second. The process of rules
+// that were replaced does nothing to those that came after them.
+func TestPFRulesEndWithoutKYUU(t *testing.T) {
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(path(name), []byte(text), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		b, _ := os.ReadFile(path(name))
+		return string(b)
+	}
+	write("pfctl", `#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$*" in
+    *"-s rules") cat rules 2>/dev/null ;;
+    *"-F rules") echo "$2" >>flushed; rm -f rules ;;
+    *"-T delete -f -") cat >>gone ;;
+esac
+`)
+	script := strings.NewReplacer("/sbin/pfctl", path("pfctl"), "sleep 10", "sleep 0.1", `now=$(date +%s)`, `now=$(cat '`+path("now")+`')`).Replace(pfEnder)
+	begin := func(mark, end, early string) {
+		t.Helper()
+		if _, err := runLocal(context.Background(), early, "/bin/sh", "-c", script, "kyuu-pf-ender", "com.kyuu/enf_00000000000a", mark, end, "100000"); err != nil {
+			t.Fatal(err)
+		}
+		write("rules", `block drop in quick from <list> to any label "kyuu-enf_00000000000a|x|1|`+mark+`"`)
+	}
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: rules %q, gone %q", what, read("rules"), read("gone"))
+			}
+		}
+	}
+	write("now", "1000")
+	begin("0000000a", "2000", "1500 203.0.113.7\n1600 203.0.113.8\n")
+	begin("0000000b", "3000", "2500 203.0.113.7\n")
+	time.Sleep(500 * time.Millisecond)
+	write("now", "2000") // the first process would be done now
+	time.Sleep(500 * time.Millisecond)
+	if read("gone") != "" || read("rules") == "" {
+		t.Fatalf("an older process ended rules: gone %q, flushed %q", read("gone"), read("flushed"))
+	}
+	write("now", "2500")
+	until("a source that goes before the others", func() bool { return read("gone") == "203.0.113.7\n" })
+	if read("rules") == "" {
+		t.Fatal("the others are gone too")
+	}
+	write("now", "3000")
+	until("the end", func() bool { return read("rules") == "" && read("flushed") == "com.kyuu/enf_00000000000a\n" })
+}
+
+// A list on a Mac waits for a person, and nothing joins it by itself afterwards.
+func TestListOnAMac(t *testing.T) {
+	ctx := context.Background()
+	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+	ch, pf := macWith(&h.now, "web-1")
+	h.e.cfg.Host = ch
+	attack := func(sources ...string) AttackersBlocked {
+		t.Helper()
+		a := Attackers{Server: "web-1", Deed: core.DeedPasswords, Severity: core.RiskHigh, SourceRef: "test"}
+		for _, s := range sources {
+			a.Sources = append(a.Sources, netip.MustParsePrefix(s))
+		}
+		out, err := h.e.BlockAttackers(ctx, a, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	rec := attack("203.0.113.7/32", "203.0.113.8/32").Record
+	if rec.Status != core.EnforcementPending || rec.Reason != string(core.AskNoExpiry) || len(pf.anchors) != 0 {
+		t.Fatalf("%+v, rules %v", rec, pf.anchors)
+	}
+	if got, err := h.e.Approve(ctx, rec.ID, "alice", "cli"); err != nil || got.Status != core.EnforcementActive {
+		t.Fatalf("%+v %v", got, err)
+	}
+	holds := func(what, table string) {
+		t.Helper()
+		if rules := pf.anchors[pfAnchor+"/"+rec.ID]; !strings.HasPrefix(rules, "table <list> { "+table+" }\n") {
+			t.Fatalf("%s: %q", what, rules)
+		}
+	}
+	if out := attack("203.0.113.9/32"); out.Added != 0 || out.LeftOut["203.0.113.9"] != "asks" {
+		t.Fatalf("%+v", out)
+	}
+	holds("approved", "203.0.113.7, 203.0.113.8")
+	if _, err := h.e.Release(ctx, "203.0.113.8", "alice", ""); err != nil {
+		t.Fatal(err)
+	}
+	holds("one was let go", "203.0.113.7")
+	if rep := h.minute(); len(rep.Errors)+len(rep.Outcomes) != 0 {
+		t.Fatalf("%+v", rep)
 	}
 }

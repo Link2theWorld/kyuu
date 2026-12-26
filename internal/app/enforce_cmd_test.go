@@ -6,12 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
 
 func TestEnforceTextsNameTheOwner(t *testing.T) {
@@ -77,6 +79,52 @@ func TestRollbackOfAMistakeIsCounted(t *testing.T) {
 	out.Reset()
 	if _, err := RunEnforceStatus(ctx, g, EnforceOptions{Host: host}); err != nil || !strings.Contains(out.String(), "Without a person, last 30 days · 2, wrong 1\n") {
 		t.Fatalf("%v\n%s", err, out.String())
+	}
+}
+
+// KYUU does not change the settings of pf, so it says how a person does.
+func TestHowPFReadsTheRulesIsPrinted(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	cfg := enforceTestConfig(t, dir, core.TargetConfig{ID: "mac", Type: core.TargetTypeLocal})
+	path := filepath.Join(dir, "kyuu.yaml")
+	if err := core.SaveConfig(path, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	host := containment.NewLocalHostChannel(containment.LocalHostChannelConfig{TargetIDs: []string{"mac"}, OS: "darwin",
+		Run: func(_ context.Context, _ string, argv ...string) (string, error) {
+			if slices.Contains(argv, "info") {
+				return "Status: Disabled\n", nil
+			}
+			return "", nil
+		}})
+	g := GlobalOptions{ConfigPath: path, NoLLM: true, Stdout: &out, Stderr: &out}
+	rt, err := newEnforcementRuntime(g, &cfg, enforcementOptions{Host: host, NoNotify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	rep, err := rt.processIntrusion(ctx, core.IntrusionAlert{
+		ID: "alert-1", Severity: core.RiskIntrusion,
+		Trap:  core.IssuedTrap{TargetID: "mac", Tier: core.TrapTierInternal},
+		Event: core.TrapTriggerEvent{Kind: core.TrapEventIntrusion, Tier: core.TrapTierInternal, SourceIP: "203.0.113.7", SourceVerified: true},
+	})
+	if err != nil || len(rep.Outcomes) != 1 || rep.Outcomes[0].Event != containment.EventQueued {
+		t.Fatalf("%v %+v", err, rep.Outcomes)
+	}
+	_, err = RunEnforceApprove(ctx, g, rep.Outcomes[0].Record.ID, EnforceOptions{Host: host})
+	if !errors.Is(err, containment.ErrPFNotInUse) {
+		t.Fatal(err)
+	}
+	do, undo := containment.PFSetup()
+	for _, command := range append(do, undo...) {
+		if !strings.Contains(out.String(), "\n   "+command+"\n") {
+			t.Errorf("lacks %q\n%s", command, out.String())
+		}
+	}
+	var coded *dashboard.CodedError
+	if !errors.As(codedEnforcementError(err), &coded) || coded.Code != dashboard.CodePF {
+		t.Errorf("the page says %+v", coded)
 	}
 }
 

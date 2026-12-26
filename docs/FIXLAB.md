@@ -56,6 +56,8 @@ After each case the rules of the owner are the ones from before, and the adminis
 
 `go test ./internal/containment` plays blocks, undos, restarts, lost answers and wrong clocks against simulated servers in random orders. `KYUU_ORDERS` sets how many, and `KYUU_ORDER` plays one and prints what happens in it. `KYUU_STEPS` sets how many requests compare the simulated servers with `kyuu-enforce.sh`.
 
+The firewall of a Mac is not in the lab. The job `mac-firewall` of the workflow for pull requests runs `TestRealPF` on a runner of GitHub: it blocks an address, a /64 and a list with the pf of that Mac, waits for the end and undoes everything. The test changes `/etc/pf.conf` and starts only as root with `KYUU_PF_TEST=1`. Do not run it on a computer that you use.
+
 ## Beyond Linux servers
 
 | What | How | Run |

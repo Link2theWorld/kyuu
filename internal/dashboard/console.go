@@ -161,6 +161,8 @@ type DefenseRuntimeSnapshot struct {
 	Auto, AutoWrong int
 	// Answers are what a person said about whole attacks, as long as that holds.
 	Answers []core.AttackAnswer
+	// PFSetup are the commands that make pf on a Mac read the rules of KYUU, and PFUndo those that undo them.
+	PFSetup, PFUndo []string
 	// ApproveBlocked returns the Code of what keeps actor from approving a pending action, or "".
 	ApproveBlocked func(rec core.EnforcementRecord, actor string) string
 }

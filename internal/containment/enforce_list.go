@@ -276,7 +276,7 @@ func (e *Enforcer) list(ctx context.Context, mode Mode, c Candidate, ttl time.Du
 			// Whoever approved the list did not say anything about others.
 			may, err := e.modeFor(ctx, mode, c)
 			ask, aerr := e.stillAsks(ctx, c.TargetID, c.Deed, c.Ask)
-			if err = errors.Join(err, aerr); err != nil || may != ModeAuto || ask != "" {
+			if err = errors.Join(err, aerr); err != nil || may != ModeAuto || ask != "" || e.onPF(c.TargetID) {
 				for source := range fresh {
 					out.LeftOut[source] = "asks"
 				}

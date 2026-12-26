@@ -388,7 +388,7 @@ The anti-lockout guard does not block SSH ports, the KYUU host, target addresses
 
 KYUU asks before it blocks an address of yours: one that somebody logged in from with a key, is logged in from now, or used the console from. It asks as well about an address that many visitors share. `kyuu enforce owners` lists both.
 
-An action that KYUU takes by itself begins with a trial of 5 minutes and is undone when a login or a site of the server stops working. Firewall rules end after `default_ttl` (24h), in the kernel. Those that KYUU added by itself for a finding are renewed while the finding remains. Every minute `kyuu serve` compares the rules on the servers with its records. Details in [How an action begins and ends](docs/AGENTIC_DEFENSE.md#how-an-action-begins-and-ends).
+An action that KYUU takes by itself begins with a trial of 5 minutes and is undone when a login or a site of the server stops working. Firewall rules end after `default_ttl` (24h), also without KYUU. Those that KYUU added by itself for a finding are renewed while the finding remains. Every minute `kyuu serve` compares the rules on the servers with its records. Details in [How an action begins and ends](docs/AGENTIC_DEFENSE.md#how-an-action-begins-and-ends).
 
 Each action is written to the Audit Ledger before it runs, and a failed step rolls back the steps already applied. Direct blocking does not seal an evidence bundle first; `--auto-contain` does.
 

@@ -98,6 +98,7 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 		EffectiveMode:   "observe",
 		MissionsEnabled: c.cfg.Interactive,
 	}
+	snap.PFSetup, snap.PFUndo = containment.PFSetup()
 
 	var rep containment.EnforcementStatusReport
 	if c.cfg.Enforcer != nil {
@@ -355,6 +356,7 @@ func codedEnforcementError(err error) error {
 		{containment.ErrEnforcementPaused, dashboard.CodePaused},
 		{containment.ErrEnforcementRefused, dashboard.CodeRefused},
 		{containment.ErrEnforceScriptOld, dashboard.CodeOldScript},
+		{containment.ErrPFNotInUse, dashboard.CodePF},
 		{containment.ErrWAFRuleRefused, dashboard.CodeRefused},
 		{containment.ErrWAFRuleRequeued, dashboard.CodeRuleChanged},
 		{containment.ErrWAFRuleUnconfirmed, dashboard.CodeUnconfirmed},
