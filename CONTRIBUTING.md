@@ -145,6 +145,33 @@ go test -race ./...
 CGO_ENABLED=0 go build ./...
 ```
 
+## Merging a Pull Request
+
+Changes reach `main` through a pull request. A maintainer merges it by hand once both required checks pass:
+
+- **Vet, Test & Pre-Merge Security Gate:** builds, tests, and scans the change.
+- **Release age:** checks every GitHub Action, Go module, and container image the change adds or updates.
+
+### Actions and dependencies
+
+A release that was tampered with is mostly found within days. Anything new or updated therefore has to be:
+
+1. **Locked.** Actions to a full commit ID with the release in a comment, images to a digest, Go modules through `go.mod` and `go.sum`.
+2. **Released at least 7 days ago.** This includes indirect Go modules and the Go version itself.
+
+```yaml
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+```
+
+Two cases need a maintainer, who checks the release and adds the `release-date-checked` label:
+
+- **Security fixes** do not wait 7 days.
+- **Releases without a known date**, such as `gcr.io/distroless` images.
+
+The label counts for the commits it was added to. After another push, remove it and add it again.
+
+The programs in `demo/` and the images in `internal/fixlab/testdata/` are old on purpose and are not checked. Do not update them.
+
 ## Releases
 
 Push a version tag such as `v0.7.0` to publish a signed release.
