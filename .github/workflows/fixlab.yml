@@ -25,6 +25,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Every fix on one system first, so that a problem of the runners shows early.
+        system:
+          - ubuntu-22.04
+          - ubuntu-24.04
+          - ubuntu-26.04
+          - debian-12
+          - debian-13
+          - rocky-8
+          - rocky-9
+          - rocky-10
         fix:
           - ZT-02/close-port
           - ZT-02/close-route
@@ -57,15 +67,6 @@ jobs:
           - FIX-01/keep-change
           - PROXY-01/nginx-ssl-reject-handshake
           - PROXY-02/hide-version
-        system:
-          - ubuntu-22.04
-          - ubuntu-24.04
-          - ubuntu-26.04
-          - debian-12
-          - debian-13
-          - rocky-8
-          - rocky-9
-          - rocky-10
     steps:
       - uses: actions/checkout@v4
       - name: Get the release whose collector is still on the server of one setup
@@ -81,9 +82,9 @@ jobs:
           RUN: TestFixes/${{ matrix.fix }}/${{ inputs.setup || '.*' }}/${{ matrix.system }}
         # The servers write as root. Docker on one of them loads br_netfilter, and the rules of the runner would then
         # drop what the machines of the lab send each other. The profiles of AppArmor on the runner go by the path of a
-        # program, also in the servers.
+        # program, also in the servers. Containers start with the one of runc.
         run: |
-          find /etc/apparmor.d -maxdepth 1 -type f -exec sudo apparmor_parser -R {} \; 2>/dev/null || true
+          find /etc/apparmor.d -maxdepth 1 -type f ! -name runc -exec sudo apparmor_parser -R {} \; 2>/dev/null || true
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           sudo modprobe br_netfilter
           sudo sysctl -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0
