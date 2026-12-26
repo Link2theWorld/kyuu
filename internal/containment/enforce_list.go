@@ -334,7 +334,7 @@ func (e *Enforcer) extend(ctx context.Context, rec core.EnforcementRecord, ends 
 	}
 	if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) {
 		r.Status, r.Error = core.EnforcementApplying, ""
-		if listInto(r, c); !before(&until, *r.ExpiresAt) {
+		if listInto(r, c); r.ExpiresAt.Before(until) {
 			r.ExpiresAt = &until
 		}
 	}); err != nil {
@@ -440,7 +440,14 @@ func (e *Enforcer) sendChange(ctx context.Context, rec *core.EnforcementRecord, 
 		req.Sources = append(req.Sources, b)
 	}
 	meta, err := e.sendHost(ctx, *rec, req)
-	if errors.Is(err, ErrSourcesNotThere) {
+	if errors.Is(err, ErrSourcesNotThere) { // or the server only takes whole lists
+		all := &ListSpec{TargetID: c.TargetID, Sources: maps.Clone(c.List.Sources)}
+		for source, at := range some {
+			if all.Sources[source] = at; at == 0 {
+				delete(all.Sources, source)
+			}
+		}
+		c.List = all
 		meta, err = e.applyHost(ctx, *rec, c, EnforceApply)
 	}
 	open, serr := e.changeOpen(ctx, rec, func(r *core.EnforcementRecord) {
@@ -517,12 +524,17 @@ func (e *Enforcer) Release(ctx context.Context, address, actor, reason string) (
 	if !ok {
 		return nil, invalidf("%q must be one address", address)
 	}
+	at, _ := core.ParseAddrOrPrefix(address)
+	holds := func(blocked string) bool { // a person can also have blocked one address of a /64
+		p, err := core.ParseAddrOrPrefix(blocked)
+		return blocked == source || err == nil && core.OneClient(p) && p.Overlaps(at)
+	}
 	actor = firstNonEmpty(strings.TrimSpace(actor), "unknown")
 	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{
 		core.EnforcementApplying, core.EnforcementActive, core.EnforcementPending}})
 	out, errs := []core.EnforcementRecord(nil), []error{err}
 	for _, rec := range recs {
-		if !slices.Contains(rec.Listed(), source) {
+		if !slices.ContainsFunc(rec.Listed(), holds) {
 			continue
 		}
 		switch {
