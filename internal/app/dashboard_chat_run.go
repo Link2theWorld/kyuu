@@ -40,6 +40,7 @@ const (
 type chatRun struct {
 	c      *dashboardChat
 	id     string
+	asked  string // when the question came
 	text   string
 	lang   string
 	actor  string
@@ -84,7 +85,7 @@ func copyText(key string, vars ...string) *dashboard.ChatText {
 func (r *chatRun) write(answer string) {
 	if now := time.Now(); r.c.cfg.Publish != nil && now.Sub(r.wrote) >= chatWriteInterval {
 		r.wrote = now
-		r.c.cfg.Publish(dashboard.StreamEvent{Kind: dashboard.StreamChatText, Data: map[string]any{"chat_id": r.id, "text": answer}})
+		r.c.cfg.Publish(dashboard.StreamEvent{Kind: dashboard.StreamChatText, Data: map[string]any{"chat_id": r.id, "at": r.asked, "text": answer}})
 	}
 }
 

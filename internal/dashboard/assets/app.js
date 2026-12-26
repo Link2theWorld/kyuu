@@ -98,7 +98,6 @@ const keyForm = createKeyForm($('ask'), {
   send: async (path, body) => {
     setHome(await api(path, body));
     repaint();
-    if (ui.page === 'chat') render(); // repaint leaves the menu of the text box alone
   },
   words: (code) => reason(code),
 });
@@ -130,6 +129,7 @@ const menu = (id, ...rest) => choices(ui.menu === id, id, ...rest);
 const chat = createChat({
   api, icon, mark, copy, alertById, when, reason, still,
   offers: () => offers(t, d, engineName),
+  menus: () => html`${modeMenu()}${engineMenu()}`,
   plan: (a, title) => html`${plan(t, a, title)}${undo(t, a)}`,
   again: () => auditButton(t, d, 'btn small') || command(t, 'audit', d.commands.audit),
   onChange: () => {
@@ -403,7 +403,7 @@ const VIEWS = {
       <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}${comparison(t, d.blocking, when)}</section>
       ${list('list', 'waiting', asked.alone, asked.count, attacks, others(asked.count - attacks.length - asked.alone.length))}${list('block', 'blocked', active, d.blocking.active, allowed(t, d, when), html`${others(d.blocking.active - active.length)}${automatic(t, d, chat.action)}`)}${owners(t, d, head, when)}${reports(t, d, head, when)}</div>`;
   },
-  chat: () => (d.interactive ? chat.view(menu, modeMenu(), engineMenu()) : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),
+  chat: () => (d.interactive ? chat.view() : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),
 };
 
 /* ---------- Blocking and AI ---------- */
@@ -459,7 +459,6 @@ function render() {
   const arriving = ui.page !== onShow;
   onShow = ui.page;
   morph(draw, arriving);
-  if (ui.page === 'chat' && d.interactive) chat.toEnd($);
 }
 function draw() {
   document.documentElement.lang = t.lang.tag;
@@ -470,6 +469,7 @@ function draw() {
   side();
   topBar();
   put($('page'), VIEWS[ui.page]());
+  if (ui.page === 'chat' && d.interactive) chat.toEnd($);
   // The text box is new and holds the draft.
   composing = false;
   stale = 0;
@@ -482,17 +482,14 @@ function draw() {
   $('tip').hidden = true;
 }
 // Redraws after new data without moving the focus or the text being typed.
-function repaint() {
-  if (ui.page === 'chat' && d.interactive) {
-    morph(() => {
-      chat.bind(t, d);
-      chat.repaint($);
-      side();
-      keepFocus(topBar);
-    });
-    return;
-  }
-  keepFocus(render);
+function repaint(from) {
+  if (ui.page !== 'chat' || !d.interactive) return keepFocus(render, from);
+  return morph(() => keepFocus(() => {
+    chat.bind(t, d);
+    chat.repaint($);
+    side();
+    topBar();
+  }, from));
 }
 let composing = false; // an IME is at work in the text box
 let stale = 0; // length of the sent text that is still at the start of the text box
@@ -526,12 +523,12 @@ document.addEventListener('click', async (e) => {
   const k = b?.dataset;
   const wasOpen = ui.menu;
   ui.menu = null;
-  if (!b) { if (wasOpen) render(); return; }
+  if (!b) { if (wasOpen) repaint(); return; }
   if (k.menu) ui.menu = wasOpen === k.menu ? null : k.menu;
   else if (k.hand) {
     b.disabled = true;
     if (!(await act(b, () => chat.hand(k.hand)))) { b.disabled = false; return; }
-    if (ui.page === 'chat') render();
+    if (ui.page === 'chat') repaint();
     location.hash = 'chat';
     return;
   }
@@ -549,8 +546,7 @@ document.addEventListener('click', async (e) => {
     servers.open(t, d, k.server);
     return;
   } else if ('apikey' in k) {
-    ui.menu = null;
-    render();
+    repaint();
     keyForm.open(t, d);
     return;
   } else if (k.shell) {
@@ -570,15 +566,15 @@ document.addEventListener('click', async (e) => {
     const drawn = await chat.click(k, (work) => act(b, work));
     if (drawn === false) return;
     if (drawn && ('send' in k || k.ask)) {
-      if (wasOpen) render();
       drawSent();
       return;
     }
   }
-  keepFocus(render, b);
+  if (k.lang || 'themeToggle' in k) keepFocus(render, b);
+  else repaint(b);
 });
 document.addEventListener('keydown', async (e) => {
-  if (e.key === 'Escape' && ui.menu) { ui.menu = null; render(); }
+  if (e.key === 'Escape' && ui.menu) { ui.menu = null; repaint(); }
   if (e.target.id === 'saybox' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     if (await act(e.target, chat.send)) drawSent();
@@ -600,7 +596,10 @@ function listen() {
   live.addEventListener('chat', (e) => { chat.changed(JSON.parse(e.data).data).catch(soon); soon(); });
   live.addEventListener('chat_text', (e) => chat.writes(JSON.parse(e.data).data, $));
 }
-setInterval(refresh, 60000);
+setInterval(async () => {
+  await refresh();
+  await chat.catchUp().catch(() => {});
+}, 60000);
 async function start() {
   try {
     await load();

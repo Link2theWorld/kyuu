@@ -481,7 +481,7 @@ dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; borde
 .say-bar { display: flex; align-items: center; gap: 6px; }
 .say-bar .pick > button { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 12px; border-radius: 99px; background: var(--inset); font-size: 14px; font-weight: 600; white-space: nowrap; }
 .say-bar .menu { right: auto; left: 0; top: auto; bottom: 44px; }
-#send { margin-left: auto; }
+#say-bar > :last-child { margin-left: auto; }
 .send { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 99px; background: var(--button); color: var(--on-button); }
 
 /* Team tree: the lead at the top, one branch per agent. */

@@ -1,6 +1,6 @@
 // Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
 import { addresses, because, ending, lines, requests, unsettled } from './blocking.js';
-import { html, put } from './html.js';
+import { html, putEach, renew } from './html.js';
 import { COPY_KEYS } from './i18n.js';
 
 export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response'];
@@ -23,7 +23,7 @@ const ENDED = {
   drafted: 'xDraft', simulated: 'xDry', refused: 'xRefused', failed: 'xFailed',
 };
 
-export function createChat({ api, icon, mark, copy, alertById, plan, again, when, reason, offers, onChange, still }) {
+export function createChat({ api, icon, mark, copy, alertById, plan, again, when, reason, offers, menus, onChange, still }) {
   let t;
   let d;
   let list = [];
@@ -32,6 +32,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   let history = false;
   let shelf = false; // whether the archive is open
   let latest = 0;
+  let sending = false;
+  let onShow; // the conversation in the log
   let writing = ''; // the answer that the AI is at
   let typed = 0; // characters of it on the page
   let typing;
@@ -55,7 +57,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const mine = ++latest;
     const next = await request;
     if (mine !== latest) return false;
-    if (!next.running || next.id !== current.id || next.messages.length !== current.messages.length) stopWriting();
+    if (!next.running || next.id !== current.id || answered(next)) stopWriting();
     current = next;
     return true;
   }
@@ -69,37 +71,54 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const first = list.find((v) => !v.archived);
     if (first) await open(first.id);
   };
+  // The run on screen, by the time of its question, and whether its answer is there in full.
+  const asked = (v) => v.messages.findLast((m) => m.k === 'me')?.at;
+  const answered = (v) => v.messages.findLastIndex((m) => m.k === 'lead' && m.text.raw) > v.messages.findLastIndex((m) => m.k === 'me');
+  // Reads a running conversation again, in case the news of its end got lost.
+  c.catchUp = async () => { if (current.running) await c.changed({ chat_id: current.id }); };
   // The server says a conversation moved on.
   c.changed = async (data) => {
     await loadList();
     if (data?.chat_id === current.id) await show(api(`chats/${current.id}`));
     onChange();
   };
-  function stopWriting() {
+  function rest() {
     clearInterval(typing);
-    writing = '';
-    typed = 0;
     typing = undefined;
   }
+  function stopWriting() {
+    rest();
+    writing = '';
+    typed = 0;
+  }
   // The text comes in pieces. The page types them out, faster when it is behind, and draws only that line again.
-  c.writes = ({ chat_id, text }, find) => {
-    if (chat_id !== current.id || !current.running) return;
+  c.writes = ({ chat_id, at, text }, find) => {
+    if (chat_id !== current.id || !current.running || at !== asked(current) || answered(current)) return;
+    if (!text.startsWith([...writing].slice(0, typed).join(''))) typed = 0; // the AI began again
     writing = text;
     typing ??= setInterval(() => {
       const all = [...writing];
-      if (typed >= all.length) return;
-      typed = still.matches ? all.length : typed + Math.ceil((all.length - typed) / 12);
       const box = find('log');
-      if (!box) return;
+      if (!box || typed >= all.length) {
+        rest(); // until more comes
+        return;
+      }
+      typed = still.matches ? all.length : typed + Math.ceil((all.length - typed) / 12);
       const end = atEnd(box);
       const line = box.querySelector('.writing p');
       if (line) line.textContent = all.slice(0, typed).join('');
-      else put(box, log());
+      else putEach(box, log());
       if (end) box.scrollTop = box.scrollHeight;
     }, 30);
   };
   async function send(text, topic, chatID) {
-    await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID }));
+    if (sending) return;
+    sending = true;
+    try {
+      await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID }));
+    } finally {
+      sending = false;
+    }
     // The message is sent even when the list does not load. The next chat event loads it again.
     await loadList().catch(() => {});
   }
@@ -131,7 +150,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   const respond = () => send(t('cIntrAsk', { host: incidentIn(current).hosts.join(', ') }), current.topic, current.id);
   c.send = async () => {
     const sent = c.draft;
-    if (!sent.trim() || current.running) return;
+    if (!sent.trim() || current.running || sending) return;
     await send(sent.trim(), '', current.id);
     // The person can type during the wait. Only what was sent leaves the draft.
     if (c.draft.startsWith(sent)) c.draft = c.draft.slice(sent.length);
@@ -204,8 +223,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     return html`<div class="next">${left() ? html`<button class="btn small" data-respond>${t('handleNow')}</button>` : ''}<button class="seg" data-see="${i.intrusions[0]}">${t('steps')}${icon('chev', 16)}</button></div>`;
   };
   const log = () => (current.messages.length
-    ? html`${current.messages.map(message)}${typed ? html`<div class="says writing" aria-hidden="true"><i class="face">${mark(24)}</i><div><p>${[...writing].slice(0, typed).join('')}</p></div></div>` : ''}${next()}`
-    : html`<div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('say')}</h3><div>${Object.keys(QUESTIONS).map((x) => html`<button class="seg" data-ask="${x}">${t(x)}</button>`)}</div><div>${offers()}</div></div>`);
+    ? [...current.messages.map(message), typed > 0 && html`<div class="says writing" aria-hidden="true"><i class="face">${mark(24)}</i><div><p>${[...writing].slice(0, typed).join('')}</p></div></div>`, next()]
+    : [html`<div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('say')}</h3><div>${Object.keys(QUESTIONS).map((x) => html`<button class="seg" data-ask="${x}">${t(x)}</button>`)}</div><div>${offers()}</div></div>`]);
   const convs = () => html`<button class="new" data-new>${icon('plus', 18, 2)}${t('newChat')}</button>${GROUPS.map((g) => section(t(`gr:${g}`), list.filter((v) => !v.archived && v.group === g)))}${archive()}`;
   const conv = (v) => {
     const n = incidentIn(v)?.intrusions.length;
@@ -230,24 +249,35 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     ? html`<button type="button" class="send stop" data-stop aria-label="${t('stop')}">${icon('stop', 18)}</button>`
     : html`<button type="button" class="send" data-send aria-label="${t('send')}">${icon('up', 20, 2.2)}</button>`);
 
-  c.view = (menu, modeMenu, engineMenu) => html`<div class="chat${history ? ' show-history' : ''}"><aside class="card convs" id="convs" aria-label="${t('chats')}">${convs()}</aside>
-      <section class="card talk"><header id="talk-top">${top()}</header><div class="log" id="log" role="log">${log()}</div>
-        <div class="say"><textarea id="saybox" rows="1" maxlength="2000" placeholder="${t('say')}" aria-label="${t('say')}">${c.draft}</textarea><div class="say-bar">
-          ${modeMenu}${engineMenu}<span id="send">${sendButton()}</span></div></div></section>
+  const bar = () => html`${menus()}<span>${sendButton()}</span>`;
+
+  // The log is empty until toEnd.
+  c.view = () => html`<div class="chat${history ? ' show-history' : ''}"><aside class="card convs" id="convs" aria-label="${t('chats')}">${convs()}</aside>
+      <section class="card talk"><header id="talk-top">${top()}</header><div class="log" id="log" role="log"></div>
+        <div class="say"><textarea id="saybox" rows="1" maxlength="2000" placeholder="${t('say')}" aria-label="${t('say')}">${c.draft}</textarea><div class="say-bar" id="say-bar">${bar()}</div></div></section>
       <section class="card crew" id="crew">${team()}</section></div>`;
   // New data repaints only the moving parts, so the text box keeps its caret and any IME input.
   const atEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   c.repaint = (find) => {
     const box = find('log');
-    const end = atEnd(box);
+    const end = atEnd(box) || onShow !== current.id;
     const was = box.scrollTop;
-    put(find('convs'), convs());
-    put(find('talk-top'), top());
-    put(box, log());
-    put(find('crew'), team());
-    put(find('send'), sendButton());
-    box.scrollTop = end ? box.scrollHeight : was;
+    box.closest('.chat').classList.toggle('show-history', history);
+    renew(find('convs'), convs());
+    renew(find('talk-top'), top());
+    renew(find('crew'), team());
+    renew(find('say-bar'), bar());
+    if (end) c.toEnd(find);
+    else {
+      putEach(box, log());
+      box.scrollTop = was;
+    }
   };
-  c.toEnd = (find) => { find('log').scrollTop = find('log').scrollHeight; };
+  c.toEnd = (find) => {
+    const box = find('log');
+    putEach(box, log());
+    onShow = current.id;
+    box.scrollTop = box.scrollHeight;
+  };
   return c;
 }

@@ -730,7 +730,7 @@ func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor
 
 	ctx, stopTimer := context.WithTimeout(c.cfg.ParentCtx, c.cfg.Timeout)
 	runCtx, cancel := context.WithCancelCause(ctx)
-	run := &chatRun{c: c, id: ch.ID, text: text, lang: req.Lang, actor: actor, cancel: cancel, done: make(chan struct{})}
+	run := &chatRun{c: c, id: ch.ID, asked: ch.UpdatedAt, text: text, lang: req.Lang, actor: actor, cancel: cancel, done: make(chan struct{})}
 	c.runs[ch.ID] = run
 	c.wg.Add(1)
 	go func() {

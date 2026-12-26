@@ -75,15 +75,14 @@ func (b *EventBus) Publish(ev StreamEvent) StreamEvent {
 	if b == nil {
 		return ev
 	}
-	if ev.Kind == StreamChatText {
-		b.mu.Lock()
-		b.sendLocked(ev)
-		b.mu.Unlock()
-		return ev
-	}
 	sanitized := sanitizeStreamEvent(ev, b.now())
 
 	b.mu.Lock()
+	if sanitized.Kind == StreamChatText {
+		b.sendLocked(sanitized)
+		b.mu.Unlock()
+		return sanitized
+	}
 	b.seq++
 	sanitized.Seq = b.seq
 	if sanitized.ID == "" {
@@ -102,6 +101,16 @@ func (b *EventBus) Publish(ev StreamEvent) StreamEvent {
 
 func (b *EventBus) sendLocked(ev StreamEvent) {
 	for _, ch := range b.subs {
+		if ev.Kind == StreamChatText {
+			// Live text is replaceable; leave half the buffer free for real events.
+			if len(ch) < cap(ch)/2 {
+				select {
+				case ch <- ev:
+				default:
+				}
+			}
+			continue
+		}
 		select {
 		case ch <- ev:
 		default:
@@ -224,7 +233,11 @@ func sanitizeStreamEvent(ev StreamEvent, now time.Time) StreamEvent {
 			}
 			switch tv := v.(type) {
 			case string:
-				cleaned[safeKey] = escapeUntrustedField(defangEmbeddedURLs(tv), 200)
+				if kind == StreamChatText && safeKey == "text" {
+					cleaned[safeKey] = CleanChatText(defangEmbeddedURLs(tv))
+				} else {
+					cleaned[safeKey] = escapeUntrustedField(defangEmbeddedURLs(tv), 200)
+				}
 			default:
 				cleaned[safeKey] = tv
 			}
@@ -238,7 +251,7 @@ func sanitizeStreamEvent(ev StreamEvent, now time.Time) StreamEvent {
 
 func sanitizeEventKind(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "connected", "intrusion", "anomaly_wake", "enforcement_update", "mission_progress", "audit_complete", "chat", "info":
+	case "connected", "intrusion", "anomaly_wake", "enforcement_update", "mission_progress", "audit_complete", "chat", StreamChatText, "info":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return "info"

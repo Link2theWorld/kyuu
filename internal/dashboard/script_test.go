@@ -61,7 +61,11 @@ const openPage = `
 import assert from 'node:assert/strict';
 import { makeT } from './i18n.js';
 
-const page = { tip: { style: {} } };
+const said = []; // the elements in the log of a chat
+const page = {
+  tip: { style: {} },
+  log: { children: said, append: (el) => said.push(el), closest: () => ({ classList: { toggle() {} } }), get innerHTML() { return said.map((el) => el.innerHTML).join(''); } },
+};
 globalThis.CSS = { escape: String };
 globalThis.innerWidth = 800;
 globalThis.matchMedia = () => ({ matches: true });
@@ -71,6 +75,11 @@ globalThis.document = {
   getElementById: (id) => (page[id] ??= { addEventListener() {} }),
   querySelector: () => null,
   querySelectorAll: () => [],
+  createElement: () => {
+    const el = { replaceWith: (other) => said.splice(said.indexOf(el), 1, other), remove: () => said.splice(said.indexOf(el), 1) };
+    el.content = el;
+    return el;
+  },
   addEventListener(kind, work) { this[kind] = work; },
 };
 const press = (dataset) => {
@@ -343,4 +352,30 @@ assert.equal(chat.draft, '');
 	} {
 		t.Run(name, func(t *testing.T) { runScript(t, setup+check) })
 	}
+}
+
+// The text of a stopped run can arrive after the next question. It must not look like the answer to that one.
+func TestChatShowsOnlyTextOfTheRunOnScreen(t *testing.T) {
+	runScript(t, `
+import assert from 'node:assert/strict';
+import { createChat } from './chat.js';
+
+globalThis.document = { documentElement: { lang: 'en-US' } };
+let tick;
+globalThis.setInterval = (work) => { tick = work; return 1; };
+globalThis.clearInterval = () => { tick = null; };
+const messages = [{ k: 'me', text: { raw: 'first' }, at: '10:00' }, { k: 'lead', text: { k: 'stopped' }, at: '10:01' }, { k: 'me', text: { raw: 'second' }, at: '10:02' }];
+const chat = createChat({ api: async (path, body) => (body ? { id: 'c1', running: true, messages, agents: {} } : { chats: [] }), still: { matches: true } });
+chat.draft = 'second';
+await chat.send();
+const line = { textContent: '' };
+const find = () => ({ querySelector: () => line });
+const write = (at, text) => { chat.writes({ chat_id: 'c1', at, text }, find); while (tick) tick(); };
+
+write('10:00', 'text of the run that was stopped');
+assert.equal(line.textContent, '');
+write('10:02', 'an answer that breaks off');
+write('10:02', 'the second try');
+assert.equal(line.textContent, 'the second try');
+`)
 }
