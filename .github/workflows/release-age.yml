@@ -1,0 +1,31 @@
+name: Release age
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  # A required check: do not skip it with an "if", a skipped job counts as passed.
+  release-age:
+    name: Release age
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check that new actions, Go modules and images are locked and a week old
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Only the moment the label is added counts, so a later push has to be checked again.
+          RELEASE_DATE_CHECKED: ${{ github.event.action == 'labeled' && github.event.label.name == 'release-date-checked' }}
+        run: go run ./internal/ci/cmd/release-age --base HEAD^1

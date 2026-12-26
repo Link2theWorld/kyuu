@@ -1,7 +1,7 @@
 version: 2
 
 # A release that was tampered with is mostly found within days, so an update waits until it is a week old. Security updates
-# do not wait.
+# do not wait; the "Release age" check needs the release-date-checked label for them.
 updates:
   - package-ecosystem: github-actions
     directory: /

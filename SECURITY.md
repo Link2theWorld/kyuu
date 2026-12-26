@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 0.7.x (latest) | Yes |
-| < 0.7 | No (please upgrade to the latest release) |
+| [Latest release](https://github.com/Link2theWorld/kyuu/releases/latest) | Yes |
+| Older releases | No (please upgrade to the latest release) |
 
 ## Reporting a vulnerability
 
