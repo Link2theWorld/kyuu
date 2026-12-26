@@ -355,7 +355,7 @@ for (const [more, shown, never] of [
   [{ status: 'pending', reason: 'approve_only_mode' }, [t('canUndo')], ['approve_only']],
   [{ reason: 'Blocks the scanner on /login' }, [], ['scanner']],
   ...['nginx', 'caddy', 'cloudflare'].map((engine) => [{ status: 'pending', reason: 'all_visitors', page_rule: { page: 'POST /register', engine, usual: 3, seen: 600, limit: 6, one_in: 100, minutes: 60 } },
-    [{ nginx: '6 requests a minute pass, of visitors and attackers together', caddy: '1 of 100 requests passes', cloudflare: 'a check of Cloudflare' }[engine], 'at most 3 requests a minute', 'ends by itself after 60 minutes'], []]),
+    [{ nginx: '6 requests a minute pass, of visitors and attackers together', caddy: '1 of 100 requests passes', cloudflare: 'a check of Cloudflare' }[engine], 'at most 3 requests a minute', 'ends by itself after 60 minutes'], [t('canUndo')]]),
 ]) {
   const text = await card(more);
   for (const s of shown) assert.ok(text.includes(s), JSON.stringify(more) + ' lacks ' + s + '\n' + text);

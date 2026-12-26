@@ -188,7 +188,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const title = actionTitle(a);
     if (a.status === 'pending') {
       const why = because(t, a);
-      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b>${why ? html`<span>${why}</span>` : ''}${cost(t, a).map((x) => html`<p>${x}</p>`)}${addresses(t, a)}<p>${a.approve_blocked ? reason(a.approve_blocked, a) : a.reason !== 'irreversible' && t('canUndo')}</p>${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
+      const undo = a.approve_blocked ? reason(a.approve_blocked, a) : a.reason !== 'irreversible' && !a.page_rule && t('canUndo'); // a page rule says it above
+      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b>${why ? html`<span>${why}</span>` : ''}${cost(t, a).map((x) => html`<p>${x}</p>`)}${addresses(t, a)}${undo ? html`<p>${undo}</p>` : ''}${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
     }
     if (a.status === 'active' || a.status === 'applying') {
       return html`<div class="did${unsettled(a) ? ' soon' : ''}">${icon(unsettled(a) ? 'again' : 'okRing', 22)}<span><b>${title}</b>${lines(t, a, when)}${a.page_rule ? html`<small>${cost(t, a)[0]}</small>` : ''}${addresses(t, a)}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;
