@@ -574,6 +574,7 @@ addEventListener('hashchange', () => { ui.open = null; ui.missing = ''; render()
 function listen() {
   const { live, soon } = onNews(refresh);
   live.addEventListener('chat', (e) => { chat.changed(JSON.parse(e.data).data).catch(soon); soon(); });
+  live.addEventListener('chat_text', (e) => chat.writes(JSON.parse(e.data).data, $));
 }
 setInterval(refresh, 60000);
 async function start() {

@@ -443,6 +443,7 @@ dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; borde
 .says > div { display: grid; flex: 1; gap: 10px; min-width: 0; justify-items: start; }
 .says p { padding-top: 6px; white-space: pre-line; overflow-wrap: anywhere; }
 .says .cmd, .says .note { width: 100%; }
+.writing p::after { content: ''; display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: currentColor; animation: twinkle 1s infinite; }
 .says .seg { font-size: 14px; }
 .need { display: grid; gap: 8px; justify-items: start; padding: 18px 20px; border-radius: 20px; background: var(--warn-soft); color: var(--on-warn-soft); }
 .need .pill { background: color-mix(in srgb, currentColor 12%, transparent); }

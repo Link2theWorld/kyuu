@@ -103,3 +103,67 @@ func TestChatStopsAtBudgetAndRejectsBadReplies(t *testing.T) {
 		t.Errorf("long answer: %d runes, %v", len([]rune(got.Answer)), err)
 	}
 }
+
+// writer hands on its reply character by character and keeps a conversation, as a CLI client does.
+type writer struct {
+	chatClient
+	lost bool // the conversation is gone
+}
+
+func (w *writer) Provider() string { return ProviderClaudeCode }
+func (w *writer) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+	resp, err := w.chatClient.Complete(ctx, req)
+	if w.lost && req.Session.ID != "" {
+		return CompletionResponse{}, errors.New("no such conversation")
+	}
+	for i := range w.reply {
+		req.OnText(w.reply[:i])
+	}
+	req.Session.ID = "session-1"
+	return resp, err
+}
+
+func TestChatAnswerGrowsInOneSession(t *testing.T) {
+	client := &writer{chatClient: chatClient{reply: `{"topic":"answer","answer":"HOST_01 says \u4f60\u597d \"now\" to HOST_01."}`}}
+	var parts []string
+	chat := &Chat{Client: client, Redactor: NewRedactor(), Session: &Session{}, OnAnswer: func(s string) { parts = append(parts, s) }}
+	facts := chatFacts()
+	facts.History = []ChatTurn{{From: "person", Text: "an earlier question"}}
+	ask := func(message string) string {
+		t.Helper()
+		if _, err := chat.Route(context.Background(), message, "English", facts); err != nil {
+			t.Fatal(err)
+		}
+		return client.sent[len(client.sent)-1].UserPrompt
+	}
+
+	if sent := ask("first"); !strings.Contains(sent, "an earlier question") || !strings.Contains(sent, "a1b2c3") {
+		t.Fatalf("a new conversation lacks what came before: %s", sent)
+	}
+	whole := `payroll-db says 你好 "now" to payroll-db.`
+	for _, part := range parts {
+		if !strings.HasPrefix(whole, part) {
+			t.Fatalf("the page got %q on the way to %q", part, whole)
+		}
+	}
+	if last := parts[len(parts)-1]; last != whole {
+		t.Fatalf("the page got no more than %q", last)
+	}
+	if sent := ask("second"); strings.Contains(sent, "an earlier question") || strings.Contains(sent, "a1b2c3") || !strings.Contains(sent, "second") {
+		t.Fatalf("the conversation got again what it knows: %s", sent)
+	}
+	facts.Servers[0].Open = []string{"redis 6379"}
+	if sent := ask("third"); !strings.Contains(sent, "redis 6379") {
+		t.Fatalf("the conversation did not get the new data: %s", sent)
+	}
+	client.lost = true
+	if sent := ask("fourth"); !strings.Contains(sent, "an earlier question") || !strings.Contains(sent, "redis 6379") {
+		t.Fatalf("a lost conversation began again without its history: %s", sent)
+	}
+
+	// A model that sends the person to a specialist has not answered yet.
+	client.reply, client.lost, parts = `{"topic":"check","answer":"soon","tasks":[]}`, false, nil
+	if ask("fifth"); len(parts) > 0 {
+		t.Fatalf("the page showed %q", parts)
+	}
+}

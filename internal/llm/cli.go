@@ -167,16 +167,31 @@ func (o *cliOutput) take(line []byte) error {
 	return o.line(line)
 }
 
+// cliDir is the empty folder that a client works in. Clients file their conversations by folder, so those have one of
+// their own that stays.
+func cliDir(session bool) (dir string, done func(), err error) {
+	if session {
+		if cache, err := os.UserCacheDir(); err == nil {
+			dir = filepath.Join(cache, "kyuu", "chat")
+			if err := os.MkdirAll(dir, 0o700); err == nil {
+				return dir, func() {}, nil
+			}
+		}
+	}
+	dir, err = os.MkdirTemp("", "kyuu-inference-*")
+	return dir, func() { _ = os.RemoveAll(dir) }, err
+}
+
 func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
 	args, input, err := c.request(req)
 	if err != nil {
 		return CompletionResponse{}, err
 	}
-	dir, err := os.MkdirTemp("", "kyuu-inference-*")
+	dir, done, err := cliDir(req.Session != nil)
 	if err != nil {
 		return CompletionResponse{}, err
 	}
-	defer os.RemoveAll(dir)
+	defer done()
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -197,7 +212,7 @@ func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (Comple
 		return CompletionResponse{}, err
 	}
 	if req.Session != nil {
-		req.Session.Provider, req.Session.ID = c.provider, reply.session
+		req.Session.ID = reply.session
 	}
 	return reply.response(c.Model(), string(input))
 }
@@ -224,7 +239,7 @@ type cliReply struct {
 
 func (r *cliReply) read(line []byte) error {
 	var event struct {
-		Event        string          `json:"event"`
+		Event        json.RawMessage `json:"event"` // a name from agy, an object from claude
 		Type         string          `json:"type"`
 		IsError      bool            `json:"is_error"`
 		Usage        cliUsage        `json:"usage"`
@@ -254,14 +269,12 @@ func (r *cliReply) read(line []byte) error {
 		switch event.Type {
 		case "stream_event":
 			var part struct {
-				Event struct {
-					Delta struct {
-						Text string `json:"text"`
-					} `json:"delta"`
-				} `json:"event"`
+				Delta struct {
+					Text string `json:"text"`
+				} `json:"delta"`
 			}
-			if json.Unmarshal(line, &part) == nil {
-				r.wrote(part.Event.Delta.Text)
+			if json.Unmarshal(event.Event, &part) == nil {
+				r.wrote(part.Delta.Text)
 			}
 		case "result":
 			if json.Unmarshal(event.Result, &r.content) != nil {
@@ -277,10 +290,12 @@ func (r *cliReply) read(line []byte) error {
 			r.usage, r.complete = event.Usage, true
 		}
 	case ProviderAntigravity:
-		if event.Event == "step_update" && event.StepUpdate.StepType == "agent_response" {
+		var name string
+		_ = json.Unmarshal(event.Event, &name)
+		if name == "step_update" && event.StepUpdate.StepType == "agent_response" {
 			r.wrote(event.StepUpdate.Text)
 		}
-		if event.Event != "result" {
+		if name != "result" {
 			return nil
 		}
 		var result struct {

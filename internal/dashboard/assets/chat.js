@@ -2,6 +2,7 @@
 import { addresses, because, ending, lines, requests, unsettled } from './blocking.js';
 import { html, put } from './html.js';
 import { COPY_KEYS } from './i18n.js';
+import { still } from './motion.js';
 
 export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response'];
 const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse' };
@@ -28,6 +29,9 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   let openAgent = null;
   let history = false;
   let latest = 0;
+  let writing = ''; // the answer that the AI is at
+  let typed = 0; // characters of it on the page
+  let typing;
   const c = { draft: '' };
 
   function blank() {
@@ -46,8 +50,10 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   async function show(request) {
     const mine = ++latest;
     const next = await request;
-    if (mine === latest) current = next;
-    return mine === latest;
+    if (mine !== latest) return false;
+    if (!next.running || next.id !== current.id || next.messages.length !== current.messages.length) stopWriting();
+    current = next;
+    return true;
   }
   async function open(id) {
     if (!await show(api(`chats/${id}`))) return;
@@ -63,6 +69,29 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     await loadList();
     if (data?.chat_id === current.id) await show(api(`chats/${current.id}`));
     onChange();
+  };
+  function stopWriting() {
+    clearInterval(typing);
+    writing = '';
+    typed = 0;
+    typing = undefined;
+  }
+  // The text comes in pieces. The page types them out, faster when it is behind, and draws only that line again.
+  c.writes = ({ chat_id, text }, find) => {
+    if (chat_id !== current.id || !current.running) return;
+    writing = text;
+    typing ??= setInterval(() => {
+      const all = [...writing];
+      if (typed >= all.length) return;
+      typed = still.matches ? all.length : typed + Math.ceil((all.length - typed) / 12);
+      const box = find('log');
+      if (!box) return;
+      const end = atEnd(box);
+      const line = box.querySelector('.writing p');
+      if (line) line.textContent = all.slice(0, typed).join('');
+      else put(box, log());
+      if (end) box.scrollTop = box.scrollHeight;
+    }, 30);
   };
   async function send(text, topic, chatID) {
     await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID }));
@@ -99,7 +128,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     if (k.ask) return guard(() => send(t(k.ask), QUESTIONS[k.ask], current.id));
     if ('send' in k) return guard(c.send);
     if ('stop' in k) return guard(async () => { await show(api(`chats/${current.id}/stop`, {})); await loadList(); });
-    if ('new' in k) { latest++; current = blank(); history = false; openAgent = null; }
+    if ('new' in k) { latest++; stopWriting(); current = blank(); history = false; openAgent = null; }
     else if ('history' in k) history = !history;
     else if (k.agent) openAgent = openAgent === k.agent ? null : k.agent;
     else return undefined;
@@ -151,7 +180,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? fix(m.alert) : ''}${m.text.k === 'lFailed' ? again() : ''}${m.to ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
   }
   const log = () => (current.messages.length
-    ? current.messages.map(message)
+    ? html`${current.messages.map(message)}${typed ? html`<div class="says writing" aria-hidden="true"><i class="face">${mark(24)}</i><div><p>${[...writing].slice(0, typed).join('')}</p></div></div>` : ''}`
     : html`<div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('say')}</h3><div>${Object.keys(QUESTIONS).map((x) => html`<button class="seg" data-ask="${x}">${t(x)}</button>`)}</div><div>${offers()}</div></div>`);
   const convs = () => html`<button class="new" data-new>${icon('plus', 18, 2)}${t('newChat')}</button><ul>${list.map((v) => html`<li><button data-conv="${v.id}"${v.id === current.id ? html` aria-current="true"` : ''}><b>${v.title}</b><span><i class="dot ${dot[stateOf(v)]}"></i>${t(STATUS[stateOf(v)][0])}</span></button></li>`)}</ul>`;
   const top = () => html`<button class="round hist" data-history aria-expanded="${history}" aria-label="${t('chats')}">${icon('list', 19)}</button><h2>${current.id ? current.title : t('newChat')}</h2>${current.id ? pill(stateOf(current)) : ''}`;
@@ -174,16 +203,17 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
           ${modeMenu}${engineMenu}<span id="send">${sendButton()}</span></div></div></section>
       <section class="card crew" id="crew">${team()}</section></div>`;
   // New data repaints only the moving parts, so the text box keeps its caret and any IME input.
+  const atEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   c.repaint = (find) => {
     const box = find('log');
-    const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    const end = atEnd(box);
     const was = box.scrollTop;
     put(find('convs'), convs());
     put(find('talk-top'), top());
     put(box, log());
     put(find('crew'), team());
     put(find('send'), sendButton());
-    box.scrollTop = atEnd ? box.scrollHeight : was;
+    box.scrollTop = end ? box.scrollHeight : was;
   };
   c.toEnd = (find) => { find('log').scrollTop = find('log').scrollHeight; };
   return c;

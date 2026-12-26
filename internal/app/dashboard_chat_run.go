@@ -51,6 +51,7 @@ type chatRun struct {
 	known   bool // the names in earlier answers have placeholders
 	reports []llm.ChatReport
 	seen    string // decoys and intrusions, for the specialists
+	wrote   time.Time
 }
 
 /* ---------- Writing to the conversation ---------- */
@@ -77,6 +78,14 @@ func copyText(key string, vars ...string) *dashboard.ChatText {
 		t.Vars[vars[i]] = vars[i+1]
 	}
 	return t
+}
+
+// write shows an answer on the page while the AI writes it. Each part holds the whole answer so far.
+func (r *chatRun) write(answer string) {
+	if now := time.Now(); r.c.cfg.Publish != nil && now.Sub(r.wrote) >= chatWriteInterval {
+		r.wrote = now
+		r.c.cfg.Publish(dashboard.StreamEvent{Kind: dashboard.StreamChatText, Data: map[string]any{"chat_id": r.id, "text": answer}})
+	}
 }
 
 func (r *chatRun) say(text *dashboard.ChatText, link string) {
@@ -123,6 +132,9 @@ func (r *chatRun) start(ctx context.Context, topic string) error {
 		r.aiFailed(err)
 	}
 	r.ai, r.llmCfg = ai, cfg
+	if ai != nil {
+		ai.OnAnswer = r.write
+	}
 
 	home, err := r.c.cfg.Home(ctx)
 	if err != nil {

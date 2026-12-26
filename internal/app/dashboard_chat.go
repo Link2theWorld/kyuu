@@ -35,6 +35,7 @@ const (
 	maxIntrusionSteps     = 500
 	defaultChatRunTimeout = 20 * time.Minute
 	chatFlushInterval     = 250 * time.Millisecond
+	chatWriteInterval     = 80 * time.Millisecond
 	chatStopWait          = 3 * time.Second
 )
 
@@ -93,16 +94,18 @@ type dashboardChat struct {
 	path string
 	wg   sync.WaitGroup
 
-	mu      sync.Mutex
-	state   consoleState
-	runs    map[string]*chatRun
-	names   map[string]*llm.Redactor // placeholders of each conversation, kept in memory only
-	vault   *security.Vault          // with the key of state.API
-	dirty   map[string]bool
-	flushes *time.Timer
-	saveErr error
-	saveMu  sync.Mutex
-	flushMu sync.Mutex
+	mu    sync.Mutex
+	state consoleState
+	runs  map[string]*chatRun
+	names map[string]*llm.Redactor // placeholders of each conversation, kept in memory only
+	// What a CLI remembers of a conversation holds these placeholders, so it is not used after a restart either.
+	sessions map[string]chatSession
+	vault    *security.Vault // with the key of state.API
+	dirty    map[string]bool
+	flushes  *time.Timer
+	saveErr  error
+	saveMu   sync.Mutex
+	flushMu  sync.Mutex
 }
 
 func newDashboardChat(cfg dashboardChatConfig) (*dashboardChat, error) {
@@ -112,7 +115,7 @@ func newDashboardChat(cfg dashboardChatConfig) (*dashboardChat, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultChatRunTimeout
 	}
-	c := &dashboardChat{cfg: cfg, runs: make(map[string]*chatRun), names: make(map[string]*llm.Redactor), vault: cfg.Vault, dirty: make(map[string]bool)}
+	c := &dashboardChat{cfg: cfg, runs: make(map[string]*chatRun), names: make(map[string]*llm.Redactor), sessions: make(map[string]chatSession), vault: cfg.Vault, dirty: make(map[string]bool)}
 	if cfg.Config != nil {
 		if db := strings.TrimSpace(cfg.Config.Storage.DBPath); db != "" && !strings.Contains(db, ":memory:") {
 			c.path = filepath.Join(filepath.Dir(db), consoleStateFile)
@@ -448,7 +451,22 @@ func (c *dashboardChat) lead(chatID string) (*llm.Chat, core.LLMConfig, error) {
 	if client == nil {
 		return nil, off, nil
 	}
-	return &llm.Chat{Client: client, Config: cfg, Budget: c.cfg.Store, Now: c.now, Redactor: names}, cfg, nil
+	return &llm.Chat{Client: client, Config: cfg, Budget: c.cfg.Store, Now: c.now, Redactor: names, Session: c.session(chatID, engine)}, cfg, nil
+}
+
+type chatSession struct {
+	*llm.Session
+	engine string
+}
+
+// session is the conversation that the CLI of an engine keeps for a chat. It lasts as long as the placeholders in it do.
+func (c *dashboardChat) session(chatID, engine string) *llm.Session {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sessions[chatID].engine != engine {
+		c.sessions[chatID] = chatSession{engine: engine, Session: &llm.Session{}}
+	}
+	return c.sessions[chatID].Session
 }
 
 /* ---------- Blocking and response steps ---------- */
@@ -676,6 +694,7 @@ func (c *dashboardChat) promoteLocked(ch *dashboard.Chat) {
 			list = append(list, other)
 		} else if other != ch {
 			delete(c.names, other.ID)
+			delete(c.sessions, other.ID)
 		}
 	}
 	c.state.Chats = list

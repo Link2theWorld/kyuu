@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -112,6 +113,11 @@ type Chat struct {
 	Now    func() time.Time
 	// Redactor holds the placeholders of the conversation. Nil starts a new one for each call.
 	Redactor *Redactor
+	// Session lets a CLI client remember the conversation, so earlier messages are not sent again. Its placeholders are
+	// those of Redactor. Nil sends everything each time.
+	Session *Session
+	// OnAnswer gets the answer so far while the model writes it.
+	OnAnswer func(string)
 }
 
 const chatSpecialists = "surface: ports open to the internet, firewall, websites, certificates, known vulnerabilities\n" +
@@ -148,7 +154,7 @@ func (c *Chat) Route(ctx context.Context, message, lang string, facts ChatFacts)
 		"answer: anything the data already answers, and anything else; write the answer in at most 4 short sentences\n" +
 		"Specialists:\n" + chatSpecialists +
 		`Format: {"topic":"","id":"","answer":"","server":"","scan":false,"tasks":[{"agent":"","goal":""}]}`
-	return c.complete(ctx, system, message, facts)
+	return c.complete(ctx, system, message, facts, true)
 }
 
 // Explain answers the message from the result of a run. With more, the lead agent may ask for tasks instead when the
@@ -164,7 +170,7 @@ func (c *Chat) Explain(ctx context.Context, message, lang string, facts ChatFact
 	} else {
 		system += `Format: {"answer":""}`
 	}
-	out, err := c.complete(ctx, system, message, facts)
+	out, err := c.complete(ctx, system, message, facts, false)
 	if !more {
 		out.Tasks = nil
 	}
@@ -174,7 +180,8 @@ func (c *Chat) Explain(ctx context.Context, message, lang string, facts ChatFact
 	return out, err
 }
 
-func (c *Chat) complete(ctx context.Context, system, message string, facts ChatFacts) (ChatDecision, error) {
+// complete asks the model. With routing, only an answer that ends the request is handed on while it is written.
+func (c *Chat) complete(ctx context.Context, system, message string, facts ChatFacts, routing bool) (ChatDecision, error) {
 	redactor := c.Redactor
 	if redactor == nil {
 		redactor = NewRedactor()
@@ -200,19 +207,61 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 	for _, a := range facts.Alerts {
 		redactor.PreserveLiteral(a.ID)
 	}
-	data, err := json.Marshal(facts)
+	session := c.Session
+	if CLIExecutable(c.Client.Provider()) == "" {
+		session = nil
+	}
+	req := CompletionRequest{SystemPrompt: system, MaxTokens: chatMaxTokens, Session: session}
+	if c.OnAnswer != nil {
+		req.OnText = func(raw string) {
+			fields := partialFields(raw)
+			if text := unfinished.ReplaceAllString(fields["answer"], ""); text != "" && (!routing || fields["topic"] == "answer") {
+				c.OnAnswer(chatProse(redactor, text, maxChatAnswerRunes))
+			}
+		}
+	}
+	block := func(v any) (string, error) {
+		raw, err := json.Marshal(v)
+		return UntrustedDataBegin + "\n" + neutralizeDelimiters(redactor.RedactText(string(raw)), maxChatContextRunes) + "\n" + UntrustedDataEnd, err
+	}
+	reports, history := facts.Reports, facts.History
+	facts.Reports, facts.History = nil, nil
+	state, err := block(facts)
 	if err != nil {
 		return ChatDecision{}, err
 	}
-	user := "Data:\n" + UntrustedDataBegin + "\n" + neutralizeDelimiters(redactor.RedactText(string(data)), maxChatContextRunes) + "\n" + UntrustedDataEnd +
-		"\nMessage from the person:\n" + UntrustedDataBegin + "\n" + neutralizeDelimiters(redactor.RedactText(message), maxChatContextRunes) + "\n" + UntrustedDataEnd
+	// prompt leaves out what the session has already.
+	prompt := func() (string, error) {
+		out := "Data:\n" + state
+		if session != nil && session.ID != "" && session.data == state {
+			out = "The data is the same as last time."
+		}
+		if len(history) > 0 && (session == nil || session.ID == "") {
+			text, err := block(history)
+			if err != nil {
+				return "", err
+			}
+			out += "\nEarlier messages (history):\n" + text
+		}
+		if len(reports) > 0 {
+			text, err := block(reports)
+			if err != nil {
+				return "", err
+			}
+			out += "\nWhat the specialists found (reports):\n" + text
+		}
+		return out + "\nMessage from the person:\n" + UntrustedDataBegin + "\n" + neutralizeDelimiters(redactor.RedactText(message), maxChatContextRunes) + "\n" + UntrustedDataEnd, nil
+	}
+	if req.UserPrompt, err = prompt(); err != nil {
+		return ChatDecision{}, err
+	}
 
 	now := time.Now().UTC()
 	if c.Now != nil {
 		now = c.Now().UTC()
 	}
 	if c.Budget != nil && (c.Config.DailyTokenBudget > 0 || c.Config.MonthlyTokenBudget > 0) {
-		estimated := EstimateTokens(system) + EstimateTokens(user) + chatMaxTokens
+		estimated := EstimateTokens(system) + EstimateTokens(req.UserPrompt) + chatMaxTokens
 		ok, _, err := c.Budget.CheckTokenBudget(ctx, now, estimated, c.Config.DailyTokenBudget, c.Config.MonthlyTokenBudget)
 		if err != nil {
 			return ChatDecision{}, err
@@ -221,9 +270,22 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 			return ChatDecision{}, ErrChatBudget
 		}
 	}
-	resp, err := c.Client.Complete(ctx, CompletionRequest{SystemPrompt: system, UserPrompt: user, MaxTokens: chatMaxTokens})
+	continued := session != nil && session.ID != ""
+	resp, err := c.Client.Complete(ctx, req)
+	if err != nil && continued && ctx.Err() == nil { // the client may have dropped the conversation
+		*session = Session{}
+		if req.UserPrompt, err = prompt(); err == nil {
+			resp, err = c.Client.Complete(ctx, req)
+		}
+	}
 	if err != nil {
+		if session != nil {
+			*session = Session{}
+		}
 		return ChatDecision{}, err
+	}
+	if session != nil {
+		session.data = state
 	}
 	if c.Budget != nil {
 		model := resp.Model
@@ -236,19 +298,61 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 	if err := decodeStrictJSON(unwrapOptionalJSONFence(resp.Content), &out); err != nil {
 		return ChatDecision{}, fmt.Errorf("llm: unreadable reply: %w", err)
 	}
-	prose := func(s string, limit int) string {
-		text := []rune(strings.TrimSpace(redactor.Restore(FlattenCommandFormatting(s))))
-		if len(text) > limit {
-			text = append(text[:limit-1], '…')
-		}
-		return string(text)
-	}
-	out.Answer = prose(out.Answer, maxChatAnswerRunes)
+	out.Answer = chatProse(redactor, out.Answer, maxChatAnswerRunes)
 	out.Server = strings.TrimSpace(redactor.Restore(out.Server))
 	for i, t := range out.Tasks {
-		out.Tasks[i] = ChatTask{Agent: strings.ToLower(strings.TrimSpace(t.Agent)), Goal: prose(t.Goal, maxChatGoalRunes)}
+		out.Tasks[i] = ChatTask{Agent: strings.ToLower(strings.TrimSpace(t.Agent)), Goal: chatProse(redactor, t.Goal, maxChatGoalRunes)}
 	}
 	return out, nil
+}
+
+func chatProse(redactor *Redactor, s string, limit int) string {
+	text := []rune(strings.TrimSpace(redactor.Restore(FlattenCommandFormatting(s))))
+	if len(text) > limit {
+		text = append(text[:limit-1], '…')
+	}
+	return string(text)
+}
+
+// unfinished is an end that may be the first half of a placeholder.
+var unfinished = regexp.MustCompile(`[A-Z][A-Z0-9_]*$`)
+
+// partialFields reads the text fields at the top of a JSON object that may stop anywhere.
+func partialFields(raw string) map[string]string {
+	out := make(map[string]string)
+	dec := json.NewDecoder(strings.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return out
+	}
+	for {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		if err != nil || !ok {
+			return out
+		}
+		at := dec.InputOffset()
+		var value json.RawMessage
+		if err := dec.Decode(&value); err == nil {
+			var text string
+			if json.Unmarshal(value, &text) == nil {
+				out[name] = text
+			}
+			continue
+		}
+		rest := strings.TrimLeft(raw[at:], ": \t\r\n")
+		if !strings.HasPrefix(rest, `"`) {
+			return out
+		}
+		// The end may be in the middle of an escape such as \u4e2d.
+		for cut := len(rest); cut > 0 && cut > len(rest)-12; cut-- {
+			var text string
+			if json.Unmarshal([]byte(rest[:cut]+`"`), &text) == nil {
+				out[name] = strings.TrimRight(text, "\ufffd")
+				return out
+			}
+		}
+		return out
+	}
 }
 
 // neutralizeDelimiters keeps data from closing its own block.

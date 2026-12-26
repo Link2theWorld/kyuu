@@ -42,9 +42,8 @@ type CompletionRequest struct {
 
 // Session is a conversation that a CLI client keeps under its own sign-in. An empty ID starts one.
 type Session struct {
-	Provider string
-	ID       string
-	data     string // what Chat sent last
+	ID   string
+	data string // what Chat sent last
 }
 
 // CompletionResponse returns raw model content and token usage metrics.
