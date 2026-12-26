@@ -12,7 +12,7 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 
 - **Storage:** Embedded SQLite in WAL mode (`.kyuu/kyuu.db`), encrypted credential vault (`.kyuu/vault.enc`), and append-only SHA-256 hash-chain ledger (`.kyuu/audit_ledger.jsonl`). Zero external database or queue clusters. The tarpit keeps its own SQLite telemetry file inside its isolated container.
 - **Memory budget:** `kyuu serve` with the console takes about 35 MB at rest, 85 MB while it reads 200 log lines a second from 5,000 visitors, and up to 190 MB in a flood of 5,000 lines a second; `kyuu audit` scan peak under 512 MB (excluding optional local LLM processes such as Ollama). The tarpit container is capped at 128 MB.
-- **Static compilation:** `CGO_ENABLED=0 go build` produces a standalone binary runnable inside `gcr.io/distroless/static-debian12:nonroot` (UID/GID `65532`).
+- **Static compilation:** `CGO_ENABLED=0 go build` produces a standalone binary runnable inside `gcr.io/distroless/static-debian13:nonroot` (UID/GID `65532`).
 
 ### Repository package map
 

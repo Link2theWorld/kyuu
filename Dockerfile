@@ -1,8 +1,10 @@
-# syntax=docker/dockerfile:1
 # KYUU v0.1 — Single-Container Static Non-Root Build
 # SPDX-License-Identifier: Apache-2.0
 
-ARG GO_IMAGE=golang:1.27-alpine
+# --build-arg GO_IMAGE=... builds with another image.
+ARG GO_IMAGE=go
+
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS go
 
 FROM ${GO_IMAGE} AS builder
 
@@ -27,7 +29,7 @@ RUN mkdir -p /out/data && chmod 0750 /out/data && \
       -ldflags="-s -w -X main.version=${KYUU_VERSION}" \
       -o /out/kyuu ./cmd/kyuu
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 LABEL org.opencontainers.image.title="kyuu" \
       org.opencontainers.image.description="KYUU — Self-hosted continuous threat exposure management (CTEM)" \

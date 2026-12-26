@@ -48,7 +48,7 @@ runs:
   using: "composite"
   steps:
     - name: Set up Go toolchain
-      uses: actions/setup-go@v5
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
       with:
         go-version-file: ${{ github.action_path }}/go.mod
 
@@ -95,7 +95,7 @@ runs:
     - name: Upload SARIF to GitHub Code Scanning
       if: always() && inputs.upload-sarif == 'true'
       continue-on-error: true
-      uses: github/codeql-action/upload-sarif@v3
+      uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
       with:
         sarif_file: ${{ steps.run-gate.outputs.sarif_path }}
         category: kyuu-ci-gate
