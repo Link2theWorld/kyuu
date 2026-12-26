@@ -247,13 +247,17 @@ func (h *host) waitReach(what string, limit time.Duration, want string) {
 	})
 }
 
-// guess tries passwords for many accounts at an address of the host, from the machine that run runs scripts on.
+// guess tries passwords for many accounts at an address of the host, from the machine that run runs scripts on. An sshd of
+// version 9.8 or later turns a source away for a while after a few wrong ones, so it comes back, as attackers do.
 func (h *host) guess(run func(string) (string, error), at, options string) {
 	h.t.Helper()
 	if _, err := run(fmt.Sprintf(`
 		for u in root admin test oracle ubuntu git deploy mysql postgres www backup nagios ftp guest; do
-			timeout 15 sshpass -p wrong ssh %s -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-				-o LogLevel=ERROR -o ConnectTimeout=5 -o NumberOfPasswordPrompts=1 $u@%s true || true
+			for try in 1 2 3 4 5 6 7 8; do
+				said=$(timeout 15 sshpass -p wrong ssh %s -o PubkeyAuthentication=no -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+					-o LogLevel=ERROR -o ConnectTimeout=5 -o NumberOfPasswordPrompts=1 $u@%s true 2>&1) || true
+				case $said in *closed*|*reset*|*"Not allowed"*) sleep 3 ;; *) break ;; esac
+			done
 		done`, options, at)); err != nil {
 		h.t.Fatal(err)
 	}
