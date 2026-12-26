@@ -68,7 +68,7 @@ globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = {
   body: { dataset: { locale: '', open: '', missing: '' } },
   documentElement: { dataset: { theme: 'light' } },
-  getElementById: (id) => (page[id] ??= {}),
+  getElementById: (id) => (page[id] ??= { addEventListener() {} }),
   querySelector: () => null,
   querySelectorAll: () => [],
   addEventListener(kind, work) { this[kind] = work; },

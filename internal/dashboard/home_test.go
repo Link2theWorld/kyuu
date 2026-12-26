@@ -122,7 +122,7 @@ func TestHomeOfAnEmptyStoreHasNoNulls(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, v := range raw {
-		if string(v) == "null" && name != "score" && name != "audits" {
+		if string(v) == "null" && name != "score" && name != "audits" && name != "setup" {
 			t.Errorf("%s is null", name)
 		}
 	}
@@ -218,7 +218,7 @@ func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
-	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"]
+	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"]
 	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
 	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
 	variable := regexp.MustCompile(`\{\w+\}`)
@@ -797,4 +797,67 @@ assert.deepEqual(got, [
   'sudo 有黑客正在用的漏洞：等修好的版本',
 ].sort());
 `)
+}
+
+type stubServers struct{ calls int }
+
+func (s *stubServers) ServerSetup() dashboard.ServerSetup { return dashboard.ServerSetup{} }
+func (s *stubServers) ConnectServer(context.Context, dashboard.ServerRequest) error {
+	s.calls++
+	return nil
+}
+func (s *stubServers) RemoveServer(context.Context, string) error {
+	s.calls++
+	return nil
+}
+
+// Whoever reaches the console over a network cannot change the servers, not even with the token of the console.
+func TestServersChangeOnThisComputerOnly(t *testing.T) {
+	desk := &stubServers{}
+	ledger, err := security.OpenLedger(filepath.Join(t.TempDir(), "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := dashboard.NewServer(dashboard.Config{Store: openEmptyStore(t), Ledger: ledger, EnableInteractive: true, Console: &stubConsoleController{}, Chat: &stubChat{}, Servers: desk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(method, path string, change func(*http.Request)) *httptest.ResponseRecorder {
+		req := newLoopbackRequest(method, path)
+		req.Host = "127.0.0.1:8787"
+		if method == http.MethodPost {
+			req = postConsole(path, `{"host":"203.0.113.10","id":"web-1"}`)
+		}
+		change(req)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec
+	}
+	offers := func(rec *httptest.ResponseRecorder) bool { return strings.Contains(rec.Body.String(), `"setup":{`) }
+	if rec := ask(http.MethodGet, "/api/v1/home", func(*http.Request) {}); !offers(rec) {
+		t.Fatalf("this computer cannot connect a server: %s", rec.Body)
+	}
+	for name, change := range map[string]func(*http.Request){
+		"another computer": func(r *http.Request) { r.RemoteAddr = "192.0.2.7:4000" },
+		"a proxy":          func(r *http.Request) { r.Header.Set("X-Forwarded-For", "192.0.2.7") },
+		"another name":     func(r *http.Request) { r.Host = "kyuu.example.com" },
+	} {
+		if offers(ask(http.MethodGet, "/api/v1/home", change)) {
+			t.Errorf("%s is offered to connect a server", name)
+		}
+		for _, path := range []string{"/api/v1/servers", "/api/v1/servers/remove"} {
+			if rec := ask(http.MethodPost, path, change); rec.Code < 400 {
+				t.Errorf("POST %s from %s = %d", path, name, rec.Code)
+			}
+		}
+	}
+	if rec := ask(http.MethodPost, "/api/v1/servers", func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") }); rec.Code != http.StatusForbidden {
+		t.Errorf("POST from another site = %d", rec.Code)
+	}
+	if desk.calls != 0 {
+		t.Errorf("%d changes got through", desk.calls)
+	}
+	if rec := ask(http.MethodPost, "/api/v1/servers", func(*http.Request) {}); rec.Code != http.StatusOK || desk.calls != 1 {
+		t.Errorf("POST from this computer = %d: %s", rec.Code, rec.Body)
+	}
 }

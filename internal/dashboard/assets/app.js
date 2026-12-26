@@ -7,6 +7,7 @@ import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
 import { morph, turnTheme, watchFocus } from './motion.js';
 import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, groups, inOrder, isNew, keepFocus, languages, lookUp, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
+import { SETUP, addButton, againButton, createServers, samplePill, toMine, toSample, toShell } from './servers.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
@@ -68,6 +69,7 @@ async function refresh() {
   const was = ui.offline;
   ui.offline = offline;
   if (d && (changed || was !== offline)) repaint();
+  if (changed) servers.update(t, d);
 }
 // Runs a change the person asked for and shows the reason when the server refuses it.
 async function act(el, work) {
@@ -80,6 +82,15 @@ async function act(el, work) {
   }
   return true;
 }
+
+const servers = createServers($('ask'), {
+  send: async (path, body) => {
+    setHome(await api(path, body));
+    repaint();
+    return d;
+  },
+  words: (code) => reason(code),
+});
 
 const DECOY_ICON = { dEnv: 'file', dDoc: 'doc', dWeb: 'web', dKey: 'key' };
 
@@ -233,9 +244,9 @@ function hero() {
   if (missed(d).length) return missedHero();
   if (!d.servers.length && d.locked) return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('lock', 40, 2)}<h2>${t('locked')}</h2></div><p>${t('lockedSub')}</p></div></section>`;
   if (!d.servers.length) {
-    return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div>${d.audit ? html`<div class="ways">
-      <div><h3>${icon('flag', 22)}${t('levels')}</h3><p>${t('levelsSub')}</p><a class="btn" href="/levels">${t('play')}</a></div>
-      <div><h3>${icon('assets', 22)}${t('connect')}</h3><p>${t('connectSub')}</p>${command(t, 'init', d.commands.init)}</div></div>` : command(t, 'audit', d.commands.audit)}</section>`;
+    return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div>${d.audit || d.setup ? html`<div class="ways">
+      <div><h3>${icon('assets', 22)}${t('connect')}</h3><p>${t('connectSub')}</p>${addButton(t, d, 'btn') || command(t, 'init', d.commands.init)}</div>
+      <div><h3>${icon('flag', 22)}${t('levels')}</h3><p>${t('levelsSub')}</p><a class="btn quiet" href="/levels">${t('play')}</a></div></div>${toSample(t, d)}` : command(t, 'audit', d.commands.audit)}</section>`;
   }
   return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('okRing', 40, 2)}<h2>${t('heroSafe')}</h2></div><p>${t(d.alerts.length ? 'heroRiskSub' : 'heroSafeSub')}</p></div>
     <div class="tiles">${serverTiles()}</div></section>`;
@@ -275,6 +286,7 @@ function gapLine(names) {
   return text ? html`<a class="gaps c12" href="#assets">${text}${icon('chev', 16)}</a>` : '';
 }
 const serverGaps = (s, st) => html`${s.why ? html`<p class="muted">${st.cls === 'miss' ? '' : `${missName(s)} · `}${whyMissed(t, d, s)}</p>` : ''}
+  ${SETUP.includes(s.why) ? againButton(t, d, s.id) : ''}
   ${s.unread.length ? html`<h3>${t('unread')}</h3><div class="chips">${s.unread.map((p) => html`<span class="chip">${named(t, 'u:', p)}</span>`)}</div>` : ''}${lookUp(t, d, [s])}`;
 const sourceGaps = () => (d.missed.length
   ? html`<section class="card c12">${head('warn', t('missed'))}<ul class="rows">${d.missed.map((m) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${m.id}</b><span class="sub">${whyMissed(t, d, m)}</span></span></li>`)}</ul></section>` : '');
@@ -405,6 +417,8 @@ async function change(b, k) {
 /* ---------- Render ---------- */
 function topBar() {
   put($('top'), html`<h1>${t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
+    ${samplePill(t, d)}${toMine(t, d, 'round')}
+    ${(ui.page === 'overview' && d.servers.length) || ui.page === 'assets' ? addButton(t, d, 'round') : ''}
     ${ui.page === 'overview' || ui.page === 'alerts' ? auditButton(t, d, 'round') : ''}
     ${languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}`);
 }
@@ -495,6 +509,13 @@ document.addEventListener('click', async (e) => {
   else if ('themeToggle' in k) {
     turnTheme();
     ui.theme = saved('kyuuTheme', ui.theme === 'dark' ? 'light' : 'dark');
+  }
+  else if ('server' in k) {
+    servers.open(t, d, k.server);
+    return;
+  } else if (k.shell) {
+    toShell(k.shell);
+    return;
   }
   else if (k.open) { ui.open = ui.open === k.open ? null : k.open; ui.missing = ''; }
   else if (k.urgency) ui.urgency = k.urgency;

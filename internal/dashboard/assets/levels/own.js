@@ -5,6 +5,7 @@ import { alertCopy } from '../alerts.js';
 import { html } from '../html.js';
 import { icon } from '../icons.js';
 import { api, auditButton, canAudit, command, groups, lookUp, missed, missedTitle, named, nameList, plan, undo, unsure, whyMissed } from '../page.js';
+import { SETUP, addButton, againButton, toMine } from '../servers.js';
 import { keep, note, save, t, tx } from './stage.js';
 
 const copy = (a) => alertCopy(a, t.at, t);
@@ -48,6 +49,7 @@ export async function settle(d) {
 
 // The screen for the data: the first line that applies.
 export function stateOf(d) {
+  if (d.sample) return 'connect';
   if (save.own?.fixed) return 'done';
   if (byId(d, save.own?.id)) return 'fix';
   if (problems(d).length) return 'report';
@@ -66,21 +68,21 @@ const toConsole = (page, cls = 'btn') => html`<a class="${cls}" href="/#${page}"
 const again = (d) => auditButton(t, d, 'btn') || command(t, 'audit', d.commands.audit, d.audit === 'failed' ? t('seeWhy') : tx(TEXT.secondTerminal));
 
 /* ---------- What the last check did not read ---------- */
-const setup = (d, id) => command(t, `setup ${id}`, d.commands.setup, tx(TEXT.listAgain));
+const setup = (d, id, servers) => (d.setup ? servers.map((s) => againButton(t, d, s.id)) : command(t, `setup ${id}`, d.commands.setup, tx(TEXT.listAgain)));
 // The parts that are missing of servers that were read otherwise.
 const unread = (d, servers = d.servers) => {
   const partly = servers.filter((s) => s.unread.length);
   const parts = (s) => s.unread.map((p) => named(t, 'u:', p)).join(tx(TEXT.comma));
   const lines = groups(partly, parts).map(([what, on]) => html`<p class="muted">${tx(TEXT.parts, { host: nameList(t, on), parts: what })}</p>`);
-  return html`${lines}${partly.some((s) => s.setup) ? html`<p>${tx(TEXT.readAgain)}</p>${setup(d, 'parts')}` : ''}${lookUp(t, d, partly)}`;
+  return html`${lines}${partly.some((s) => s.setup) ? html`${d.setup ? '' : html`<p>${tx(TEXT.readAgain)}</p>`}${setup(d, 'parts', partly.filter((s) => s.setup))}` : ''}${lookUp(t, d, partly)}`;
 };
 // The setup of a server is not finished, or its identity has to be recorded again.
-const SETUP = ['no_key', 'login', 'host_key', 'host_key_changed'];
 function miss(d, list) {
   const [first] = list;
   const why = first.kind ? '' : first.why;
-  return html`<div class="first"><h2>${nameList(t, list)}</h2><p class="muted">${whyMissed(t, d, first)}</p>${NEXT[why] ? html`<p>${tx(NEXT[why])}</p>` : ''}
-    ${SETUP.includes(why) ? setup(d, why) : ''}</div>`;
+  const next = NEXT[why] && !(d.setup && SETUP.includes(why) && why !== 'host_key_changed');
+  return html`<div class="first"><h2>${nameList(t, list)}</h2><p class="muted">${whyMissed(t, d, first)}</p>${next ? html`<p>${tx(NEXT[why])}</p>` : ''}
+    ${SETUP.includes(why) ? setup(d, why, list) : ''}</div>`;
 }
 const misses = (d) => groups(missed(d), (m) => whyMissed(t, d, m)).map(([, list]) => miss(d, list));
 const inTerminal = (d) => (canAudit(d) ? html`<p>${t('inTerminal')}</p>` : '');
@@ -113,8 +115,8 @@ function result(d, a) {
 
 export const VIEWS = {
   connect: (d) => html`<h1>${t('connect')}</h1><p>${t('connectSub')}</p>
-    ${command(t, 'init', d.commands.init, tx(TEXT.runInit))}
-    <p>${tx(TEXT.askInit, { q: html`<code class="mono whole">Target SSH host</code>` })}</p><p>${tx(TEXT.afterInit)}</p>`,
+    ${addButton(t, d, 'btn') || toMine(t, d, 'btn') || html`${command(t, 'init', d.commands.init, tx(TEXT.runInit))}
+    <p>${tx(TEXT.askInit, { q: html`<code class="mono whole">Target SSH host</code>` })}</p><p>${tx(TEXT.afterInit)}</p>`}`,
   locked: () => html`<h1>${t('locked')}</h1><p>${t('lockedSub')}</p><p>${tx(TEXT.listToo)}</p>`,
   running: () => html`<h1>${t('firstCheck')}</h1><p>${tx(TEXT.soonHere)}</p>`,
   failed: (d) => html`<h1>${t('firstCheckFailed')}</h1>${stopped(d)}`,

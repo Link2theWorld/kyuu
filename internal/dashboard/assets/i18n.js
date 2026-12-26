@@ -255,6 +255,10 @@ const T = {
   ruleChanged: ['规则按现在的设置变了，这一条没有执行。新的规则等你批准。', 'The rule changed under the current settings, so this one was not applied. The new rule needs your approval.', '현재 설정에 따라 규칙이 바뀌어 이 규칙은 적용하지 않았습니다. 새 규칙을 승인해 주세요.', '現在の設定で規則が変わったため、これは適用していません。新しい規則を承認してください。'],
   oldScript: ['{host} 上的 KYUU 脚本是旧版。在 {host} 上重新运行 kyuu-target-init.sh --enforce。', 'The KYUU script on {host} is of an earlier version. Run kyuu-target-init.sh --enforce on {host} again.', '{host}의 KYUU 스크립트가 이전 버전입니다. {host}에서 kyuu-target-init.sh --enforce를 다시 실행하세요.', '{host} の KYUU スクリプトが古い版です。{host} で kyuu-target-init.sh --enforce をもう一度実行してください。'],
   notAddress: ['这不是一个地址。网段最大到 /16（IPv4）或 /32（IPv6）。', 'This is not an address. A network can be /16 (IPv4) or /32 (IPv6) at most.', '주소가 아닙니다. 네트워크는 /16(IPv4) 또는 /32(IPv6)까지 됩니다.', 'アドレスではありません。ネットワークは /16（IPv4）か /32（IPv6）までです。'],
+  notServer: ['这不像服务器地址。填 IP 或域名，例如 203.0.113.10。', 'This is not the address of a server. Enter an IP address or a domain, such as 203.0.113.10.', '서버 주소가 아닙니다. 203.0.113.10 같은 IP 주소나 도메인을 입력하세요.', 'サーバーのアドレスではありません。203.0.113.10 のような IP アドレスかドメインを入力してください。'],
+  noKeyFile: ['读不到这个密钥文件。', 'This key file cannot be read.', '이 키 파일을 읽을 수 없습니다.', 'この鍵ファイルを読み取れません。'],
+  wrongPassphrase: ['口令不对。', 'The passphrase is wrong.', '암호가 맞지 않습니다.', 'パスフレーズが違います。'],
+  hasBlocks: ['KYUU 在这台服务器上还有拦截。先撤掉，再移除。', 'KYUU still blocks something on this server. Undo that first.', '이 서버에 KYUU의 차단이 남아 있습니다. 먼저 해제하세요.', 'このサーバーには KYUU のブロックが残っています。先に取り消してください。'],
   unconfirmed: ['结果还没确认，几分钟后再看。', 'Not confirmed yet. Check again in a few minutes.', '아직 결과가 확인되지 않았습니다. 몇 분 후 다시 확인하세요.', '結果はまだ確認できていません。数分後にもう一度確認してください。'],
   chatBusy: ['这次任务还在进行。', 'This task is still running.', '아직 작업이 진행 중입니다.', 'まだ作業中です。'],
   signIn: ['登录已过期，请重新登录。', 'Your session has expired. Sign in again.', '로그인이 만료되었습니다. 다시 로그인하세요.', 'ログインの有効期限が切れました。もう一度ログインしてください。'],
@@ -355,6 +359,7 @@ export const REASONS = {
   runtime: 'noRuntime', host: 'noHost', edge: 'noEdge', local_waf: 'noLocalWaf', no_channel: 'lByHand',
   waf_modify: 'noModify', approver: 'noApprover', paused: 'notNow', handled: 'handled', late: 'xLate',
   refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', old_script: 'oldScript', address: 'notAddress',
+  server: 'notServer', no_key_file: 'noKeyFile', passphrase: 'wrongPassphrase', has_blocks: 'hasBlocks',
   busy: 'chatBusy', sign_in: 'signIn', offline: 'offline',
 };
 

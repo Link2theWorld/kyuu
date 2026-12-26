@@ -154,7 +154,7 @@ svg { display: block; flex: none; }
 .top h1 { margin-right: auto; font-size: 28px; line-height: 1.2; font-weight: 700; }
 .round, .top .pick > button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; min-width: 40px; border-radius: 99px; background: color-mix(in srgb, var(--card) 72%, transparent); }
 .round:hover, .top .pick > button:hover { background: var(--card); }
-.round[data-audit] { padding: 0 16px 0 13px; font-weight: 600; white-space: nowrap; }
+.round:is([data-audit], [data-server], [data-shell]) { padding: 0 16px 0 13px; font-weight: 600; white-space: nowrap; }
 .round:is(:disabled, [aria-disabled="true"]) { color: var(--muted); cursor: default; }
 .turn { animation: turn 1.2s linear infinite; }
 @keyframes turn { to { transform: rotate(1turn); } }
@@ -207,6 +207,7 @@ svg { display: block; flex: none; }
 .ways h3 { display: flex; align-items: center; gap: 10px; font-size: 19px; }
 .ways p { margin-top: 0; font-size: 15px; }
 .ways .btn { margin-top: 12px; }
+.ways .btn.quiet { background: var(--card); }
 .ways .cmd { width: 100%; margin-top: 12px; background: var(--card); }
 .hero p { font-size: 17px; margin-top: 6px; }
 .hero-foot { display: flex; align-items: center; gap: 16px; margin-top: auto; }
@@ -391,6 +392,17 @@ dialog::backdrop { background: rgb(27 20 24 / 45%); }
 dialog h2 { font-size: 20px; line-height: 1.35; font-weight: 700; }
 dialog form > div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
 dialog input { width: 100%; min-height: 46px; margin-top: 16px; padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--r-block); background: var(--block); color: inherit; font: inherit; }
+/* Connecting a server */
+dialog:has(section) { width: min(500px, calc(100vw - 32px)); }
+dialog section { display: grid; gap: 14px; margin-top: 18px; }
+dialog section p { margin-top: -4px; font-size: 14px; }
+dialog label { display: grid; gap: 6px; font-size: 14px; font-weight: 600; }
+dialog label input { margin-top: 0; font-weight: 400; font-size: 16px; }
+dialog .pair { display: grid; grid-template-columns: minmax(0, 1fr) 110px; gap: 12px; }
+dialog .bad { color: var(--on-warn-soft); font-weight: 600; }
+dialog .wait { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+dialog details { margin-top: 12px; }
+dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; border-radius: var(--r-block); background: var(--block); font-size: 12px; line-height: 1.6; }
 
 /* Chat */
 [data-page="chat"] .main { display: flex; flex-direction: column; height: 100dvh; padding-bottom: 24px; }
@@ -509,8 +521,8 @@ dialog input { width: 100%; min-height: 46px; margin-top: 16px; padding: 8px 14p
   .nav { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; }
   .nav a[href="/levels"] { display: none; }
   .more-link[href="/levels"] { display: flex; gap: 10px; min-height: 48px; }
-  .round[data-audit] { padding: 0; }
-  .round[data-audit] span { display: none; }
+  .round:is([data-audit], [data-server], [data-shell]) { padding: 0; }
+  .round:is([data-audit], [data-server], [data-shell]) span { display: none; }
   .ways { grid-template-columns: minmax(0, 1fr); }
   .nav a { flex-direction: column; justify-content: center; gap: 3px; height: 54px; padding: 0 2px; border-radius: 22px; font-size: 11px; }
   .nav a[aria-current] { color: var(--accent); }
