@@ -64,6 +64,7 @@ import { makeT } from './i18n.js';
 const page = { tip: { style: {} } };
 globalThis.CSS = { escape: String };
 globalThis.innerWidth = 800;
+globalThis.matchMedia = () => ({ matches: true });
 globalThis.document = {
   body: { dataset: { locale: '', open: '', missing: '' } },
   documentElement: { dataset: { theme: 'light' } },
@@ -132,7 +133,7 @@ globalThis.fetch = () => new Promise((yes, no) => {
 });
 const isOffline = () => page.top.innerHTML.includes(makeT('en')('offline'));
 const shows = (score, when) => {
-  assert.ok(page.page.innerHTML.includes('<b>' + score + '</b>'), 'the score is not ' + score + ' after ' + when);
+  assert.ok(page.page.innerHTML.includes('>' + score + '</span></b>'), 'the score is not ' + score + ' after ' + when);
   assert.ok(!isOffline(), 'the page is offline after ' + when);
 };
 for (const [late, score] of [['score', 80], ['fail', 70]]) {
