@@ -76,6 +76,8 @@ type EnforcementActionView struct {
 	Attack string `json:"attack,omitempty"`
 	Auto   bool   `json:"auto,omitempty"`  // KYUU took the action by itself
 	Ended  string `json:"ended,omitempty"` // why it is over, as in core.EnforcementRecord
+	// PageRule is what a rule about one page does to its visitors.
+	PageRule *core.PageRule `json:"page_rule,omitempty"`
 }
 
 // AutoDefenseStatusView summarizes the autonomous wake controller posture.
@@ -423,6 +425,11 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		// The stored subject is the internal name of the rule.
 		subject = wafRuleSubject(rec.Candidate)
 	}
+	page := rec.PageRule()
+	if page != nil {
+		subject = strings.TrimSuffix(page.Page+" · "+page.Site, " · ")
+		page.Page, page.Site = escapeUntrustedField(page.Page, 140), escapeUntrustedField(page.Site, 120)
+	}
 	listed, count, sources := rec.Listed(), 0, []string(nil)
 	if rec.Kind == "block_sources" {
 		count, sources = len(listed), listed[:min(len(listed), maxShownSources)]
@@ -456,6 +463,7 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		Attack:        attack,
 		Auto:          rec.Auto,
 		Ended:         cleanSafeProse(rec.Ended),
+		PageRule:      page,
 	}
 }
 

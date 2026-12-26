@@ -193,6 +193,9 @@ func (r EnforcementRecord) About() string {
 	if r.Kind != "waf_rule" || json.Unmarshal([]byte(r.Candidate), &rule) != nil {
 		return r.Subject
 	}
+	if p := r.PageRule(); p != nil {
+		return p.Page
+	}
 	for _, s := range slices.Concat(rule.Predicate.SourceIPs, rule.Predicate.SourceCIDRs) {
 		if p, err := ParseAddrOrPrefix(s); err == nil {
 			return addressOf(p)

@@ -1196,6 +1196,7 @@ func NoticeOf(event string, recs ...core.EnforcementRecord) core.EnforcementNoti
 			Owner:     r.Owner,
 			Deed:      r.Deed,
 			Auto:      r.Auto,
+			Page:      r.PageRule(),
 		}
 		if list := r.Listed(); r.Kind == string(ActionBlockSources) && len(list) > 0 {
 			ns[i].Subject, ns[i].Subjects, ns[i].Count = list[0], list[:min(len(list), core.MaxNoticeSubjects)], len(list)

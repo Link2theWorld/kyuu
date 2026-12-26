@@ -804,7 +804,7 @@ func (w *LogTailWatcher) processAccessLineLocked(line string, st *tailFileState)
 		if n.At.IsZero() {
 			n.At = entry.Timestamp
 		}
-		n.TargetID, n.Hostname, n.LogHost = w.targetID, host, logHost
+		n.TargetID, n.Hostname, n.LogHost, n.Log = w.targetID, host, logHost, st.path
 		w.news.notices = append(w.news.notices, n)
 	}
 	if !ok {

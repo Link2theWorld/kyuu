@@ -469,6 +469,7 @@ enforcement:
 The configuration of each site has to read that directory:
 
 - nginx, in the `server` block: `include /etc/nginx/kyuu-waf.d/*.conf;`
+- nginx, in the `http` block: `include /etc/nginx/kyuu-waf.d/*.limit;`, for [limits on one page](docs/AGENTIC_DEFENSE.md#a-page-that-thousands-of-networks-attack)
 - Caddy, in the site block: `import /etc/caddy/kyuu-waf.d/*.caddy`
 
 KYUU checks the configuration, reloads the proxy, and gives the rule files the owner and the mode of `config_path`. It refuses a rule that the proxy does not read or could never match. Both end a rule by themselves; `kyuu serve` then removes its file.

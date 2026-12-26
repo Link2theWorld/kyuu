@@ -521,6 +521,7 @@ type AutoDefenseService struct {
 	lastReports   map[string]*agents.MissionReport
 	submittedOnce map[string]bool            // anomaly IDs of audit findings that wake once per process
 	edge          map[string]map[string]bool // by server and site, see noteCloudflare
+	pages         map[string]pageLook        // see tellOwner
 	untold        []anomaly.Notice           // see tellBehindProxy
 
 	behaviorMu      sync.Mutex
@@ -675,7 +676,7 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 				}
 				return nil, err
 			}
-			onNotice = func(_ context.Context, n anomaly.Notice) { svc.live.add(n) }
+			onNotice = svc.tellOwner
 			decoys = func(ctx context.Context) ([]string, error) { return decoyPaths(ctx, opts.Store) }
 			blocked = svc.blockedBefore
 		}
@@ -1559,13 +1560,17 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 	if err != nil {
 		return nil, err
 	}
+	asked, noPageRule := svc.askForPageRules(ctx, in.notices)
+	for _, id := range asked {
+		_ = stream.Emit("phase", "page_rule", "KYUU asks about a rule for one page: kyuu enforce list --pending", map[string]any{"action_id": id})
+	}
 	notices := noticeFindings(slices.DeleteFunc(in.notices, own.cause), func(n anomaly.Notice) string { return svc.serverOfNotice(ctx, n) })
 	if len(events) == 0 {
 		if len(notices) == 0 {
 			return nil, nothing()
 		}
 		res := &WakeCommandResult{Notices: notices, FailedSources: in.failed, Unread: in.unread}
-		return res, errors.Join(showWake(g, opts, stream, res), incomplete)
+		return res, errors.Join(showWake(g, opts, stream, res), incomplete, noPageRule)
 	}
 
 	_ = stream.Emit("phase", "mission_execute", "Executing autonomous defense mission", map[string]any{
@@ -1586,7 +1591,7 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		FailedSources: in.failed,
 		Unread:        in.unread,
 	}
-	return res, errors.Join(err, showWake(g, opts, stream, res), incomplete)
+	return res, errors.Join(err, showWake(g, opts, stream, res), incomplete, noPageRule)
 }
 
 // showWake prints the result of a wake in the format that was asked for.

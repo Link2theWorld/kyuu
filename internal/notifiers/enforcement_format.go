@@ -106,6 +106,9 @@ func enforcementStory(l wording.Lang, n *core.EnforcementNotice) []string {
 	case n.Summary != "" && n.Count < 2:
 		lines = append(lines, n.Summary)
 	}
+	if n.Page != nil && n.Count < 2 {
+		lines = append(lines, n.Page.Cost()...)
+	}
 	switch n.Deed {
 	case core.DeedGotIn:
 		lines = append(lines, "A block does not end the session. Sign the account out everywhere, change its password and keys, and look at what it did since.")

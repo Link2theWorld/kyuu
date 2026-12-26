@@ -187,6 +187,8 @@ type WAFRulePredicate struct {
 
 	// Behavior matches on request behavior instead of a source address (cloudflare.waf.behavior_rules).
 	Behavior *WAFBehaviorPredicate `json:"behavior,omitempty"`
+	// Crowd matches one page that many networks attack together. The rule has one method and no other condition.
+	Crowd *WAFCrowdPredicate `json:"crowd,omitempty"`
 }
 
 // WAFRateLimitSpec configures per-source rate limiting (Cloudflare http_ratelimit or local proxy throttling).
@@ -286,7 +288,7 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 	spec.Action = action
 
 	// Validate rate-limit parameters when action is rate_limit or RateLimit is provided.
-	if spec.Action == WAFActionRateLimit && spec.RateLimit == nil {
+	if spec.Action == WAFActionRateLimit && spec.RateLimit == nil && spec.Predicate.Crowd == nil {
 		spec.RateLimit = &WAFRateLimitSpec{
 			RequestsPerPeriod:        60,
 			PeriodSeconds:            60,
@@ -334,6 +336,9 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 	}
 	if spec.TTL <= 0 {
 		spec.TTL = DefaultAutoWAFTTL
+		if spec.Predicate.Crowd != nil {
+			spec.TTL = DefaultCrowdTTL
+		}
 		if spec.TTL > maxTTL {
 			spec.TTL = maxTTL
 		}
@@ -510,9 +515,16 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 		}
 	}
 
+	if spec.Predicate.Crowd != nil {
+		if pred.Crowd, err = validateCrowdPredicate(spec, protectedPaths); err != nil {
+			return WAFRuleSpec{}, nil, err
+		}
+	}
+
 	// Anti-catch-all guard: prevent rules that challenge/block all traffic indiscriminately.
 	hasConstraint := len(pred.SourceCIDRs) > 0 ||
 		pred.Behavior != nil ||
+		pred.Crowd != nil ||
 		len(pred.PathPrefixes) > 0 ||
 		len(pred.PathContains) > 0 ||
 		len(pred.UserAgentContains) > 0 ||
@@ -579,7 +591,7 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 		}
 		pred.ExcludePaths = appendCFUnique(pred.ExcludePaths, ep)
 	}
-	if len(srcPrefixes) == 0 {
+	if len(srcPrefixes) == 0 && pred.Crowd == nil {
 		for _, pp := range protectedPaths {
 			pred.ExcludePaths = appendCFUnique(pred.ExcludePaths, pp)
 		}
@@ -617,7 +629,7 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 // turnsEveryoneAway reports whether a local proxy, which can only refuse a request, would refuse ordinary visitors with a
 // rule that is meant to check or count them.
 func (s WAFRuleSpec) turnsEveryoneAway() bool {
-	if s.RateLimit == nil && (s.Action == WAFActionBlock || s.Action == WAFActionLog) {
+	if s.RateLimit == nil && (s.Action == WAFActionBlock || s.Action == WAFActionLog) || s.Predicate.Crowd != nil {
 		return false
 	}
 	p := s.Predicate
@@ -626,7 +638,7 @@ func (s WAFRuleSpec) turnsEveryoneAway() bool {
 
 // matchesBrowsers reports whether ordinary browsers match p on every page.
 func (p WAFRulePredicate) matchesBrowsers() bool {
-	if len(p.SourceCIDRs) > 0 || len(p.PathPrefixes) > 0 || len(p.PathContains) > 0 || p.Behavior != nil ||
+	if len(p.SourceCIDRs) > 0 || len(p.PathPrefixes) > 0 || len(p.PathContains) > 0 || p.Behavior != nil || p.Crowd != nil ||
 		len(p.Methods) > 0 && !slices.Contains(p.Methods, "GET") && !slices.Contains(p.Methods, "POST") {
 		return false
 	}
@@ -780,6 +792,9 @@ func CompileCloudflareExpression(spec WAFRuleSpec) (string, error) {
 	if p.Behavior != nil {
 		andClauses = append(andClauses, compileBehaviorClauses(p.Behavior)...)
 	}
+	if p.Crowd != nil {
+		andClauses = append(andClauses, compileCrowdClauses(p.Crowd))
+	}
 
 	// Source IP/CIDR match.
 	if len(p.SourceCIDRs) == 1 && !strings.Contains(p.SourceCIDRs[0], "/") {
@@ -899,20 +914,19 @@ func localWAFIdent(ruleID string) string {
 // localWAFName is the name that a rule has in the configuration of a local proxy.
 func localWAFName(ruleID string) string { return "kyuu_waf_" + localWAFIdent(ruleID) }
 
-// CompileNginxWAFRule renders a deterministic, injection-safe Nginx server-context drop-in WAF rule snippet.
+// CompileNginxWAFRule renders a deterministic, injection-safe Nginx server-context drop-in WAF rule snippet. That of a crowd
+// rule belongs in the http block.
 func CompileNginxWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) string {
+	if spec.Predicate.Crowd != nil {
+		return compileNginxCrowdRule(ruleID, spec, expiresAt)
+	}
 	safeID := localWAFIdent(ruleID)
 	varName := "$" + localWAFName(ruleID)
 	statusCode := nginxStatusForAction(spec.Action, spec.RateLimit != nil)
 	p := spec.Predicate
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# kyuu-waf-rule-id: %s\n", sanitizeCleanLabel(ruleID, "rule"))
-	fmt.Fprintf(&b, "# kyuu-waf-action: %s\n", string(spec.Action))
-	fmt.Fprintf(&b, "# kyuu-waf-expires: %s\n", expiresAt.UTC().Format(time.RFC3339))
-	if spec.Reason != "" {
-		fmt.Fprintf(&b, "# kyuu-waf-reason: %s\n", strings.ReplaceAll(spec.Reason, "\n", " "))
-	}
+	writeLocalWAFHeader(&b, ruleID, spec, expiresAt)
 
 	// Track whether all positive clauses matched via a single server-level variable (valid inside server {}).
 	fmt.Fprintf(&b, "set %s 1;\n", varName)
@@ -1051,12 +1065,7 @@ func compileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time, a
 	p := spec.Predicate
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "# kyuu-waf-rule-id: %s\n", sanitizeCleanLabel(ruleID, "rule"))
-	fmt.Fprintf(&b, "# kyuu-waf-action: %s\n", string(spec.Action))
-	fmt.Fprintf(&b, "# kyuu-waf-expires: %s\n", expiresAt.UTC().Format(time.RFC3339))
-	if spec.Reason != "" {
-		fmt.Fprintf(&b, "# kyuu-waf-reason: %s\n", strings.ReplaceAll(spec.Reason, "\n", " "))
-	}
+	writeLocalWAFHeader(&b, ruleID, spec, expiresAt)
 
 	fmt.Fprintf(&b, "%s {\n", matcher)
 	if len(p.Hostnames) > 0 {
@@ -1065,7 +1074,9 @@ func compileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time, a
 	if len(p.SourceCIDRs) > 0 {
 		fmt.Fprintf(&b, "    %s %s\n", address, strings.Join(p.SourceCIDRs, " "))
 	}
-	if len(p.PathPrefixes) > 0 && len(p.PathContains) == 0 {
+	if p.Crowd != nil {
+		fmt.Fprintf(&b, "    path %s %s/\n", p.Crowd.Path, p.Crowd.Path)
+	} else if len(p.PathPrefixes) > 0 && len(p.PathContains) == 0 {
 		wild := make([]string, len(p.PathPrefixes))
 		for i, pfx := range p.PathPrefixes {
 			wild[i] = caddyPathGlob(pfx)
@@ -1111,6 +1122,9 @@ func compileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time, a
 			exprs[i] = fmt.Sprintf("header({'%s': ['*']})", canonicalWAFHeaderName(k))
 		}
 		expression += " && (" + strings.Join(exprs, " || ") + ")"
+	}
+	if p.Crowd != nil {
+		expression += " && " + caddyShare(p.Crowd.OneIn)
 	}
 	fmt.Fprintf(&b, "    expression `%s`\n", expression)
 	if len(p.ExcludeCIDRs) > 0 {

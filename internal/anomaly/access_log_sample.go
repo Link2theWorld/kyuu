@@ -1,9 +1,11 @@
 package anomaly
 
 import (
-	"bytes"
+	"bufio"
+	"errors"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -12,6 +14,7 @@ type AccessLogSample struct {
 	Timestamp time.Time
 	SourceIP  string
 	Host      string
+	Method    string
 	Path      string
 	UserAgent string
 }
@@ -36,32 +39,22 @@ func ReadAccessLogTail(path string, maxBytes int64, fallbackNow time.Time, visit
 	if start < 0 {
 		start = 0
 	}
-	raw, err := io.ReadAll(io.NewSectionReader(f, start, maxBytes))
-	if err != nil {
-		return err
-	}
-	if start > 0 {
-		// The first line is usually cut off.
-		i := bytes.IndexByte(raw, '\n')
-		if i < 0 {
+	lines := bufio.NewReaderSize(io.NewSectionReader(f, start, maxBytes), maxLogLineBytes+2)
+	var format logFormat
+	for skip := start > 0; ; { // the first line is usually cut off
+		line, err := lines.ReadSlice('\n')
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+			return err
+		}
+		if whole := !errors.Is(err, bufio.ErrBufferFull); skip || !whole {
+			skip = !whole // up to the end of the line
+		} else if text := strings.TrimSuffix(string(line), "\n"); text != "" && len(text) <= maxLogLineBytes {
+			if e, ok := format.parse(text, fallbackNow); ok && e.SourceIP != "" {
+				visit(AccessLogSample{Timestamp: e.Timestamp, SourceIP: e.SourceIP, Host: e.Host, Method: e.Method, Path: e.Path, UserAgent: e.UserAgent})
+			}
+		}
+		if errors.Is(err, io.EOF) {
 			return nil
 		}
-		raw = raw[i+1:]
 	}
-	var format logFormat
-	for len(raw) > 0 {
-		line := raw
-		if i := bytes.IndexByte(raw, '\n'); i >= 0 {
-			line, raw = raw[:i], raw[i+1:]
-		} else {
-			raw = nil
-		}
-		if len(line) == 0 || len(line) > maxLogLineBytes {
-			continue
-		}
-		if e, ok := format.parse(string(line), fallbackNow); ok && e.SourceIP != "" {
-			visit(AccessLogSample{Timestamp: e.Timestamp, SourceIP: e.SourceIP, Host: e.Host, Path: e.Path, UserAgent: e.UserAgent})
-		}
-	}
-	return nil
 }

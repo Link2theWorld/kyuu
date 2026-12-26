@@ -205,6 +205,33 @@ Some lines need a person who knows the site. With `--access-log`, KYUU lists the
 - The first 15 minutes of a log only show how busy the site usually is.
 - `kyuu wake` prints them for a log that it reads.
 
+### A page that thousands of networks attack
+
+When `live.crowd_claims`, `live.crowd_sign_ins` or `live.traffic_surge` shows an attack on one page, KYUU asks for a rule about that page: its method, its path and its website. It takes `allow_waf_modify` and a place for the rule. The request names the cost.
+
+| Where | What the rule does | What it costs |
+|---|---|---|
+| Cloudflare, if it is in front of the site | Everybody who asks for the page passes a check first (`managed_challenge`) | Apps, programs and requests that a page sends in the background do not pass it |
+| Nginx next to KYUU | A number of requests a minute pass, of all visitors together. Nginx answers the others with 503 | A visitor gets through as seldom as the attacker does. Once the attack is over, everybody does |
+| Caddy 2.6 or later next to KYUU | One request of so many passes, drawn by lot, since Caddy comes without a counter. The others get 429 | The same, and it goes on after the attack until the rule ends |
+
+- The number is twice what the page gets in the busiest minute before the attack, and at least 2. KYUU reads it from the last 128 MB of the access log and from the log before it (`access.log.1`). The request shows it, next to the busiest minute of the attack.
+- With less than an hour of log before the attack KYUU does not know the number, and does not ask for a local rule. Neither does it when the attack is slower than twice the number: the limit would turn nobody away.
+- When 900 requests a minute come and 6 pass, about 1 of 150 does. Somebody who tries once most likely fails.
+- The rule ends after an hour. `kyuu enforce rollback <id>` and the console end it at once. When the attack goes on after that, KYUU asks again. After a refusal it does not ask for the same page until `auto_defense.max_ttl` has passed.
+- It never covers the start page, a page whose address has a variable part, or a path of KYUU. For a surge, at least half of the requests have to be for one page. When the log does not name the website, the rule holds for this path on each one there.
+- `enforcement.allow_cidrs` and the addresses of the owner are not limited, as far as the log and the web server see them.
+
+Nginx takes the limit from the `http` block, so it needs a second line there:
+
+```nginx
+http {
+    include /etc/nginx/kyuu-waf.d/*.limit;
+}
+```
+
+Nginx takes `limit_req` from the innermost block only. When the settings have one already, or do not read the directory, KYUU does not ask and says so in the finding.
+
 ### What a public site gives away
 
 `kyuu defend` reads the scripts a web target serves to browsers and reports public source maps, keys in bundles, runtime config files with secrets or internal addresses, debug error pages, and the API paths named in the code. It sends up to 36 additional GET requests per target. Scripts on hosts that are not configured targets are listed and not requested. Keys are stored as name, location, and SHA-256 fingerprint.
@@ -320,6 +347,8 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 **Many sources at once.** An attack that keeps coming from new addresses gets one action, `block_sources`, with a list of up to 20,000 addresses. KYUU makes it when more than 12 sources of one attack come within an hour, and adds new ones every 10 seconds. Each address gets its own trial and its own end. Addresses of yours, shared ones and ones that a person let go stay off the list.
 
 **A flood.** When a site suddenly gets far more requests than usual (`live.traffic_surge`), KYUU collects the clients that send 60 or more within two minutes, were not there before the flood and open no page with its files. It asks once in every mode, and after an approval blocks them for an hour each. A link that many people open at the same moment can look the same.
+
+**A page.** A rule for a page that many networks attack waits for a person in every mode, lasts an hour from the approval on, and is at most allowed for four. See [below](#a-page-that-thousands-of-networks-attack).
 
 **Whoever comes back.** A source whose block ran out in the last 30 days is blocked for 3 days the next time, then for 7. One request that no visitor sends is enough, such as a password file that the site does not have. Blocks that were a mistake do not count.
 

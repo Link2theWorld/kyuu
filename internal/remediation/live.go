@@ -64,5 +64,13 @@ func ForNotice(rule string, evidence map[string]any) core.RemediationPlan {
 			steps = append(steps, note("live_more_visitors"), note("live_protection"))
 		}
 	}
+	switch evidence["page_rule"] {
+	case "asked":
+		steps = append(steps, note("live_page_asked"))
+	case "include":
+		steps = append(steps, note("live_page_include"))
+	case "own_limit":
+		steps = append(steps, note("live_page_own_limit"))
+	}
 	return core.RemediationPlan{Before: steps}
 }

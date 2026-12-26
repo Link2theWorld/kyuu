@@ -508,6 +508,8 @@ type EnforcementNotice struct {
 	Subjects []string `json:"subjects,omitempty"`
 	Count    int      `json:"count,omitempty"`
 	Auto     bool     `json:"auto,omitempty"` // KYUU did it without a person
+	// Page is set for a rule about a page and all its visitors.
+	Page *PageRule `json:"page,omitempty"`
 }
 
 // MaxNoticeSubjects is how many a notice names.

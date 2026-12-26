@@ -89,6 +89,12 @@ const T = {
   'y:outside_decoy': ['它只碰了谁都能找到的诱饵', 'It only touched decoys that anybody can find', '누구나 찾을 수 있는 미끼만 건드림', '誰でも見つけられるおとりに触れただけです'],
   'y:unsure_source': ['日志里的地址可能是伪造的', 'The address in the log may be made up', '로그에 적힌 주소가 위조되었을 수 있음', 'ログのアドレスは偽装の可能性があります'],
   'y:all_visitors': ['这条规则对所有访客生效', 'The rule is about every visitor', '모든 방문자에게 적용되는 규칙', 'すべての訪問者に適用される規則です'],
+  // What a rule about one page does to its visitors
+  'p:cloudflare': ['打开这个页面的每个人都要先过 Cloudflare 的验证。应用、程序和网页在后台发的请求过不去', 'Everybody who asks for this page has to pass a check of Cloudflare first. Apps, programs and requests that a page sends in the background do not pass it', '이 페이지를 요청하는 모든 사람은 먼저 Cloudflare의 확인을 통과해야 합니다. 앱, 프로그램, 페이지가 뒤에서 보내는 요청은 통과하지 못합니다', 'このページを開く人は全員、先に Cloudflare の確認を通る必要があります。アプリ、プログラム、ページが裏で送るリクエストは通れません'],
+  'p:nginx': ['每分钟只放行 {limit} 次，访客和攻击者一起算，其余的会被拒绝。按现在的攻击，大约 {one_in} 次里放行 1 次', '{limit} requests a minute pass, of visitors and attackers together. The others are turned away. At the rate of the attack about 1 of {one_in} passes', '방문자와 공격자를 합쳐 1분에 {limit}건만 통과하고 나머지는 거부됩니다. 지금 공격 속도라면 약 {one_in}건 중 1건이 통과합니다', '通すのは訪問者と攻撃者を合わせて 1 分に {limit} 件だけで、残りは拒否します。今の攻撃の勢いでは、およそ {one_in} 件に 1 件が通ります'],
+  'p:caddy': ['每 {one_in} 次请求放行 1 次，不分访客和攻击者，其余的会被拒绝。攻击提前停了也这样，直到规则结束', '1 of {one_in} requests passes, whoever sends it. The others are turned away, also when the attack is over before the rule ends', '누가 보냈든 요청 {one_in}건 중 1건만 통과하고 나머지는 거부됩니다. 공격이 먼저 끝나도 규칙이 끝날 때까지 그렇습니다', '誰が送ったかに関係なく、{one_in} 件に 1 件だけ通し、残りは拒否します。攻撃が先に止まっても、規則が終わるまで続きます'],
+  'p:seen': ['日志里这个页面平时一分钟最多 {usual} 次，攻击时 {seen} 次', 'The log has at most {usual} requests a minute for this page before the attack, and {seen} in it', '로그에서 이 페이지는 평소 1분에 최대 {usual}건, 공격 중에는 {seen}건입니다', 'ログでは、このページは普段 1 分に最大 {usual} 件、攻撃中は {seen} 件です'],
+  'p:lasts': ['规则 {minutes} 分钟后自动结束，也可以随时撤回', 'The rule ends by itself after {minutes} minutes, and can be undone at any time', '규칙은 {minutes}분 뒤 스스로 끝나며, 언제든 되돌릴 수 있습니다', '規則は {minutes} 分後に自動で終わり、いつでも取り消せます'],
   'y:unknown_kind': ['KYUU 不认识这种操作', 'KYUU does not know this kind of action', 'KYUU가 모르는 종류의 작업', 'KYUU の知らない種類の操作です'],
   'y:unconfirmed': ['来源地址还没核实', 'The source address is not verified', '출처 주소가 확인되지 않음', '送信元アドレスは未確認です'],
   'y:network_range': ['这是一整段地址', 'This is a whole range of addresses', '주소 대역 전체', 'アドレス範囲全体です'],
@@ -196,6 +202,9 @@ export function lines(t, a, when) {
   const skipped = (a.not_checked || []).map((n) => about(t, 'n', n)).join(t.at % 3 ? ', ' : '、');
   return [state, because(t, a), skipped && say(t, 'skipped', { list: skipped })].filter(Boolean).map((x) => html`<small>${x}</small>`);
 }
+
+// What a rule about one page costs its visitors.
+export const cost = (t, a) => (a.page_rule ? [about(t, 'p', a.page_rule.engine, a.page_rule), a.page_rule.seen && say(t, 'p:seen', a.page_rule), say(t, 'p:lasts', a.page_rule)].filter(Boolean) : []);
 
 // The addresses of a list.
 export const addresses = (t, a) => a.sources?.length > 1 && html`<details data-fold="${a.id} list"><summary>${say(t, 'showAll')}</summary><p>${a.sources.join(t.at % 3 ? ', ' : '、')}${a.count > a.sources.length ? html` ${t('more', { n: a.count - a.sources.length })}` : ''}</p></details>`;

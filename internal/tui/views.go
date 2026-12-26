@@ -886,8 +886,12 @@ func (m *Model) renderEnforcementInspector(recs []core.EnforcementRecord, width,
 	if rec.Reason != "" {
 		out = append(out, m.makeKVLine("Reason", safeCopy(rec.Reason, ""), width))
 	}
-	if rec.Summary != "" && len(out) < height-2 {
-		for _, wLine := range wrapText(safeCopy(rec.Summary, ""), width-2) {
+	about := rec.Summary
+	if p := rec.PageRule(); p != nil {
+		about = strings.Join(p.Cost(), " ")
+	}
+	if about != "" && len(out) < height-2 {
+		for _, wLine := range wrapText(safeCopy(about, ""), width-2) {
 			if len(out) >= height-1 {
 				break
 			}

@@ -1,5 +1,5 @@
 // Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
-import { addresses, because, ending, lines, requests, unsettled } from './blocking.js';
+import { addresses, because, cost, ending, lines, requests, unsettled } from './blocking.js';
 import { html, putEach, renew } from './html.js';
 import { COPY_KEYS } from './i18n.js';
 
@@ -188,10 +188,10 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const title = actionTitle(a);
     if (a.status === 'pending') {
       const why = because(t, a);
-      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b>${why ? html`<span>${why}</span>` : ''}${addresses(t, a)}<p>${a.approve_blocked ? reason(a.approve_blocked, a) : a.reason !== 'irreversible' && t('canUndo')}</p>${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
+      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b>${why ? html`<span>${why}</span>` : ''}${cost(t, a).map((x) => html`<p>${x}</p>`)}${addresses(t, a)}<p>${a.approve_blocked ? reason(a.approve_blocked, a) : a.reason !== 'irreversible' && t('canUndo')}</p>${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
     }
     if (a.status === 'active' || a.status === 'applying') {
-      return html`<div class="did${unsettled(a) ? ' soon' : ''}">${icon(unsettled(a) ? 'again' : 'okRing', 22)}<span><b>${title}</b>${lines(t, a, when)}${addresses(t, a)}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;
+      return html`<div class="did${unsettled(a) ? ' soon' : ''}">${icon(unsettled(a) ? 'again' : 'okRing', 22)}<span><b>${title}</b>${lines(t, a, when)}${a.page_rule ? html`<small>${cost(t, a)[0]}</small>` : ''}${addresses(t, a)}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;
     }
     return html`<div class="did off">${icon(a.status === 'rolled_back' ? 'undo' : 'block', 20)}<span>${ending(t, a) || t(ENDED[a.status] || 'xFailed')} · ${title}</span></div>`;
   };
