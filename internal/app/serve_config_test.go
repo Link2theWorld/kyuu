@@ -114,6 +114,7 @@ func TestServeKeepsItsConfigWhenTheNewOneDoesNotWork(t *testing.T) {
 	other.Storage.DBPath = filepath.Join(cfgPath, "kyuu.db")
 	savePartialAuditConfig(t, cfgPath, &other)
 	says(" KYUU serve · kyuu.yaml not used · ", 2)
+	s.openedAgain(2)
 	if home := s.home(); len(home.Servers) != 1 || home.Servers[0].ID != "host-01" || len(home.Alerts) == 0 {
 		t.Errorf("home after a kyuu.yaml that does not work: %+v", home)
 	}
