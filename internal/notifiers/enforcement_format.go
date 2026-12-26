@@ -93,7 +93,11 @@ func enforcementStory(l wording.Lang, n *core.EnforcementNotice) []string {
 		if n.Deed == core.DeedFlood && n.Event != core.NoticePending {
 			left = ""
 		}
-		return slices.DeleteFunc([]string{what, left}, func(s string) bool { return s == "" })
+		out := []string{what}
+		if n.Page != nil && n.Count < 2 {
+			out = append(out, pageCost(l, n.Page)...)
+		}
+		return slices.DeleteFunc(append(out, left), func(s string) bool { return s == "" })
 	}
 
 	who, lines := "It", []string(nil)
@@ -120,6 +124,16 @@ func enforcementStory(l wording.Lang, n *core.EnforcementNotice) []string {
 		}
 	}
 	return lines
+}
+
+// pageCost says what a rule about one page does to its visitors, in the words of the console.
+func pageCost(l wording.Lang, p *core.PageRule) []string {
+	v := wording.Vars{"limit": p.Limit, "one_in": p.OneIn, "usual": p.Usual, "seen": p.Seen, "minutes": p.Minutes}
+	out := []string{l.Blocking("p:"+p.Engine, v)}
+	if p.Seen > 0 {
+		out = append(out, l.Blocking("p:seen", v))
+	}
+	return append(out, l.Blocking("p:lasts", v))
 }
 
 // undoneWhy says why KYUU took an action back. The reason that KYUU stores is in English.

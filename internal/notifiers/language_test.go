@@ -66,6 +66,10 @@ func eventsOfAllKinds() map[string]core.NotificationEvent {
 		}
 		notice(kind+" undone", core.EnforcementNotice{Event: core.NoticeUndone, Kind: kind, Subject: subject, Ended: core.EndedWorse, Reason: "https://shop.example.com/ answered 200 before and nothing afterwards"})
 	}
+	for _, engine := range []string{"cloudflare", "nginx", "caddy"} {
+		notice("page "+engine, core.EnforcementNotice{Event: core.NoticePending, Kind: "waf_rule", Subject: "POST /register", Reason: string(core.AskAllVisitors),
+			Page: &core.PageRule{Page: "POST /register", Engine: engine, Minutes: 60, Limit: 6, OneIn: 128, Usual: 3, Seen: 600}})
+	}
 	many := []string{"203.0.113.7", "203.0.113.8"}
 	notice("attack", core.EnforcementNotice{Event: core.NoticePending, Kind: "block_source", Attack: "atk_0123456789ab", Count: 12, Subjects: many, Deed: core.DeedFlood})
 	notice("answered attack", core.EnforcementNotice{Event: core.NoticeExecuted, Kind: "block_source", Attack: "atk_0123456789ab", Count: 12, Subjects: many, Deed: core.DeedGotIn})
@@ -79,6 +83,23 @@ var (
 	commandText  = regexp.MustCompile(`kyuu (show|enforce)( (list|approve|deny|rollback))?( --\w+)?`)
 	englishWords = regexp.MustCompile(`\b[A-Za-z]{2,}(,? [A-Za-z]{2,})+\b`)
 )
+
+// Nobody approves a rule about a page without reading what it does to visitors.
+func TestPageRuleTellsItsCostInEveryLanguage(t *testing.T) {
+	events := eventsOfAllKinds()
+	for _, language := range []string{"en", "zh-CN", "ko", "ja"} {
+		for engine, passes := range map[string]string{"cloudflare": "Cloudflare", "nginx": "6", "caddy": "128"} {
+			ev := events["page "+engine]
+			ev.Language = language
+			text := FormatNotification(ev, false, TelegramLabel).PlainText
+			for _, want := range []string{passes, "600", "60"} {
+				if !regexp.MustCompile(`(^|\D)` + want + `(\D|$)`).MatchString(text) {
+					t.Errorf("%s in %s lacks %s:\n%s", engine, language, want, text)
+				}
+			}
+		}
+	}
+}
 
 // Whoever chose a language reads no English sentence: only names, commands and what the server says.
 func TestNoEnglishInOtherLanguages(t *testing.T) {
