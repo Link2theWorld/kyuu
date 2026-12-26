@@ -201,7 +201,8 @@ func postgresPackage(h *host) {
 func mariadbPackage(h *host) {
 	h.root(`
 		for f in /etc/mysql/mariadb.conf.d/50-server.cnf /etc/my.cnf.d/mariadb-server.cnf; do
-			if [ -e "$f" ]; then sed -i 's/^#\?bind-address.*/bind-address = 0.0.0.0/' "$f"; fi
+			# It would ask for the name of a stranger before it answers him, and the lab has no internet.
+			if [ -e "$f" ]; then sed -i 's/^#\?bind-address.*/bind-address = 0.0.0.0\nskip-name-resolve/' "$f"; fi
 		done
 		systemctl enable -q --now mariadb
 		"$(command -v mariadb || command -v mysql)" -e "CREATE USER 'app'@'%' IDENTIFIED BY 'lab'"`)
