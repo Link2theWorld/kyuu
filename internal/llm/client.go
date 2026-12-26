@@ -277,6 +277,7 @@ type openAIChatResponse struct {
 		CompletionTokens int `json:"completion_tokens"`
 		TotalTokens      int `json:"total_tokens"`
 	} `json:"usage"`
+	Error json.RawMessage `json:"error"` // can come after the first text of a stream
 }
 
 func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
@@ -426,6 +427,9 @@ func readOpenAIStream(body io.Reader, onText func(string)) (openAIChatResponse, 
 		if err := json.Unmarshal(data, &part); err != nil {
 			return fmt.Errorf("llm: decode openai stream: %w", err)
 		}
+		if len(part.Error) > 0 && string(part.Error) != "null" {
+			return errors.New("llm: openai stream ended with an error")
+		}
 		if part.Model != "" {
 			out.Model = part.Model
 		}
@@ -485,6 +489,7 @@ type ollamaChatResponse struct {
 	PromptEvalCount int               `json:"prompt_eval_count"`
 	EvalCount       int               `json:"eval_count"`
 	Done            bool              `json:"done"`
+	Error           string            `json:"error"`
 }
 
 func (c *OllamaClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
@@ -534,6 +539,9 @@ func (c *OllamaClient) Complete(ctx context.Context, req CompletionRequest) (Com
 		var part ollamaChatResponse
 		if err := json.Unmarshal(line, &part); err != nil {
 			return fmt.Errorf("llm: decode ollama response: %w", err)
+		}
+		if part.Error != "" {
+			return errors.New("llm: ollama answered with an error")
 		}
 		text.WriteString(part.Message.Content)
 		if parsed = part; req.OnText != nil && part.Message.Content != "" {

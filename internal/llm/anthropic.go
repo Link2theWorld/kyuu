@@ -79,7 +79,13 @@ func (c *AnthropicClient) message(ctx context.Context, params anthropic.BetaMess
 			onText(text.String())
 		}
 	}
-	return msg, stream.Err()
+	if err := stream.Err(); err != nil {
+		return nil, err
+	}
+	if msg.StopReason == "" {
+		return nil, errors.New("stream ended early")
+	}
+	return msg, nil
 }
 
 func (c *AnthropicClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {

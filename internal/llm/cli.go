@@ -224,7 +224,7 @@ type cliUsage struct {
 
 var errCLIResponse = errors.New("llm: missing or unsuccessful CLI response")
 
-var cliSessionID = regexp.MustCompile(`^[0-9A-Za-z-]{8,64}$`)
+var cliSessionID = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$`)
 
 // cliReply collects the answer from the events that a client prints, one JSON object to a line.
 type cliReply struct {
