@@ -53,7 +53,7 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
 
 ```sh
 # Linux (amd64) — 可按需替换为 linux_arm64、darwin_arm64 或 darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1/kyuu_v0.7.1_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.8.0/kyuu_v0.8.0_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # 离线运行内置 3 节点靶场 + 模拟金丝雀入侵（无需连接真实服务器或 Docker）
@@ -68,16 +68,16 @@ chmod +x kyuu
 `SHA256SUMS` 由 KYUU 的发布流程签名。先验证签名，再用它核对二进制：
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.8.0"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.7.1" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.8.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # 平台名要和下载的一致；macOS 上改用 `shasum -a 256 -c -`
-grep ' kyuu_v0.7.1_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v0.8.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 两条命令应分别输出 `Verified OK` 和 `kyuu: OK`。
@@ -112,7 +112,7 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 ### 1. 下载 KYUU
 
 ```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1/kyuu_v0.7.1_linux_amd64" -o kyuu && chmod +x kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.8.0/kyuu_v0.8.0_linux_amd64" -o kyuu && chmod +x kyuu
 ```
 
 把 KYUU 下载到当前目录并允许它运行，后面的命令也在这个目录里运行。苹果芯片的 Mac 把 `linux_amd64` 换成 `darwin_arm64`，英特尔芯片的 Mac 换成 `darwin_amd64`，ARM 芯片的 Linux 换成 `linux_arm64`。

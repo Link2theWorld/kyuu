@@ -8,7 +8,7 @@ import (
 )
 
 // version is set at build time via -ldflags="-X main.version=..." (see Dockerfile).
-var version = "0.7.1"
+var version = "0.8.0"
 
 // program is how KYUU was started, for the commands it prints.
 var program = "kyuu"
