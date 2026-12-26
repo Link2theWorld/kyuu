@@ -120,18 +120,16 @@ if ! command -v "${COSIGN_BIN}" >/dev/null 2>&1; then
 fi
 
 # 3. Sign SHA256SUMS and CycloneDX SBOM with cosign sign-blob (key-based or keyless OIDC).
+#    The bundle holds the signature and the certificate; cosign v3 writes no other file.
 sign_blob() {
   target="$1"
   if [ -n "${KEY_REF}" ]; then
     "${COSIGN_BIN}" sign-blob --yes \
       --key "${KEY_REF}" \
-      --output-signature "${target}.sig" \
       --bundle "${target}.sigstore.json" \
       "${target}"
   else
     "${COSIGN_BIN}" sign-blob --yes \
-      --output-certificate "${target}.pem" \
-      --output-signature "${target}.sig" \
       --bundle "${target}.sigstore.json" \
       "${target}"
   fi

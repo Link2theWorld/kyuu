@@ -289,12 +289,10 @@ func GenerateChecksumsManifest(artifactPaths []string) (string, error) {
 
 // CosignSignOptions configures cosign sign-blob invocation (keyless OIDC or private key).
 type CosignSignOptions struct {
-	CosignBinary      string // Defaults to "cosign"
-	BlobPath          string
-	KeyRef            string // Empty uses Sigstore keyless OIDC; non-empty passes --key <KeyRef>
-	OutputSignature   string // Defaults to BlobPath + ".sig"
-	OutputCertificate string // Defaults to BlobPath + ".pem" (keyless mode only)
-	OutputBundle      string // Defaults to BlobPath + ".sigstore.json"
+	CosignBinary string // Defaults to "cosign"
+	BlobPath     string
+	KeyRef       string // Empty uses Sigstore keyless OIDC; non-empty passes --key <KeyRef>
+	OutputBundle string // Defaults to BlobPath + ".sigstore.json"
 }
 
 // BuildCosignSignBlobCommand returns deterministic, shell-free argv tokens for `cosign sign-blob`.
@@ -308,14 +306,6 @@ func BuildCosignSignBlobCommand(opts CosignSignOptions) ([]string, error) {
 		bin = "cosign"
 	}
 	if _, err := cleanCLIArg("cosign_binary", bin); err != nil {
-		return nil, err
-	}
-
-	sigOut := strings.TrimSpace(opts.OutputSignature)
-	if sigOut == "" {
-		sigOut = blob + ".sig"
-	}
-	if _, err := cleanCLIArg("output_signature", sigOut); err != nil {
 		return nil, err
 	}
 
@@ -334,22 +324,8 @@ func BuildCosignSignBlobCommand(opts CosignSignOptions) ([]string, error) {
 			return nil, err
 		}
 		args = append(args, "--key", keyRef)
-	} else {
-		certOut := strings.TrimSpace(opts.OutputCertificate)
-		if certOut == "" {
-			certOut = blob + ".pem"
-		}
-		if _, err := cleanCLIArg("output_certificate", certOut); err != nil {
-			return nil, err
-		}
-		args = append(args, "--output-certificate", certOut)
 	}
-	args = append(args,
-		"--output-signature", sigOut,
-		"--bundle", bundleOut,
-		blob,
-	)
-	return args, nil
+	return append(args, "--bundle", bundleOut, blob), nil
 }
 
 // CosignVerifyOptions configures cosign verify-blob invocation (keyless OIDC or public key).
@@ -357,9 +333,7 @@ type CosignVerifyOptions struct {
 	CosignBinary              string // Defaults to "cosign"
 	BlobPath                  string
 	KeyRef                    string // Public key path/URI for key-based verification; empty uses keyless OIDC
-	SignaturePath             string // Defaults to BlobPath + ".sig"
-	CertificatePath           string // Defaults to BlobPath + ".pem" (keyless mode)
-	BundlePath                string // Optional .sigstore.json bundle
+	BundlePath                string // Defaults to BlobPath + ".sigstore.json"
 	CertificateIdentityRegexp string // Required in keyless mode when CertificateIdentity is empty
 	CertificateIdentity       string
 	CertificateOIDCIssuer     string // Defaults to DefaultGitHubOIDCIssuer in keyless mode
@@ -379,22 +353,15 @@ func BuildCosignVerifyBlobCommand(opts CosignVerifyOptions) ([]string, error) {
 		return nil, err
 	}
 
-	sigPath := strings.TrimSpace(opts.SignaturePath)
-	if sigPath == "" {
-		sigPath = blob + ".sig"
+	bundle := strings.TrimSpace(opts.BundlePath)
+	if bundle == "" {
+		bundle = blob + ".sigstore.json"
 	}
-	if _, err := cleanCLIArg("signature_path", sigPath); err != nil {
+	if _, err := cleanCLIArg("bundle_path", bundle); err != nil {
 		return nil, err
 	}
 
-	args := []string{bin, "verify-blob", "--signature", sigPath}
-	if strings.TrimSpace(opts.BundlePath) != "" {
-		bundle, err := cleanCLIArg("bundle_path", opts.BundlePath)
-		if err != nil {
-			return nil, err
-		}
-		args = append(args, "--bundle", bundle)
-	}
+	args := []string{bin, "verify-blob", "--bundle", bundle}
 
 	if strings.TrimSpace(opts.KeyRef) != "" {
 		keyRef, err := cleanCLIArg("key_ref", opts.KeyRef)
@@ -403,13 +370,6 @@ func BuildCosignVerifyBlobCommand(opts CosignVerifyOptions) ([]string, error) {
 		}
 		args = append(args, "--key", keyRef)
 	} else {
-		certPath := strings.TrimSpace(opts.CertificatePath)
-		if certPath == "" {
-			certPath = blob + ".pem"
-		}
-		if _, err := cleanCLIArg("certificate_path", certPath); err != nil {
-			return nil, err
-		}
 		issuer := strings.TrimSpace(opts.CertificateOIDCIssuer)
 		if issuer == "" {
 			issuer = DefaultGitHubOIDCIssuer
@@ -417,7 +377,7 @@ func BuildCosignVerifyBlobCommand(opts CosignVerifyOptions) ([]string, error) {
 		if _, err := cleanCLIArg("certificate_oidc_issuer", issuer); err != nil {
 			return nil, err
 		}
-		args = append(args, "--certificate", certPath, "--certificate-oidc-issuer", issuer)
+		args = append(args, "--certificate-oidc-issuer", issuer)
 
 		switch {
 		case strings.TrimSpace(opts.CertificateIdentity) != "":

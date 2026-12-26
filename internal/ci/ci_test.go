@@ -403,7 +403,7 @@ func TestDeterministicCycloneDX15SBOMChecksumsAndCosignBuilders(t *testing.T) {
 		t.Fatalf("BuildCosignSignBlobCommand(keyless): %v", err)
 	}
 	joinedKeyless := strings.Join(keylessSign, " ")
-	if !strings.Contains(joinedKeyless, "sign-blob --yes --output-certificate dist/SHA256SUMS.pem --output-signature dist/SHA256SUMS.sig") {
+	if !strings.Contains(joinedKeyless, "sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS") {
 		t.Fatalf("unexpected keyless sign-blob args: %s", joinedKeyless)
 	}
 
@@ -419,7 +419,8 @@ func TestDeterministicCycloneDX15SBOMChecksumsAndCosignBuilders(t *testing.T) {
 		BlobPath:                  "dist/SHA256SUMS",
 		CertificateIdentityRegexp: "^https://github.com/.+/.github/workflows/release.yml@refs/tags/v.+$",
 	})
-	if err != nil || !strings.Contains(strings.Join(keylessVerify, " "), DefaultGitHubOIDCIssuer) {
+	joinedVerify := strings.Join(keylessVerify, " ")
+	if err != nil || !strings.Contains(joinedVerify, "verify-blob --bundle dist/SHA256SUMS.sigstore.json") || !strings.Contains(joinedVerify, DefaultGitHubOIDCIssuer) {
 		t.Fatalf("unexpected keyless verify-blob args: %v (%v)", keylessVerify, err)
 	}
 
