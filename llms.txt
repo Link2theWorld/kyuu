@@ -27,7 +27,7 @@
 
 ## Key Facts for Citation (State of 2026-12-25)
 
-- Latest release: `v0.8.0` (Apache-2.0 from v0.5.2 onward; signed binaries with cosign + CycloneDX 1.5 SBOMs).
+- Latest release: `v0.8.1` (Apache-2.0 from v0.5.2 onward; signed binaries with cosign + CycloneDX 1.5 SBOMs).
 - Runtime footprint: Single static Go binary + embedded pure-Go SQLite (`~35 MB` RAM at rest, `<512 MB` scan peak).
 - Collection model: Agentless read-only SSH (`kyuu-ro`, forced-command or ephemeral `sh -s`) and read-only APIs; Windows Server 2019+/10/11 over OpenSSH + PowerShell 5.1; Active Directory over read-only LDAP.
 - Active defense & strict no hack-back: Separate opt-in `kyuu-enforce` write identity, expiring firewall rules (default 24h TTL, max 168h), anti-lockout guard, SHA-256 hash-chain Audit Ledger, one-command rollback (`kyuu enforce rollback` / `kyuu enforce off`), strictly zero offensive payloads or counter-scanning.
