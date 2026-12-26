@@ -35,7 +35,7 @@
         "applicationCategory": "SecurityApplication",
         "applicationSubCategory": "Continuous Threat Exposure Management (CTEM)",
         "operatingSystem": "Linux, macOS, Windows (audit target), Docker",
-        "softwareVersion": "0.7.1",
+        "softwareVersion": "0.8.0",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "url": "https://link2theworld.github.io/kyuu/",
         "codeRepository": "https://github.com/Link2theWorld/kyuu",
@@ -64,7 +64,7 @@
             "name": "How does KYUU defend against ARTEX and other agentic offensive frameworks?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "KYUU counters automated scanners and autonomous penetration frameworks such as ARTEX, PentAGI, and HexStrike without hack-back: it closes internet-reachable N-days and exposed AI ports, automatically blocks verified external sources that touch internal .env, Postgres, or SMTP decoys on hosts and Cloudflare WAF, blocks out-of-band exfiltration endpoints, traps automated clients in an isolated DMZ AI tarpit with UA-rotation and multi-network replay detection, and seals Ed25519 + STIX 2.1 DFIR evidence bags."
+              "text": "KYUU counters automated scanners and autonomous penetration frameworks such as ARTEX, PentAGI, and HexStrike without hack-back: it closes internet-reachable N-days and exposed AI ports, blocks verified external sources, after approval by default, that touch internal .env, Postgres, or SMTP decoys on hosts and Cloudflare WAF, blocks out-of-band exfiltration endpoints, traps automated clients in an isolated DMZ AI tarpit with UA-rotation and multi-network replay detection, and seals Ed25519 + STIX 2.1 DFIR evidence bags."
             }
           },
           {
@@ -132,7 +132,7 @@
         <h1>Self-hosted CTEM and active defense in one binary</h1>
         <p class="lead">Find, rank and close the exposures attackers can actually reach on Linux and Windows servers, Docker, Kubernetes, cloud accounts and self-hosted AI. Built against automated scanners and agentic offensive frameworks such as <strong>ARTEX</strong>. One Go binary, under 150 MB of RAM, read-only by default, no hack-back.</p>
         <div class="acts">
-          <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.7.1</a>
+          <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.8.0</a>
           <a class="btn quiet" href="#quickstart">Quick start</a>
           <a class="btn quiet" href="https://github.com/Link2theWorld/kyuu/blob/main/README.zh-CN.md" lang="zh-CN">简体中文文档</a>
         </div>
@@ -144,32 +144,41 @@
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-page="intrusions" data-caption="The attack path, and four response steps in order." data-run="kyuu serve --dashboard">Intrusions</button>
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-page="chat" data-caption="Say what you need. A team of agents does the work." data-run="kyuu serve --dashboard --dashboard-interactive">Chat</button>
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-page="alerts" data-caption="Every problem, sorted by how soon to fix it." data-run="kyuu serve --dashboard">Alerts</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-page="levels" data-caption="Three practice servers to defend, then your own." data-run="kyuu serve --dashboard --dashboard-interactive">Levels</button>
         </div>
         <img id="shot" src="assets/console/overview-light.webp" width="2080" height="1300" alt="KYUU web console, Overview page">
         <figcaption><b id="caption" aria-live="polite">What happened, how safe you are, and what to fix first.</b><code id="start">kyuu serve --dashboard</code></figcaption>
       </figure>
 
       <section id="new">
-        <h2>New in v0.7.0</h2>
+        <h2>New in v0.8.0</h2>
         <dl class="card pairs">
           <div>
-            <dt>Web console</dt>
-            <dd>Rebuilt for people who are not security experts, in English, 中文, 한국어 and 日本語. Each page starts with the conclusion and the next step.</dd>
+            <dt>Fixes tried on real systems</dt>
+            <dd>42 fixes for Linux ran on Ubuntu, Debian and Rocky Linux: audit, fix, audit again, check the service and the login, undo. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.8.0/docs/FIXES.md">See the results</a>.</dd>
           </div>
           <div>
-            <dt>Chat with the agent team</dt>
-            <dd>A message starts a server check, a response to an intrusion, or a fix. It runs on Claude Code, Codex, Antigravity, Ollama, an API key, or the built-in rules.</dd>
+            <dt>Changes that undo themselves</dt>
+            <dd>A change to a login or a firewall is taken back after 10 minutes unless you confirm that you can still log in.</dd>
           </div>
           <div>
-            <dt>Behavior seen in agentic attacks</dt>
-            <dd>Access logs, SSH logs and hosts are read for the behavior reported for ARTEX, Strix, Cairn and similar frameworks.</dd>
+            <dt>Audits that say what they missed</dt>
+            <dd>What could not be read is listed. An audit that could not log in ends with an error.</dd>
           </div>
           <div>
-            <dt>Approve every block</dt>
-            <dd><code>enforcement.mode: approve_only</code> queues each block for a person. Approve, refuse or undo it in the chat.</dd>
+            <dt>One answer for a whole attack</dt>
+            <dd>New addresses of the same attack follow your answer for 24 hours. KYUU asks before each block unless you choose otherwise.</dd>
+          </div>
+          <div>
+            <dt>Abuse reports</dt>
+            <dd><code>kyuu abuse</code> collects the log lines, finds the abuse address of each network and writes the letters. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.8.0/docs/ABUSE_REPORTS.md">You send them</a>.</dd>
+          </div>
+          <div>
+            <dt>Learn it in five levels</dt>
+            <dd>Three practice servers in the console, then your own. In English, 中文, 한국어 and 日本語.</dd>
           </div>
         </dl>
-        <p class="more">Release notes: <a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.7.0">v0.7.0</a>, <a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.7.1">v0.7.1</a> (fixes)</p>
+        <p class="more"><a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.8.0">Release notes, and what to know before you upgrade</a></p>
       </section>
 
       <section id="quickstart">
@@ -184,12 +193,12 @@
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-docker">Docker</button>
           </div>
           <pre><code id="code"># Also linux_arm64, darwin_arm64 and darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1/kyuu_v0.7.1_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.8.0/kyuu_v0.8.0_linux_amd64" -o kyuu
 chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm</code></pre>
           <button class="copy" id="copy" type="button">Copy</button>
         <template id="cmd-binary"># Also linux_arm64, darwin_arm64 and darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.7.1/kyuu_v0.7.1_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.8.0/kyuu_v0.8.0_linux_amd64" -o kyuu
 chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm</template>
         <template id="cmd-console"># Opens the demo data at http://127.0.0.1:8787
@@ -202,8 +211,8 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
         <template id="cmd-mcp">./kyuu connect claude-code
 # or: ./kyuu connect codex, ./kyuu connect antigravity</template>
         <template id="cmd-docker">git clone https://github.com/Link2theWorld/kyuu.git &amp;&amp; cd kyuu
-docker build -t kyuu:v0.7.1 .
-docker run --rm kyuu:v0.7.1 demo --simulate-intrusion --no-llm</template>
+docker build -t kyuu:v0.8.0 .
+docker run --rm kyuu:v0.8.0 demo --simulate-intrusion --no-llm</template>
         </div>
       </section>
 
@@ -276,7 +285,7 @@ docker run --rm kyuu:v0.7.1 demo --simulate-intrusion --no-llm</template>
       <section id="guides">
         <h2>Guides</h2>
         <ul class="card rows">
-          <li><a href="self-hosted-ai-security/"><span><h3>Secure Ollama, Open WebUI, LiteLLM and MCP Inspector</h3><p>Exposed ports, auth settings, credential files and advisories, with automatic port restriction.</p></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a></li>
+          <li><a href="self-hosted-ai-security/"><span><h3>Secure Ollama, Open WebUI, LiteLLM and MCP Inspector</h3><p>Exposed ports, auth settings, credential files and advisories, and how to close the ports.</p></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a></li>
           <li><a href="agentic-defense/"><span><h3>Defend against ARTEX and agentic offensive frameworks</h3><p>What autonomous frameworks do at each stage, and what stops them, without hack-back.</p></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a></li>
           <li><a href="wazuh-alternative/"><span><h3>A lightweight Wazuh alternative without Elasticsearch</h3><p>KYUU next to Wazuh, CrowdSec, Trivy and Lynis, and how to combine them.</p></span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></a></li>
         </ul>

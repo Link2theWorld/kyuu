@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Self-Hosted AI Security Audit for Ollama, Open WebUI, LiteLLM &amp; MCP — KYUU</title>
-  <meta name="description" content="Audit and harden self-hosted Ollama (port 11434), Open WebUI, LiteLLM, vLLM, and MCP Inspector in one Go binary. Detect exposed AI ports, unsafe auth settings, leaked AI CLI credentials, OSV advisories, and auto-restrict exposed services with rollback.">
+  <meta name="description" content="Audit and harden self-hosted Ollama (port 11434), Open WebUI, LiteLLM, vLLM, and MCP Inspector in one Go binary. Detect exposed AI ports, unsafe auth settings, leaked AI CLI credentials, OSV advisories, and restrict exposed services with rollback.">
   <meta name="keywords" content="self-hosted AI security, Ollama security, Ollama 11434 exposed, Open WebUI security audit, Open WebUI hardening, LiteLLM master key security, MCP Inspector security, vLLM security, AI credential file audit, self-hosted LLM security, KYUU">
   <link rel="canonical" href="https://link2theworld.github.io/kyuu/self-hosted-ai-security/">
   <link rel="icon" type="image/png" href="../assets/kyuu-mark.png">
@@ -36,7 +36,7 @@
         "headline": "How to Audit and Secure Self-Hosted Ollama, Open WebUI, LiteLLM, vLLM, and MCP Inspector",
         "description": "Practical guide to discovering exposed self-hosted AI services, checking container auth variables, auditing AI CLI and gateway credentials, syncing OSV advisories, and applying reversible firewall blocks with KYUU.",
         "url": "https://link2theworld.github.io/kyuu/self-hosted-ai-security/",
-        "dateModified": "2026-12-22",
+        "dateModified": "2026-12-25",
         "author": { "@type": "Organization", "name": "KYUU Project", "url": "https://github.com/Link2theWorld/kyuu" }
       },
       {
@@ -47,7 +47,7 @@
             "name": "How does KYUU protect an exposed Ollama port 11434?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "KYUU detects Ollama listeners reachable from public or private networks under ZT-02, because Ollama ships without built-in authentication. With direct blocking enabled via kyuu-enforce, kyuu serve automatically restricts public access to port 11434 while allowing loopback and private ranges, with expiring iptables rules and one-command rollback."
+              "text": "KYUU detects Ollama listeners reachable from public or private networks under ZT-02, because Ollama ships without built-in authentication. With direct blocking enabled via kyuu-enforce, kyuu serve restricts public access to port 11434, after approval by default, while allowing loopback and private ranges, with expiring iptables rules and one-command rollback."
             }
           },
           {
@@ -98,11 +98,11 @@
       <p class="crumb"><a href="../">KYUU</a> / AI security</p>
       <h1>Audit and protect self-hosted AI infrastructure from a single binary</h1>
       <p class="lead">
-        Automated scanners find exposed <strong>Ollama</strong>, <strong>Open WebUI</strong>, <strong>LiteLLM</strong>, <strong>vLLM</strong>, and <strong>MCP Inspector</strong> instances within minutes, and leaked keys are replayed within seconds. KYUU audits exposure, auth flags, OSV advisories, and AI CLI credentials, and can automatically restrict exposed ports or disable rogue tools with rollback.
+        Automated scanners find exposed <strong>Ollama</strong>, <strong>Open WebUI</strong>, <strong>LiteLLM</strong>, <strong>vLLM</strong>, and <strong>MCP Inspector</strong> instances within minutes, and leaked keys are replayed within seconds. KYUU audits exposure, auth flags, OSV advisories, and AI CLI credentials, and can restrict exposed ports or disable rogue tools with rollback, after approval by default.
       </p>
       <div class="acts">
         <a class="btn" href="https://github.com/Link2theWorld/kyuu#direct-blocking-v05">Direct blocking reference</a>
-        <a class="btn quiet" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.7.1</a>
+        <a class="btn quiet" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.8.0</a>
         <a class="btn quiet" href="../agentic-defense/">Defend against ARTEX</a>
       </div>
     </div>
@@ -163,7 +163,7 @@
           </div>
           <div>
             <dt>LLM gateway &amp; protocol decoys</dt>
-            <dd>Plant fake LLM gateway master keys, Postgres <code>DATABASE_URL</code>s, and SMTP logins alongside your stack. Any verified external address using a decoy is blocked automatically.</dd>
+            <dd>Plant fake LLM gateway master keys, Postgres <code>DATABASE_URL</code>s, and SMTP logins alongside your stack. Any verified external address using a decoy is blocked, after approval by default.</dd>
           </div>
         </dl>
     </section>

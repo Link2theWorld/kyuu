@@ -11,7 +11,7 @@
 
   <meta property="og:type" content="article">
   <meta property="og:title" content="Defend Against ARTEX &amp; Agentic Offensive Frameworks Without Hack-Back — KYUU">
-  <meta property="og:description" content="Break machine-speed agentic attack chains with reachability-ranked CTEM, automatic internal-decoy blocking, OOB egress drops, an isolated AI tarpit, and Ed25519 DFIR bags.">
+  <meta property="og:description" content="Break machine-speed agentic attack chains with reachability-ranked CTEM, blocking of sources that touch decoys, OOB egress drops, an isolated AI tarpit, and Ed25519 DFIR bags.">
   <meta property="og:url" content="https://link2theworld.github.io/kyuu/agentic-defense/">
   <meta property="og:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png?v=2">
 
@@ -36,7 +36,7 @@
         "headline": "Defending Self-Hosted Servers Against ARTEX and Agentic Offensive Frameworks Without Hack-Back",
         "description": "Technical mapping of autonomous LLM-driven penetration testing kill chains (ARTEX, PentAGI, HexStrike & derivatives) to KYUU CTEM, direct blocking, AI tarpit, OOB egress controls, and cryptographic DFIR.",
         "url": "https://link2theworld.github.io/kyuu/agentic-defense/",
-        "dateModified": "2026-12-22",
+        "dateModified": "2026-12-25",
         "author": { "@type": "Organization", "name": "KYUU Project", "url": "https://github.com/Link2theWorld/kyuu" }
       },
       {
@@ -55,7 +55,7 @@
             "name": "How fast does KYUU block an automated agent that uses an internal decoy?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "When a verified external IP uses an internal HTTP, Postgres, or SMTP decoy handled by kyuu serve, KYUU evaluates it through a deterministic classifier and applies expiring host firewall rules via kyuu-enforce (and optional Cloudflare WAF blocks) automatically, while writing the action to a SHA-256 hash-chain Audit Ledger first."
+              "text": "When a verified external IP uses an internal HTTP, Postgres, or SMTP decoy handled by kyuu serve, KYUU evaluates it through a deterministic classifier and applies expiring host firewall rules via kyuu-enforce (and optional Cloudflare WAF blocks), after approval by default, while writing the action to a SHA-256 hash-chain Audit Ledger first."
             }
           },
           {
@@ -102,7 +102,7 @@
       </p>
       <div class="acts">
         <a class="btn" href="https://github.com/Link2theWorld/kyuu/blob/main/docs/AGENTIC_DEFENSE.md">Read the technical spec</a>
-        <a class="btn quiet" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.7.1</a>
+        <a class="btn quiet" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.8.0</a>
         <a class="btn quiet" href="../self-hosted-ai-security/">Secure self-hosted AI</a>
       </div>
     </div>
@@ -147,7 +147,7 @@
             <tr>
               <td><strong>2. Unauthenticated AI ports</strong></td>
               <td>Exploit exposed LLM gateways or model servers within minutes of deployment.</td>
-              <td><code>restrict_service_port</code> automatically limits unauthenticated internet-facing AI ports to loopback and private ranges with TTL expiry and SSH anti-lockout protection.</td>
+              <td><code>restrict_service_port</code> limits unauthenticated internet-facing AI ports to loopback and private ranges with TTL expiry and SSH anti-lockout protection.</td>
             </tr>
             <tr>
               <td><strong>3. Credential scraping &amp; replay</strong></td>
