@@ -136,8 +136,10 @@ final class Handle: NSView {
     }
 }
 
-final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSMenuItemValidation {
+final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, NSMenuItemValidation {
     private var server = Server(UserDefaults.standard.string(forKey: "shows").flatMap(Shows.init) ?? .mine)
+    // Nothing else keeps a download alive.
+    private var downloads = Set<WKDownload>()
     private lazy var web: WKWebView = {
         let settings = WKWebViewConfiguration()
         settings.userContentController.add(self, name: "kyuu")
@@ -264,10 +266,35 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     // The window shows the console only. Everything else opens in the browser or the mail program.
     func webView(_: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { return decisionHandler(.cancel) }
-        if url.host == server.page.host, url.port == server.page.port, action.targetFrame != nil { return decisionHandler(.allow) }
+        let own = url.host == server.page.host && url.port == server.page.port
+        if action.shouldPerformDownload, own || url.scheme == "blob" { return decisionHandler(.download) }
+        if own, action.targetFrame != nil { return decisionHandler(.allow) }
         if ["https", "http", "mailto"].contains(url.scheme) { NSWorkspace.shared.open(url) }
         decisionHandler(.cancel)
     }
+
+    func webView(_: WKWebView, navigationAction _: WKNavigationAction, didBecome download: WKDownload) {
+        downloads.insert(download)
+        download.delegate = self
+    }
+
+    func webView(_: WKWebView, navigationResponse _: WKNavigationResponse, didBecome download: WKDownload) {
+        downloads.insert(download)
+        download.delegate = self
+    }
+
+    func download(_: WKDownload, decideDestinationUsing _: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggestedFilename
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let file = panel.url else { return completionHandler(nil) }
+        try? FileManager.default.removeItem(at: file) // the panel asked before it replaces one
+        completionHandler(file)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) { downloads.remove(download) }
+
+    func download(_ download: WKDownload, didFailWithError _: Error, resumeData _: Data?) { downloads.remove(download) }
 
     @objc private func reload() { web.reload() }
     @objc private func showMine() { show(.mine) }
