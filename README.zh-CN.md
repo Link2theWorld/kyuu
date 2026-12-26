@@ -105,6 +105,8 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 
 消息可以用中文、英文、韩文或日文（`notifiers.language: zh-CN | en | ko | ja`，默认 `en`；初始化时用 `kyuu init --message-language zh-CN` 设置）。邮件标题方括号里的标签也会跟着变。
 
+等待批准的封锁可以在 Slack 和 Discord 的消息下面直接点“批准”或“拒绝”，只有 `chatops.allowed_approvers` 名单里的人点了才算数。Discord 的频道 Webhook 不能带按钮，要用机器人发消息，配置步骤见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#buttons-in-discord)；只有 Webhook 时，消息里写着用来批准的命令。
+
 ---
 
 ## 从安装到第一次体检

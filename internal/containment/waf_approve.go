@@ -324,7 +324,7 @@ func MatchWAFApprover(allowed []string, actor string) (string, bool) {
 		return "", false
 	}
 	user := ""
-	if channel, name, ok := strings.Cut(actor, ":"); ok && (channel == "cli" || channel == "tui" || channel == "slack") {
+	if channel, name, ok := strings.Cut(actor, ":"); ok && (channel == "cli" || channel == "tui" || channel == "slack" || channel == "discord") {
 		user = strings.TrimSpace(name)
 	}
 	for _, raw := range allowed {

@@ -190,7 +190,7 @@ func BuildChannelNotifier(ch core.NotifierChannelConfig, globalMinimal bool, vau
 	case "email":
 		return NewEmailNotifier(ch, globalMinimal, vault, client), nil
 	case "discord":
-		return NewDiscordNotifier(ch, globalMinimal, vault, client), nil
+		return NewDiscordNotifier(ch, globalMinimal, vault, client)
 	case "slack":
 		return NewSlackNotifier(ch, globalMinimal, vault, client), nil
 	default:

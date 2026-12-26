@@ -608,11 +608,14 @@ func TestDiscordSidebarColorsAndEmbeds(t *testing.T) {
 	defer srv.Close()
 
 	vault := newTestVault(t, map[string]string{"discord_wh": srv.URL + "/api/webhooks/111/secret"})
-	d := NewDiscordNotifier(core.NotifierChannelConfig{
+	d, err := NewDiscordNotifier(core.NotifierChannelConfig{
 		Type:           "discord",
 		Enabled:        true,
 		SecretVaultRef: "discord_wh",
 	}, false, vault, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// 1. INTRUSION -> 0xBA1A1A
 	if err := d.Notify(context.Background(), core.NotificationEvent{

@@ -2,6 +2,7 @@ package notifiers
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode/utf16"
 )
@@ -74,17 +75,27 @@ var slackEscapes = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 // EscapeSlack keeps text from being read as a link or a mention.
 func EscapeSlack(s string) string { return slackEscapes.Replace(s) }
 
-var discordEscapes = strings.NewReplacer(`\`, `\\`, "*", `\*`, "_", `\_`, "~", `\~`, "|", `\|`, "[", `\[`, "<", `\<`)
+var discordEscapes = strings.NewReplacer(`\`, `\\`, "*", `\*`, "_", `\_`, "~", `\~`, "|", `\|`, "](", `]\(`, "<", `\<`)
 
-// escapeDiscord keeps text from being read as Markdown, a mention or a masked link. What stands between backticks is
-// shown as it is.
-func escapeDiscord(s string) string {
+var webAddress = regexp.MustCompile(`https?://[^\s<>]+`)
+
+// EscapeDiscord keeps text from being read as Markdown, a mention or a masked link. What stands between backticks is
+// shown as it is, and an address stays one.
+func EscapeDiscord(s string) string {
 	parts := strings.Split(s, "`")
+	step := 2
 	if len(parts)%2 == 0 { // an odd backtick starts nothing
-		return discordEscapes.Replace(s)
+		step = 1
 	}
-	for i := 0; i < len(parts); i += 2 {
-		parts[i] = discordEscapes.Replace(parts[i])
+	for i := 0; i < len(parts); i += step {
+		var out strings.Builder
+		rest := parts[i]
+		for _, at := range webAddress.FindAllStringIndex(parts[i], -1) {
+			before := len(parts[i]) - len(rest)
+			out.WriteString(discordEscapes.Replace(rest[:at[0]-before]) + parts[i][at[0]:at[1]])
+			rest = parts[i][at[1]:]
+		}
+		parts[i] = out.String() + discordEscapes.Replace(rest)
 	}
 	return strings.Join(parts, "`")
 }

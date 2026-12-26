@@ -161,6 +161,45 @@ func (e *Enforcer) AnswerAttack(ctx context.Context, id string, block bool, acto
 	}, nil
 }
 
+// RequestState is what became of a request about an action or an attack.
+type RequestState struct {
+	Over      bool                   // nothing waits for an answer any more
+	Status    core.EnforcementStatus // active or rejected for an attack, and empty when nobody answered it
+	Actor     string
+	ExpiresAt *time.Time
+}
+
+// StateOf looks up a request. It changes nothing.
+func (e *Enforcer) StateOf(ctx context.Context, id string) (RequestState, error) {
+	if core.IsAttackID(id) {
+		waiting, err := e.waitingWith(ctx, id)
+		if err != nil {
+			return RequestState{}, err
+		}
+		d := RequestState{Over: len(waiting) == 0}
+		a, err := e.Answer(ctx, id)
+		if a != nil {
+			d.Status, d.Actor, d.ExpiresAt = core.EnforcementRejected, a.Actor, &a.Until
+			if a.Block {
+				d.Status = core.EnforcementActive
+			}
+		}
+		return d, err
+	}
+	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, id)
+	if err != nil {
+		return RequestState{}, err
+	}
+	d := RequestState{Over: rec.Status != core.EnforcementPending, Status: rec.Status, Actor: rec.Actor, ExpiresAt: rec.ExpiresAt}
+	switch {
+	case rec.Status == core.EnforcementPending && ended(rec, e.now()):
+		d = RequestState{Over: true, Status: core.EnforcementApprovalExpired}
+	case rec.Status == core.EnforcementApplying && rec.Kind == string(ActionWAFRule):
+		d.Over = false // see approveWAF
+	}
+	return d, nil
+}
+
 // waitingWith returns the requests of an attack that one answer decides.
 func (e *Enforcer) waitingWith(ctx context.Context, id string) ([]core.EnforcementRecord, error) {
 	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementPending}})

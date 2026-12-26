@@ -48,7 +48,7 @@ v0.2 adds egress audit, Cloudflare, ChatOps, Linear, CI gates, and a read-only W
 | `internal/wording` | Texts of messages and chat replies in `en`, `zh-CN`, `ko`, and `ja`. Titles of findings, notes, and what a source did are read from the copy tables of the console (`internal/dashboard/assets/*.js`) |
 | `internal/exporters` | GitHub Issues exporter, repository-scoped SARIF v2.1.0 exporter, `0600` sanitized JSONL exporter, and self-contained script-free HTML audit report exporter |
 | `internal/ticketing` | Linear (create, fingerprint lookup, `SyncFixedToDone`), GitLab Issues, and Jira Cloud clients with sanitized issue bodies |
-| `internal/chatops` | Slack App (Socket Mode and HTTP interactivity), Discord Bot (Gateway and HTTP interactions), HMAC-SHA256 / Ed25519 verification, and ledger-backed `Authorizer` |
+| `internal/chatops` | Slack App (Socket Mode and HTTP interactivity), Discord Bot (Gateway and HTTP interactions, buttons under its messages), HMAC-SHA256 / Ed25519 verification, and ledger-backed `Authorizer` |
 | `internal/ci` | Pre-merge gate (secrets, vulnerable dependencies, container and Kubernetes manifest privileges) with SARIF output, and CycloneDX 1.5 SBOM generator |
 | `internal/dashboard` | Read-only Web Dashboard server, embedded templates and assets, editorial theme tokens, CSP and auth middleware |
 | `internal/mcp` | Read-only MCP server (JSON-RPC 2.0 over `stdio` or loopback HTTP), `ReadOnlyStore` boundary, and output redaction gate |
@@ -117,7 +117,7 @@ flowchart LR
   INTR --> NOTIF
   INTR --> PD["PagerDuty (intrusion only)"]
   RECON --> NOTIF
-  INTR --> APPROVE["Human Approval (Slack / kyuu approve)"]
+  INTR --> APPROVE["Human Approval (Slack / Discord / kyuu approve)"]
   APPROVE --> WAF["Cloudflare Managed Challenge (separate token, 7-day expiry)"]
   APPROVE --> LEDGER
 ```
@@ -509,6 +509,7 @@ sequenceDiagram
 ```
 
 - **Signature checks:** Slack uses HMAC-SHA256 over `v0:<timestamp>:<body>` with a 5-minute replay window. Discord uses Ed25519 over `<timestamp><body>` with the application public key.
+- **Clicks in Discord:** the first answer goes out within three seconds and takes the pressed buttons away; the work follows, and the message is edited with the result and who decided. If the first answer does not arrive, nothing is done. If the action fails and the request still waits, the buttons come back. A click on a request that was decided or ran out changes nothing and says so. The gateway session is resumed after a lost connection.
 - **Approver allowlist:** `Authorizer` normalizes platform user IDs and rejects any actor outside the list. Both outcomes are written to the ledger before the action runs; without a ledger, mutations return `ErrAuditLedgerRequired`.
 - **One answer for an attack:** requests to block sources of the same attack go out as one message. Its buttons, `kyuu enforce approve atk_…` and the console call `Enforcer.AnswerAttack`: the answer covers every source that waits, and for 24 hours each new one that does the same. A person who denied or undid a block is asked again before that source is blocked.
 - **Lists of sources:** more than 12 sources of one attack within an hour become one action, `block_sources`, with up to 20,000 addresses, each with an end of its own. Every address passes the same checks as a single one. A flood asks once in every mode.
@@ -516,6 +517,44 @@ sequenceDiagram
 - **Revocation:** Applied rules from one-shot `kyuu approve` and interactive Slack approvals are persisted to `.kyuu/cloudflare_waf_rules.json` (`0600`) so `kyuu serve` can run `RevokeExpired` across separate processes and delete rules past `expires_at`. The ledger entry follows the deletion, and a broken ledger does not hold it up. The description of a rule in Cloudflare holds its request ID and expiry too: `RemoveForgotten` uses it, at startup and hourly, to delete rules whose record was lost.
 - **Rules of the user:** the gate reads the ruleset first, adds rules one at a time under the ruleset ID, and never replaces the list. It deletes or restores only rules that carry the description of KYUU, and changes only those that it added (`ErrWAFRuleNotOwned`).
 - **CrowdSec:** `CrowdSecClient.SubmitCanarySignal` is off by default, accepts only confirmed internal decoy intrusion events (`ErrNonIntrusionSignalRejected`), and logs each submission.
+
+### Buttons in Discord
+
+An incoming webhook of a channel cannot carry buttons. With a webhook only, the message names the commands that decide.
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application and copy the token of its bot. Store it with `kyuu vault set discord_bot_token`.
+2. Install the application on your server with the scope `bot` and the permissions View Channels, Send Messages and Embed Links.
+3. Turn on Developer Mode in Discord, then copy the ID of the channel and the user ID of each person who may decide.
+
+```yaml
+notifiers:
+  channels:
+    - id: discord-ops
+      type: discord
+      enabled: true
+      secret_vault_ref: discord_bot_token
+      options:
+        channel_id: "600000000000000001"
+        buttons: "true"
+chatops:
+  allowed_approvers: ["discord:100000000000000001"]
+  discord:
+    enabled: true
+    bot_token_vault_ref: discord_bot_token
+```
+
+Start KYUU with `kyuu serve --chatops`, or run `kyuu chatops` beside `kyuu serve`. Without either, Discord says that the click failed.
+
+Everybody who can read the channel sees the messages; only `allowed_approvers` can decide. `buttons` is `"true"` for Approve and Deny, or a list:
+
+| Name | Button | Cost |
+|---|---|---|
+| `approve` | Approve and Deny under a request to block | A wrong Approve turns the blocked visitors away until the block ends |
+| `github`, `linear` | An issue for a finding (`chatops.github_repo`, `ticketing.linear`) | The details of the finding are in that system |
+| `allowlist` | No reports of a finding for 30 days | If it is real, nobody is told in that time |
+| `cloudflare` | A Managed Challenge for the source of an intrusion for 7 days (`cloudflare.waf`) | Everybody behind that address gets the challenge |
+
+One bot belongs to one KYUU: a second one with the same token gets the same clicks.
 
 ---
 

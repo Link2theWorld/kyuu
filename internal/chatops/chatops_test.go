@@ -127,7 +127,7 @@ func TestSlackHTTPAndSocketModeApproverAllowlistAndLedgerBeforeExecution(t *test
 		Vault:                 vault,
 		Authorizer:            NewAuthorizer([]string{"U_SEC_LEAD"}, ledger),
 		NowFunc:               func() time.Time { return fixedNow },
-		Callbacks: SlackActionCallbacks{
+		Callbacks: ActionCallbacks{
 			CreateIssue: func(_ context.Context, req IssueActionRequest) (IssueActionResult, error) {
 				// Verify Ledger ALREADY recorded approval BEFORE callback runs!
 				entries, err := ledger.List()

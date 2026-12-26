@@ -160,7 +160,7 @@ func TestLongMessagesFitEveryChannel(t *testing.T) {
 			answers("ntfy", string(body))
 
 			notify(core.NotifierChannelConfig{Type: "discord", SecretVaultRef: "hook"}, ev, name)
-			var discord struct{ Embeds []discordEmbed }
+			var discord struct{ Embeds []DiscordEmbed }
 			if err := json.Unmarshal(body, &discord); err != nil || len(discord.Embeds) != 1 {
 				t.Fatalf("%s, discord, %s: %v", language, name, err)
 			}
@@ -174,6 +174,33 @@ func TestLongMessagesFitEveryChannel(t *testing.T) {
 				}
 			}
 			answers("discord", string(body))
+
+			notify(core.NotifierChannelConfig{Type: "discord", Endpoint: srv.URL, SecretVaultRef: "key", Options: map[string]string{
+				"channel_id": "1", "buttons": strings.Join(discordButtonKinds, ","),
+			}}, ev, name)
+			var bot struct {
+				Embeds     []DiscordEmbed
+				Components []DiscordRow
+			}
+			if err := json.Unmarshal(body, &bot); err != nil || len(bot.Embeds) != 1 {
+				t.Fatalf("%s, discord bot, %s: %v", language, name, err)
+			}
+			if e := bot.Embeds[0]; e.size()+DiscordResultRoom > maxDiscordMessage || len(e.Fields) >= maxDiscordFields {
+				t.Errorf("%s, discord bot, %s: %d in all and %d fields leave no room for a result", language, name, e.size(), len(e.Fields))
+			}
+			buttons := map[string]bool{}
+			for _, row := range bot.Components {
+				for _, b := range row.Components {
+					if b.Label == "" || utf16Len(b.Label) > 80 || len(b.CustomID) > maxDiscordCustomID || buttons[b.CustomID] {
+						t.Errorf("%s, discord bot, %s: %+v", language, name, b)
+					}
+					buttons[b.CustomID] = true
+				}
+			}
+			if len(bot.Components) > maxDiscordRows || waits && len(buttons) != 2 {
+				t.Errorf("%s, discord bot, %s: %d rows, %d buttons", language, name, len(bot.Components), len(buttons))
+			}
+			answers("discord bot", string(body))
 
 			notify(core.NotifierChannelConfig{Type: "slack", SecretVaultRef: "hook"}, ev, name)
 			type block struct {

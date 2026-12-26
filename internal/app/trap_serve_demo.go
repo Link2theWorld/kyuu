@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
+	"github.com/Link2theWorld/kyuu/internal/chatops"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
@@ -1278,6 +1279,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			return err
 		}
 		attachEnforcementCallbacks(chatRuntime, g, cfg, vault, ledger, ownerRT)
+		chatRuntime.discord.Lost = func(err error) { writeOut(lostDiscord(err)) }
+		defer func() {
+			cancel()
+			chatRuntime.discord.Close()
+		}()
 	}
 
 	if opts.Once {
@@ -1471,7 +1477,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		if cfg.ChatOps.Discord.Enabled {
 			writeOut(" KYUU chatops · Discord Gateway outbound session active")
 			go func() {
-				if dErr := chatRuntime.discord.RunGateway(ctx); dErr != nil && !errors.Is(dErr, context.Canceled) {
+				dErr := chatRuntime.discord.RunGateway(ctx)
+				switch {
+				case errors.Is(dErr, chatops.ErrDiscordRefused): // a token that was reset does not end the rest
+					writeOut(" KYUU chatops · no connection to Discord · " + core.SanitizeUntrustedText(dErr.Error(), 200))
+				case dErr != nil && !errors.Is(dErr, context.Canceled):
 					errCh <- dErr
 				}
 			}()

@@ -21,11 +21,11 @@ const (
 	defaultSlackAPIBase = "https://slack.com/api"
 
 	// Canonical Slack Block Kit action IDs.
-	SlackActionCreateGitHubIssue = "kyuu_create_github_issue"
-	SlackActionCreateLinearIssue = "kyuu_create_linear_issue"
-	SlackActionCreateIssue       = "kyuu_create_issue"
-	SlackActionApproveCFBlock    = "kyuu_approve_cf_block"
-	SlackActionAllowlist         = "kyuu_allowlist"
+	SlackActionCreateGitHubIssue = notifiers.ActionCreateGitHubIssue
+	SlackActionCreateLinearIssue = notifiers.ActionCreateLinearIssue
+	SlackActionCreateIssue       = notifiers.ActionCreateIssue
+	SlackActionApproveCFBlock    = notifiers.ActionApproveCFBlock
+	SlackActionAllowlist         = notifiers.ActionAllowlist
 
 	// DefaultCloudflareBlockMode is the default non-destructive WAF action ("managed_challenge").
 	DefaultCloudflareBlockMode = "managed_challenge"
@@ -35,60 +35,6 @@ const (
 	DefaultAllowlistTTL = 30 * 24 * time.Hour
 )
 
-// IssueActionRequest describes an approved request to create a GitHub or Linear issue from Slack.
-type IssueActionRequest struct {
-	Provider   string // "github" or "linear"
-	FindingID  string
-	ApproverID string
-	ChannelID  string
-}
-
-// IssueActionResult holds the created issue metadata returned to Slack.
-type IssueActionResult struct {
-	Identifier string
-	URL        string
-}
-
-// CloudflareBlockRequest describes a human-approved 7-day Cloudflare Managed Challenge request.
-type CloudflareBlockRequest struct {
-	SourceIP   string
-	AlertID    string
-	Mode       string
-	TTL        time.Duration
-	ExpiresAt  time.Time
-	ApproverID string
-}
-
-// CloudflareBlockResult summarizes the applied Cloudflare WAF rule.
-type CloudflareBlockResult struct {
-	RuleID    string
-	Mode      string
-	ExpiresAt time.Time
-}
-
-// AllowlistActionRequest describes a human-approved temporary finding allowlist with mandatory expiry.
-type AllowlistActionRequest struct {
-	FindingID  string
-	ExpiresAt  time.Time
-	TTL        time.Duration
-	ApproverID string
-}
-
-// AllowlistActionResult summarizes the recorded allowlist suppression.
-type AllowlistActionResult struct {
-	FindingID string
-	ExpiresAt time.Time
-}
-
-// SlackActionCallbacks binds approved Slack Block Kit actions to domain handlers without holding write credentials directly in chatops.
-type SlackActionCallbacks struct {
-	CreateIssue            func(ctx context.Context, req IssueActionRequest) (IssueActionResult, error)
-	ApproveCloudflareBlock func(ctx context.Context, req CloudflareBlockRequest) (CloudflareBlockResult, error)
-	AllowlistFinding       func(ctx context.Context, req AllowlistActionRequest) (AllowlistActionResult, error)
-	ApproveEnforcement     func(ctx context.Context, req EnforcementDecisionRequest) (EnforcementDecisionResult, error)
-	RejectEnforcement      func(ctx context.Context, req EnforcementDecisionRequest) (EnforcementDecisionResult, error)
-}
-
 // SlackApp implements Slack Socket Mode (outbound WebSocket via apps.connections.open, zero public callback URL)
 // and verified HTTP Block Kit interaction routing with AllowedApprovers + security.Ledger enforcement.
 type SlackApp struct {
@@ -97,7 +43,7 @@ type SlackApp struct {
 	SigningSecretVaultRef string // Signing secret for HTTP X-Slack-Signature verification
 	Vault                 notifiers.SecretGetter
 	Authorizer            *Authorizer
-	Callbacks             SlackActionCallbacks
+	Callbacks             ActionCallbacks
 	MinimalDetail         bool
 	Language              string // see notifiers.language
 	AllowlistTTL          time.Duration
@@ -371,7 +317,7 @@ func (s *SlackApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if errors.Is(actErr, ErrUnauthorizedApprover) {
 		w.WriteHeader(http.StatusForbidden)
-	} else if actErr != nil {
+	} else if actErr != nil && !errors.Is(actErr, ErrAlreadyHandled) {
 		w.WriteHeader(http.StatusBadRequest)
 	} else {
 		w.WriteHeader(http.StatusOK)
@@ -410,102 +356,8 @@ func (s *SlackApp) HandleInteractionPayload(ctx context.Context, payloadJSON []b
 	if len(p.Actions) == 0 {
 		return l.Say("noAction", nil), errors.New("chatops(slack): empty actions")
 	}
-	act := p.Actions[0]
-	userID := strings.TrimSpace(p.User.ID)
-
-	switch act.ActionID {
-	case SlackActionCreateGitHubIssue, SlackActionCreateLinearIssue, SlackActionCreateIssue:
-		provider, findingID := parseProviderValue(act.ActionID, act.Value)
-		if err := s.Authorizer.AuthorizeMutation("slack", userID, MutationCreateIssue, findingID, map[string]string{
-			"provider":  provider,
-			"action_id": act.ActionID,
-		}); err != nil {
-			return l.Say("notApprover", nil), err
-		}
-		if s.Callbacks.CreateIssue == nil {
-			return l.Say("noIssues", nil), errors.New("chatops(slack): CreateIssue callback nil")
-		}
-		res, err := s.Callbacks.CreateIssue(ctx, IssueActionRequest{
-			Provider:   provider,
-			FindingID:  findingID,
-			ApproverID: userID,
-			ChannelID:  p.Channel.ID,
-		})
-		if err != nil {
-			return l.Say("issueFailed", nil), err
-		}
-		return wording.Join(l.Say("issueMade", wording.Vars{"name": firstNonEmpty(res.Identifier, provider+" issue")}), res.URL), nil
-
-	case SlackActionApproveCFBlock:
-		alertID, srcIP := parsePipePair(act.Value)
-		if srcIP == "" {
-			return l.Say("noSource", nil), errors.New("chatops(slack): source IP required for Cloudflare block")
-		}
-		now := s.now()
-		expiresAt := now.Add(DefaultCloudflareBlockTTL)
-		if err := s.Authorizer.AuthorizeMutation("slack", userID, MutationApproveCloudflareBlock, srcIP, map[string]string{
-			"alert_id":   alertID,
-			"mode":       DefaultCloudflareBlockMode,
-			"expires_at": expiresAt.Format(time.RFC3339),
-		}); err != nil {
-			return l.Say("notApprover", nil), err
-		}
-		if s.Callbacks.ApproveCloudflareBlock == nil {
-			return l.Say("noEdge", nil), errors.New("chatops(slack): ApproveCloudflareBlock callback nil")
-		}
-		res, err := s.Callbacks.ApproveCloudflareBlock(ctx, CloudflareBlockRequest{
-			SourceIP:   srcIP,
-			AlertID:    alertID,
-			Mode:       DefaultCloudflareBlockMode,
-			TTL:        DefaultCloudflareBlockTTL,
-			ExpiresAt:  expiresAt,
-			ApproverID: userID,
-		})
-		if err != nil {
-			return l.Say("edgeFailed", nil), err
-		}
-		mode := firstNonEmpty(res.Mode, DefaultCloudflareBlockMode)
-		exp := res.ExpiresAt
-		if exp.IsZero() {
-			exp = expiresAt
-		}
-		return l.Say("edgeDone", wording.Vars{"mode": mode, "x": srcIP, "date": exp.UTC().Format("2006-01-02")}), nil
-
-	case SlackActionAllowlist:
-		findingID, ttl, err := s.parseAllowlistValue(act.Value)
-		if err != nil {
-			return l.Say("badExpiry", nil), err
-		}
-		expiresAt := s.now().Add(ttl)
-		if err := s.Authorizer.AuthorizeMutation("slack", userID, MutationAllowlist, findingID, map[string]string{
-			"expires_at": expiresAt.Format(time.RFC3339),
-		}); err != nil {
-			return l.Say("notApprover", nil), err
-		}
-		if s.Callbacks.AllowlistFinding == nil {
-			return l.Say("noAllowlist", nil), errors.New("chatops(slack): AllowlistFinding callback nil")
-		}
-		res, err := s.Callbacks.AllowlistFinding(ctx, AllowlistActionRequest{
-			FindingID:  findingID,
-			TTL:        ttl,
-			ExpiresAt:  expiresAt,
-			ApproverID: userID,
-		})
-		if err != nil {
-			return l.Say("allowFailed", nil), err
-		}
-		exp := res.ExpiresAt
-		if exp.IsZero() {
-			exp = expiresAt
-		}
-		return l.Say("allowDone", wording.Vars{"id": findingID, "date": exp.UTC().Format("2006-01-02")}), nil
-
-	case notifiers.SlackActionEnforceApprove, notifiers.SlackActionEnforceDeny:
-		return s.handleEnforcementAction(ctx, act.ActionID, act.Value, userID, p.Channel.ID)
-
-	default:
-		return l.Say("unknownAction", nil), fmt.Errorf("chatops(slack): unsupported action_id %q", act.ActionID)
-	}
+	act := actions{platform: "slack", authorizer: s.Authorizer, callbacks: s.Callbacks, allowlistTTL: s.AllowlistTTL, now: s.now, lang: l}
+	return act.run(ctx, press{actionID: p.Actions[0].ActionID, value: p.Actions[0].Value, userID: strings.TrimSpace(p.User.ID), channelID: p.Channel.ID})
 }
 
 func (s *SlackApp) postResponseURLIfPresent(ctx context.Context, payloadJSON []byte, text string) {
@@ -533,54 +385,6 @@ func (s *SlackApp) postResponseURLIfPresent(ctx context.Context, payloadJSON []b
 	if err == nil && resp != nil {
 		_ = resp.Body.Close()
 	}
-}
-
-func parseProviderValue(actionID, val string) (provider, findingID string) {
-	v := strings.TrimSpace(val)
-	if p, id, ok := strings.Cut(v, ":"); ok && (p == "github" || p == "linear") {
-		return p, strings.TrimSpace(id)
-	}
-	if actionID == SlackActionCreateLinearIssue {
-		return "linear", v
-	}
-	return "github", v
-}
-
-func parsePipePair(val string) (first, second string) {
-	v := strings.TrimSpace(val)
-	if a, b, ok := strings.Cut(v, "|"); ok {
-		return strings.TrimSpace(a), strings.TrimSpace(b)
-	}
-	return "", v
-}
-
-func (s *SlackApp) parseAllowlistValue(val string) (string, time.Duration, error) {
-	v := strings.TrimSpace(val)
-	defaultTTL := s.AllowlistTTL
-	if defaultTTL <= 0 {
-		defaultTTL = DefaultAllowlistTTL
-	}
-	id, rawDur, hasDur := strings.Cut(v, ":")
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return "", 0, errors.New("chatops(slack): finding ID is required")
-	}
-	if !hasDur || strings.TrimSpace(rawDur) == "" {
-		return id, defaultTTL, nil
-	}
-	dStr := strings.ToLower(strings.TrimSpace(rawDur))
-	if strings.HasSuffix(dStr, "d") {
-		var days int
-		if _, err := fmt.Sscanf(strings.TrimSuffix(dStr, "d"), "%d", &days); err != nil || days <= 0 {
-			return "", 0, errors.New("chatops(slack): allowlist expiry days must be positive")
-		}
-		return id, time.Duration(days) * 24 * time.Hour, nil
-	}
-	dur, err := time.ParseDuration(dStr)
-	if err != nil || dur <= 0 {
-		return "", 0, errors.New("chatops(slack): allowlist expiry duration must be positive")
-	}
-	return id, dur, nil
 }
 
 func (s *SlackApp) apiBase() string {

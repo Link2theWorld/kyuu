@@ -38,7 +38,7 @@ func TestSlackEnforcementButtonsRequireApproverAndRecordFirst(t *testing.T) {
 		Vault:                 vault,
 		Authorizer:            NewAuthorizer([]string{"U_SEC_LEAD"}, ledger),
 		NowFunc:               func() time.Time { return now },
-		Callbacks: SlackActionCallbacks{
+		Callbacks: ActionCallbacks{
 			ApproveEnforcement: func(_ context.Context, req EnforcementDecisionRequest) (EnforcementDecisionResult, error) {
 				checkLedger(MutationApproveEnforcement, req.ActionID)
 				approved = append(approved, req)
@@ -69,22 +69,22 @@ func TestSlackEnforcementButtonsRequireApproverAndRecordFirst(t *testing.T) {
 		return rec.Code, rec.Body.String()
 	}
 
-	if code, body := send("U_INTRUDER", notifiers.SlackActionEnforceApprove, "enf_0123456789ab"); code != http.StatusForbidden {
+	if code, body := send("U_INTRUDER", notifiers.ActionEnforceApprove, "enf_0123456789ab"); code != http.StatusForbidden {
 		t.Fatalf("unauthorized approve: %d %s", code, body)
 	}
-	if code, _ := send("U_SEC_LEAD", notifiers.SlackActionEnforceApprove, "enf_0123456789ab; rm"); code == http.StatusOK {
+	if code, _ := send("U_SEC_LEAD", notifiers.ActionEnforceApprove, "enf_0123456789ab; rm"); code == http.StatusOK {
 		t.Fatal("malformed action ID accepted")
 	}
 	if len(approved)+len(rejected) != 0 {
 		t.Fatalf("callbacks ran for rejected requests: %v %v", approved, rejected)
 	}
 
-	code, body := send("U_SEC_LEAD", notifiers.SlackActionEnforceApprove, "enf_0123456789ab")
+	code, body := send("U_SEC_LEAD", notifiers.ActionEnforceApprove, "enf_0123456789ab")
 	if code != http.StatusOK || len(approved) != 1 || approved[0].ApproverID != "U_SEC_LEAD" || approved[0].ChannelID != "C_SEC" ||
 		!strings.Contains(body, "Approved · enf_0123456789ab · active · expires 2026-12-10 08:00 UTC") {
 		t.Fatalf("approve: %d %s %+v", code, body, approved)
 	}
-	code, body = send("U_SEC_LEAD", notifiers.SlackActionEnforceDeny, "enf_0123456789ac")
+	code, body = send("U_SEC_LEAD", notifiers.ActionEnforceDeny, "enf_0123456789ac")
 	if code != http.StatusOK || len(rejected) != 1 || rejected[0].ActionID != "enf_0123456789ac" || !strings.Contains(body, "Denied · enf_0123456789ac · rejected") {
 		t.Fatalf("deny: %d %s %+v", code, body, rejected)
 	}

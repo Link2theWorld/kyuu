@@ -237,10 +237,15 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 	out.PlainText = strings.Join(lines, "\n") + out.PlainText
 }
 
-// Slack action IDs of the buttons under a request.
+// Names of the buttons under a message, in Slack and Discord.
 const (
-	SlackActionEnforceApprove = "kyuu_enforce_approve"
-	SlackActionEnforceDeny    = "kyuu_enforce_deny"
+	ActionEnforceApprove    = "kyuu_enforce_approve"
+	ActionEnforceDeny       = "kyuu_enforce_deny"
+	ActionCreateGitHubIssue = "kyuu_create_github_issue"
+	ActionCreateLinearIssue = "kyuu_create_linear_issue"
+	ActionCreateIssue       = "kyuu_create_issue"
+	ActionApproveCFBlock    = "kyuu_approve_cf_block"
+	ActionAllowlist         = "kyuu_allowlist"
 )
 
 func enforcementButtons(l wording.Lang, n *core.EnforcementNotice) []map[string]any {
@@ -251,7 +256,7 @@ func enforcementButtons(l wording.Lang, n *core.EnforcementNotice) []map[string]
 		return map[string]any{"type": "button", "text": map[string]any{"type": "plain_text", "text": l.Say(label, nil)}, "action_id": action, "value": n.AnswerID()}
 	}
 	return []map[string]any{{"type": "actions", "elements": []map[string]any{
-		button("approve", SlackActionEnforceApprove), button("deny", SlackActionEnforceDeny),
+		button("approve", ActionEnforceApprove), button("deny", ActionEnforceDeny),
 	}}}
 }
 
