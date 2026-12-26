@@ -78,7 +78,7 @@ export const TEXT = {
   can: ['能做什么', 'Can do', '할 수 있는 일', 'できること'],
   pass: ['放行', 'Let in', '들여보내기', '通す'],
   take: ['收走', 'Take key', '키 회수', '回収する'],
-  lockedOut: ['你把自己人关在外面了。', 'You locked your own people out.', '우리 편을 문밖에 가뒀습니다.', '味方を締め出してしまいました。'],
+  lockedOut: ['你把自己人关在外面了。', 'You locked your own people out.', '우리 편이 들어오지 못하게 막았습니다.', '味方を締め出してしまいました。'],
   oldKey: ['他拿着旧钥匙进来了。', 'He came in with an old key.', '오래된 키로 들어왔습니다.', '古い鍵で入られました。'],
 
   // Level 4
@@ -95,7 +95,7 @@ export const TEXT = {
   // Level 5
   tooSlow: ['你慢了一步。', 'You were a step too slow.', '한발 늦었습니다.', '一歩遅れました。'],
   reached: ['他到了 {h}。', 'He reached {h}.', '{h}에 도착했습니다.', '{h} に着きました。'],
-  allLost: ['三台都被他走了一遍。', 'He has been through all three servers.', '서버 세 대를 모두 돌았습니다.', '3 台とも回られてしまいました。'],
+  allLost: ['三台都被他走了一遍。', 'He has been through all three servers.', '공격자가 서버 세 대를 모두 거쳐 갔습니다.', '3 台とも回られてしまいました。'],
   stopFirst: ['先拦住他，别的都往后放。', 'Stop him first. Everything else can wait.', '먼저 막으세요. 나머지는 그다음입니다.', 'まず止めます。ほかは後回しです。'],
   cutOff: ['路断了，他过不去了。', 'The road is cut. He can’t go on.', '길이 끊겨 더 갈 수 없습니다.', '道を断ちました。もう進めません。'],
   crowd: ['他逃回街上，\n混进人群了。', 'He fled to the street\nand hid in the crowd.', '거리로 달아나\n사람들 틈에 숨었습니다.', '通りに逃げ、\n人混みに紛れました。'],
@@ -186,7 +186,7 @@ const setup = ['按顺序做完 kyuu init 列出的命令，最后一条就是�
 const folder = ['检查 kyuu.yaml 里写的目录。', 'Check the folder named in kyuu.yaml.', 'kyuu.yaml에 적힌 폴더를 확인하세요.', 'kyuu.yaml に書いたフォルダーを確認します。'];
 export const NEXT = {
   host_key: setup, no_key: setup, login: setup, not_found: folder, empty: folder,
-  host_key_changed: ['重装或换过服务器：运行 ssh-keygen -R 加服务器的地址，再按顺序运行下面列出的命令。登录端口不是 22 时，地址写成 "[地址]:端口"，引号也要。都没有：先不要登录，问服务商。', 'If the server was installed again or replaced, run ssh-keygen -R with its address, then the commands listed below in order. If its SSH port is not 22, write "[address]:port", with the quotes. If it was not, do not log in, and ask the provider.', '서버를 다시 설치했거나 교체했다면 ssh-keygen -R 뒤에 서버 주소를 붙여 실행한 다음, 아래에서 표시되는 명령을 차례로 실행하세요. SSH 포트가 22가 아니면 따옴표까지 포함해 "[주소]:포트"로 적습니다. 그런 적이 없다면 로그인하지 말고 제공업체에 문의하세요.', 'サーバーを入れ直したか交換した場合は、ssh-keygen -R にサーバーのアドレスを付けて実行し、下で表示されるコマンドを順に実行します。SSH のポートが 22 でなければ、引用符も含めて "[アドレス]:ポート" と書きます。心当たりがなければ、ログインせずに事業者へ問い合わせます。'],
+  host_key_changed: ['重装或换过服务器：运行 ssh-keygen -R 加服务器的地址，再按顺序运行下面列出的命令。登录端口不是 22 时，地址写成 "[地址]:端口"，引号也要。都没有：先不要登录，问服务商。', 'If the server was installed again or replaced, run ssh-keygen -R with its address, then the commands listed below in order. If its SSH port is not 22, write "[address]:port", with the quotes. If neither happened, do not log in, and ask the provider.', '서버를 다시 설치했거나 교체했다면 ssh-keygen -R 뒤에 서버 주소를 붙여 실행한 다음, 아래에서 표시되는 명령을 차례로 실행하세요. SSH 포트가 22가 아니면 따옴표까지 포함해 "[주소]:포트"로 적습니다. 그런 적이 없다면 로그인하지 말고 제공업체에 문의하세요.', 'サーバーを入れ直したか交換した場合は、ssh-keygen -R にサーバーのアドレスを付けて実行し、下で表示されるコマンドを順に実行します。SSH のポートが 22 でなければ、引用符も含めて "[アドレス]:ポート" と書きます。心当たりがなければ、ログインせずに事業者へ問い合わせます。'],
   unreachable: ['看三件事：服务器开着没有，kyuu.yaml 里的地址和端口对不对，防火墙有没有放行这台电脑。', 'Check three things: the server is on, the address and port in kyuu.yaml are right, and the firewall of the server lets this computer in.', '세 가지를 확인하세요. 서버가 켜져 있는지, kyuu.yaml의 주소와 포트가 맞는지, 서버 방화벽이 이 컴퓨터를 허용하는지입니다.', '3 つ確認します。サーバーが動いているか、kyuu.yaml のアドレスとポートが正しいか、サーバーのファイアウォールがこのコンピューターを通すか。'],
   ports: ['在服务器上装好 ss 命令，软件包叫 iproute2 或 iproute。', 'Install the ss command on the server. The package is iproute2 or iproute.', '서버에 ss 명령을 설치하세요. 패키지 이름은 iproute2 또는 iproute입니다.', 'サーバーに ss コマンドを入れます。パッケージ名は iproute2 か iproute です。'],
 };

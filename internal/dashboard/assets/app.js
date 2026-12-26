@@ -200,7 +200,7 @@ const attackRow = (x, on = false) => html`<button class="row" data-open="${x.id}
 const gangRow = (i) => {
   const list = i.intrusions.map(attackById);
   const x = list.find((a) => doneCount(a) < 4) || list[0];
-  return html`<button class="row" data-open="${x.id}"><i class="dot ${i.handled ? 'good' : 'intr'}"></i><span class="grow"><b>${i.hosts.join(', ')}</b><span class="sub">${t('samePeople')} · ${t('attacksN', { n: list.length })}</span></span><span class="sub">${when(i.at)}</span>${d.interactive ? html`<span class="pill${i.handled ? ' good' : ' intr'}">${t(i.handled ? 'sDone' : 'todo')}</span>` : ''}</button>`;
+  return html`<button class="row" data-open="${x.id}"><i class="dot ${i.handled ? 'good' : 'intr'}"></i><span class="grow"><b>${i.hosts.join(', ')}</b><span class="sub">${t('samePeople')} · ${t('attacksN', { n: list.length })}</span></span><span class="sub">${when(i.at)}</span>${d.interactive ? html`<span class="pill${i.handled ? ' good' : ' intr'}">${t(i.handled ? 'sDone' : 'waits')}</span>` : ''}</button>`;
 };
 // The other attacks that probably have the same people behind them, and what says so.
 const gang = (x) => {

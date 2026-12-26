@@ -226,6 +226,13 @@ func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 	if len(entries) < 150 {
 		t.Fatalf("found only %d copy entries", len(entries))
 	}
+	seen := make(map[string]bool)
+	for _, e := range entry.FindAllStringSubmatch(scripts["i18n.js"], -1) {
+		if seen[e[1]] {
+			t.Errorf("%s is there twice, and the page shows only the last one", e[1])
+		}
+		seen[e[1]] = true
+	}
 	for _, e := range entries {
 		all := text.FindAllStringSubmatch(e[2], -1)
 		if len(all) != 4 {

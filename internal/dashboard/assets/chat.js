@@ -7,7 +7,7 @@ export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response
 const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse' };
 const DOING = { lead: 'gLead', surface: 'gSurface', identity: 'gIdentity', deception: 'gDeception', forensics: 'gForensics', response: 'gResponse' };
 const ICON = { surface: 'globe', identity: 'person', deception: 'file', forensics: 'box', response: 'wrench' };
-const STATUS = { idle: ['sIdle', ''], work: ['sWork', 'work'], done: ['sDone', 'good'], ask: ['sAsk', 'soon'], fail: ['sFail', 'soon'], todo: ['todo', 'intr'] };
+const STATUS = { idle: ['sIdle', ''], work: ['sWork', 'work'], done: ['sDone', 'good'], ask: ['sAsk', 'soon'], fail: ['sFail', 'soon'], todo: ['waits', 'intr'] };
 const GROUPS = ['incident', 'fix', 'check', 'talk'];
 // What the server adds to the conversation of an incident by itself.
 const NEWS = ['iFirst', 'iJoined', 'iJoinedMany', 'iAgain'];

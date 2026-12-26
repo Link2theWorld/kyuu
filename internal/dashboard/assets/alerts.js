@@ -7,7 +7,7 @@ const FALLBACK = {
   u: ['某个账号', 'an account', '한 계정', 'あるアカウント'],
   p: ['某个服务', 'a service', '한 서비스', 'あるサービス'],
   f: ['配置文件', 'a config file', '설정 파일', '設定ファイル'],
-  ip: ['多个地址', 'Several addresses', '여러 주소', '複数のアドレス'],
+  ip: ['多个地址', 'several addresses', '여러 주소', '複数のアドレス'],
 };
 
 const DO = {
@@ -45,11 +45,11 @@ const DO = {
 const FLAW = ['{p} 有已知漏洞', '{p} has a known flaw', '{p}에 알려진 취약점이 있습니다', '{p} に既知の脆弱性があります'];
 const SHARED_FILE = ['服务器上的每个账号都能读 {f} 里的密码', 'Every account on the server can read the passwords in {f}', '서버의 모든 계정이 {f}의 비밀번호를 읽을 수 있습니다', 'サーバーのどのアカウントでも {f} のパスワードを読めます'];
 const PLAINKEY = ['{f} 里写着明文密钥', '{f} holds a key in plain text', '{f}에 키가 그대로 적혀 있습니다', '{f} にキーがそのまま書かれています'];
-const OWNS = ['容器 {p} 能控制整台服务器', 'Container {p} can control the whole server', '컨테이너 {p}가 서버 전체를 제어할 수 있습니다', 'コンテナ {p} がサーバー全体を操作できます'];
-const ROOT = ['容器 {p} 以管理员身份运行', 'Container {p} runs as administrator', '컨테이너 {p}가 관리자 권한으로 실행됩니다', 'コンテナ {p} が管理者権限で動いています'];
-const FILES = ['容器 {p} 能读写服务器上的重要文件', 'Container {p} can change important server files', '컨테이너 {p}가 서버의 중요한 파일을 바꿀 수 있습니다', 'コンテナ {p} がサーバーの重要なファイルを変更できます'];
+const OWNS = ['容器 {p} 能控制整台服务器', 'Container {p} can control the whole server', '컨테이너 {p}이(가) 서버 전체를 제어할 수 있습니다', 'コンテナ {p} がサーバー全体を操作できます'];
+const ROOT = ['容器 {p} 以管理员身份运行', 'Container {p} runs as administrator', '컨테이너 {p}이(가) 관리자 권한으로 실행됩니다', 'コンテナ {p} が管理者権限で動いています'];
+const FILES = ['容器 {p} 能读写服务器上的重要文件', 'Container {p} can read and write important server files', '컨테이너 {p}이(가) 서버의 중요한 파일을 읽고 쓸 수 있습니다', 'コンテナ {p} がサーバーの重要なファイルを読み書きできます'];
 const POWER = ['容器 {p} 的权限过大', 'Container {p} has too much power', '컨테이너 {p}의 권한이 지나치게 큽니다', 'コンテナ {p} の権限が大きすぎます'];
-const SHARED = ['容器 {p} 没有和服务器隔开', 'Container {p} is not separated from the server', '컨테이너 {p}가 서버와 분리되어 있지 않습니다', 'コンテナ {p} がサーバーから分離されていません'];
+const SHARED = ['容器 {p} 没有和服务器隔开', 'Container {p} is not separated from the server', '컨테이너 {p}이(가) 서버와 분리되어 있지 않습니다', 'コンテナ {p} がサーバーから分離されていません'];
 const OPEN = ['{p} 对全网开放', '{p} is open to the internet', '{p}이(가) 인터넷에 열려 있습니다', '{p} が外部に公開されています'];
 
 const RULES = {
@@ -120,7 +120,7 @@ const RULES = {
   'secrets.static_env_token': [SHARED_FILE, 'drop'],
   'secrets.in_git': [['代码仓库收进了带密码的文件 {f}', 'The code repository holds {f}, a file with passwords', '코드 저장소에 비밀번호가 든 파일 {f}이(가) 들어 있습니다', 'コードのリポジトリに、パスワードの入ったファイル {f} が入っています'], 'move'],
   'secrets.on_website': [['网站访客能下载 {f}', 'Visitors of the website can download {f}', '웹사이트 방문자가 {f}을(를) 내려받을 수 있습니다', 'サイトの訪問者が {f} をダウンロードできます'], 'hide'],
-  'secrets.default_password': [['容器 {p} 用的是公开的默认密码', 'Container {p} uses a default password that everyone knows', '컨테이너 {p}가 누구나 아는 기본 비밀번호를 쓰고 있습니다', 'コンテナ {p} が誰でも知っている初期パスワードを使っています'], 'pass'],
+  'secrets.default_password': [['容器 {p} 用的是公开的默认密码', 'Container {p} uses a default password that everyone knows', '컨테이너 {p}이(가) 누구나 아는 기본 비밀번호를 쓰고 있습니다', 'コンテナ {p} が誰でも知っている初期パスワードを使っています'], 'pass'],
   'secrets.llm_gateway_key': [['别人能拿到 AI 网关的密钥', 'Others can get the key of the AI gateway', '다른 사람이 AI 게이트웨이의 키를 얻을 수 있습니다', '他の人が AI ゲートウェイのキーを手に入れられます'], 'secret'],
 
   // Containers
@@ -198,8 +198,8 @@ const RULES = {
   'ad.des_only_kerberos': [['{u} 用的加密方式太旧', '{u} uses outdated encryption', '{u}이(가) 오래된 암호화를 쓰고 있습니다', '{u} の暗号方式が古すぎます'], 'edit'],
   'ad.disabled_account_ssh_key': [['{u} 已停用，登录钥匙还能用', '{u} is disabled but its login key still works', '{u}은(는) 비활성인데 로그인 키가 살아 있습니다', '{u} は無効なのにログイン鍵が使えます'], 'delKey'],
   'ad.krbtgt_password_age': [['域的主密钥很久没换了', 'The domain master key is very old', '도메인 마스터 키가 오래되었습니다', 'ドメインのマスターキーが長く更新されていません'], 'pass'],
-  'ad.laps_missing': [['电脑的管理员密码没有定期更换', 'Computer admin passwords never rotate', '컴퓨터 관리자 비밀번호가 교체되지 않습니다', 'PC の管理者パスワードが定期更新されていません'], 'edit'],
-  'ad.machine_account_quota': [['普通员工能把电脑加进域', 'Any user can add computers to the domain', '일반 사용자가 컴퓨터를 도메인에 추가할 수 있습니다', '一般ユーザーが PC をドメインに追加できます'], 'edit'],
+  'ad.laps_missing': [['电脑的管理员密码没有定期更换', 'Computer admin passwords are not changed regularly', '컴퓨터 관리자 비밀번호가 정기적으로 바뀌지 않습니다', 'PC の管理者パスワードが定期更新されていません'], 'edit'],
+  'ad.machine_account_quota': [['普通员工能把电脑加进域', 'Ordinary users can add computers to the domain', '일반 사용자가 컴퓨터를 도메인에 추가할 수 있습니다', '一般ユーザーが PC をドメインに追加できます'], 'edit'],
   'ad.privileged_group_members': [['高权限组 {u} 里有成员', 'The powerful group {u} has members', '권한이 높은 그룹 {u}에 구성원이 있습니다', '強い権限を持つグループ {u} にメンバーがいます'], 'review'],
   'ad.privileged_not_protected_users': [['有管理员没加上额外保护', 'Some admins have no extra protection', '추가 보호가 없는 관리자가 있습니다', '追加の保護がない管理者がいます'], 'edit'],
   'ad.privileged_password_never_expires': [['管理员 {u} 的密码很久没换了', 'The password of admin {u} is very old', '관리자 {u}의 비밀번호가 오래되었습니다', '管理者 {u} のパスワードが長く変更されていません'], 'pass'],
@@ -244,6 +244,6 @@ export function alertCopy(a, i, t) {
   const act = rule[1] === 'upTo' && !vars.v ? 'wait' : rule[1];
   const title = fill(rule[0][i]);
   // An account name at the start keeps its own case.
-  const named = rule[0][i].startsWith('{');
+  const named = vars[rule[0][i].match(/^\{(\w+)\}/)?.[1]];
   return { title: named ? title : title[0].toUpperCase() + title.slice(1), action: fill(DO[act][i]) };
 }

@@ -36,7 +36,8 @@ func (l Lang) Alert(f core.Finding) (title, do string) {
 	}
 	pattern := column(rule[0], l)
 	title = fill(pattern, value)
-	if !strings.HasPrefix(pattern, "{") { // an account name at the start keeps its own case
+	name, _, _ := strings.Cut(strings.TrimPrefix(pattern, "{"), "}")
+	if !strings.HasPrefix(pattern, "{") || vars[name] == "" { // an account name at the start keeps its own case
 		first, size := utf8.DecodeRuneInString(title)
 		title = string(unicode.ToUpper(first)) + title[size:]
 	}
