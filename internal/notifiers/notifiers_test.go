@@ -3,11 +3,14 @@ package notifiers
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
 	"net/smtp"
 	"os"
 	"path/filepath"
@@ -292,7 +295,7 @@ func TestTelegramIndicatorsAndPayload(t *testing.T) {
 	idxIntr := strings.Index(text, "🟥 INTRUSION")
 	idxCrit := strings.Index(text, "🟧 CRITICAL")
 	idxHigh := strings.Index(text, "🟨 HIGH")
-	idxMed := strings.Index(text, "MEDIUM  golang.org/x/net")
+	idxMed := strings.Index(text, "MEDIUM  go.mod")
 	if idxIntr < 0 || idxCrit < 0 || idxHigh < 0 || idxMed < 0 {
 		t.Fatalf("missing expected Telegram indicators in text:\n%s", text)
 	}
@@ -493,7 +496,7 @@ func TestEmailResendAndRealMockSMTP(t *testing.T) {
 		if err := smtpMock.Notify(context.Background(), tc.ev); err != nil {
 			t.Fatalf("SMTP mock (%s): %v", tc.wantPrefix, err)
 		}
-		if !strings.Contains(rawMsg, "Subject: "+tc.wantPrefix) {
+		if subject, _ := readMail(t, rawMsg); !strings.HasPrefix(subject, tc.wantPrefix) {
 			t.Fatalf("expected Subject starting with %q, got:\n%s", tc.wantPrefix, rawMsg)
 		}
 	}
@@ -512,9 +515,30 @@ func TestEmailResendAndRealMockSMTP(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("real net/smtp Notify: %v", err)
 	}
-	if !strings.Contains(getReceived(), "Subject: [RECON] KYUU recon digest") {
+	if subject, body := readMail(t, getReceived()); !strings.HasPrefix(subject, "[RECON] KYUU recon digest") || !strings.Contains(body, "Total hits: 42") {
 		t.Fatalf("unexpected real SMTP message:\n%s", getReceived())
 	}
+}
+
+// readMail returns the subject and the text of a mail as a mail program shows them.
+func readMail(t *testing.T, raw string) (subject, body string) {
+	t.Helper()
+	msg, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("%v:\n%s", err, raw)
+	}
+	if subject, err = new(mime.WordDecoder).DecodeHeader(msg.Header.Get("Subject")); err != nil {
+		t.Fatal(err)
+	}
+	in := io.Reader(msg.Body)
+	if msg.Header.Get("Content-Transfer-Encoding") == "base64" {
+		in = base64.NewDecoder(base64.StdEncoding, in)
+	}
+	text, err := io.ReadAll(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return subject, string(text)
 }
 
 func startLocalMockSMTPServer(t *testing.T) (string, func() string) {

@@ -775,6 +775,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Store:    st,
 			Vault:    vault,
 			Registry: reg,
+			Language: cfg.Notifiers.Language,
 		})
 	}
 

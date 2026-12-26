@@ -56,6 +56,7 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 		Vault:                 secrets,
 		Authorizer:            authorizer,
 		MinimalDetail:         cfg.Notifiers.MinimalDetail,
+		Language:              cfg.Notifiers.Language,
 		NowFunc:               g.Now,
 		HTTPClient:            g.HTTPClient,
 		Callbacks: chatops.SlackActionCallbacks{
@@ -214,6 +215,7 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 		Vault:             secrets,
 		Authorizer:        authorizer,
 		MinimalDetail:     cfg.Notifiers.MinimalDetail,
+		Language:          cfg.Notifiers.Language,
 		HTTPClient:        g.HTTPClient,
 		Status: chatops.StatusProviderFunc(func(ctx context.Context) (*core.AuditReport, error) {
 			return buildStoredStatusReport(ctx, st, cfg, g.nowUTC())

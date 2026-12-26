@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 // maxListed is how many actions of one kind the console lists. The counts are of all.
@@ -166,7 +167,7 @@ func failureCode(text string) string {
 	case strings.Contains(text, "none of the sources can be blocked"):
 		return "sources"
 	}
-	return missReason(text)
+	return wording.MissReason(text)
 }
 
 // actionState says what is not settled about an action that is open.

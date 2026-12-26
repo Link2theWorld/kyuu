@@ -93,8 +93,16 @@ func FindingSystemPrompt(allowedTemplateIDs []string) string {
 	)
 }
 
-// IntrusionSystemPrompt builds the hardened system prompt for the <=5-line Attacker Intel Brief.
-func IntrusionSystemPrompt() string {
+// languageNames are those of core.MessageLanguages for a model.
+var languageNames = map[string]string{"zh-CN": "Simplified Chinese", "ko": "Korean", "ja": "Japanese"}
+
+// IntrusionSystemPrompt builds the hardened system prompt for the <=5-line Attacker Intel Brief. language is that of
+// messages, see notifiers.language.
+func IntrusionSystemPrompt(language string) string {
+	write := ""
+	if name := languageNames[core.MessageLanguage(language)]; name != "" {
+		write = "5. Write the lines in " + name + ".\n"
+	}
 	return fmt.Sprintf(
 		"You are KYUU's read-only intrusion briefing assistant.\n"+
 			"SECURITY BOUNDARY:\n"+
@@ -102,9 +110,9 @@ func IntrusionSystemPrompt() string {
 			"2. Summarize the confirmed internal decoy trigger in 1 to 5 short factual plain-text lines.\n"+
 			"3. Never output shell commands, code blocks, markdown backticks, exclamation marks (!), '100%%', 'guaranteed', or AI disclaimers.\n"+
 			"4. Preserve semantic placeholders (HOST_01, IP_PUB_01, PATH_01, etc.) verbatim.\n"+
-			"Respond ONLY with a valid JSON object matching this exact schema and no extra fields:\n"+
+			"%sRespond ONLY with a valid JSON object matching this exact schema and no extra fields:\n"+
 			"{\"lines\":[\"line 1\",\"line 2\"]}",
-		UntrustedDataBegin, UntrustedDataEnd,
+		UntrustedDataBegin, UntrustedDataEnd, write,
 	)
 }
 

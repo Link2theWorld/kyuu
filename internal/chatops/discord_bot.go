@@ -15,6 +15,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/notifiers"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 const (
@@ -111,6 +112,7 @@ type DiscordBot struct {
 	Traps             TrapProvider
 	Authorizer        *Authorizer
 	MinimalDetail     bool
+	Language          string // see notifiers.language
 	HTTPClient        *http.Client
 }
 
@@ -375,19 +377,20 @@ func (b *DiscordBot) HandleInteraction(ctx context.Context, inter discordInterac
 	if inter.Type == DiscordInteractionPing {
 		return DiscordInteractionResponse{Type: DiscordResponsePong}
 	}
+	l := wording.Of(b.Language)
 	if inter.Type == DiscordInteractionMessageComponent {
 		uid := inter.actorID()
 		cid := strings.TrimSpace(inter.Data.CustomID)
 		if b.Authorizer == nil {
-			return ephemeralTextResponse("Mutation rejected · audit ledger required")
+			return ephemeralTextResponse(l.Say("noLedger", nil))
 		}
 		if err := b.Authorizer.AuthorizeMutation("discord", uid, cid, cid, nil); err != nil {
-			return ephemeralTextResponse("Action rejected · user not in approver allowlist")
+			return ephemeralTextResponse(l.Say("notApprover", nil))
 		}
 		return ephemeralTextResponse("Action recorded · " + notifiers.CleanCopy(cid))
 	}
 	if inter.Type != DiscordInteractionApplicationCommand || !strings.EqualFold(inter.Data.Name, "kyuu") {
-		return ephemeralTextResponse("Unsupported command")
+		return ephemeralTextResponse(l.Say("badCommand", nil))
 	}
 
 	sub := "status"
@@ -401,21 +404,23 @@ func (b *DiscordBot) HandleInteraction(ctx context.Context, inter discordInterac
 	case "trap":
 		return b.handleTrapCommand(ctx)
 	default:
-		return ephemeralTextResponse("Unknown subcommand · supported: status, trap")
+		return ephemeralTextResponse(l.Say("badSub", nil))
 	}
 }
 
 func (b *DiscordBot) handleStatusCommand(ctx context.Context) DiscordInteractionResponse {
+	l := wording.Of(b.Language)
 	if b.Status == nil {
-		return ephemeralTextResponse("Status provider not configured")
+		return ephemeralTextResponse(l.Say("noStatus", nil))
 	}
 	report, err := b.Status.CurrentStatus(ctx)
 	if err != nil {
-		return ephemeralTextResponse("Status unavailable")
+		return ephemeralTextResponse(l.Say("statusFailed", nil))
 	}
 	ev := core.NotificationEvent{
 		Kind:          core.NotifyAuditSummary,
 		MinimalDetail: b.MinimalDetail,
+		Language:      b.Language,
 		Report:        report,
 	}
 	rendered := notifiers.FormatNotification(ev, b.MinimalDetail, notifiers.PlainRiskLabel)
@@ -446,12 +451,13 @@ func (b *DiscordBot) handleStatusCommand(ctx context.Context) DiscordInteraction
 }
 
 func (b *DiscordBot) handleTrapCommand(ctx context.Context) DiscordInteractionResponse {
+	l := wording.Of(b.Language)
 	if b.Traps == nil {
-		return ephemeralTextResponse("Trap provider not configured")
+		return ephemeralTextResponse(l.Say("noDecoys", nil))
 	}
 	traps, err := b.Traps.ActiveTraps(ctx)
 	if err != nil {
-		return ephemeralTextResponse("Trap inventory unavailable")
+		return ephemeralTextResponse(l.Say("decoysFailed", nil))
 	}
 
 	if b.MinimalDetail {
@@ -467,16 +473,16 @@ func (b *DiscordBot) handleTrapCommand(ctx context.Context) DiscordInteractionRe
 				externalActive++
 			}
 		}
-		summary := fmt.Sprintf("Internal active: %d · External active: %d · Inactive: %d", internalActive, externalActive, inactive)
+		summary := l.Say("decoyCounts", wording.Vars{"in": internalActive, "out": externalActive, "off": inactive})
 		return DiscordInteractionResponse{
 			Type: DiscordResponseChannelMessageWithData,
 			Data: &DiscordInteractionData{
 				Embeds: []DiscordEmbed{
 					{
-						Title:       "KYUU traps",
+						Title:       l.Say("decoyTitle", nil),
 						Description: summary,
 						Fields: []DiscordEmbedField{
-							{Name: "Local inspection", Value: "View details locally: kyuu trap plan"},
+							{Name: l.Say("local", nil), Value: l.Say("locally", wording.Vars{"cmd": "kyuu trap plan"})},
 						},
 					},
 				},
@@ -490,7 +496,7 @@ func (b *DiscordBot) handleTrapCommand(ctx context.Context) DiscordInteractionRe
 			Type: DiscordResponseChannelMessageWithData,
 			Data: &DiscordInteractionData{
 				Embeds: []DiscordEmbed{
-					{Title: "KYUU traps", Description: "No traps issued"},
+					{Title: l.Say("decoyTitle", nil), Description: l.Say("decoysNone", nil)},
 				},
 				Flags: DiscordFlagEphemeral,
 			},
@@ -500,17 +506,14 @@ func (b *DiscordBot) handleTrapCommand(ctx context.Context) DiscordInteractionRe
 	fields := make([]DiscordEmbedField, 0, len(traps))
 	activeCount := 0
 	for _, tr := range traps {
-		state := "inactive"
+		state := l.Say("inactive", nil)
 		if tr.Active {
-			state = "active"
+			state = l.Say("active", nil)
 			activeCount++
 		}
-		tier := string(tr.Tier)
-		if tier == "" {
-			tier = "internal"
-		}
-		host := notifiers.CleanCopy(firstNonEmpty(tr.Host, tr.TargetID, "Unknown"))
-		loc := notifiers.CleanCopy(notifiers.DefangURLsInText(firstNonEmpty(tr.Location, "Unknown")))
+		tier := l.Say(firstNonEmpty(string(tr.Tier), string(core.TrapTierInternal)), nil)
+		host := notifiers.CleanCopy(firstNonEmpty(tr.Host, tr.TargetID, l.Say("unknown", nil)))
+		loc := notifiers.CleanCopy(notifiers.DefangURLsInText(firstNonEmpty(tr.Location, l.Say("unknown", nil))))
 		valParts := []string{state, tier, host, loc}
 		if rawURL := firstNonEmpty(tr.DefangedURL, tr.CallbackURL); rawURL != "" {
 			valParts = append(valParts, core.DefangURL(rawURL))
@@ -527,8 +530,8 @@ func (b *DiscordBot) handleTrapCommand(ctx context.Context) DiscordInteractionRe
 		Data: &DiscordInteractionData{
 			Embeds: []DiscordEmbed{
 				{
-					Title:       fmt.Sprintf("KYUU traps · %d active", activeCount),
-					Description: fmt.Sprintf("Total issued: %d", len(traps)),
+					Title:       l.Say("decoysActive", wording.Vars{"n": activeCount}),
+					Description: l.Say("decoysAll", wording.Vars{"n": len(traps)}),
 					Fields:      fields,
 				},
 			},

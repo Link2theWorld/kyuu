@@ -3,14 +3,17 @@ package notifiers
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
@@ -131,19 +134,29 @@ func buildRFC5322Message(from string, to []string, subject, body string) []byte 
 			cleanTo = append(cleanTo, c)
 		}
 	}
-	cleanSubj := sanitizeMailHeader(subject)
+	// Plain ASCII stays as it is. A long header goes over several lines.
+	cleanSubj := strings.ReplaceAll(mime.BEncoding.Encode("UTF-8", sanitizeMailHeader(subject)), "?= =?", "?=\r\n =?")
 	normalizedBody := strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n")
+	if !strings.HasSuffix(normalizedBody, "\r\n") {
+		normalizedBody += "\r\n"
+	}
 
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "From: %s\r\n", cleanFrom)
 	fmt.Fprintf(&buf, "To: %s\r\n", strings.Join(cleanTo, ", "))
 	fmt.Fprintf(&buf, "Subject: %s\r\n", cleanSubj)
 	buf.WriteString("MIME-Version: 1.0\r\n")
-	buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n\r\n")
-	buf.WriteString(normalizedBody)
-	if !strings.HasSuffix(normalizedBody, "\r\n") {
-		buf.WriteString("\r\n")
+	buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+	if strings.ContainsFunc(normalizedBody, func(r rune) bool { return r > unicode.MaxASCII }) {
+		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		for enc := base64.StdEncoding.EncodeToString([]byte(normalizedBody)); enc != ""; {
+			line := enc[:min(len(enc), 76)]
+			enc = enc[len(line):]
+			buf.WriteString(line + "\r\n")
+		}
+		return buf.Bytes()
 	}
+	buf.WriteString("\r\n" + normalizedBody)
 	return buf.Bytes()
 }
 
@@ -185,6 +198,25 @@ func BuildChannelNotifier(ch core.NotifierChannelConfig, globalMinimal bool, vau
 	}
 }
 
+// inLanguage is a channel that says everything in one language.
+type inLanguage struct {
+	core.Notifier
+	language string
+}
+
+func (n inLanguage) Notify(ctx context.Context, ev core.NotificationEvent) error {
+	ev.Language = n.language
+	return n.Notifier.Notify(ctx, ev)
+}
+
+func buildConfigured(ch core.NotifierChannelConfig, cfg core.NotifiersConfig, vault SecretGetter, client *http.Client) (core.Notifier, error) {
+	n, err := BuildChannelNotifier(ch, cfg.MinimalDetail, vault, client)
+	if err != nil {
+		return nil, err
+	}
+	return inLanguage{n, cfg.Language}, nil
+}
+
 // RegisterConfigured instantiates and registers all enabled notification channels into reg.
 func RegisterConfigured(reg *core.Registry, cfg core.NotifiersConfig, vault SecretGetter, client *http.Client) error {
 	if reg == nil {
@@ -194,7 +226,7 @@ func RegisterConfigured(reg *core.Registry, cfg core.NotifiersConfig, vault Secr
 		if !ch.Enabled {
 			continue
 		}
-		n, err := BuildChannelNotifier(ch, cfg.MinimalDetail, vault, client)
+		n, err := buildConfigured(ch, cfg, vault, client)
 		if err != nil {
 			return err
 		}
@@ -218,7 +250,7 @@ func NewDispatcher(cfg core.NotifiersConfig, vault SecretGetter, client *http.Cl
 		if !ch.Enabled {
 			continue
 		}
-		n, err := BuildChannelNotifier(ch, cfg.MinimalDetail, vault, client)
+		n, err := buildConfigured(ch, cfg, vault, client)
 		if err != nil {
 			return nil, err
 		}

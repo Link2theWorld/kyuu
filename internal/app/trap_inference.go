@@ -195,7 +195,7 @@ func RunTrapInferenceListen(ctx context.Context, g GlobalOptions, opts TrapInfer
 		if err != nil {
 			return err
 		}
-		explainer = llm.NewExplainer(llm.ExplainerConfig{LLM: cfg.LLM, Client: client, Store: st, Vault: vault, Registry: reg})
+		explainer = llm.NewExplainer(llm.ExplainerConfig{LLM: cfg.LLM, Client: client, Store: st, Vault: vault, Registry: reg, Language: cfg.Notifiers.Language})
 	}
 	var outMu sync.Mutex
 	writeOut := func(line string) {

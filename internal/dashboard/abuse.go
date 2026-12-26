@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 const (
@@ -122,7 +123,7 @@ func (s *Server) homeAbuse(ctx context.Context) (*HomeAbuse, error) {
 		out.LeftOut = append(out.LeftOut, HomeLeftOut{escapeUntrustedField(l.Address, 64), cleanSafeProse(l.Why)})
 	}
 	for _, f := range state.Unread {
-		out.Unread = append(out.Unread, HomeMiss{Kind: f.Kind, ID: escapeUntrustedField(f.ID, 160), Why: missReason(f.Error)})
+		out.Unread = append(out.Unread, HomeMiss{Kind: f.Kind, ID: escapeUntrustedField(f.ID, 160), Why: wording.MissReason(f.Error)})
 	}
 	over := 0
 	for _, r := range reports {

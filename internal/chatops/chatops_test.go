@@ -297,7 +297,7 @@ func TestSlackInteractiveCardsMinimalDetailRedactsTopLevelFallbackText(t *testin
 		Remediation: core.RemediationPlan{TemplateID: "ID-01/remove-orphan-ssh-key"},
 	}
 
-	card := BuildInteractiveFindingCard(finding, true)
+	card := BuildInteractiveFindingCard(finding, true, "")
 	rawCard, err := json.Marshal(card)
 	if err != nil {
 		t.Fatalf("marshal minimal finding card: %v", err)
@@ -329,7 +329,7 @@ func TestSlackInteractiveCardsMinimalDetailRedactsTopLevelFallbackText(t *testin
 		Trap:     core.IssuedTrap{Host: "host-02", Location: "/srv/app/.env.bak", CallbackURL: "https://canary.acme.dev/t/99"},
 		Event:    core.TrapTriggerEvent{Host: "host-02", SourceIP: "198.51.100.77"},
 	}
-	intrCard := BuildInteractiveIntrusionCard(intrAlert, true)
+	intrCard := BuildInteractiveIntrusionCard(intrAlert, true, "")
 	rawIntr, _ := json.Marshal(intrCard)
 	intrStr := string(rawIntr)
 	for _, sensitive := range []string{"host-02", "198.51.100.77", ".env.bak", "canary.acme.dev"} {

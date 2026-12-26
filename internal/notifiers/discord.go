@@ -18,24 +18,6 @@ type DiscordNotifier struct {
 	Client         *http.Client
 }
 
-type discordEmbed struct {
-	Title       string              `json:"title"`
-	Description string              `json:"description,omitempty"`
-	Color       *int                `json:"color,omitempty"`
-	Fields      []discordEmbedField `json:"fields,omitempty"`
-	Footer      *discordEmbedFooter `json:"footer,omitempty"`
-}
-
-type discordEmbedField struct {
-	Name   string `json:"name"`
-	Value  string `json:"value"`
-	Inline bool   `json:"inline,omitempty"`
-}
-
-type discordEmbedFooter struct {
-	Text string `json:"text"`
-}
-
 // NewDiscordNotifier constructs a DiscordNotifier from NotifierChannelConfig.
 func NewDiscordNotifier(ch core.NotifierChannelConfig, globalMinimal bool, vault SecretGetter, client *http.Client) *DiscordNotifier {
 	return &DiscordNotifier{
@@ -61,21 +43,5 @@ func (n *DiscordNotifier) Notify(ctx context.Context, ev core.NotificationEvent)
 		return err
 	}
 	rendered := FormatNotification(ev, n.MinimalDetail, PlainRiskLabel)
-	fields := make([]discordEmbedField, 0, len(rendered.Fields)+1)
-	for _, f := range rendered.Fields {
-		fields = append(fields, discordEmbedField{Name: f.Name, Value: f.Value, Inline: f.Inline})
-	}
-	if rendered.ActionsLine != "" {
-		fields = append(fields, discordEmbedField{Name: "Actions", Value: rendered.ActionsLine})
-	}
-	embed := discordEmbed{
-		Title:       rendered.Title,
-		Description: strings.Join(rendered.SummaryLines, "\n"),
-		Color:       rendered.DiscordColor,
-		Fields:      fields,
-	}
-	if rendered.Footer != "" {
-		embed.Footer = &discordEmbedFooter{Text: rendered.Footer}
-	}
-	return postJSON(ctx, n.Client, "discord", webhookURL, nil, map[string]any{"embeds": []discordEmbed{embed}})
+	return postJSON(ctx, n.Client, "discord", webhookURL, nil, map[string]any{"embeds": []discordEmbed{newDiscordEmbed(rendered)}})
 }

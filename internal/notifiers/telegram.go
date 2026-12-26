@@ -62,7 +62,7 @@ func (n *TelegramNotifier) Notify(ctx context.Context, ev core.NotificationEvent
 	rendered := FormatNotification(ev, n.MinimalDetail, TelegramLabel)
 	payload := map[string]any{
 		"chat_id":                  strings.TrimSpace(n.ChatID),
-		"text":                     rendered.PlainText,
+		"text":                     fitText(rendered.PlainText, maxTelegramText, utf16Len),
 		"disable_web_page_preview": true,
 	}
 	return postJSON(ctx, n.Client, "telegram", targetURL, nil, payload)

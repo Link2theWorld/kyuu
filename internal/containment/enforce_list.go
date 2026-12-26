@@ -409,7 +409,7 @@ func (e *Enforcer) tryAdded(ctx context.Context, rec *core.EnforcementRecord, c 
 		return taken, errors.Join(err, serr)
 	case taken:
 		told := *rec
-		told.Reason, told.Candidate = why, encodeList(c, added)
+		told.Reason, told.Ended, told.Candidate = why, core.EndedWorse, encodeList(c, added)
 		err = errors.Join(err, e.ledger(LedgerEnforcementReleased, e.cfg.Actor, *rec, map[string]string{"sources": strconv.Itoa(len(added)), "why": why}))
 		e.notify(ctx, told, core.NoticeUndone)
 		return true, err

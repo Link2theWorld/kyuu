@@ -72,5 +72,5 @@ func (n *NtfyNotifier) Notify(ctx context.Context, ev core.NotificationEvent) er
 	rendered := FormatNotification(ev, n.MinimalDetail, PlainRiskLabel)
 	headers["Title"] = sanitizeMailHeader(rendered.Title)
 	headers["Priority"] = rendered.NtfyPriority
-	return postRaw(ctx, n.Client, "ntfy", targetURL, headers, []byte(rendered.PlainText))
+	return postRaw(ctx, n.Client, "ntfy", targetURL, headers, []byte(fitText(rendered.PlainText, maxNtfyBody, byteLen)))
 }

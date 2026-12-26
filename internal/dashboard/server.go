@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard/assets"
 	"github.com/Link2theWorld/kyuu/internal/i18n"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -204,7 +205,7 @@ var assetTypes = map[string]string{
 
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	contentType, ok := assetTypes[path.Ext(r.URL.Path)]
-	data, err := embeddedAssets.ReadFile(strings.TrimPrefix(r.URL.Path, "/"))
+	data, err := assets.FS.ReadFile(strings.TrimPrefix(r.URL.Path, "/assets/"))
 	if !ok || err != nil {
 		http.NotFound(w, r)
 		return

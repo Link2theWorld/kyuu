@@ -149,6 +149,8 @@ docker build -t kyuu:v0.10.0 .
 
 Findings route straight to the tools you already check: **Telegram, ntfy, Email, Discord, Slack, Microsoft Teams, PagerDuty, Linear, GitHub Issues, GitLab Issues, Jira Cloud, SARIF v2.1.0, JSONL, and self-contained HTML reports**.
 
+Messages come in English, Chinese, Korean, or Japanese (`notifiers.language: en | zh-CN | ko | ja`).
+
 ---
 
 ## The CTEM cycle in KYUU
@@ -708,7 +710,8 @@ kyuu forensics verify <bundle.kyuu-evidence.tar.gz>
 kyuu init [--non-interactive] [--host <id=user@host:port>] [--ssh-key <path>] [--known-hosts <path>]
           [--fixture-dir <dir>] [--github-user <user>] [--trusted-key <pubkey-or-fp>]
           [--ntfy-url <url>] [--discord-webhook <url>] [--slack-webhook <url>]
-          [--telegram-token <tok> --telegram-chat <id>] [--github-token <tok>]
+          [--telegram-token <tok> --telegram-chat <id>] [--message-language <en|zh-CN|ko|ja>]
+          [--github-token <tok>]
           [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|claude-code|codex|antigravity|none>]
           [--external-view <none|shodan_internetdb|external_probe|both>] [--write-target-script <dir>]
 kyuu init --ssh-key-only [--ssh-key <path>] [--write-target-script <dir>]
@@ -777,7 +780,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | `trust` | v0.1 | `github_users`, `trusted_ssh_key_fingerprints`, `trusted_ssh_public_keys` |
 | `external_view` | v0.1 | `mode` (`none` / `shodan_internetdb` / `external_probe` / `both`), `probe_endpoint`, `probe_auth_vault_ref` |
 | `llm` | v0.1 | `provider` (`none` / `auto` / `anthropic` / `openai` / `gemini` / `deepseek` / `openai_compatible` / `vllm` / `ollama` / `claude-code` / `codex` / `antigravity`), `base_url`, `model`, `api_key_vault_ref`, `no_llm`, `daily_token_budget`, `monthly_token_budget` |
-| `notifiers` | v0.1–v0.3 | `minimal_detail`, `channels[]` (`id`, `type`, `enabled`, `minimal_detail`, `endpoint`, `secret_vault_ref`, `options`; `buttons: "true"` under `options` of a Slack channel puts Approve and Deny under requests, for `chatops.slack`) |
+| `notifiers` | v0.1–v0.3 | `minimal_detail`, `language` (of all messages and chat replies: `en`, `zh-CN`, `ko`, or `ja`, default `en`; also of the tags in e-mail subjects), `channels[]` (`id`, `type`, `enabled`, `minimal_detail`, `endpoint`, `secret_vault_ref`, `options`; `buttons: "true"` under `options` of a Slack channel puts Approve and Deny under requests, for `chatops.slack`) |
 | `serve` | v0.1 | `listen_addr`, `audit_interval`, `canary_callback_url`, `canary_hmac_vault_ref` |
 | `storage` | v0.1 | `db_path`, `vault_path`, `ledger_path`, `intel_dir`, `retention_days` (default `90`) |
 | `egress` | v0.2 | `enabled`, `window`, `long_connection_threshold`, `suspicious_ports`, `infra_containers`, `approved_persistent_domains`, `approved_persistent_processes`, `approved_buckets`, `approved_endpoints`, `malicious_ips`, `malicious_domains`, `dns_resolvers`, `newly_registered_domain` (`enabled` [default `false`], `max_age_days`, `rdap_base_url`), `oob_services` (`extra[]` [`name`, `kind`, `domains`], `exempt[]`) |

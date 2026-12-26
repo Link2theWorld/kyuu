@@ -1194,6 +1194,7 @@ func NoticeOf(event string, recs ...core.EnforcementRecord) core.EnforcementNoti
 			Subject:   r.About(),
 			Summary:   r.Summary,
 			Reason:    r.Reason,
+			Ended:     r.Ended,
 			Severity:  r.Severity,
 			ExpiresAt: r.ExpiresAt,
 			Owner:     r.Owner,

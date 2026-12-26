@@ -62,13 +62,13 @@ func (n *TeamsNotifier) Notify(ctx context.Context, ev core.NotificationEvent) e
 			if item.History != "" {
 				val += " · " + item.History
 			}
-			if item.Fix != "" {
-				val += " · Fix " + item.Fix
+			if item.Next() != "" {
+				val += " · " + rendered.Lang.Label(rendered.Lang.Say("fix", nil), item.Next())
 			}
 			if item.TicketURL != "" {
 				val += " · " + item.TicketURL
 			}
-			facts = append(facts, map[string]string{"title": PlainRiskLabel(item.Severity) + "  " + item.Title, "value": val})
+			facts = append(facts, map[string]string{"title": item.Label + "  " + item.Title, "value": val})
 		}
 	} else {
 		for _, f := range rendered.Fields {

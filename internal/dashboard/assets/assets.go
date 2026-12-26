@@ -1,0 +1,8 @@
+// Package assets holds the files of the web console. Messages take their wording from the copy tables here too, see
+// internal/wording.
+package assets
+
+import "embed"
+
+//go:embed *.css *.js *.png levels/*.css levels/*.js
+var FS embed.FS

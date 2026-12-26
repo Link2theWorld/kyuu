@@ -43,6 +43,7 @@ type InitOptions struct {
 	TelegramToken        string
 	TelegramChat         string
 	TelegramAPIURL       string
+	MessageLanguage      string // see notifiers.language
 	GitHubToken          string
 	LLMProvider          string
 	LLMURL               string
@@ -206,6 +207,16 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	}
 	if ep := strings.TrimSpace(opts.ProbeEndpoint); ep != "" {
 		cfg.ExternalView.ProbeEndpoint = ep
+	}
+
+	if raw := strings.TrimSpace(opts.MessageLanguage); raw != "" {
+		language := core.MessageLanguage(raw)
+		if language == "" {
+			return InitResult{}, fmt.Errorf("app: unsupported --message-language %q (want %s)", raw, strings.Join(core.MessageLanguages, ", "))
+		}
+		if language != core.MessageLanguage(cfg.Notifiers.Language) {
+			cfg.Notifiers.Language = language
+		}
 	}
 
 	// Parse fixture directories (supports single host dir, parent bundle dir, or manifest.json dir).
@@ -617,6 +628,13 @@ func (w *initWizard) askSettings(opts *InitOptions, cfg *core.Config) error {
 	}
 	if opts.DiscordWebhook == "" {
 		opts.DiscordWebhook = ask("Discord webhook URL (blank to skip)", "")
+	}
+	hasChannel := opts.NtfyURL+opts.DiscordWebhook+opts.SlackWebhook+opts.TelegramToken != "" || len(cfg.Notifiers.Channels) > 0
+	for opts.MessageLanguage == "" && hasChannel && w.scanner.Err() == nil {
+		answer := ask("Language of messages ("+strings.Join(core.MessageLanguages, ", ")+")", core.MessageLanguage(cfg.Notifiers.Language))
+		if opts.MessageLanguage = core.MessageLanguage(answer); opts.MessageLanguage == "" {
+			_, _ = fmt.Fprintf(out, " %q is not one of them\n", answer)
+		}
 	}
 	if opts.LLMProvider == "" && opts.LLMAPIKey == "" && !cfg.LLM.Enabled() {
 		key := ask("LLM API key for Claude, OpenAI, Gemini, or DeepSeek, detected automatically and stored in the encrypted vault (blank for local Ollama or none)", "")

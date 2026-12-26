@@ -9,6 +9,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 const (
@@ -34,14 +35,6 @@ var (
 	multiSpacePattern = regexp.MustCompile(`[ \t]{2,}`)
 	ipLikePattern     = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
 )
-
-// DefaultResponseActions lists the canonical intrusion response actions.
-var DefaultResponseActions = []string{
-	"Isolate host",
-	"Block source",
-	"Rotate credentials",
-	"Review logins",
-}
 
 // RiskLabelFunc formats a core.RiskLevel label for a specific notification channel.
 type RiskLabelFunc func(core.RiskLevel) string
@@ -165,28 +158,21 @@ func NtfyPriority(ev core.NotificationEvent) string {
 	}
 }
 
-// EmailSubjectPrefix returns the bracketed email subject tag:
+// EmailSubjectPrefix returns the bracketed email subject tag, in English
 // [INTRUSION], [CRITICAL], [HIGH], [AUDIT], [RECON], [ENFORCE], or [NOTICE].
 func EmailSubjectPrefix(ev core.NotificationEvent) string {
-	if EffectiveKind(ev) == core.NotifyReconDigest {
-		return "[RECON]"
-	}
-	if EffectiveKind(ev) == core.NotifyEnforcement {
-		return "[ENFORCE]"
-	}
-	if EffectiveKind(ev) == core.NotifyLiveFinding {
-		return "[NOTICE]"
-	}
-	switch DominantRisk(ev) {
-	case core.RiskIntrusion:
-		return "[INTRUSION]"
-	case core.RiskCritical:
-		return "[CRITICAL]"
-	case core.RiskHigh:
-		return "[HIGH]"
+	l, tag := wording.Of(ev.Language), ""
+	switch risk := DominantRisk(ev); {
+	case EffectiveKind(ev) == core.NotifyEnforcement:
+		tag = l.Say("tagBlock", nil)
+	case EffectiveKind(ev) == core.NotifyLiveFinding:
+		tag = l.Say("tagLive", nil)
+	case risk == core.RiskIntrusion || risk == core.RiskCritical || risk == core.RiskHigh || risk == core.RiskRecon:
+		tag = l.Level(risk)
 	default:
-		return "[AUDIT]"
+		tag = l.Say("tagAudit", nil)
 	}
+	return "[" + tag + "]"
 }
 
 // DiscordColor returns the Discord embed sidebar color, or nil when no color bar applies.
@@ -276,7 +262,8 @@ type RenderedFindingItem struct {
 	Label     string
 	Title     string
 	Meta      string
-	Fix       string
+	Do        string // what to do, in words
+	Fix       string // the template of the fix
 	History   string
 	ShortID   string
 	TicketURL string
@@ -284,6 +271,7 @@ type RenderedFindingItem struct {
 
 // RenderedNotification holds channel-ready, sanitized notification fields and text.
 type RenderedNotification struct {
+	Lang          wording.Lang
 	Kind          core.NotificationKind
 	Minimal       bool
 	DominantRisk  core.RiskLevel
@@ -298,9 +286,13 @@ type RenderedNotification struct {
 	Fields        []RenderedField
 	Findings      []RenderedFindingItem
 	ShowCommands  []string
+	ActionsLabel  string
 	ActionsLine   string
 	Footer        string
 }
+
+// Next says what to do about the finding.
+func (i RenderedFindingItem) Next() string { return firstNonEmpty(i.Do, i.Fix) }
 
 // FormatNotification renders a NotificationEvent applying MinimalDetail redaction, URL defanging, and per-channel formatting rules.
 func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn RiskLabelFunc) RenderedNotification {
@@ -310,8 +302,14 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 	minimal := ev.MinimalDetail || channelMinimal
 	kind := EffectiveKind(ev)
 	prefix := EmailSubjectPrefix(ev)
+	lang := wording.Of(ev.Language)
+	inEnglish := labelFn
+	labelFn = func(level core.RiskLevel) string {
+		return strings.Replace(inEnglish(level), PlainRiskLabel(level), lang.Level(level), 1)
+	}
 
 	out := RenderedNotification{
+		Lang:          lang,
 		Kind:          kind,
 		Minimal:       minimal,
 		DominantRisk:  DominantRisk(ev),
@@ -319,6 +317,7 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 		NtfyPriority:  NtfyPriority(ev),
 		DiscordColor:  DiscordColor(ev),
 		SlackColor:    SlackColor(ev),
+		ActionsLabel:  lang.Say("commands", nil),
 	}
 
 	switch kind {
@@ -338,51 +337,53 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 	return out
 }
 
+// viewLocally says where the details of a message without them are.
+func viewLocally(l wording.Lang, cmd string) string {
+	return l.Say("locally", wording.Vars{"cmd": cmd})
+}
+
 func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, minimal bool, labelFn RiskLabelFunc) {
+	l := out.Lang
+	zeroTrust := l.Say("zeroTrust", nil)
 	if report == nil {
-		out.Title = "KYUU audit summary"
-		out.SummaryLines = []string{"Zero trust N/A · 0/6", labelFn(core.RiskPass) + " 0"}
+		out.Title = l.Say("audit", nil)
+		out.SummaryLines = []string{zeroTrust + " " + l.Score(core.ZeroTrustScore{}), labelFn(core.RiskPass) + " 0"}
 		out.PlainText = out.Title + "\n" + strings.Join(out.SummaryLines, "\n")
 		return
 	}
 
-	ztSummary := "Zero trust " + CleanCopy(report.ZeroTrust.Summary())
+	score := CleanCopy(l.Score(report.ZeroTrust))
+	ztSummary := zeroTrust + " " + score
 	pushed := report.PushFindings
 	if len(pushed) == 0 && len(report.Findings) > 0 {
 		pushed = core.SelectTopPushFindings(report.Findings)
 	}
 
 	if minimal {
-		out.Title = "KYUU audit summary"
-		countsLine := formatSeverityCounts(report, labelFn)
+		out.Title = l.Say("audit", nil)
+		countsLine := formatSeverityCounts(l, report, labelFn)
 		out.SummaryLines = []string{ztSummary, countsLine}
 		out.Fields = []RenderedField{
-			{Name: "Zero trust", Value: CleanCopy(report.ZeroTrust.Summary()), Inline: true},
-			{Name: "Counts", Value: countsLine, Inline: true},
+			{Name: zeroTrust, Value: score, Inline: true},
+			{Name: l.Say("counts", nil), Value: countsLine, Inline: true},
 		}
 		seenIDs := make(map[string]bool)
-		for _, intr := range report.ActiveIntrusions {
-			id := safeOpaqueID(intr.ID, "intrusion", intr.Trap.Host, intr.Event.Host, intr.Event.SourceIP, intr.Trap.Location)
+		show := func(id string) {
 			if !seenIDs[id] {
 				seenIDs[id] = true
-				out.ShowCommands = append(out.ShowCommands, "View details locally: kyuu show "+id)
+				out.ShowCommands = append(out.ShowCommands, viewLocally(l, "kyuu show "+id))
 			}
+		}
+		for _, intr := range report.ActiveIntrusions {
+			show(safeOpaqueID(intr.ID, "intrusion", intr.Trap.Host, intr.Event.Host, intr.Event.SourceIP, intr.Trap.Location))
 		}
 		for _, f := range pushed {
-			id := safeFindingShowID(f)
-			if !seenIDs[id] {
-				seenIDs[id] = true
-				out.ShowCommands = append(out.ShowCommands, "View details locally: kyuu show "+id)
-			}
+			show(safeFindingShowID(f))
 		}
 		if len(out.ShowCommands) == 0 {
-			id := safeOpaqueID(report.ID, "audit")
-			out.ShowCommands = append(out.ShowCommands, "View details locally: kyuu show "+id)
+			show(safeOpaqueID(report.ID, "audit"))
 		}
-		out.Fields = append(out.Fields, RenderedField{
-			Name:  "Local inspection",
-			Value: strings.Join(out.ShowCommands, "\n"),
-		})
+		out.Fields = append(out.Fields, RenderedField{Name: l.Say("local", nil), Value: strings.Join(out.ShowCommands, "\n")})
 		lines := append([]string{out.Title}, out.SummaryLines...)
 		lines = append(lines, out.ShowCommands...)
 		out.PlainText = strings.Join(lines, "\n")
@@ -393,21 +394,14 @@ func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, min
 	if hostCount <= 0 && len(report.TargetIDs) > 0 {
 		hostCount = len(report.TargetIDs)
 	}
-	dateStr := formatDateUTC(report.GeneratedAt)
-	hostWord := "hosts"
-	if hostCount == 1 {
-		hostWord = "host"
-	}
-	out.Title = fmt.Sprintf("KYUU · %d %s · %s", hostCount, hostWord, dateStr)
+	out.Title = l.Say("auditOf", wording.Vars{"n": hostCount, "date": formatDateUTC(report.GeneratedAt)})
 
+	unknown := l.Say("unknown", nil)
 	var lines []string
 	// Pin active intrusions first.
 	for _, intr := range report.ActiveIntrusions {
-		intrHost := CleanCopy(firstNonEmpty(intr.Trap.Host, intr.Event.Host, "Unknown"))
-		intrTitle := CleanCopy(DefangURLsInText(intr.Title))
-		if intrTitle == "" {
-			intrTitle = "Decoy used · " + intrHost
-		}
+		intrHost := CleanCopy(firstNonEmpty(intr.Trap.Host, intr.Event.Host, unknown))
+		intrTitle := l.DecoyUsed(CleanCopy(DefangURLsInText(intr.Title)), intrHost)
 		pinLine := fmt.Sprintf("%s  %s", labelFn(core.RiskIntrusion), intrTitle)
 		if cb := firstNonEmpty(intr.Trap.DefangedURL, intr.Trap.CallbackURL); cb != "" {
 			pinLine += " · " + EnsureDefangedURL(cb)
@@ -416,12 +410,12 @@ func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, min
 		lines = append(lines, pinLine)
 	}
 
-	state := append([]string{ztSummary}, coverageLines(report)...)
+	state := append([]string{ztSummary}, coverageLines(l, report)...)
 	if len(pushed) == 0 && len(report.ActiveIntrusions) == 0 {
 		if len(report.FailedSources) > 0 {
-			state = append(state, "No findings in what was checked")
+			state = append(state, l.Say("noneChecked", nil))
 		} else {
-			state = append(state, labelFn(core.RiskPass)+"  No active findings")
+			state = append(state, labelFn(core.RiskPass)+"  "+l.Say("noneActive", nil))
 		}
 	}
 	lines = append(append(lines, out.Title), state...)
@@ -430,63 +424,53 @@ func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, min
 	if len(pushed) > 0 {
 		lines = append(lines, "")
 	}
+	fix, issue := l.Say("fix", nil), l.Say("issue", nil)
 	for _, f := range pushed {
-		title := TruncateRunes(CleanCopy(DefangURLsInText(f.Title)), maxFindingTitleRunes)
+		title, do := l.Alert(f)
+		title = TruncateRunes(CleanCopy(DefangURLsInText(title)), maxFindingTitleRunes)
 		if title == "" {
 			title = CleanCopy(f.RuleID)
 		}
 		shortID := f.ShortID()
-		host := CleanCopy(firstNonEmpty(f.Asset.Host, f.Asset.Name, f.Asset.ID, "Unknown"))
-		reach := string(f.Reachability.Level)
-		if reach == "" {
-			reach = "unknown"
+		host := CleanCopy(firstNonEmpty(f.Asset.Host, f.Asset.Name, f.Asset.ID, unknown))
+		metaParts := []string{host, l.Reach(f.Reachability.Level), shortID}
+		row := fmt.Sprintf("%s  %s · %s (%s)", labelFn(f.Severity), title, host, shortID)
+		if flaw := vulnID(f); flaw != "" && !strings.Contains(title, flaw) {
+			metaParts = append(metaParts, flaw)
+			row += " · " + flaw
 		}
-		metaParts := []string{host, reach, shortID}
-		fixID := CleanCopy(f.Remediation.TemplateID)
 		var histLabel string
 		if f.HistoryDays != nil && *f.HistoryDays > 0 && *f.HistoryDays < 90 {
-			histLabel = fmt.Sprintf("Last login: unknown · history %d d", *f.HistoryDays)
+			histLabel = l.Say("history", wording.Vars{"n": *f.HistoryDays})
 		}
-		ticketURL := sanitizeTicketURL(f.TicketURL)
-
 		item := RenderedFindingItem{
 			Severity:  f.Severity,
 			Label:     labelFn(f.Severity),
 			Title:     title,
 			Meta:      strings.Join(metaParts, " · "),
-			Fix:       fixID,
+			Do:        CleanCopy(do),
+			Fix:       CleanCopy(f.Remediation.TemplateID),
 			History:   histLabel,
 			ShortID:   shortID,
-			TicketURL: ticketURL,
+			TicketURL: sanitizeTicketURL(f.TicketURL),
 		}
 		out.Findings = append(out.Findings, item)
 
-		row := fmt.Sprintf("%s  %s · %s (%s)", item.Label, item.Title, host, shortID)
-		if histLabel != "" {
-			row += " · " + histLabel
-		}
-		if fixID != "" {
-			row += " · Fix " + fixID
-		}
-		if ticketURL != "" {
-			row += " · " + ticketURL
-		}
-		lines = append(lines, row)
-
 		fieldVal := item.Meta
 		if histLabel != "" {
+			row += " · " + histLabel
 			fieldVal += "\n" + histLabel
 		}
-		if fixID != "" {
-			fieldVal += "\nFix · " + fixID
+		if next := item.Next(); next != "" {
+			row += " · " + l.Label(fix, next)
+			fieldVal += "\n" + fix + " · " + next
 		}
-		if ticketURL != "" {
-			fieldVal += "\nIssue · " + ticketURL
+		if item.TicketURL != "" {
+			row += " · " + item.TicketURL
+			fieldVal += "\n" + issue + " · " + item.TicketURL
 		}
-		out.Fields = append(out.Fields, RenderedField{
-			Name:  fmt.Sprintf("%s  %s", PlainRiskLabel(f.Severity), item.Title),
-			Value: fieldVal,
-		})
+		lines = append(lines, row)
+		out.Fields = append(out.Fields, RenderedField{Name: fmt.Sprintf("%s  %s", item.Label, item.Title), Value: fieldVal})
 	}
 
 	remaining := report.RemainingCount
@@ -510,9 +494,18 @@ func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, min
 	out.PlainText = strings.Join(lines, "\n")
 }
 
+// vulnID names the known flaw that a finding is about.
+func vulnID(f core.Finding) string {
+	if f.Vuln == nil {
+		return ""
+	}
+	return CleanCopy(core.SanitizeUntrustedText(firstNonEmpty(f.Vuln.CVE, f.Vuln.ID), 40))
+}
+
 func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, minimal bool, labelFn RiskLabelFunc) {
+	l := out.Lang
 	if minimal || alert == nil {
-		out.Title = "KYUU intrusion alert"
+		out.Title = l.Say("intrusion", nil)
 		countLine := labelFn(core.RiskIntrusion) + " 1"
 		var rawID string
 		var forbidden []string
@@ -520,29 +513,19 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 			rawID = alert.ID
 			forbidden = []string{alert.Trap.Host, alert.Event.Host, alert.Event.SourceIP, alert.Trap.Location}
 		}
-		showCmd := "View details locally: kyuu show " + safeOpaqueID(rawID, "intrusion", forbidden...)
-		out.SummaryLines = []string{countLine}
-		out.ShowCommands = []string{showCmd}
-		out.Fields = []RenderedField{
-			{Name: "Counts", Value: countLine, Inline: true},
-			{Name: "Local inspection", Value: showCmd},
-		}
-		out.PlainText = strings.Join([]string{out.Title, countLine, showCmd}, "\n")
+		formatCount(out, countLine, "kyuu show "+safeOpaqueID(rawID, "intrusion", forbidden...))
 		return
 	}
 
-	host := CleanCopy(firstNonEmpty(alert.Trap.Host, alert.Event.Host, "Unknown"))
-	title := CleanCopy(DefangURLsInText(alert.Title))
-	if title == "" {
-		title = "Decoy used · " + host
-	}
-	out.Title = title
+	unknown := l.Say("unknown", nil)
+	host := CleanCopy(firstNonEmpty(alert.Trap.Host, alert.Event.Host, unknown))
+	out.Title = l.DecoyUsed(CleanCopy(DefangURLsInText(alert.Title)), host)
 
 	ts := alert.Event.TriggeredAt
 	if ts.IsZero() {
 		ts = alert.CreatedAt
 	}
-	timeVal := "Unknown"
+	timeVal := unknown
 	if !ts.IsZero() {
 		timeVal = ts.UTC().Format(time.RFC3339)
 	}
@@ -560,18 +543,18 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 	if alert.Event.RoutePath != "" {
 		decoyParts = append(decoyParts, core.SanitizeUntrustedText(DefangURLsInText(alert.Event.RoutePath), 120))
 	}
-	decoyVal := "Unknown"
+	decoyVal := unknown
 	if len(decoyParts) > 0 {
 		decoyVal = strings.Join(decoyParts, " · ")
 	}
 
-	srcIP := CleanCopy(firstNonEmpty(alert.Event.SourceIP, "Unknown"))
-	asnVal := CleanCopy(firstNonEmpty(alert.Event.ASN, "Unknown"))
+	srcIP := CleanCopy(firstNonEmpty(alert.Event.SourceIP, unknown))
+	asnVal := CleanCopy(firstNonEmpty(alert.Event.ASN, unknown))
 	if alert.Event.Country != "" {
 		asnVal += " · " + CleanCopy(alert.Event.Country)
 	}
 
-	uaVal := "Unknown"
+	uaVal := unknown
 	if strings.TrimSpace(alert.Event.UserAgent) != "" {
 		uaVal = "`" + core.SanitizeUntrustedText(DefangURLsInText(alert.Event.UserAgent), 160) + "`"
 	}
@@ -580,25 +563,25 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 		core.SanitizeUntrustedText(alert.Event.CredentialUsed, 120),
 		alert.Trap.CredentialHint,
 		alert.Trap.TokenID,
-		"Unknown",
+		unknown,
 	))
 
 	out.Fields = []RenderedField{
-		{Name: "Time", Value: timeVal, Inline: true},
-		{Name: "Host", Value: host, Inline: true},
-		{Name: "Decoy", Value: decoyVal},
-		{Name: "Source IP", Value: srcIP, Inline: true},
+		{Name: l.Say("time", nil), Value: timeVal, Inline: true},
+		{Name: l.Say("host", nil), Value: host, Inline: true},
+		{Name: l.Say("decoy", nil), Value: decoyVal},
+		{Name: l.Say("sourceIP", nil), Value: srcIP, Inline: true},
 		{Name: "ASN", Value: asnVal, Inline: true},
-		{Name: "Credential used", Value: credVal, Inline: true},
+		{Name: l.Say("credential", nil), Value: credVal, Inline: true},
 		{Name: "User-Agent", Value: uaVal},
 	}
 
 	if strings.TrimSpace(alert.Event.RequestSummary) != "" {
 		reqVal := "`" + core.SanitizeUntrustedText(DefangURLsInText(alert.Event.RequestSummary), 200) + "`"
-		out.Fields = append(out.Fields, RenderedField{Name: "Request", Value: reqVal})
+		out.Fields = append(out.Fields, RenderedField{Name: l.Say("request", nil), Value: reqVal})
 	}
 
-	brief := CleanCopy(DefangURLsInText(alert.IntelBrief))
+	brief := l.Brief(CleanCopy(DefangURLsInText(alert.IntelBrief)))
 	if brief != "" {
 		out.SummaryLines = append(out.SummaryLines, brief)
 	}
@@ -607,34 +590,47 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 		out.SummaryLines = append(out.SummaryLines, "AI · "+aiBrief)
 	}
 
-	actions := alert.ResponseChecklist
-	if len(actions) == 0 {
-		actions = DefaultResponseActions
-	}
-	cleanActions := make([]string, 0, len(actions))
-	for _, a := range actions {
+	steps := l.Steps(alert.ResponseChecklist, host, srcIP)
+	cleanActions := make([]string, 0, len(steps))
+	for _, a := range steps {
 		if ca := CleanCopy(DefangURLsInText(a)); ca != "" {
 			cleanActions = append(cleanActions, ca)
 		}
 	}
+	out.ActionsLabel = l.Say("actions", nil)
 	out.ActionsLine = strings.Join(cleanActions, " · ")
 
 	var lines []string
 	lines = append(lines, fmt.Sprintf("%s  %s", labelFn(core.RiskIntrusion), out.Title))
 	for _, f := range out.Fields {
-		lines = append(lines, fmt.Sprintf("%s: %s", f.Name, f.Value))
+		lines = append(lines, l.Label(f.Name, f.Value))
 	}
 	if len(out.SummaryLines) > 0 {
 		lines = append(lines, "")
 		lines = append(lines, out.SummaryLines...)
 	}
 	if out.ActionsLine != "" {
-		lines = append(lines, "Actions: "+out.ActionsLine)
+		lines = append(lines, l.Label(out.ActionsLabel, out.ActionsLine))
+	}
+	out.PlainText = strings.Join(lines, "\n")
+}
+
+// formatCount is a message without details: how many of what, and the command that shows them.
+func formatCount(out *RenderedNotification, countLine, cmd string) {
+	l := out.Lang
+	lines := []string{out.Title, countLine}
+	out.SummaryLines = []string{countLine}
+	out.Fields = []RenderedField{{Name: l.Say("counts", nil), Value: countLine, Inline: true}}
+	if cmd != "" {
+		out.ShowCommands = []string{viewLocally(l, cmd)}
+		out.Fields = append(out.Fields, RenderedField{Name: l.Say("local", nil), Value: out.ShowCommands[0]})
+		lines = append(lines, out.ShowCommands...)
 	}
 	out.PlainText = strings.Join(lines, "\n")
 }
 
 func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal bool, labelFn RiskLabelFunc) {
+	l := out.Lang
 	hits := 0
 	var rawID string
 	var end time.Time
@@ -643,26 +639,18 @@ func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal boo
 		rawID = recon.ID
 		end = recon.WindowEnd
 	}
+	out.Title = l.Say("recon", nil)
 	if minimal || recon == nil {
-		out.Title = "KYUU recon digest"
 		countLine := fmt.Sprintf("%s %d", labelFn(core.RiskRecon), hits)
 		if recon != nil && len(recon.ValueUses) > 0 {
-			countLine += fmt.Sprintf(" · %d served values used", len(recon.ValueUses))
+			countLine += " · " + l.Say("valuesUsed", wording.Vars{"n": len(recon.ValueUses)})
 		}
-		showCmd := "View details locally: kyuu show " + safeOpaqueID(rawID, "recon")
-		out.SummaryLines = []string{countLine}
-		out.ShowCommands = []string{showCmd}
-		out.Fields = []RenderedField{
-			{Name: "Counts", Value: countLine, Inline: true},
-			{Name: "Local inspection", Value: showCmd},
-		}
-		out.PlainText = strings.Join([]string{out.Title, countLine, showCmd}, "\n")
+		formatCount(out, countLine, "kyuu show "+safeOpaqueID(rawID, "recon"))
 		return
 	}
 
-	dateStr := formatDateUTC(end)
-	out.Title = fmt.Sprintf("KYUU recon digest · %s", dateStr)
-	totalLine := fmt.Sprintf("Total hits: %d", recon.TotalHits)
+	out.Title += " · " + formatDateUTC(end)
+	totalLine := l.Say("totalHits", wording.Vars{"n": recon.TotalHits})
 	out.SummaryLines = []string{totalLine}
 
 	lines := []string{
@@ -671,36 +659,37 @@ func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal boo
 	}
 
 	if len(recon.ByASN) > 0 {
-		lines = append(lines, "ASN · Hits · Top path · vs last week")
+		lines = append(lines, l.Say("asnHead", nil))
 		for _, row := range recon.ByASN {
-			asn := CleanCopy(firstNonEmpty(row.ASN, "Unknown"))
+			asn := CleanCopy(firstNonEmpty(row.ASN, l.Say("unknown", nil)))
 			topPath := CleanCopy(core.SanitizeUntrustedText(DefangURLsInText(firstNonEmpty(row.TopPath, "/")), 80))
 			delta := fmt.Sprintf("%+d", row.PrevWeekDelta)
 			if row.PrevWeekDelta == 0 {
 				delta = "0"
 			}
-			val := fmt.Sprintf("%d hits · %s · %s", row.Hits, topPath, delta)
+			val := l.Say("asnHits", wording.Vars{"n": row.Hits, "path": topPath, "delta": delta})
 			out.Fields = append(out.Fields, RenderedField{Name: asn, Value: val, Inline: true})
 			lines = append(lines, fmt.Sprintf("%s · %d · %s · %s", asn, row.Hits, topPath, delta))
 		}
 	}
 	if len(recon.ValueUses) > 0 {
-		lines = append(lines, "Served values used later · Route · Value · Depth · Read by · Used by · Delay · Networks")
+		unknown := l.Say("unknownPart", nil)
+		lines = append(lines, l.Say("usesHead", nil))
 		for _, u := range recon.ValueUses {
 			route := CleanCopy(core.SanitizeUntrustedText(DefangURLsInText(firstNonEmpty(u.Route, "/")), 80))
-			usedBy := CleanCopy(firstNonEmpty(u.UseNetwork, "unknown"))
+			kind := CleanCopy(firstNonEmpty(u.ValueKind, unknown))
+			readBy := CleanCopy(firstNonEmpty(u.ReadNetwork, unknown))
+			usedBy := CleanCopy(firstNonEmpty(u.UseNetwork, unknown))
 			if u.SameNetwork {
-				usedBy += " (same)"
+				usedBy = l.Say("sameNetwork", wording.Vars{"network": usedBy})
 			}
 			delay := "–"
 			if !u.ReadAt.IsZero() && !u.UsedAt.IsZero() {
 				delay = ui.FormatDelay(u.UsedAt.Sub(u.ReadAt))
 			}
-			val := fmt.Sprintf("%s · depth %d · read by %s · used by %s · %s · %d networks",
-				CleanCopy(firstNonEmpty(u.ValueKind, "unknown")), u.Depth, CleanCopy(firstNonEmpty(u.ReadNetwork, "unknown")), usedBy, delay, u.UseNetworks)
-			out.Fields = append(out.Fields, RenderedField{Name: "Value used · " + route, Value: val})
-			lines = append(lines, fmt.Sprintf("%s · %s · %d · %s · %s · %s · %d", route,
-				CleanCopy(firstNonEmpty(u.ValueKind, "unknown")), u.Depth, CleanCopy(firstNonEmpty(u.ReadNetwork, "unknown")), usedBy, delay, u.UseNetworks))
+			val := l.Say("useOf", wording.Vars{"kind": kind, "depth": u.Depth, "read": readBy, "use": usedBy, "delay": delay, "n": u.UseNetworks})
+			out.Fields = append(out.Fields, RenderedField{Name: l.Say("valueUsed", wording.Vars{"route": route}), Value: val})
+			lines = append(lines, fmt.Sprintf("%s · %s · %d · %s · %s · %s · %d", route, kind, u.Depth, readBy, usedBy, delay, u.UseNetworks))
 		}
 	}
 	out.PlainText = strings.Join(lines, "\n")
@@ -708,29 +697,28 @@ func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal boo
 
 // coverageLines lists what an audit did not check: the sources that failed, then the parts of hosts
 // that were not read.
-func coverageLines(report *core.AuditReport) []string {
+func coverageLines(l wording.Lang, report *core.AuditReport) []string {
 	var lines []string
-	for i, f := range report.FailedSources {
-		if i == maxCoverageLines {
-			lines = append(lines, fmt.Sprintf("Source failed · +%d", len(report.FailedSources)-i))
-			break
+	list := func(key string, n int, line func(int) string) {
+		name := l.Say(key, nil) + " · "
+		for i := range min(n, maxCoverageLines) {
+			lines = append(lines, name+line(i))
 		}
-		lines = append(lines, "Source failed · "+CleanCopy(DefangURLsInText(f.Label()+" · "+f.Error)))
-	}
-	for i, u := range report.Unread {
-		if i == maxCoverageLines {
-			lines = append(lines, fmt.Sprintf("Not read · +%d", len(report.Unread)-i))
-			break
+		if n > maxCoverageLines {
+			lines = append(lines, fmt.Sprintf("%s+%d", name, n-maxCoverageLines))
 		}
-		lines = append(lines, "Not read · "+CleanCopy(u.TargetID+" · "+u.Part))
 	}
+	list("sourceFailed", len(report.FailedSources), func(i int) string {
+		return CleanCopy(DefangURLsInText(l.Failure(report.FailedSources[i])))
+	})
+	list("notRead", len(report.Unread), func(i int) string { return CleanCopy(l.Unread(report.Unread[i])) })
 	return lines
 }
 
-func formatSeverityCounts(report *core.AuditReport, labelFn RiskLabelFunc) string {
-	counts := make(map[core.RiskLevel]int)
+func formatSeverityCounts(l wording.Lang, report *core.AuditReport, labelFn RiskLabelFunc) string {
+	counts := make(map[string]int)
 	if len(report.ActiveIntrusions) > 0 {
-		counts[core.RiskIntrusion] += len(report.ActiveIntrusions)
+		counts[labelFn(core.RiskIntrusion)] += len(report.ActiveIntrusions)
 	}
 	src := report.Findings
 	if len(src) == 0 {
@@ -740,7 +728,7 @@ func formatSeverityCounts(report *core.AuditReport, labelFn RiskLabelFunc) strin
 		if !isCountableFinding(f) {
 			continue
 		}
-		counts[f.Severity]++
+		counts[labelFn(f.Severity)]++
 	}
 	order := []core.RiskLevel{
 		core.RiskIntrusion,
@@ -751,18 +739,20 @@ func formatSeverityCounts(report *core.AuditReport, labelFn RiskLabelFunc) strin
 	}
 	var parts []string
 	for _, lvl := range order {
-		if counts[lvl] > 0 {
-			parts = append(parts, fmt.Sprintf("%s %d", labelFn(lvl), counts[lvl]))
+		label := labelFn(lvl)
+		if counts[label] > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", label, counts[label]))
+			counts[label] = 0 // two levels may have one word
 		}
 	}
 	if len(parts) == 0 && len(report.FailedSources) == 0 {
 		parts = append(parts, labelFn(core.RiskPass)+" 0")
 	}
 	if n := len(report.FailedSources); n > 0 {
-		parts = append(parts, fmt.Sprintf("Sources failed %d", n))
+		parts = append(parts, l.Say("sourcesFailed", wording.Vars{"n": n}))
 	}
 	if n := len(report.Unread); n > 0 {
-		parts = append(parts, fmt.Sprintf("Not read %d", n))
+		parts = append(parts, l.Say("partsNotRead", wording.Vars{"n": n}))
 	}
 	return strings.Join(parts, " · ")
 }

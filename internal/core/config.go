@@ -175,9 +175,29 @@ func (c NotifierChannelConfig) EffectiveMinimalDetail(global bool) bool {
 	return global
 }
 
+// MessageLanguages are the languages of what KYUU sends to people.
+var MessageLanguages = []string{"en", "zh-CN", "ko", "ja"}
+
+// MessageLanguage returns how MessageLanguages spells a tag, or "" for one that it does not list. No tag is English.
+func MessageLanguage(tag string) string {
+	switch tag = strings.TrimSpace(tag); {
+	case tag == "":
+		return "en"
+	case strings.EqualFold(tag, "zh"): // as in dashboard.locale
+		return "zh-CN"
+	}
+	for _, l := range MessageLanguages {
+		if strings.EqualFold(tag, l) {
+			return l
+		}
+	}
+	return ""
+}
+
 // NotifiersConfig holds global notification privacy controls and configured channels.
 type NotifiersConfig struct {
 	MinimalDetail bool                    `json:"minimal_detail" yaml:"minimal_detail"`
+	Language      string                  `json:"language,omitempty" yaml:"language,omitempty"` // one of MessageLanguages, English when empty
 	Channels      []NotifierChannelConfig `json:"channels,omitempty" yaml:"channels,omitempty"`
 }
 
@@ -834,6 +854,9 @@ func (c *Config) Validate() error {
 		if strings.HasPrefix(t.DockerProxyURL, "unix://") && strings.Contains(t.DockerProxyURL, "docker.sock") {
 			return fmt.Errorf("core: target %q must use read-only docker-socket-proxy HTTP endpoint, not direct docker.sock", t.ID)
 		}
+	}
+	if MessageLanguage(c.Notifiers.Language) == "" {
+		return fmt.Errorf("core: notifiers.language %q is not one of %s", c.Notifiers.Language, strings.Join(MessageLanguages, ", "))
 	}
 	for _, ch := range c.Notifiers.Channels {
 		if looksLikeInlineSecret(ch.SecretVaultRef) {

@@ -103,6 +103,8 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 
 所有告警与工单可直接推送至你日常使用的工具：**Telegram、ntfy、Email、Discord、Slack、Microsoft Teams、PagerDuty、Linear、GitHub Issues、GitLab Issues、Jira Cloud、SARIF v2.1.0、JSONL 与自包含 HTML 审计报告**。
 
+消息可以用中文、英文、韩文或日文（`notifiers.language: zh-CN | en | ko | ja`，默认 `en`；初始化时用 `kyuu init --message-language zh-CN` 设置）。邮件标题方括号里的标签也会跟着变。
+
 ---
 
 ## 从安装到第一次体检

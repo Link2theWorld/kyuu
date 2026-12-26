@@ -29,7 +29,15 @@ func attachEnforcementCallbacks(rt *chatopsRuntime, g GlobalOptions, cfg *core.C
 			if err != nil {
 				return chatops.EnforcementDecisionResult{}, err
 			}
-			return chatops.EnforcementDecisionResult{ActionID: a.ID, Status: attackResult(a, finish(ctx)), ExpiresAt: &a.Until}, nil
+			out := finish(ctx)
+			res := chatops.EnforcementDecisionResult{
+				ActionID: a.ID, Status: string(core.EnforcementRejected), ExpiresAt: &a.Until,
+				Done: len(core.SubjectsOf(out.Done)), Left: len(core.SubjectsOf(out.Left)),
+			}
+			if a.Block {
+				res.Status = string(core.EnforcementActive)
+			}
+			return res, nil
 		}
 		var rec core.EnforcementRecord
 		var err error

@@ -18,6 +18,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
@@ -415,7 +416,7 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			Urgency:  urgencyOf(v.Severity),
 			Host:     v.AssetLabel,
 			Rule:     v.RuleID,
-			Vars:     alertVars(f, v),
+			Vars:     wording.AlertVars(f),
 			Raw:      v.Title,
 			Before:   v.Before,
 			Commands: commands,
@@ -443,135 +444,6 @@ func urgencyRank(u string) int {
 	default:
 		return 2
 	}
-}
-
-// alertVars picks the names a plain-language alert title may mention.
-func alertVars(f core.Finding, v FindingView) map[string]string {
-	ev := v.Evidence
-	first := func(keys ...string) string {
-		for _, k := range keys {
-			switch val := ev[k].(type) {
-			case string:
-				if strings.TrimSpace(val) != "" {
-					return val
-				}
-			case float64:
-				return strconv.FormatInt(int64(val), 10)
-			case int:
-				return strconv.Itoa(val)
-			}
-		}
-		return ""
-	}
-	vars := make(map[string]string)
-	put := func(key, val string) {
-		if val = escapeUntrustedField(val, 60); val != "" {
-			vars[key] = val
-		}
-	}
-	if f.Live() {
-		put("ip", first("client"))
-		put("f", first("file"))
-		put("n", first("requests_per_minute", "clients", "count"))
-		return vars
-	}
-	put("u", firstNonEmpty(first("username", "principal", "user", "account"), f.Asset.Name))
-	if v.Vuln != nil && v.Vuln.Package != "" {
-		name := v.Vuln.Package
-		if svc, ok := core.ServiceNamed(name); ok {
-			name = svc.Display
-		}
-		put("p", name)
-		put("v", v.Vuln.FixedVersion)
-	} else {
-		put("p", firstNonEmpty(
-			serviceName(first("service"), first("process"), first("package"), portOf(first("port"))),
-			first("container", "workload", "package", "tool", "parent_comm", "process_name", "comm"), f.Asset.Name))
-	}
-	put("port", first("port"))
-	kind := exposureKind(ev)
-	if v.Vuln != nil && f.IsKEV() && (!f.Reachability.IsPublic() || f.Vuln.Local || ev["loaded_by"] != nil) {
-		kind = "used" // strangers are not known to reach it
-	}
-	put("kind", kind)
-	if file := first("location", "path", "compose_path", "manifest_path", "file"); file != "" {
-		put("f", path.Base(strings.ReplaceAll(file, `\`, "/")))
-	} else if f.Asset.Location != "" {
-		put("f", path.Base(strings.ReplaceAll(f.Asset.Location, `\`, "/")))
-	}
-	put("n", strconv.Itoa(max(1, listLen(ev["containers"]), listLen(ev["privileged_containers"]), listLen(ev["docker_sock_containers"]))))
-	return vars
-}
-
-func listLen(v any) int {
-	switch list := v.(type) {
-	case []any:
-		return len(list)
-	case []string:
-		return len(list)
-	default:
-		return 0
-	}
-}
-
-func portOf(raw string) int {
-	n, _ := strconv.Atoi(raw)
-	return n
-}
-
-// localNames are the copy keys of products whose Chinese name differs.
-var localNames = map[string]string{"bt-panel": "p:bt", "qinglong": "p:qinglong", "safeline": "p:safeline", "xunlei": "p:xunlei"}
-
-// serviceName names a port. A "p:" prefix is a copy key the browser translates; anything else is a product name.
-func serviceName(service, process, pkg string, port int) string {
-	for _, raw := range []string{service, process, pkg} {
-		switch svc, ok := core.ServiceNamed(raw); {
-		case !ok:
-		case svc.Kind == core.ServiceSSH:
-			return "p:ssh"
-		case svc.Kind == core.ServiceWeb:
-			return "p:web"
-		case localNames[svc.Slug] != "":
-			return localNames[svc.Slug]
-		default:
-			return svc.Display
-		}
-	}
-	id := strings.ToLower(strings.TrimSpace(service + " " + process))
-	switch {
-	case port == 22 || strings.Contains(id, "ssh"):
-		return "p:ssh"
-	case port == 80 || port == 443 || strings.Contains(id, "haproxy") || strings.Contains(id, "envoy"):
-		return "p:web"
-	case port == 3389:
-		return "p:rdp"
-	case port == 445 || port == 139:
-		return "p:share"
-	case port == 5985 || port == 5986:
-		return "p:winrm"
-	case port == 25 || port == 465 || port == 587:
-		return "p:mail"
-	case port == 53:
-		return "p:dns"
-	case process == "docker-proxy" || process == "rootlesskit":
-		return firstNonEmpty(service, "Docker")
-	case core.ContainerProcess(process):
-		return firstNonEmpty(service, "Podman")
-	}
-	return firstNonEmpty(service, process)
-}
-
-// exposureKind says what strangers reach, for the title of the alert: the kind of the service, "_open" added when it asks
-// for no login, or "guess" when only the number of the port speaks for the service.
-func exposureKind(ev map[string]any) string {
-	if guess, _ := ev["service_guess"].(bool); guess {
-		return "guess"
-	}
-	kind, _ := ev["service_kind"].(string)
-	if asks, known := ev["auth_enabled"].(bool); known && !asks && kind != "" {
-		kind += "_open"
-	}
-	return kind
 }
 
 func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, []string) {
@@ -629,7 +501,7 @@ func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, [
 			continue
 		}
 		p := HomePort{
-			Name:  escapeUntrustedField(serviceName(n.Metadata["service"], n.Metadata["process"], n.Metadata["ai_service"], n.Port), 40),
+			Name:  escapeUntrustedField(wording.ServiceName(n.Metadata["service"], n.Metadata["process"], n.Metadata["ai_service"], n.Port), 40),
 			Port:  n.Port,
 			Alert: worst(n.FindingIDs),
 		}

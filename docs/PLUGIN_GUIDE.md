@@ -134,6 +134,7 @@ const (
 type NotificationEvent struct {
 	Kind          NotificationKind   `json:"kind"`
 	MinimalDetail bool               `json:"minimal_detail,omitempty"`
+	Language      string             `json:"language,omitempty"`
 	Report        *AuditReport       `json:"report,omitempty"`
 	Intrusion     *IntrusionAlert    `json:"intrusion,omitempty"`
 	Recon         *ReconDigest       `json:"recon,omitempty"`
@@ -148,6 +149,8 @@ type Notifier interface {
 ```
 
 See `internal/notifiers/ntfy.go` (`76 LoC`) for a production notifier resolving bearer credentials from `security.Vault` and mapping `INTRUSION`/`CRITICAL`/`HIGH`/`RECON` events to priority headers.
+
+`FormatNotification` renders an event in `event.Language`, which the configured channels take from `notifiers.language`. A text that a notifier adds belongs in `internal/wording/messages.go`, in all four languages.
 
 On-call channels must not page for audits. `internal/notifiers/pagerduty.go` (`89 LoC`) returns `nil` without sending for every `ev.Kind` other than `core.NotifyIntrusionAlert`; follow the same pattern for Opsgenie-style or SMS channels. `internal/notifiers/teams.go` (`98 LoC`) shows a Workflows Adaptive Card payload, and `internal/notifiers/webhook.go` (`90 LoC`) shows `X-Kyuu-Signature: sha256=<hex>` HMAC signing.
 
