@@ -55,6 +55,8 @@ type HomeResponse struct {
 	Audit       string                  `json:"audit"`    // why there are no results; empty after an audit
 	Audits      *HomeAudits             `json:"audits"`   // null when this process has nothing to audit
 	Locked      bool                    `json:"locked"`   // the terminal of this process asks for the passphrase of the vault
+	Sample      bool                    `json:"sample"`   // the servers are those of kyuu demo
+	Setup       *ServerSetup            `json:"setup"`    // null where this page cannot connect a server
 	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Alerts      []HomeAlert             `json:"alerts"`
@@ -189,6 +191,10 @@ func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
 		return
 	}
+	if s.chatEnabled() && s.cfg.Servers != nil && onThisComputer(r) {
+		setup := s.cfg.Servers.ServerSetup()
+		home.Setup = &setup
+	}
 	s.writeJSON(w, status, home)
 }
 
@@ -242,6 +248,9 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		audit = AuditNone
 	}
 	facts, findings = cov.Read(facts, findings)
+	if audit == "" && len(facts)+len(findings)+len(cov.FailedSources) == 0 {
+		audit = AuditNone // the servers that were audited are gone
+	}
 	fixed := 0
 	for _, f := range findings {
 		// An unconfirmed change also goes away by coming undone.
@@ -273,6 +282,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		Identity:    actor,
 		Audit:       audit,
 		Locked:      s.cfg.Locked != nil && s.cfg.Locked(),
+		Sample:      s.cfg.Sample,
 		Commands: HomeCommands{
 			Init:     s.command("init"),
 			Setup:    s.command("init", "--ssh-key-only"),

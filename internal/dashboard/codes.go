@@ -24,6 +24,10 @@ const (
 	CodeOldScript     = "old_script"  // the server has the kyuu-enforce.sh of an earlier KYUU
 	CodeNotAddress    = "address"     // what was entered is no address
 	CodeBusy          = "busy"        // the chat is still running
+	CodeNotServer     = "server"      // what was entered is not the address of a server
+	CodeNoKeyFile     = "no_key_file" // the key file of the person cannot be read
+	CodePassphrase    = "passphrase"  // the passphrase does not open the vault
+	CodeHasBlocks     = "has_blocks"  // KYUU still blocks something on this server
 	CodeSignIn        = "sign_in"
 )
 

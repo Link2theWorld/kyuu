@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1173,6 +1174,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	})
 	defer abuseSvc.Close()
 
+	next := make(chan *serveConfig, 2) // the config to start again with: one of run.watch, one of the console
 	var dashConsole *dashboardConsoleController
 	if enableDashboard {
 		dashboardInteractive := opts.DashboardInteractive || cfg.Dashboard.Interactive
@@ -1211,6 +1213,19 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			defer dashChat.Close()
 			chat = dashChat
 		}
+		var servers dashboard.ServerDesk
+		if dashboardInteractive && !isSample(cfg) && runtime.GOOS != "windows" { // its ssh cannot share a login
+			desk := &serverDesk{g: g, cfg: cfg, st: st, load: run.watch.load, say: writeOut, restart: func(c *serveConfig) {
+				select {
+				case next <- c:
+				default: // it starts again already, and then looks at kyuu.yaml
+				}
+			}, changed: func() {
+				publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Server setup changed"})
+			}}
+			go desk.watch(ctx)
+			servers = desk
+		}
 
 		var dErr error
 		builtDash, dErr = dashboard.NewServer(dashboard.Config{
@@ -1229,6 +1244,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Chat:              chat,
 			Audits:            consoleAudits,
 			Abuse:             abuseSvc,
+			Servers:           servers,
+			Sample:            isSample(cfg),
 			Locked:            locked.Load,
 			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),
 			OnUse:             noteConsoleUse(ctx, st, g.nowUTC),
@@ -1531,12 +1548,15 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	run.ready(boundAddr, activeDashAddr)
 	audits.start()
-	next := make(chan *serveConfig, 1)
 	go func() {
-		next <- run.watch.next(ctx, g, writeOut, func(asks bool) {
+		c := run.watch.next(ctx, g, writeOut, func(asks bool) {
 			locked.Store(asks)
 			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Passphrase prompt in the terminal"})
 		})
+		select {
+		case next <- c:
+		case <-ctx.Done():
+		}
 	}()
 
 	for {

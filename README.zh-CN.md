@@ -53,7 +53,7 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
 
 ```sh
 # Linux (amd64) — 可按需替换为 linux_arm64、darwin_arm64 或 darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.9.0/kyuu_v0.9.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.10.0/kyuu_v0.10.0_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # 离线运行内置 3 节点靶场 + 模拟金丝雀入侵（无需连接真实服务器或 Docker）
@@ -68,16 +68,16 @@ chmod +x kyuu
 `SHA256SUMS` 由 KYUU 的发布流程签名。先验证签名，再用它核对二进制：
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v0.9.0"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.10.0"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.9.0" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.10.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # 平台名要和下载的一致；macOS 上改用 `shasum -a 256 -c -`
-grep ' kyuu_v0.9.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v0.10.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 两条命令应分别输出 `Verified OK` 和 `kyuu: OK`。
@@ -112,10 +112,22 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 ### 1. 下载 KYUU
 
 ```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.9.0/kyuu_v0.9.0_linux_amd64" -o kyuu && chmod +x kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.10.0/kyuu_v0.10.0_linux_amd64" -o kyuu && chmod +x kyuu
 ```
 
 把 KYUU 下载到当前目录并允许它运行，后面的命令也在这个目录里运行。苹果芯片的 Mac 把 `linux_amd64` 换成 `darwin_arm64`，英特尔芯片的 Mac 换成 `darwin_amd64`，ARM 芯片的 Linux 换成 `linux_arm64`。
+
+接下来可以在页面上接入，也可以用命令行，做第 2 到第 6 步。
+
+### 在页面上接入
+
+```sh
+./kyuu serve --dashboard --dashboard-interactive
+```
+
+在这台电脑的浏览器里打开 <http://127.0.0.1:8787>，点「添加服务器」，填服务器的地址和登录账号，设一个保险箱口令。记下口令，以后运行 KYUU 时还要输入。
+
+页面会给出一条命令，在这台电脑的终端里运行。它用你的账号登录服务器，新建只读账号 `kyuu-ro`；第一次登录时终端会显示服务器的指纹，核对后输入 `yes`。密码只在终端里输入。运行完，第一次体检自动开始。
 
 ### 2. 初始化
 
@@ -187,7 +199,7 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 ./kyuu serve --dashboard
 ```
 
-启动网页控制台，在浏览器打开 <http://127.0.0.1:8787>。启动后先体检一次，之后每 15 分钟一次。没查到的服务器会列在首页，并写明原因。在「告警」页点开一个问题，可以看到修复命令。加上 `--dashboard-interactive`，修完可以在页面上点「再体检一次」。按 Ctrl+C 停止。
+启动网页控制台，在浏览器打开 <http://127.0.0.1:8787>。启动后先体检一次，之后每 15 分钟一次。没查到的服务器会列在首页，并写明原因。在「告警」页点开一个问题，可以看到修复命令。加上 `--dashboard-interactive`，可以在页面上添加服务器，修完可以点「再体检一次」。按 Ctrl+C 停止。
 
 控制台开着的时候，用 `kyuu init` 接入了服务器或登记了登录钥匙，KYUU 会自己按新的 `kyuu.yaml` 重新开始；它还没有口令时，会在自己的终端里问。`kyuu.yaml` 的其他改动，下次启动时生效。
 

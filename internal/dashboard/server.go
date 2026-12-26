@@ -41,8 +41,10 @@ type Config struct {
 	EnableInteractive         bool
 	Console                   ConsoleController
 	Chat                      ChatController
-	Audits                    Audits    // nil when this process has nothing to audit
-	Abuse                     AbuseDesk // nil when this process prepares no reports
+	Audits                    Audits     // nil when this process has nothing to audit
+	Abuse                     AbuseDesk  // nil when this process prepares no reports
+	Servers                   ServerDesk // nil when this process cannot change its servers
+	Sample                    bool       // the servers are those of kyuu demo
 	// Locked reports whether this process asks for the passphrase of the vault in its terminal, without which it cannot
 	// audit the servers in kyuu.yaml.
 	Locked func() bool
@@ -151,10 +153,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isWriteRoute(path string) bool {
-	if path == "/api/v1/audits" || path == "/api/v1/chats" {
+	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" {
 		return true
 	}
-	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/"} {
+	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/", "/api/v1/servers/"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
 		}
@@ -172,6 +174,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/settings/", s.handleAPISettings)
 	s.mux.HandleFunc("/api/v1/intrusions/", s.handleAPIIntrusionStep)
 	s.mux.HandleFunc("/api/v1/abuse/", s.handleAPIAbuse)
+	s.mux.HandleFunc("/api/v1/servers", s.handleAPIServers)
+	s.mux.HandleFunc("/api/v1/servers/", s.handleAPIServers)
 	s.mux.HandleFunc("/api/v1/overview", s.handleAPIOverview)
 	s.mux.HandleFunc("/api/v1/topology", s.handleAPITopology)
 	s.mux.HandleFunc("/api/v1/findings", s.handleAPIFindings)

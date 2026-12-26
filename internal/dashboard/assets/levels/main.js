@@ -7,6 +7,7 @@ import { REASONS } from '../i18n.js';
 import { html, put } from '../html.js';
 import { icon, mark } from '../icons.js';
 import { api, copyNear, inOrder, isNew, keepFocus, languages, menu, onNews, openIntrusion, saved, showTip, showTips, story, themes, unsure } from '../page.js';
+import { createServers, toShell } from '../servers.js';
 import { $, OWN, bird, cleared, fill, hearts, keep, newRun, parts, run, save, setLang, sky, still, t, town, tx, ui } from './stage.js';
 
 let d;
@@ -49,7 +50,17 @@ async function refresh() {
   if (Boolean(openIntrusion(d)) !== (screen === 'stop')) go();
   else if (changed && DRAW[screen]) keepFocus(DRAW[screen]);
   if (was !== ui.offline) keepFocus(top);
+  if (changed) servers.update(t, d);
 }
+
+const servers = createServers($('#ask'), {
+  send: async (path, body) => {
+    await load(path, body);
+    keepFocus(DRAW.own);
+    return d;
+  },
+  words: (code) => t(REASONS[code] || 'xFailed'),
+});
 
 /* ---------- Heartbeat line: flat until the level before it is cleared ---------- */
 const FLAT = ['M0 20H100', 'M20 0V100'];
@@ -69,7 +80,7 @@ function top() {
     ${screen === 'level' ? '' : languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}`);
 }
 // Before the first audit ends, the page does not know the servers of kyuu.yaml yet.
-const known = () => d.servers.length > 0 || d.audit === 'running' || d.locked;
+const known = () => (d.servers.length > 0 && !d.sample) || d.audit === 'running' || d.locked;
 const toOwn = () => tx(known() ? TEXT.mine : TEXT.connectMine);
 
 // Puts the page there. Data that changes nothing on it leaves a selection and the focus on a link alone.
@@ -211,6 +222,7 @@ async function audit(b) {
   }
 }
 document.addEventListener('click', (e) => {
+  if (e.target.closest('#ask')) return;
   const b = e.target.closest('button');
   const k = b?.dataset || {};
   const was = ui.menu;
@@ -229,6 +241,8 @@ document.addEventListener('click', (e) => {
   } else if ('again' in k) enter();
   else if (k.copy) copyNear(b, t);
   else if ('audit' in k) audit(b);
+  else if ('server' in k) servers.open(t, d, k.server);
+  else if (k.shell) toShell(k.shell);
   else if ('fix' in k) {
     choose(d.alerts.find((a) => a.id === k.fix));
     DRAW.own();

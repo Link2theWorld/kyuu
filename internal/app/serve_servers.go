@@ -1,0 +1,394 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+)
+
+// setupPoll is how often kyuu serve looks whether the command for a new server is done. The tests wait less.
+var setupPoll = 500 * time.Millisecond
+
+// serverDesk connects servers from the Web Console, see dashboard.ServerDesk. The person runs a script that logs in to
+// the server with their own rights. KYUU never sees their password, and tries no login before the script is done: a
+// server may shut out an address whose logins fail.
+type serverDesk struct {
+	g       GlobalOptions
+	cfg     *core.Config // of the running serve
+	st      *store.Store
+	load    func(GlobalOptions) (*core.Config, error)
+	restart func(*serveConfig)
+	changed func()
+	say     func(string)
+
+	mu         sync.Mutex
+	passphrase string // of the vault, when it is newer than the one in g
+	pending    *pendingServer
+}
+
+type pendingServer struct {
+	dashboard.PendingServer
+	done  string // the script writes the host keys of the server to this file at its end
+	known bool   // kyuu.yaml has the server: its setup is repeated
+}
+
+func (p *pendingServer) is(t core.TargetConfig) bool {
+	return t.Type == core.TargetTypeSSH && strings.EqualFold(t.Host, p.Host) && cmp.Or(t.SSHPort, 22) == p.Port
+}
+
+var (
+	hostName  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
+	loginName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`)
+)
+
+func (d *serverDesk) ServerSetup() dashboard.ServerSetup {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := dashboard.ServerSetup{Passphrase: d.asksPassphrase(d.cfg.Storage.VaultPath), Connected: []dashboard.ConnectedServer{}}
+	for _, t := range d.cfg.Targets {
+		if t.Type != core.TargetTypeSSH || isWindowsTarget(t) {
+			continue
+		}
+		address := t.Host
+		if port := cmp.Or(t.SSHPort, 22); port != 22 {
+			address = net.JoinHostPort(t.Host, strconv.Itoa(port))
+		}
+		out.Connected = append(out.Connected, dashboard.ConnectedServer{ID: t.ID, Address: address})
+	}
+	if d.pending != nil {
+		p := d.pending.PendingServer
+		out.Pending = &p
+	}
+	return out
+}
+
+// asksPassphrase returns ServerSetup.Passphrase. Without a terminal that can ask for it at the next start, a new vault
+// gets a passphrase that KYUU makes, as with kyuu init.
+func (d *serverDesk) asksPassphrase(vaultPath string) string {
+	if d.passphrase != "" || knownPassphrase(d.g, vaultPath) != "" {
+		return ""
+	}
+	if _, err := os.Stat(vaultPath); err == nil {
+		return "old"
+	}
+	if canAsk(d.g) {
+		return "new"
+	}
+	return ""
+}
+
+func (d *serverDesk) ConnectServer(_ context.Context, req dashboard.ServerRequest) error {
+	p, err := readServerRequest(req)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cfg, _, err := initConfig(d.g.configFile())
+	if err != nil {
+		return err
+	}
+	target := core.TargetConfig{ID: "new", Type: core.TargetTypeSSH, Host: p.Host, SSHPort: p.Port}
+	if i := slices.IndexFunc(cfg.Targets, p.is); i >= 0 {
+		target, p.known = cfg.Targets[i], true
+	}
+
+	g := d.g
+	g.NonInteractive = true
+	g.Passphrase = firstNonEmpty(d.passphrase, g.Passphrase)
+	if d.asksPassphrase(cfg.Storage.VaultPath) != "" {
+		if g.Passphrase = strings.TrimSpace(req.Passphrase); g.Passphrase == "" {
+			return &dashboard.CodedError{Code: dashboard.CodePassphrase, Err: security.ErrEmptyPassphrase}
+		}
+	}
+	vault, passphrase, err := openVaultIfNeeded(g, &cfg, true)
+	if errors.Is(err, security.ErrVaultDecryptFailed) {
+		return &dashboard.CodedError{Code: dashboard.CodePassphrase, Err: err}
+	}
+	if err != nil {
+		return err
+	}
+	d.passphrase = passphrase
+	keys, err := planSSHKeys(vault, cfg.Targets, []core.TargetConfig{target}, "", nil)
+	if err != nil {
+		return err
+	}
+	key := keys[target.ID]
+	if _, err := storeSSHKey(vault, key); err != nil {
+		return err
+	}
+	if err := vault.Save(); err != nil {
+		return err
+	}
+
+	// The command also works in another directory.
+	home, err := filepath.Abs(filepath.Dir(cfg.Storage.VaultPath))
+	if err != nil {
+		return err
+	}
+	scripts := filepath.Join(home, "scripts")
+	if _, _, err := WriteTargetOnboardingScripts(scripts); err != nil {
+		return err
+	}
+	// A script of an earlier attempt may still run. It goes on in its own file and ends without a result.
+	script := filepath.Join(home, "connect.sh")
+	old, _ := filepath.Glob(filepath.Join(home, "connect-*.done*"))
+	for _, file := range append(old, script) {
+		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	attempt, err := randomHexBytes(8)
+	if err != nil {
+		return err
+	}
+	p.done = filepath.Join(home, "connect-"+attempt+".done")
+	p.Script = connectScript(p, key, scripts, req.Lang)
+	if err := os.WriteFile(script, []byte(p.Script), 0o700); err != nil {
+		return err
+	}
+	p.Command = "sh " + shellArg(script)
+	d.pending = p
+	return nil
+}
+
+// readServerRequest checks what was typed into the form: it becomes part of a script. The address can hold the login and
+// the port as well.
+func readServerRequest(req dashboard.ServerRequest) (*pendingServer, error) {
+	noAddress := func(err error) error { return &dashboard.CodedError{Code: dashboard.CodeNotServer, Err: err} }
+	t, err := parseHostTargetSpec(req.Host)
+	if err == nil && t.ID != "" {
+		err = errors.New("app: the page names no servers")
+	}
+	if err != nil {
+		return nil, noAddress(err)
+	}
+	p := &pendingServer{}
+	p.Host, p.Port, p.Login = t.Host, t.SSHPort, firstNonEmpty(t.SSHUser, strings.TrimSpace(req.Login), "root")
+	if req.Port != 0 && p.Port == 22 {
+		p.Port = req.Port
+	}
+	if net.ParseIP(p.Host) == nil && !hostName.MatchString(p.Host) || !loginName.MatchString(p.Login) || p.Port < 1 || p.Port > 65535 {
+		return nil, noAddress(errors.New("app: not the address of a server"))
+	}
+	if file := strings.TrimSpace(req.KeyFile); file != "" {
+		file, err := filepath.Abs(collectors.ExpandHome(file))
+		if err == nil {
+			_, err = readFileLimit(file, 1)
+		}
+		if err != nil || strings.ContainsAny(file, "\r\n\x00") {
+			return nil, &dashboard.CodedError{Code: dashboard.CodeNoKeyFile, Err: errors.New("app: the key file cannot be read")}
+		}
+		p.KeyFile = file
+	}
+	return p, nil
+}
+
+// What the script says: before the login, at its end, and when a step fails. The program ssh asks in English.
+var connectCopy = map[string][3]string{
+	"zh": {"正在登录 %s。问 yes/no 时输入 yes；要密码时输入这台服务器的密码，输入时屏幕不显示。", "接好了。回到 KYUU 的页面。", "没有接上，原因在上面。改好后再运行一次这条命令。"},
+	"en": {"Logging in to %s. Answer yes to the question about the host. The password of the server stays hidden while you type.", "Connected. Go back to the page of KYUU.", "Not connected. The reason is above. Run the command again after the fix."},
+	"ko": {"%s에 로그인합니다. yes/no를 물으면 yes를 입력하세요. 서버 비밀번호는 입력해도 화면에 보이지 않습니다.", "연결했습니다. KYUU 페이지로 돌아가세요.", "연결하지 못했습니다. 원인은 위에 있습니다. 고친 뒤 이 명령을 다시 실행하세요."},
+	"ja": {"%s にログインします。yes/no を聞かれたら yes と入力します。サーバーのパスワードは、入力しても画面に表示されません。", "接続しました。KYUU のページに戻ってください。", "接続できませんでした。理由は上に出ています。直してから、このコマンドをもう一度実行します。"},
+}
+
+// connectScript returns the script that sets up the server of p for key. All its steps share one login. The first step
+// opens it and reads the host keys, which KYUU trusts because the person trusted this login.
+func connectScript(p *pendingServer, key sshKey, scripts, lang string) string {
+	say, ok := connectCopy[lang]
+	if !ok {
+		say = connectCopy["en"]
+	}
+	login, copyTo := p.Login+"@"+p.Host, p.Login+"@"+p.Host+":"
+	if strings.Contains(p.Host, ":") {
+		copyTo = p.Login + "@[" + p.Host + "]:"
+	}
+	sudo := "sudo "
+	if p.Login == "root" {
+		sudo = ""
+	}
+	with := `-o ControlPath="$link/ssh"`
+	if p.KeyFile != "" {
+		with += " -o IdentitiesOnly=yes -i " + shellArg(p.KeyFile)
+	}
+	return fmt.Sprintf(`#!/bin/sh
+# Made by KYUU. Adds the account %[1]s to the server. That account can only run the read-only collector.
+set -eu
+done=%[2]s
+link=$(mktemp -d /tmp/kyuu.XXXXXX)
+end() {
+    status=$?
+    ssh -o ControlPath="$link/ssh" -O exit %[3]s 2>/dev/null || true
+    rmdir "$link" 2>/dev/null || true
+    [ "$status" -eq 0 ] || printf '\n%%s\n' %[4]s
+}
+trap end EXIT
+trap 'exit 130' INT TERM HUP
+printf '%%s\n' %[5]s
+
+# 1. Log in and read the identity of the server.
+ssh -p %[6]d %[7]s -o ControlMaster=yes -o ControlPersist=300 -o ConnectTimeout=20 %[3]s 'cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null || true' > "$done.new"
+# 2. Copy the two scripts to the server.
+scp -q -P %[6]d %[7]s %[8]s %[9]s %[10]s
+# 3. Run the first of them there. It adds the account.
+ssh -t -p %[6]d %[7]s %[3]s %[11]s
+
+mv "$done.new" "$done"
+printf '\n%%s\n' %[12]s
+`,
+		collectors.DefaultSSHCollectorUser, shellArg(p.done), shellArg(login), shellArg(say[2]), shellArg(fmt.Sprintf(say[0], login)),
+		p.Port, with, shellArg(filepath.Join(scripts, targetInitScriptName)), shellArg(filepath.Join(scripts, collectScriptName)), shellArg(copyTo),
+		shellArg(sudo+"sh "+targetInitScriptName+" --pubkey "+shellArg(key.authorizedKey())), shellArg(say[1]))
+}
+
+// watch adds the pending server once its script is done.
+func (d *serverDesk) watch(ctx context.Context) {
+	tick := time.NewTicker(setupPoll)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		d.mu.Lock()
+		if p := d.pending; p != nil {
+			if hostKeys, err := os.ReadFile(p.done); err == nil {
+				if err := d.add(ctx, p, hostKeys); err != nil {
+					d.say(" KYUU serve · " + core.SanitizeUntrustedText(err.Error(), 240))
+					p.Failed = true
+				} else {
+					d.pending = nil
+				}
+				_ = os.Remove(p.done) // a second run of the script tries again
+				d.changed()
+			}
+		}
+		d.mu.Unlock()
+	}
+}
+
+func (d *serverDesk) add(ctx context.Context, p *pendingServer, hostKeys []byte) error {
+	addr := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	if err := recordHostKeys(resolveKnownHostsPath(""), addr, hostKeys); err != nil {
+		return err
+	}
+	if p.known {
+		return d.restartWithConfig()
+	}
+	g := d.g
+	g.Passphrase, g.NonInteractive, g.Stdout = d.passphrase, true, io.Discard
+	g.NoLLM = false // it is an option of this process, and kyuu.yaml keeps its own
+	if _, err := RunInit(ctx, g, InitOptions{NonInteractive: true, Hosts: []string{collectors.DefaultSSHCollectorUser + "@" + addr}}); err != nil {
+		return err
+	}
+	return d.restartWithConfig()
+}
+
+func (d *serverDesk) restartWithConfig() error {
+	cfg, err := d.load(d.g)
+	if err != nil {
+		return err
+	}
+	d.restart(&serveConfig{cfg, firstNonEmpty(d.passphrase, d.g.Passphrase)})
+	return nil
+}
+
+// recordHostKeys adds the host keys of addr to the known_hosts file at path, unless the file has one for it. A key that
+// differs from the recorded one stays out: the audit reports that.
+func recordHostKeys(path, addr string, hostKeys []byte) error {
+	known, err := collectors.LoadKnownHosts(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if known != nil && len(known.HostKeyAlgorithms(addr, nil)) > 0 {
+		return nil
+	}
+	var lines strings.Builder
+	for line := range strings.Lines(string(hostKeys)) {
+		if key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line)); err == nil {
+			lines.WriteString(knownhosts.Line([]string{addr}, key) + "\n")
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	text := lines.String()
+	last := make([]byte, 1)
+	if info, err := f.Stat(); err == nil && info.Size() > 0 {
+		if _, err := f.ReadAt(last, info.Size()-1); err == nil && last[0] != '\n' {
+			text = "\n" + text
+		}
+	}
+	_, err = f.WriteString(text)
+	return errors.Join(err, f.Close())
+}
+
+func (d *serverDesk) RemoveServer(ctx context.Context, id string) error {
+	open, err := d.st.ListEnforcementRecords(ctx, core.EnforcementFilter{})
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(open, func(r core.EnforcementRecord) bool { return r.TargetID == id && r.Open() }) {
+		return &dashboard.CodedError{Code: dashboard.CodeHasBlocks, Err: fmt.Errorf("app: KYUU still blocks something on %s", id)}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	file := d.g.configFile()
+	cfg, err := core.LoadConfig(file)
+	if err != nil {
+		return err
+	}
+	before := len(cfg.Targets)
+	cfg.Targets = slices.DeleteFunc(cfg.Targets, func(t core.TargetConfig) bool { return t.Type == core.TargetTypeSSH && t.ID == id })
+	if len(cfg.Targets) == before {
+		return fmt.Errorf("app: no server %q", id)
+	}
+	if err := core.SaveConfig(file, cfg); err != nil {
+		return err
+	}
+	if !hasAuditSources(cfg) {
+		// No audit follows that would leave out the results of the last server.
+		gone, err := d.st.FactTargets(ctx)
+		if err == nil {
+			err = errors.Join(d.st.SetUncovered(ctx, gone), d.st.ReplaceFailedSources(ctx, nil, nil))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return d.restartWithConfig()
+}
+
+// isSample reports whether cfg is that of kyuu demo. Its servers are files that come with KYUU.
+func isSample(cfg *core.Config) bool {
+	return len(cfg.Targets) > 0 && !slices.ContainsFunc(cfg.Targets, func(t core.TargetConfig) bool {
+		return t.Type != core.TargetTypeFixture || !strings.HasSuffix(path.Dir(filepath.ToSlash(t.FixturePath)), "demo/fixtures")
+	})
+}

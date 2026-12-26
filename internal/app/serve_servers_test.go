@@ -1,0 +1,146 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
+)
+
+func init() { setupPoll = 20 * time.Millisecond }
+
+func (s *servedConsole) post(path string, body any) (code int, setup *dashboard.ServerSetup) {
+	s.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, s.url+"/api/v1/"+path, bytes.NewReader(raw))
+	req.Header.Set("Origin", s.url)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var home struct{ Setup *dashboard.ServerSetup }
+	if err := json.NewDecoder(resp.Body).Decode(&home); err != nil {
+		s.t.Fatal(err)
+	}
+	return resp.StatusCode, home.Setup
+}
+
+// Somebody connects the first server on the page. Nothing changes before the command has set up the server, and the
+// terminal of KYUU does not ask for the passphrase that the page took.
+func TestConsoleConnectsAServer(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs sh")
+	}
+	t.Setenv("KYUU_PASSPHRASE", "")
+	home, bin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+	// ssh prints the host key at the first login and fails while the file "refuse" exists.
+	key, err := generateSSHKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, refuse := filepath.Join(bin, "calls"), filepath.Join(bin, "refuse")
+	for name, text := range map[string]string{
+		"ssh": "#!/bin/sh\necho \"ssh $*\" >> " + calls + "\n[ ! -e " + refuse + " ] || exit 255\ncase \"$*\" in *ssh_host_*) echo '" + key.authorizedKey() + "' ;; esac\n",
+		"scp": "#!/bin/sh\necho \"scp $*\" >> " + calls + "\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	keyboard, _ := io.Pipe()
+	prompts := &syncOutput{}
+	s := serveConsole(t, GlobalOptions{NoLLM: true, NoColor: true, Stdin: typedPassphrase{keyboard}, Stderr: prompts}, ServeOptions{DashboardInteractive: true})
+	if code, _ := s.post("servers", dashboard.ServerRequest{Host: "127.0.0.1", Port: 1}); code != http.StatusBadRequest {
+		t.Errorf("without a passphrase = %d", code)
+	}
+	code, setup := s.post("servers", dashboard.ServerRequest{Host: "127.0.0.1", Port: 1, Login: "admin", Passphrase: "typed-on-the-page"})
+	if code != http.StatusOK || setup == nil || setup.Pending == nil {
+		t.Fatalf("POST /api/v1/servers = %d, %+v", code, setup)
+	}
+	run := func() error { return exec.Command("sh", "-c", setup.Pending.Command).Run() }
+
+	if err := os.WriteFile(refuse, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if run() == nil {
+		t.Error("the command hides a refused login")
+	}
+	time.Sleep(5 * setupPoll)
+	if _, err := os.Stat("kyuu.yaml"); err == nil {
+		t.Fatal("kyuu.yaml names a server that is not set up")
+	}
+	if err := os.Remove(refuse); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	s.openedAgain(2)
+	cfg, err := core.LoadConfig("kyuu.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Targets) != 1 || cfg.Targets[0].Host != "127.0.0.1" || cfg.Targets[0].SSHPort != 1 || cfg.Targets[0].SSHUser != "kyuu-ro" {
+		t.Errorf("targets = %+v", cfg.Targets)
+	}
+	if known, _ := os.ReadFile(filepath.Join(home, ".ssh", "known_hosts")); !strings.HasPrefix(string(known), "[127.0.0.1]:1 ssh-ed25519 ") {
+		t.Errorf("known_hosts = %q", known)
+	}
+	log, _ := os.ReadFile(calls)
+	if !strings.Contains(string(log), "admin@127.0.0.1 sudo sh kyuu-target-init.sh --pubkey 'ssh-ed25519 ") {
+		t.Errorf("commands:\n%s", log)
+	}
+	if prompts.String() != "" {
+		t.Errorf("the terminal asked: %s", prompts)
+	}
+
+	if code, _ := s.post("servers/remove", map[string]string{"id": cfg.Targets[0].ID}); code != http.StatusOK {
+		t.Errorf("POST /api/v1/servers/remove = %d", code)
+	}
+	s.openedAgain(3)
+	if home := s.home(); len(home.Servers) != 0 || home.Audit != dashboard.AuditNone {
+		t.Errorf("home without the server: %+v", home)
+	}
+}
+
+// What is typed into the form becomes part of a script.
+func TestServerFormTakesAddressesOnly(t *testing.T) {
+	for _, req := range []dashboard.ServerRequest{
+		{Host: ""}, {Host: "-oProxyCommand=id"}, {Host: "a=203.0.113.10"}, {Host: "$(id)"}, {Host: "203.0.113.10;id"}, {Host: "a b"}, {Host: "a\nb"},
+		{Host: "203.0.113.10", Login: "-l"}, {Host: "203.0.113.10", Login: "root;id"}, {Host: "'x'@203.0.113.10"},
+		{Host: "203.0.113.10", Port: -1}, {Host: "203.0.113.10", Port: 70000}, {Host: "203.0.113.10", KeyFile: "/no/such/key"},
+	} {
+		if p, err := readServerRequest(req); err == nil {
+			t.Errorf("%+v is taken as %+v", req, p)
+		}
+	}
+	for host, want := range map[string]string{
+		"203.0.113.10": "root@203.0.113.10:22", " deploy@web-1.example.com:2222 ": "deploy@web-1.example.com:2222", "[2001:db8::1]:2200": "root@2001:db8::1:2200", "2001:db8::1": "root@2001:db8::1:22",
+	} {
+		p, err := readServerRequest(dashboard.ServerRequest{Host: host})
+		if err != nil {
+			t.Errorf("%q: %v", host, err)
+		} else if got := fmt.Sprintf("%s@%s:%d", p.Login, p.Host, p.Port); got != want {
+			t.Errorf("%q is taken as %s, want %s", host, got, want)
+		}
+	}
+}
