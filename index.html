@@ -35,7 +35,7 @@
         "applicationCategory": "SecurityApplication",
         "applicationSubCategory": "Continuous Threat Exposure Management (CTEM)",
         "operatingSystem": "Linux, macOS, Windows (audit target), Docker",
-        "softwareVersion": "0.9.0",
+        "softwareVersion": "0.10.0",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "url": "https://link2theworld.github.io/kyuu/",
         "codeRepository": "https://github.com/Link2theWorld/kyuu",
@@ -132,7 +132,7 @@
         <h1>Self-hosted CTEM and active defense in one binary</h1>
         <p class="lead">Find, rank and close the exposures attackers can actually reach on Linux and Windows servers, Docker, Kubernetes, cloud accounts and self-hosted AI. Built against automated scanners and agentic offensive frameworks such as <strong>ARTEX</strong>. One Go binary, under 150 MB of RAM, read-only by default, no hack-back.</p>
         <div class="acts">
-          <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.9.0</a>
+          <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.10.0</a>
           <a class="btn quiet" href="#quickstart">Quick start</a>
           <a class="btn quiet" href="https://github.com/Link2theWorld/kyuu/blob/main/README.zh-CN.md" lang="zh-CN">简体中文文档</a>
         </div>
@@ -151,15 +151,15 @@
       </figure>
 
       <section id="new">
-        <h2>New in v0.9 and v0.8</h2>
+        <h2>New since v0.8</h2>
         <dl class="card pairs">
           <div>
-            <dt>A console that moves</dt>
-            <dd>Pages arrive card by card, charts fill, and new data moves only what it changed. Nothing moves when the system asks for reduced motion.</dd>
+            <dt>Connect a server on the page</dt>
+            <dd>Enter its address and run one command in a terminal. The first audit starts by itself. KYUU never sees your password.</dd>
           </div>
           <div>
             <dt>A window on the Mac</dt>
-            <dd>A script builds <code>KYUU.app</code>, the console with sample data in a window of its own. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.9.0/desktop/macos/build.sh">Build it yourself</a>.</dd>
+            <dd>A script builds <code>KYUU.app</code>, the console in a window of its own, with your servers or the sample data. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.10.0/desktop/macos/build.sh">Build it yourself</a>.</dd>
           </div>
           <div>
             <dt>Fixes tried on real systems</dt>
@@ -186,7 +186,7 @@
             <dd>Three practice servers in the console, then your own. In English, 中文, 한국어 and 日本語.</dd>
           </div>
         </dl>
-        <p class="more"><a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.9.0">Release notes of v0.9.0</a>, and <a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.8.0">what to know before you upgrade from v0.7</a></p>
+        <p class="more"><a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.10.0">Release notes of v0.10.0</a>, and <a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.8.0">what to know before you upgrade from v0.7</a></p>
       </section>
 
       <section id="quickstart">
@@ -196,31 +196,34 @@
           <div class="tabs" id="commands" role="tablist" aria-label="Ways to run KYUU">
           <button type="button" role="tab" aria-selected="true" data-from="cmd-binary">Signed binary</button>
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-console">Web console</button>
+          <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-server">Your own server</button>
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-defend">One target, no config</button>
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-mcp">MCP server</button>
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-docker">Docker</button>
           </div>
           <pre><code id="code"># Also linux_arm64, darwin_arm64 and darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.9.0/kyuu_v0.9.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.10.0/kyuu_v0.10.0_linux_amd64" -o kyuu
 chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm</code></pre>
           <button class="copy" id="copy" type="button">Copy</button>
         <template id="cmd-binary"># Also linux_arm64, darwin_arm64 and darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.9.0/kyuu_v0.9.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.10.0/kyuu_v0.10.0_linux_amd64" -o kyuu
 chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm</template>
         <template id="cmd-console"># Opens the demo data at http://127.0.0.1:8787
 export KYUU_PASSPHRASE="kyuu-demo-ephemeral-passphrase"
 ./kyuu demo --work-dir ./lab --simulate-intrusion --no-llm
 ./kyuu --config ./lab/kyuu.yaml serve --dashboard --dashboard-interactive</template>
+        <template id="cmd-server"># Open http://127.0.0.1:8787 and choose "Add a server"
+./kyuu serve --dashboard --dashboard-interactive</template>
         <template id="cmd-defend"># Any domain, IP, SSH host or local directory
 export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 ./kyuu defend ./demo/fixtures/host-01 --no-llm --trace</template>
         <template id="cmd-mcp">./kyuu connect claude-code
 # or: ./kyuu connect codex, ./kyuu connect antigravity</template>
         <template id="cmd-docker">git clone https://github.com/Link2theWorld/kyuu.git &amp;&amp; cd kyuu
-docker build -t kyuu:v0.9.0 .
-docker run --rm kyuu:v0.9.0 demo --simulate-intrusion --no-llm</template>
+docker build -t kyuu:v0.10.0 .
+docker run --rm kyuu:v0.10.0 demo --simulate-intrusion --no-llm</template>
         </div>
       </section>
 
