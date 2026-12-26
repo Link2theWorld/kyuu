@@ -5,7 +5,7 @@ import { allowed, ask, askOwner, askUndo, attack, automatic, comparison, owners,
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
-import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, groups, isNew, keepFocus, languages, lookUp, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
+import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, groups, inOrder, isNew, keepFocus, languages, lookUp, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
@@ -36,20 +36,37 @@ let d;
 /* ---------- Data ---------- */
 // Says why something is not possible. a is the enforcement action it is about.
 const reason = (code, a) => t(REASONS[code] || 'xFailed', { host: a?.target_id, id: d?.identity, mode: t('mAsk') });
-function setHome(home) {
+const begin = inOrder();
+// The answer to an action is newer than every request before it.
+function setHome(home, newest = begin()) {
+  if (!newest()) return undefined;
   d = { ...home, intrusion: openIntrusion(home) };
   return isNew(home);
 }
-async function refresh() {
-  const was = ui.offline;
-  let changed = false;
+// Whether the data changed. undefined: too late, as an answer or as a failure.
+async function load() {
+  const newest = begin();
+  let home;
   try {
-    changed = setHome(await api('home'));
-    ui.offline = false;
-  } catch {
-    ui.offline = true;
+    home = await api('home');
+  } catch (e) {
+    if (newest()) throw e;
+    return undefined;
   }
-  if (d && (changed || was !== ui.offline)) repaint();
+  return setHome(home, newest);
+}
+async function refresh() {
+  let changed;
+  let offline = false;
+  try {
+    changed = await load();
+    if (changed === undefined) return;
+  } catch {
+    offline = true;
+  }
+  const was = ui.offline;
+  ui.offline = offline;
+  if (d && (changed || was !== offline)) repaint();
 }
 // Runs a change the person asked for and shows the reason when the server refuses it.
 async function act(el, work) {
@@ -370,7 +387,7 @@ async function change(b, k) {
     const sent = k.verb === 'rollback' ? await askUndo(t, $('ask')) : {};
     if (!sent) return;
     await api(`enforcement/${encodeURIComponent(k.id)}/${k.verb}`, sent);
-    setHome(await api('home'));
+    await load();
   } else if (k.step) setHome(await api(`intrusions/${k.of}/steps/${k.step}`, { done: b.ariaPressed !== 'true' }));
   else if (k.engine) setHome(await api('settings/engine', { value: k.engine }));
   else {
@@ -505,7 +522,7 @@ function listen() {
 setInterval(refresh, 60000);
 async function start() {
   try {
-    setHome(await api('home'));
+    await load();
     if (d.interactive) await chat.load();
   } catch (e) {
     console.warn(e);

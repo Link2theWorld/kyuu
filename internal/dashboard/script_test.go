@@ -120,6 +120,54 @@ assert.equal(page.page.innerHTML, 'as the person left it');
 `)
 }
 
+// The reproductions from issue #80: a request ends after one that began later, or after an action.
+func TestLateAnswerDoesNotReplaceNewerData(t *testing.T) {
+	runScript(t, "const homes = "+missedHomes(t)+`;
+const home = { ...homes.unread, interactive: true, engines: [] };
+const hash = '#overview';
+`+openPage+`
+const waiting = [];
+globalThis.fetch = () => new Promise((yes, no) => {
+  waiting.push({ score: (score) => yes({ ok: true, json: async () => ({ ...home, score }) }), fail: () => no(new TypeError('no connection')) });
+});
+const isOffline = () => page.top.innerHTML.includes(makeT('en')('offline'));
+const shows = (score, when) => {
+  assert.ok(page.page.innerHTML.includes('<b>' + score + '</b>'), 'the score is not ' + score + ' after ' + when);
+  assert.ok(!isOffline(), 'the page is offline after ' + when);
+};
+for (const [late, score] of [['score', 80], ['fail', 70]]) {
+  const runs = [refresh(), refresh()];
+  const [older, newer] = waiting.splice(0);
+  newer.score(score);
+  await runs[1];
+  shows(score, 'the newer answer');
+  older[late](90);
+  await runs[0];
+  shows(score, 'a late ' + late);
+}
+
+const before = refresh();
+const pressed = press({ engine: 'rules' });
+const [older, action] = waiting.splice(0);
+action.score(60);
+await pressed;
+shows(60, 'an action');
+older.score(90);
+await before;
+shows(60, 'a request from before the action');
+
+// The connection comes back between two requests that began together.
+const runs = [refresh(), refresh()];
+const [lost, back] = waiting.splice(0);
+lost.fail();
+await runs[0];
+assert.ok(isOffline(), 'the page does not show the lost connection');
+back.score(60);
+await runs[1];
+shows(60, 'the connection came back');
+`)
+}
+
 // A server that the last audit did not read is never fine, and the page says why it was not read.
 func TestPagesSayWhatWasNotChecked(t *testing.T) {
 	runScript(t, "const homes = "+missedHomes(t)+"; let home = homes.missed; const hash = '#overview';"+openPage+showPage+`

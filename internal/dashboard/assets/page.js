@@ -35,6 +35,20 @@ export async function api(path, body) {
   if (!res.ok) throw failure(out.error || res.statusText, out.code, res.status);
   return out;
 }
+// Answers can arrive out of order. Each request begins with a call of the result. That returns the check to make when
+// the request ends: whether no later one ended before it.
+export function inOrder() {
+  let begun = 0;
+  let ended = 0;
+  return () => {
+    const mine = ++begun;
+    return () => {
+      if (mine < ended) return false;
+      ended = mine;
+      return true;
+    };
+  };
+}
 // Calls work soon after the server reports news, and when the connection is back.
 export function onNews(work) {
   let queued;
