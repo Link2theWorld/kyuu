@@ -287,9 +287,12 @@ func route(s setup, p behind, second *behind, make func(h *host)) {
 		}
 		h.second = found[i].Remediation
 		h.typeOnHost(h.second.Commands[0])
-		if second.opens(h) == nil {
-			h.t.Fatalf("a stranger still opens %s", second.url)
-		}
+		h.wait("the web server to take up the rule", 30*time.Second, func() error {
+			if second.opens(h) == nil {
+				return fmt.Errorf("a stranger still opens %s", second.url)
+			}
+			return nil
+		})
 	}
 	if second != nil {
 		s.undone = func(h *host, _ core.RemediationPlan) {

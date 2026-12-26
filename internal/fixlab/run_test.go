@@ -406,8 +406,8 @@ func (r *run) expect(problem bool) {
 		return
 	}
 	err := r.attack(r.h)
-	for until := time.Now().Add(30 * time.Second); problem && err != nil && time.Now().Before(until); err = r.attack(r.h) {
-		time.Sleep(time.Second) // a service has just started
+	for until := time.Now().Add(30 * time.Second); (err == nil) != problem && time.Now().Before(until); err = r.attack(r.h) {
+		time.Sleep(time.Second) // a service has just started, or is still taking up its settings
 	}
 	if problem && err != nil {
 		r.fatalf("a stranger cannot do it: %v", err)
