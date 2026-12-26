@@ -7,13 +7,8 @@ on:
       setup:
         description: Setups to try, as a regular expression
         default: ".*"
-  pull_request:
-    branches: [main]
-    paths:
-      - "internal/fixlab/**"
-      - "internal/remediation/**"
-      - "scripts/kyuu-readonly-collect.sh"
-      - ".github/workflows/fixlab.yml"
+  push: # a run takes all runners of the repository for hours
+    branches: ["fixlab/**"]
 
 concurrency:
   group: fixlab-${{ github.ref }}
