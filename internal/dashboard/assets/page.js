@@ -61,6 +61,7 @@ export function onNews(work) {
 // Handled once every step is done. The latest open one leads the page.
 export const openIntrusion = (home) => home.intrusions.find((x) => !x.steps.every(Boolean));
 let last;
+export const incidentOf = (home, x) => home.incidents.find((i) => i.id === x.incident);
 // Whether the data of GET home differs from the last call.
 export function isNew({ generated_at: _, ...home }) {
   const before = last;

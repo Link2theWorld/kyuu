@@ -39,7 +39,7 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
   <img src="docs/brand/dashboard-dark.png" width="900" alt="KYUU 网页控制台：入侵路径、安全分、按紧急程度分的告警、服务器列表">
 </picture>
 
-<sub>网页控制台内置在同一个二进制里（<code>kyuu serve --dashboard</code>），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。加上 <code>--dashboard-interactive</code> 可以用对话派出智能体团队，并在页面里批准或撤回拦截。</sub>
+<sub>网页控制台内置在同一个二进制里（<code>kyuu serve --dashboard</code>），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。加上 <code>--dashboard-interactive</code> 可以用对话派出智能体团队，并在页面里批准或撤回拦截。来源、诱饵或工具对得上的多次攻击会归成一次安全事件，标为疑似同一伙并列出依据；每次事件一段对话，处理完自动归档。</sub>
 
 </div>
 

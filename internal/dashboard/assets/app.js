@@ -6,8 +6,8 @@ import { allowed, ask, askOwner, askUndo, attack, automatic, comparison, owners,
 import { createChat } from './chat.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
-import { morph, turnTheme, watchFocus } from './motion.js';
-import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, groups, inOrder, isNew, keepFocus, languages, lookUp, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
+import { morph, still, turnTheme, watchFocus } from './motion.js';
+import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, groups, incidentOf, inOrder, isNew, keepFocus, languages, lookUp, menu as choices, missed, missedTitle, named, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
 import { SETUP, addButton, againButton, createServers, samplePill, toMine, toSample, toShell } from './servers.js';
 
 const $ = (id) => document.getElementById(id);
@@ -27,6 +27,7 @@ const ui = {
   page: 'overview',
   urgency: 'all',
   open: boot.open || null,
+  see: null, // what to open on the next page
   missing: boot.missing,
   menu: null,
   offline: false,
@@ -127,7 +128,7 @@ const head = (ic, title, to, extra = '') =>
 const menu = (id, ...rest) => choices(ui.menu === id, id, ...rest);
 
 const chat = createChat({
-  api, icon, mark, copy, alertById, when, reason,
+  api, icon, mark, copy, alertById, when, reason, still,
   offers: () => offers(t, d, engineName),
   plan: (a, title) => html`${plan(t, a, title)}${undo(t, a)}`,
   again: () => auditButton(t, d, 'btn small') || command(t, 'audit', d.commands.audit),
@@ -193,6 +194,22 @@ function route(x) {
     <div class="stop hit"><i>${icon('assets', 26)}</i><b>${x.host}</b><span>${t('server')}</span></div><div class="wire"></div>
     <div class="stop hit"><i>${icon(DECOY_ICON[x.decoy], 26)}</i><b>${t(x.decoy)}</b><span>${t('touched')}</span></div></div>`;
 }
+const attackById = (id) => d.intrusions.find((x) => x.id === id);
+const attackRow = (x, on = false) => html`<button class="row" data-open="${x.id}"${on ? html` aria-current="true"` : ''}><i class="dot ${doneCount(x) === 4 ? 'good' : 'intr'}"></i><span class="grow"><b>${x.host}</b><span class="sub">${country(x.cc)} · ${x.ip}</span></span><span class="sub">${when(x.at)}</span>${d.interactive ? html`<span class="pill${doneCount(x) === 4 ? ' good' : ' intr'}">${doneCount(x)}/4</span>` : ''}</button>`;
+// An incident of several attacks. It opens at the newest that is left.
+const gangRow = (i) => {
+  const list = i.intrusions.map(attackById);
+  const x = list.find((a) => doneCount(a) < 4) || list[0];
+  return html`<button class="row" data-open="${x.id}"><i class="dot ${i.handled ? 'good' : 'intr'}"></i><span class="grow"><b>${i.hosts.join(', ')}</b><span class="sub">${t('samePeople')} · ${t('attacksN', { n: list.length })}</span></span><span class="sub">${when(i.at)}</span>${d.interactive ? html`<span class="pill${i.handled ? ' good' : ' intr'}">${t(i.handled ? 'sDone' : 'todo')}</span>` : ''}</button>`;
+};
+// The other attacks that probably have the same people behind them, and what says so.
+const gang = (x) => {
+  const i = incidentOf(d, x);
+  const say = (on, label) => (d.interactive ? html`<button class="seg" data-apart="${x.id}" data-on="${on}">${t(label)}</button>` : '');
+  if (x.apart) return html`<section class="card c12 gang">${head('person', t('isApart'), '', html`<span class="go-end">${say('', 'together')}</span>`)}</section>`;
+  if (i.intrusions.length < 2) return '';
+  return html`<section class="card c12 gang">${head('person', t('samePeople'), '', html`<span class="go-end">${say('1', 'apart')}</span>`)}<div class="chips">${i.why.map((w) => html`<span class="chip">${icon('check', 14, 2.2)}${t(`y:${w}`)}</span>`)}</div><ul class="rows">${i.intrusions.map((id) => html`<li>${attackRow(attackById(id), id === x.id)}</li>`)}</ul></section>`;
+};
 const steps = (x) => [t('step1', { host: x.host }), t('step2', { ip: x.ip }), t('step3'), t('step4')];
 const doneCount = (x) => x.steps.filter(Boolean).length;
 const handOff = (what, label = t('askAI'), cls = ' small') =>
@@ -238,7 +255,7 @@ function hero() {
   const urgent = d.alerts.filter((a) => a.u !== 'later').length;
   if (d.intrusion) {
     const x = d.intrusion;
-    const go = d.interactive ? handOff(`intrusion:${x.id}`, t('handleNow'), '') : html`<a class="btn" href="#intrusions">${t('handleNow')}</a>`;
+    const go = d.interactive ? handOff(`incident:${x.incident}`, t('handleNow'), '') : html`<a class="btn" href="#intrusions">${t('handleNow')}</a>`;
     return html`<section class="card hero intr c8"><div><div class="hero-line">${icon('heart', 40, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>
       ${route(x)}<div class="hero-foot"><span class="muted">${when(x.at)} · ${x.ip}</span>${go}</div></section>`;
   }
@@ -321,11 +338,12 @@ const VIEWS = {
     const step = (s, i) => (d.interactive
       ? html`<button class="step" data-step="${i}" data-of="${x.id}" aria-pressed="${x.steps[i]}"><i><span>${i + 1}</span>${icon('check', 17, 2.4)}</i>${s}</button>`
       : html`<span class="step"><i><span>${i + 1}</span></i>${s}</span>`);
-    const others = d.intrusions.filter((i) => i !== x);
+    const others = x ? d.incidents.filter((i) => i.id !== x.incident) : [];
     const top = x
       ? html`<section class="card hero intr c7"><div><div class="hero-line">${icon('heart', 36, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>${route(x)}<div class="facts"><span>${when(x.at)}</span><span><b>${x.ip}</b></span><span><b class="mono">${x.file}</b></span>${x.count > 1 ? html`<span><b>${t('times', { n: x.count })}</b></span>` : ''}</div></section>
-         <section class="card c5">${head('list', t('steps'), '', d.interactive ? html`<span class="pill go-end${doneCount(x) === 4 ? ' good' : ''}">${doneCount(x)}/4</span>` : '')}<ol class="rows">${steps(x).map((s, i) => html`<li>${step(s, i)}</li>`)}</ol>${handOff(`intrusion:${x.id}`)}</section>
-         ${others.length ? html`<section class="card c12">${head('intrusions', t('others'))}<ul class="rows">${others.map((i) => html`<li><button class="row" data-open="${i.id}"><i class="dot ${doneCount(i) === 4 ? 'good' : 'intr'}"></i><span class="grow"><b>${i.host}</b><span class="sub">${country(i.cc)} · ${i.ip}</span></span><span class="sub">${when(i.at)}</span>${d.interactive ? html`<span class="pill${doneCount(i) === 4 ? ' good' : ' intr'}">${doneCount(i)}/4</span>` : ''}</button></li>`)}</ul></section>` : ''}`
+         <section class="card c5">${head('list', t('steps'), '', d.interactive ? html`<span class="pill go-end${doneCount(x) === 4 ? ' good' : ''}">${doneCount(x)}/4</span>` : '')}<ol class="rows">${steps(x).map((s, i) => html`<li>${step(s, i)}</li>`)}</ol>${handOff(`incident:${x.incident}`)}</section>
+         ${gang(x)}
+         ${others.length ? html`<section class="card c12">${head('intrusions', t('others'))}<ul class="rows">${others.map((i) => html`<li>${i.intrusions.length > 1 ? gangRow(i) : attackRow(attackById(i.intrusions[0]))}</li>`)}</ul></section>` : ''}`
       : html`<section class="card hero safe c12"><div class="hero-line">${icon(blind() ? 'assets' : 'okRing', 36, 2)}<h2>${t(calm())}</h2></div></section>`;
     return html`<div class="grid">${top}
       <section class="card c12">${head('intrusions', t('probes24'), '', probeLegend())}${hours(true)}</section>
@@ -416,6 +434,7 @@ async function change(b, k) {
     await api(`enforcement/${encodeURIComponent(k.id)}/${k.verb}`, sent);
     await load();
   } else if (k.step) setHome(await api(`intrusions/${k.of}/steps/${k.step}`, { done: b.ariaPressed !== 'true' }));
+  else if (k.apart) setHome(await api(`intrusions/${k.apart}/apart`, { done: k.on === '1' }));
   else if (k.engine) setHome(await api('settings/engine', { value: k.engine }));
   else {
     // Watch only drops every block, in effect or waiting.
@@ -495,7 +514,7 @@ function dropStale() {
   stale = 0;
 }
 function side() {
-  const open = d.intrusions.filter((x) => doneCount(x) < 4).length;
+  const open = d.incidents.filter((i) => !i.handled).length;
   const counts = { chat: chat.waiting(), intrusions: open, alerts: d.alerts.length, protection: chat.waitingElsewhere() + waitingReports(d) };
   const tone = { chat: ' ask', intrusions: ' intr', alerts: '', protection: ' ask' };
   put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}${levelsLink()}</nav>`);
@@ -514,6 +533,11 @@ document.addEventListener('click', async (e) => {
     if (!(await act(b, () => chat.hand(k.hand)))) { b.disabled = false; return; }
     if (ui.page === 'chat') render();
     location.hash = 'chat';
+    return;
+  }
+  else if (k.see) {
+    ui.see = k.see;
+    location.hash = 'intrusions';
     return;
   }
   else if (k.lang) ui.lang = saved('kyuuLang', k.lang);
@@ -535,7 +559,7 @@ document.addEventListener('click', async (e) => {
   }
   else if (k.open) { ui.open = ui.open === k.open ? null : k.open; ui.missing = ''; }
   else if (k.urgency) ui.urgency = k.urgency;
-  else if (k.mode || k.engine || k.verb || k.step || k.abuse || 'audit' in k || 'owner' in k) {
+  else if (k.mode || k.engine || k.verb || k.step || k.apart || k.abuse || 'audit' in k || 'owner' in k) {
     if (b.ariaDisabled === 'true' || !(await act(b, () => change(b, k)))) return;
   }
   else if (k.copy) {
@@ -568,7 +592,7 @@ document.addEventListener('compositionend', () => { composing = false; setTimeou
 
 showTips();
 watchFocus();
-addEventListener('hashchange', () => { ui.open = null; ui.missing = ''; render(); scrollTo(0, 0); });
+addEventListener('hashchange', () => { ui.open = ui.see; ui.see = null; ui.missing = ''; render(); scrollTo(0, 0); });
 
 /* ---------- Start ---------- */
 function listen() {

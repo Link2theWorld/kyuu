@@ -418,11 +418,19 @@ dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; borde
 .convs li button { display: grid; gap: 3px; width: 100%; padding: 10px 12px; border-radius: 14px; text-align: left; }
 .convs li button:hover { background: var(--hover); }
 .convs li button[aria-current] { background: var(--chosen); }
+.convs h3 { padding: 10px 12px 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.convs .shelf { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 10px; padding: 10px 12px; border-radius: 14px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.convs .shelf:hover { background: var(--hover); }
+.convs .shelf .num { margin-left: auto; }
 .convs b { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .convs span { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); }
 .chat > .talk { display: flex; flex-direction: column; padding: 0; overflow: visible; }
 .talk header { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 12px var(--pad); border-bottom: 1px solid var(--line); }
 .talk header h2 { flex: 1; min-width: 0; overflow: hidden; font-size: 17px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.talk .round[data-archive] { background: var(--block); }
+.next { display: flex; flex-wrap: wrap; gap: 8px; margin-left: 46px; }
+.gang .chips { margin-bottom: 8px; }
+.gang .row[aria-current]::before { background: var(--chosen); }
 .round.hist { display: none; background: var(--block); }
 .log { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px var(--pad); overflow: auto; }
 .log > * { flex: none; }

@@ -38,6 +38,9 @@ const (
 	intelServed = intelHeaderPrefix + "served"
 )
 
+// ReadNetwork returns the network that read the secret which ev used, when KYUU saw it being read.
+func ReadNetwork(ev core.TrapTriggerEvent) string { return ev.Headers[intelReadNetwork] }
+
 // externalUse is a per-source value use matched to the network that read the value.
 type externalUse struct {
 	Kind        string

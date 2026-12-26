@@ -442,7 +442,7 @@ func TestGuessTopicInEveryLanguage(t *testing.T) {
 		"help":                                 {"今天天气怎么样", "hello", "안녕", "こんにちは"},
 	} {
 		for _, text := range texts {
-			if got := guessTopic(text, home); got != strings.TrimSpace(topic) {
+			if got := guessTopic(text, home, ""); got != strings.TrimSpace(topic) {
 				t.Errorf("guessTopic(%q) = %q, want %q", text, got, topic)
 			}
 		}
@@ -854,7 +854,7 @@ func TestDashboardChatJSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(raw); got != `{"id":"","title":"","running":false,"updated_at":"","agents":{},"messages":[]}` {
+	if got := string(raw); got != `{"id":"","title":"","running":false,"updated_at":"","group":"","agents":{},"messages":[]}` {
 		t.Errorf("chat JSON = %s", got)
 	}
 }

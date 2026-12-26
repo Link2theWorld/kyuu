@@ -853,15 +853,19 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		enforceRT = checkRT
 	}
 	var (
-		dashMu  sync.RWMutex
-		dashSrv *dashboard.Server
+		dashMu    sync.RWMutex
+		dashSrv   *dashboard.Server
+		dashChats *dashboardChat
 	)
 	publishDashEvent := func(ev dashboard.StreamEvent) {
 		dashMu.RLock()
-		srv := dashSrv
+		srv, chats := dashSrv, dashChats
 		dashMu.RUnlock()
 		if srv != nil {
 			srv.PublishEvent(ev)
+		}
+		if chats != nil && ev.Kind == "intrusion" {
+			chats.noticed()
 		}
 	}
 
@@ -1259,6 +1263,10 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 		dashMu.Lock()
 		dashSrv = builtDash
+		if c, ok := chat.(*dashboardChat); ok {
+			dashChats = c
+			c.watch()
+		}
 		dashMu.Unlock()
 	}
 

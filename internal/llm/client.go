@@ -535,21 +535,20 @@ func (c *OllamaClient) Complete(ctx context.Context, req CompletionRequest) (Com
 	// One object, or one for each part of a stream. The last one counts the tokens.
 	var parsed ollamaChatResponse
 	var text strings.Builder
-	if err := streamLines(resp.Body, func(line []byte) error {
+	for parts := json.NewDecoder(io.LimitReader(resp.Body, maxStreamBytes)); ; {
 		var part ollamaChatResponse
-		if err := json.Unmarshal(line, &part); err != nil {
-			return fmt.Errorf("llm: decode ollama response: %w", err)
+		if err := parts.Decode(&part); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return CompletionResponse{}, fmt.Errorf("llm: decode ollama response: %w", err)
 		}
 		if part.Error != "" {
-			return errors.New("llm: ollama answered with an error")
+			return CompletionResponse{}, errors.New("llm: ollama answered with an error")
 		}
 		text.WriteString(part.Message.Content)
 		if parsed = part; req.OnText != nil && part.Message.Content != "" {
 			req.OnText(text.String())
 		}
-		return nil
-	}); err != nil {
-		return CompletionResponse{}, err
 	}
 	if req.OnText != nil && !parsed.Done {
 		return CompletionResponse{}, errors.New("llm: ollama stream ended early")

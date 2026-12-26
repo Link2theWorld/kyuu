@@ -420,6 +420,15 @@ func (s *stubChat) SetIntrusionStep(_ context.Context, id string, step int, done
 	s.steps = map[string]dashboard.IntrusionProgress{id: p}
 	return nil
 }
+func (s *stubChat) SetIntrusionApart(_ context.Context, id string, apart bool) error {
+	s.log("apart", id)
+	s.steps = map[string]dashboard.IntrusionProgress{id: {Apart: apart}}
+	return nil
+}
+func (s *stubChat) Archive(id string, _ bool) (dashboard.Chat, error) {
+	s.log("archive", id)
+	return s.Chat(id)
+}
 func (s *stubChat) Chats() []dashboard.ChatSummary {
 	out := []dashboard.ChatSummary{}
 	for _, c := range s.chats {

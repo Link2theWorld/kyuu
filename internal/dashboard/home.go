@@ -14,6 +14,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/forensics"
+	"github.com/Link2theWorld/kyuu/internal/incident"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/traps"
@@ -23,6 +24,7 @@ import (
 const (
 	maxHomeEvents  = 12
 	maxHomeSources = 5
+	maxGrouped     = 300 // intrusions looked at for incidents
 )
 
 // Values of HomeResponse.Audit.
@@ -59,6 +61,7 @@ type HomeResponse struct {
 	Setup       *ServerSetup            `json:"setup"`    // null where this page cannot connect a server
 	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
+	Incidents   []HomeIncident          `json:"incidents"`
 	Alerts      []HomeAlert             `json:"alerts"`
 	Fixed       int                     `json:"fixed"` // problems that an audit found and a later one did not
 	Servers     []HomeServer            `json:"servers"`
@@ -111,15 +114,30 @@ type HomeCommands struct {
 // HomeIntrusion groups every use of internal decoys by one address on one host. At and File describe the latest use.
 // Steps marks which response steps are done.
 type HomeIntrusion struct {
-	ID      string `json:"id"`
-	Count   int    `json:"count"`
-	Host    string `json:"host"`
-	IP      string `json:"ip"`
-	Country string `json:"cc"`
-	At      string `json:"at"`
-	Decoy   string `json:"decoy"`
-	File    string `json:"file"`
-	Steps   []bool `json:"steps"`
+	ID       string `json:"id"`
+	Count    int    `json:"count"`
+	Host     string `json:"host"`
+	IP       string `json:"ip"`
+	Country  string `json:"cc"`
+	At       string `json:"at"`
+	Decoy    string `json:"decoy"`
+	File     string `json:"file"`
+	Steps    []bool `json:"steps"`
+	Incident string `json:"incident"`
+	Apart    bool   `json:"apart,omitempty"` // a person took it out of its incident
+}
+
+// HomeIncident is one or more intrusions that probably have the same people behind them. Its ID is that of its first one.
+type HomeIncident struct {
+	ID         string   `json:"id"`
+	Intrusions []string `json:"intrusions"` // newest first
+	Hosts      []string `json:"hosts"`
+	IPs        []string `json:"ips"`
+	Why        []string `json:"why"` // what connects them, see package incident
+	From       string   `json:"from"`
+	At         string   `json:"at"`     // the last use of a decoy
+	Probes     int      `json:"probes"` // that these addresses made at decoys on the outside
+	Handled    bool     `json:"handled"`
 }
 
 // HomeAlert is one active finding. Rule and Vars select and fill the plain-language title.
@@ -336,7 +354,11 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		steps = s.cfg.Chat.IntrusionSteps()
 		out.Engine, out.Engines = s.cfg.Chat.Engines()
 	}
-	s.fillDecoyActivity(&out, decoys, events, steps, now)
+	verified, err := s.cfg.Store.VerifiedTrapEvents(ctx)
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	s.fillDecoyActivity(&out, decoys, events, verified, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
 	out.Abuse, err = s.homeAbuse(ctx)
@@ -681,6 +703,7 @@ func osName(id string) string {
 type IntrusionProgress struct {
 	Done      [intrusionStepCount]bool `json:"done"`
 	UpdatedAt time.Time                `json:"updated_at"`
+	Apart     bool                     `json:"apart,omitempty"` // a person took it out of its incident
 }
 
 // Steps returns the marked steps. A decoy used again after every step was done starts over.
@@ -730,7 +753,51 @@ func countryCode(raw string) string {
 	return c
 }
 
-func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, events []core.TrapTriggerEvent, steps map[string]IntrusionProgress, now time.Time) {
+// addNew appends a value that is not in the list yet, up to a number that an attacker cannot raise.
+func addNew(list []string, v string) []string {
+	if v == "" || len(list) >= 32 || slices.Contains(list, v) {
+		return list
+	}
+	return append(list, v)
+}
+
+// incidentsOf groups the intrusions, which come newest first. Very old ones stay alone.
+func incidentsOf(intrusions []HomeIntrusion, attacks map[string]*incident.Attack, probes map[string]int) []HomeIncident {
+	list := make([]incident.Attack, min(len(intrusions), maxGrouped))
+	at := make(map[string]*HomeIntrusion, len(intrusions))
+	for i := range intrusions {
+		at[intrusions[i].ID] = &intrusions[i]
+		if i < len(list) {
+			list[i] = *attacks[intrusions[i].ID]
+		}
+	}
+	groups := incident.Group(list)
+	for _, x := range intrusions[len(list):] {
+		groups = append(groups, incident.Incident{ID: x.ID, Attacks: []string{x.ID}})
+	}
+	out := make([]HomeIncident, 0, len(groups))
+	for _, in := range groups {
+		view := HomeIncident{ID: in.ID, Intrusions: in.Attacks, Hosts: []string{}, IPs: []string{}, Why: append([]string{}, in.Why...), Handled: true}
+		first := attacks[in.ID].First
+		view.From, view.At = first.UTC().Format(time.RFC3339), at[in.Attacks[0]].At
+		for _, id := range in.Attacks {
+			x := at[id]
+			x.Incident, x.Apart = in.ID, attacks[id].Apart
+			view.Handled = view.Handled && !slices.Contains(x.Steps, false)
+			if !slices.Contains(view.Hosts, x.Host) {
+				view.Hosts = append(view.Hosts, x.Host)
+			}
+			if !slices.Contains(view.IPs, x.IP) {
+				view.IPs = append(view.IPs, x.IP)
+				view.Probes += probes[x.IP]
+			}
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
+func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, events []core.TrapTriggerEvent, verified map[string]bool, steps map[string]IntrusionProgress, now time.Time) {
 	byID := make(map[string]core.IssuedTrap, len(decoys))
 	byToken := make(map[string]core.IssuedTrap, len(decoys))
 	for _, t := range decoys {
@@ -746,6 +813,8 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 	used := make(map[string]bool)
 	countries := make(map[string]int)
 
+	attacks := make(map[string]*incident.Attack) // by intrusion ID
+	probes := make(map[string]int)               // by address
 	seen := make(map[string]int)
 	blocked := make(map[[2]string]bool) // target ID and address
 	for _, a := range out.Actions {
@@ -781,6 +850,16 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 			used[trap.ID] = true
 			view.Kind = "intrusion"
 			view.Path = escapeUntrustedField(core.DefangURL(trap.Location), 120)
+			attack := attacks[id]
+			if attack == nil {
+				attack = &incident.Attack{ID: id, Host: host, IP: ip, Last: ev.TriggeredAt, Apart: steps[id].Apart}
+				attacks[id] = attack
+			}
+			attack.First = ev.TriggeredAt // the events are newest first
+			attack.Verified = attack.Verified || verified[ev.ID]
+			attack.Decoys = addNew(attack.Decoys, firstNonEmpty(ev.TokenID, trap.TokenID))
+			attack.Tools = addNew(attack.Tools, ev.UserAgent)
+			attack.ReadBy = addNew(attack.ReadBy, traps.ReadNetwork(ev))
 			if i, ok := seen[id]; ok {
 				out.Intrusions[i].Count++
 			} else {
@@ -801,6 +880,7 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 				})
 			}
 		} else {
+			probes[view.IP]++
 			age := now.Sub(ev.TriggeredAt)
 			if h := int(age / time.Hour); h < 24 {
 				out.Hours[23-h]++
@@ -815,6 +895,8 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 			out.Events = append(out.Events, view)
 		}
 	}
+
+	out.Incidents = incidentsOf(out.Intrusions, attacks, probes)
 
 	out.Sources = make([]HomeSource, 0, len(countries))
 	for cc, n := range countries {

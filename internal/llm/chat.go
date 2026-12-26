@@ -27,7 +27,9 @@ type ChatFacts struct {
 	Audit      string          `json:"audit,omitempty"` // why there are no results: "none" | "running" | "failed"
 	NotChecked []ChatGap       `json:"not_checked,omitempty"`
 	Intrusions []ChatIntrusion `json:"intrusions"`
-	Decoys     []ChatDecoy     `json:"decoys"` // in place now
+	Incidents  []ChatIncident  `json:"incidents,omitempty"`
+	About      string          `json:"about,omitempty"` // the incident of this conversation
+	Decoys     []ChatDecoy     `json:"decoys"`          // in place now
 	Alerts     []ChatAlert     `json:"alerts"`
 	Servers    []ChatServer    `json:"servers"`
 	Blocking   string          `json:"blocking"`
@@ -50,11 +52,18 @@ type ChatGap struct {
 
 // ChatIntrusion is one use of an internal decoy.
 type ChatIntrusion struct {
-	ID      string `json:"id"`
-	Host    string `json:"host"`
-	IP      string `json:"ip"`
-	At      string `json:"at"`
-	Handled bool   `json:"handled"`
+	ID       string `json:"id"`
+	Incident string `json:"incident"`
+	Host     string `json:"host"`
+	IP       string `json:"ip"`
+	At       string `json:"at"`
+	Handled  bool   `json:"handled"`
+}
+
+// ChatIncident holds several intrusions that probably have the same people behind them.
+type ChatIncident struct {
+	ID     string   `json:"id"`
+	Linked []string `json:"linked"` // what connects them
 }
 
 // ChatDecoy is one decoy on a server.
@@ -133,6 +142,8 @@ func chatRules(lang string) string {
 			"Write in %s, in plain words, without markdown, commands or exclamation marks. Say only what the data shows, and say so when it does not hold the answer.\n"+
 			"The last check could not read what is in not_checked and not_read: never call that safe or free of problems. "+
 			"When audit is set, there is no result to judge: none means nothing was checked yet, running means the first check has not finished, failed means the last check stopped.\n"+
+			"Intrusions with the same incident are probably the work of the same people: say probably, never that it is certain. linked holds the clues. "+
+			"When about is set, the conversation is about that incident.\n"+
 			"Keep placeholders such as HOST_01, USER_01 and IP_PUB_01 exactly as they are.\n"+
 			"Reply with one JSON object and nothing else.\n",
 		UntrustedDataBegin, UntrustedDataEnd, lang)
@@ -203,6 +214,7 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 	// IDs select what to act on, so they stay readable.
 	for _, x := range facts.Intrusions {
 		redactor.PreserveLiteral(x.ID)
+		redactor.PreserveLiteral(x.Incident)
 	}
 	for _, a := range facts.Alerts {
 		redactor.PreserveLiteral(a.ID)

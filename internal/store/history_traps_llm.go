@@ -432,17 +432,18 @@ func (s *Store) RecordTrapEvent(ctx context.Context, ev core.TrapTriggerEvent) e
 INSERT INTO trap_events (
 	id, trap_id, token_id, tier, kind, host, source_ip, asn, country,
 	user_agent, credential_used, route_path, request_summary,
-	self_test, public_scanner, headers_json, triggered_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	self_test, public_scanner, headers_json, triggered_at, source_verified
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ev.ID, ev.TrapID, ev.TokenID, string(ev.Tier), string(ev.Kind), ev.Host,
 		ev.SourceIP, ev.ASN, ev.Country, ev.UserAgent, ev.CredentialUsed,
 		ev.RoutePath, ev.RequestSummary, selfTestInt, pubScanInt,
-		string(hdrBytes), formatTime(ev.TriggeredAt),
+		string(hdrBytes), formatTime(ev.TriggeredAt), ev.SourceVerified,
 	)
 	return err
 }
 
-// ListTrapEvents queries stored canary trigger events ordered newest-first.
+// ListTrapEvents queries stored canary trigger events ordered newest-first. It leaves SourceVerified unset, so that a
+// block for a stored event always waits for a person. See VerifiedTrapEvents.
 func (s *Store) ListTrapEvents(ctx context.Context, filter TrapEventFilter) ([]core.TrapTriggerEvent, error) {
 	query := `
 SELECT id, trap_id, token_id, tier, kind, host, source_ip, asn, country,

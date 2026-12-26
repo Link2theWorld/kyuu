@@ -2,13 +2,15 @@
 import { addresses, because, ending, lines, requests, unsettled } from './blocking.js';
 import { html, put } from './html.js';
 import { COPY_KEYS } from './i18n.js';
-import { still } from './motion.js';
 
 export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response'];
 const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse' };
 const DOING = { lead: 'gLead', surface: 'gSurface', identity: 'gIdentity', deception: 'gDeception', forensics: 'gForensics', response: 'gResponse' };
 const ICON = { surface: 'globe', identity: 'person', deception: 'file', forensics: 'box', response: 'wrench' };
-const STATUS = { idle: ['sIdle', ''], work: ['sWork', 'work'], done: ['sDone', 'good'], ask: ['sAsk', 'soon'], fail: ['sFail', 'soon'] };
+const STATUS = { idle: ['sIdle', ''], work: ['sWork', 'work'], done: ['sDone', 'good'], ask: ['sAsk', 'soon'], fail: ['sFail', 'soon'], todo: ['todo', 'intr'] };
+const GROUPS = ['incident', 'fix', 'check', 'talk'];
+// What the server adds to the conversation of an incident by itself.
+const NEWS = ['iFirst', 'iJoined', 'iJoinedMany', 'iAgain'];
 const QUESTIONS = { q1: 'check', q2: 'top', q3: 'intrusion', q4: 'fix' };
 const LINK = { alerts: 'seeAlerts', assets: 'seeFix', intrusions: 'steps', protection: 'protection' };
 const ACT = {
@@ -21,13 +23,14 @@ const ENDED = {
   drafted: 'xDraft', simulated: 'xDry', refused: 'xRefused', failed: 'xFailed',
 };
 
-export function createChat({ api, icon, mark, copy, alertById, plan, again, when, reason, offers, onChange }) {
+export function createChat({ api, icon, mark, copy, alertById, plan, again, when, reason, offers, onChange, still }) {
   let t;
   let d;
   let list = [];
   let current = blank();
   let openAgent = null;
   let history = false;
+  let shelf = false; // whether the archive is open
   let latest = 0;
   let writing = ''; // the answer that the AI is at
   let typed = 0; // characters of it on the page
@@ -38,7 +41,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     return { id: '', title: '', running: false, agents: {}, messages: [] };
   }
   const actionById = (id) => d.actions.find((a) => a.id === id);
-  const line = (x) => x.raw ?? t(x.k, COPY_KEYS.includes(`w:${x.vars?.code}`) ? { ...x.vars, why: t(`w:${x.vars.code}`) } : x.vars);
+  const vars = (v) => (v?.links ? { ...v, links: v.links.split(',').map((w) => t(`y:${w}`)).join(' · ') } : v);
+  const line = (x) => x.raw ?? t(x.k, COPY_KEYS.includes(`w:${x.vars?.code}`) ? { ...x.vars, why: t(`w:${x.vars.code}`) } : vars(x.vars));
 
   c.bind = (nextT, nextD) => { t = nextT; d = nextD; };
 
@@ -62,7 +66,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   }
   c.load = async () => {
     await loadList();
-    if (list.length) await open(list[0].id);
+    const first = list.find((v) => !v.archived);
+    if (first) await open(first.id);
   };
   // The server says a conversation moved on.
   c.changed = async (data) => {
@@ -105,15 +110,25 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const { attacks, alone } = requests(d);
     return attacks.length + alone.filter((a) => !inChats.has(a.id)).length;
   };
-  // Hands an alert, an intrusion or the whole list to the team. An unfinished chat on the same topic is reopened.
+  // Hands an alert, an incident or the whole list to the team. An unfinished chat on the same topic is reopened.
   c.hand = async (what) => {
     const alert = alertById(what);
     const topic = alert ? `alert:${what}` : what;
     const known = topic === 'fix' ? null : list.find((v) => v.topic === topic);
-    if (known) return open(known.id);
-    const intr = d.intrusions.find((x) => `intrusion:${x.id}` === what);
-    return send(alert ? `${alert.host} · ${copy(alert).title}` : intr ? t('cIntrAsk', { host: intr.host }) : t('q4'), topic);
+    if (known) {
+      await open(known.id);
+      return left() ? respond() : undefined;
+    }
+    const incident = d.incidents.find((i) => `incident:${i.id}` === what);
+    return send(alert ? `${alert.host} · ${copy(alert).title}` : incident ? t('cIntrAsk', { host: incident.hosts.join(', ') }) : t('q4'), topic);
   };
+  const incidentIn = (v) => d.incidents.find((i) => `incident:${i.id}` === v.topic);
+  // Whether something came to the incident on screen since the person last wrote.
+  const left = () => {
+    const last = (test) => current.messages.findLastIndex(test);
+    return !current.running && incidentIn(current)?.handled === false && last((m) => NEWS.includes(m.text?.k)) > last((m) => m.k === 'me');
+  };
+  const respond = () => send(t('cIntrAsk', { host: incidentIn(current).hosts.join(', ') }), current.topic, current.id);
   c.send = async () => {
     const sent = c.draft;
     if (!sent.trim() || current.running) return;
@@ -128,8 +143,11 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     if (k.ask) return guard(() => send(t(k.ask), QUESTIONS[k.ask], current.id));
     if ('send' in k) return guard(c.send);
     if ('stop' in k) return guard(async () => { await show(api(`chats/${current.id}/stop`, {})); await loadList(); });
+    if ('respond' in k) return guard(respond);
+    if ('archive' in k) return guard(async () => { await show(api(`chats/${current.id}/archive`, { done: !current.archived })); await loadList(); });
     if ('new' in k) { latest++; stopWriting(); current = blank(); history = false; openAgent = null; }
     else if ('history' in k) history = !history;
+    else if ('shelf' in k) shelf = !shelf;
     else if (k.agent) openAgent = openAgent === k.agent ? null : k.agent;
     else return undefined;
     return true;
@@ -162,8 +180,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   /* ---------- Views ---------- */
   const pill = (s) => html`<span class="pill ${STATUS[s][1]}">${t(STATUS[s][0])}</span>`;
   const asking = (v) => (v.actions || []).some((id) => actionById(id)?.status === 'pending');
-  const stateOf = (v) => (v.running ? 'work' : asking(v) ? 'ask' : v.failed ? 'fail' : 'done');
-  const dot = { work: 'work', ask: 'soon', fail: 'soon', done: 'good' };
+  const stateOf = (v) => (v.running ? 'work' : asking(v) ? 'ask' : v.failed ? 'fail' : incidentIn(v)?.handled === false ? 'todo' : 'done');
+  const dot = { work: 'work', ask: 'soon', fail: 'soon', done: 'good', todo: 'intr' };
   const fix = (id) => {
     const a = alertById(id);
     return a ? plan(a, a.host) : '';
@@ -177,13 +195,28 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     if (m.k === 'action') return c.action(actionById(m.action));
     const alert = alertById(m.alert);
     const title = alert && m.text.k === 'lTop' ? copy(alert).title : line(m.text);
-    return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? fix(m.alert) : ''}${m.text.k === 'lFailed' ? again() : ''}${m.to ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
+    return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? fix(m.alert) : ''}${m.text.k === 'lFailed' ? again() : ''}${m.to && !(m.to === 'intrusions' && next()) ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
   }
+  // What to do about the incident on screen.
+  const next = () => {
+    const i = incidentIn(current);
+    if (current.running || i?.handled !== false) return '';
+    return html`<div class="next">${left() ? html`<button class="btn small" data-respond>${t('handleNow')}</button>` : ''}<button class="seg" data-see="${i.intrusions[0]}">${t('steps')}${icon('chev', 16)}</button></div>`;
+  };
   const log = () => (current.messages.length
-    ? html`${current.messages.map(message)}${typed ? html`<div class="says writing" aria-hidden="true"><i class="face">${mark(24)}</i><div><p>${[...writing].slice(0, typed).join('')}</p></div></div>` : ''}`
+    ? html`${current.messages.map(message)}${typed ? html`<div class="says writing" aria-hidden="true"><i class="face">${mark(24)}</i><div><p>${[...writing].slice(0, typed).join('')}</p></div></div>` : ''}${next()}`
     : html`<div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('say')}</h3><div>${Object.keys(QUESTIONS).map((x) => html`<button class="seg" data-ask="${x}">${t(x)}</button>`)}</div><div>${offers()}</div></div>`);
-  const convs = () => html`<button class="new" data-new>${icon('plus', 18, 2)}${t('newChat')}</button><ul>${list.map((v) => html`<li><button data-conv="${v.id}"${v.id === current.id ? html` aria-current="true"` : ''}><b>${v.title}</b><span><i class="dot ${dot[stateOf(v)]}"></i>${t(STATUS[stateOf(v)][0])}</span></button></li>`)}</ul>`;
-  const top = () => html`<button class="round hist" data-history aria-expanded="${history}" aria-label="${t('chats')}">${icon('list', 19)}</button><h2>${current.id ? current.title : t('newChat')}</h2>${current.id ? pill(stateOf(current)) : ''}`;
+  const convs = () => html`<button class="new" data-new>${icon('plus', 18, 2)}${t('newChat')}</button>${GROUPS.map((g) => section(t(`gr:${g}`), list.filter((v) => !v.archived && v.group === g)))}${archive()}`;
+  const conv = (v) => {
+    const n = incidentIn(v)?.intrusions.length;
+    return html`<li><button data-conv="${v.id}"${v.id === current.id ? html` aria-current="true"` : ''}><b>${v.title}</b><span><i class="dot ${dot[stateOf(v)]}"></i>${t(STATUS[stateOf(v)][0])}${n > 1 ? html` · ${t('attacksN', { n })}` : ''}</span></button></li>`;
+  };
+  const section = (name, chats) => (chats.length ? html`<h3>${name}</h3><ul>${chats.map(conv)}</ul>` : '');
+  const archive = () => {
+    const chats = list.filter((v) => v.archived);
+    return chats.length ? html`<button class="shelf" data-shelf aria-expanded="${shelf}">${icon('archive', 17)}${t('archived')}<span class="num">${chats.length}</span></button>${shelf ? html`<ul>${chats.map(conv)}</ul>` : ''}` : '';
+  };
+  const top = () => html`<button class="round hist" data-history aria-expanded="${history}" aria-label="${t('chats')}">${icon('list', 19)}</button><h2>${current.id ? current.title : t('newChat')}</h2>${current.id ? pill(stateOf(current)) : ''}${current.id && !current.running ? html`<button class="round" data-archive aria-label="${t(current.archived ? 'unarchive' : 'archive')}" data-tip="${t(current.archived ? 'unarchive' : 'archive')}">${icon(current.archived ? 'undo' : 'archive', 19)}</button>` : ''}`;
   // Only who has work is here.
   const team = () => html`<h2 class="head">${t('team')}</h2><ol class="tree">${['lead', ...ROLES.filter((r) => current.agents[r])].map((r) => {
     const a = { s: 'idle', ...current.agents[r] };

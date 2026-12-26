@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,11 +29,13 @@ import (
 
 const (
 	consoleStateFile      = "console.json"
-	maxChats              = 50
+	maxChats              = 100
 	maxChatMessages       = 200
 	maxChatTitleRunes     = 60
 	maxRunningChats       = 3
+	maxToldAttacks        = 5 // on one server, in words
 	maxIntrusionSteps     = 500
+	stepBlockAddress      = 1 // the others are about the server
 	defaultChatRunTimeout = 20 * time.Minute
 	chatFlushInterval     = 250 * time.Millisecond
 	chatWriteInterval     = 80 * time.Millisecond
@@ -106,6 +109,8 @@ type dashboardChat struct {
 	saveErr  error
 	saveMu   sync.Mutex
 	flushMu  sync.Mutex
+	news     chan struct{} // see watch
+	unwatch  func()
 }
 
 func newDashboardChat(cfg dashboardChatConfig) (*dashboardChat, error) {
@@ -115,7 +120,7 @@ func newDashboardChat(cfg dashboardChatConfig) (*dashboardChat, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultChatRunTimeout
 	}
-	c := &dashboardChat{cfg: cfg, runs: make(map[string]*chatRun), names: make(map[string]*llm.Redactor), sessions: make(map[string]chatSession), vault: cfg.Vault, dirty: make(map[string]bool)}
+	c := &dashboardChat{cfg: cfg, runs: make(map[string]*chatRun), names: make(map[string]*llm.Redactor), sessions: make(map[string]chatSession), vault: cfg.Vault, dirty: make(map[string]bool), news: make(chan struct{}, 1)}
 	if cfg.Config != nil {
 		if db := strings.TrimSpace(cfg.Config.Storage.DBPath); db != "" && !strings.Contains(db, ":memory:") {
 			c.path = filepath.Join(filepath.Dir(db), consoleStateFile)
@@ -131,6 +136,9 @@ func newDashboardChat(cfg dashboardChatConfig) (*dashboardChat, error) {
 func (c *dashboardChat) Close() {
 	if c == nil {
 		return
+	}
+	if c.unwatch != nil {
+		c.unwatch()
 	}
 	c.mu.Lock()
 	for _, r := range c.runs {
@@ -172,6 +180,15 @@ func (c *dashboardChat) load() error {
 		c.state.Steps = make(map[string]dashboard.IntrusionProgress)
 	}
 	for _, ch := range c.state.Chats {
+		if id, ok := strings.CutPrefix(ch.Topic, dashboard.ChatTopicIntrusion+":"); ok { // before there were incidents
+			ch.Topic, ch.Attacks = incidentTopic+id, []string{id}
+		}
+		if ch.Group == "" {
+			ch.Group = chatGroup(ch.Topic)
+			if ch.Group == dashboard.ChatGroupTalk && slices.ContainsFunc(ch.Messages, func(m dashboard.ChatMessage) bool { return m.Kind == dashboard.ChatKindTeam }) {
+				ch.Group = dashboard.ChatGroupCheck
+			}
+		}
 		if ch.Running {
 			c.endLocked(ch, &dashboard.ChatText{Key: "lCut"})
 		}
@@ -499,22 +516,49 @@ func (c *dashboardChat) IntrusionSteps() map[string]dashboard.IntrusionProgress 
 	return out
 }
 
-// SetIntrusionStep marks one response step.
+// SetIntrusionStep marks one response step. What was done to a server or against an address counts for every attack of
+// the incident on that server or from that address.
 func (c *dashboardChat) SetIntrusionStep(ctx context.Context, id string, step int, done bool, _ string) error {
+	if step < 0 || step >= len(dashboard.IntrusionProgress{}.Done) {
+		return fmt.Errorf("%w: unknown step", dashboard.ErrChatNotFound)
+	}
+	return c.setProgress(ctx, id, func(x, other dashboard.HomeIntrusion) bool {
+		if other.Incident != x.Incident {
+			return false
+		}
+		if step == stepBlockAddress {
+			return other.IP == x.IP
+		}
+		return other.Host == x.Host
+	}, func(p *dashboard.IntrusionProgress) { p.Done[step] = done })
+}
+
+// SetIntrusionApart takes an intrusion out of its incident, or puts it back.
+func (c *dashboardChat) SetIntrusionApart(ctx context.Context, id string, apart bool) error {
+	return c.setProgress(ctx, id, nil, func(p *dashboard.IntrusionProgress) { p.Apart = apart })
+}
+
+// setProgress changes what is known about an intrusion and about the others that too selects.
+func (c *dashboardChat) setProgress(ctx context.Context, id string, too func(x, other dashboard.HomeIntrusion) bool, change func(*dashboard.IntrusionProgress)) error {
 	home, err := c.cfg.Home(ctx)
 	if err != nil {
 		return err
 	}
 	x, ok := intrusionByID(home, id)
-	if !ok || step < 0 || step >= len(x.Steps) {
+	if !ok {
 		return fmt.Errorf("%w: unknown intrusion", dashboard.ErrChatNotFound)
 	}
 	c.mu.Lock()
-	p := c.state.Steps[id]
-	copy(p.Done[:], x.Steps)
-	p.Done[step] = done
-	p.UpdatedAt = c.now()
-	c.state.Steps[id] = p
+	for _, other := range home.Intrusions {
+		if other.ID != id && (too == nil || !too(x, other)) {
+			continue
+		}
+		p := c.state.Steps[other.ID]
+		copy(p.Done[:], other.Steps)
+		change(&p)
+		p.UpdatedAt = c.now()
+		c.state.Steps[other.ID] = p
+	}
 	for len(c.state.Steps) > maxIntrusionSteps {
 		oldest := id
 		for k, v := range c.state.Steps {
@@ -525,6 +569,7 @@ func (c *dashboardChat) SetIntrusionStep(ctx context.Context, id string, step in
 		delete(c.state.Steps, oldest)
 	}
 	c.mu.Unlock()
+	c.noticed()
 	return c.save()
 }
 
@@ -537,7 +582,11 @@ func intrusionByID(home dashboard.HomeResponse, id string) (dashboard.HomeIntrus
 	return dashboard.HomeIntrusion{}, false
 }
 
-func openIntrusion(home dashboard.HomeResponse) (dashboard.HomeIntrusion, bool) {
+// openIntrusion returns the newest attack that nobody has dealt with, of one incident when it has any.
+func openIntrusion(home dashboard.HomeResponse, incident string) (dashboard.HomeIntrusion, bool) {
+	if open := openAttacks(home, incident); incident != "" && len(open) > 0 {
+		return open[0], true
+	}
 	for _, x := range home.Intrusions {
 		for _, done := range x.Steps {
 			if !done {
@@ -562,6 +611,7 @@ func (c *dashboardChat) findLocked(id string) *dashboard.Chat {
 func copyChat(ch *dashboard.Chat) dashboard.Chat {
 	out := *ch
 	out.Actions = append([]string(nil), ch.Actions...)
+	out.Attacks = append([]string(nil), ch.Attacks...)
 	out.Messages = append([]dashboard.ChatMessage{}, ch.Messages...)
 	out.Agents = make(map[string]dashboard.ChatAgent, len(ch.Agents))
 	for role, a := range ch.Agents {
@@ -600,6 +650,8 @@ func validChatTopic(topic string) bool {
 		return !hasID
 	case dashboard.ChatTopicIntrusion:
 		return !hasID || intrusionIDRe.MatchString(id)
+	case dashboard.ChatTopicIncident:
+		return intrusionIDRe.MatchString(id)
 	case dashboard.ChatTopicAlert:
 		return findingIDRe.MatchString(id)
 	default:
@@ -615,15 +667,17 @@ func chatTitle(text string) string {
 	return line
 }
 
+func newChatID() string {
+	var suffix [6]byte
+	_, _ = rand.Read(suffix[:]) // never fails
+	return "c" + hex.EncodeToString(suffix[:])
+}
+
 // Send adds a message and starts the agents. The answer arrives through the chat event stream.
 func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor string) (dashboard.Chat, error) {
 	text := dashboard.CleanChatText(req.Text)
 	if text == "" || !validChatTopic(req.Topic) {
 		return dashboard.Chat{}, dashboard.ErrChatInvalid
-	}
-	var suffix [6]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return dashboard.Chat{}, err
 	}
 
 	c.mu.Lock()
@@ -637,11 +691,17 @@ func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor
 			return dashboard.Chat{}, dashboard.ErrChatNotFound
 		}
 	}
+	if id, ok := strings.CutPrefix(req.Topic, incidentTopic); ok && ch == nil {
+		ch = c.incidentChatsLocked([]dashboard.HomeIncident{{ID: id, Intrusions: []string{id}}})[id]
+	}
 	if (ch != nil && ch.Running) || len(c.runs) >= maxRunningChats {
 		return dashboard.Chat{}, dashboard.ErrChatBusy
 	}
 	if ch == nil {
-		ch = &dashboard.Chat{ChatSummary: dashboard.ChatSummary{ID: "c" + hex.EncodeToString(suffix[:]), Title: chatTitle(text), Topic: req.Topic}}
+		ch = &dashboard.Chat{ChatSummary: dashboard.ChatSummary{ID: newChatID(), Title: chatTitle(text), Topic: req.Topic, Group: chatGroup(req.Topic)}}
+	}
+	if ch.Archived {
+		ch.Archived, ch.Kept = false, true
 	}
 	ch.Running, ch.Failed = true, false
 	ch.Agents = make(map[string]dashboard.ChatAgent)
@@ -745,4 +805,5 @@ func (c *dashboardChat) finish(run *chatRun, ctx context.Context, err error) {
 	}
 	c.mu.Unlock()
 	c.flush()
+	c.noticed()
 }
