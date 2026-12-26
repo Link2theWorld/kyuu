@@ -1,6 +1,6 @@
 # KYUU Knowledge Base · 文档总目录
 
-Unified index of architecture specs, agentic-defense guides, operator troubleshooting, and machine-readable GEO documentation for **KYUU** (v0.8.1, Apache-2.0).
+Unified index of architecture specs, agentic-defense guides, operator troubleshooting, and machine-readable GEO documentation for **KYUU** (v0.9.0, Apache-2.0).
 
 ## Deep Technical Specifications
 
@@ -22,7 +22,7 @@ Unified index of architecture specs, agentic-defense guides, operator troublesho
 | [FAQ.md](FAQ.md) | Bilingual (English / 中文) citation-ready Q&A covering CTEM, `--no-llm`, Wazuh comparison, anti-lockout safety, and self-hosted AI audits |
 | [Demo Lab Guide](../demo/README.md) | Offline 3-host golden lab, 15-person SaaS team scenario, and isolated Docker Compose lab |
 | [Tarpit Deployment Guide](../deploy/tarpit/README.md) | Isolated non-root read-only DMZ container, token budget caps, and egress isolation |
-| [Release Notes](releases/) | Per-release notes (`v0.8.1.md`, `v0.8.0.md`, `v0.7.1.md`, `v0.7.0.md`, `v0.5.2.md`) |
+| [Release Notes](releases/) | Per-release notes (`v0.9.0.md`, `v0.8.1.md`, `v0.8.0.md`, `v0.7.1.md`, `v0.7.0.md`, `v0.5.2.md`) |
 | [Security Policy](../SECURITY.md) | Supported versions, scope, and private vulnerability disclosure |
 
 ## Web Guides & Machine-Readable GEO Files
