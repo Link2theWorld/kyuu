@@ -13,18 +13,40 @@ struct KeychainError: LocalizedError {
     var errorDescription: String? { SecCopyErrorMessageString(status, nil) as String? }
 }
 
-// The passphrase of the vault with the login key for the servers. The keychain of the Mac holds it.
+// The team whose certificate signed this app, or nil.
+func signingTeam() -> String? {
+    var code: SecCode?, file: SecStaticCode?, info: CFDictionary?
+    guard SecCodeCopySelf([], &code) == errSecSuccess, let code, SecCodeCopyStaticCode(code, [], &file) == errSecSuccess, let file,
+          SecCodeCopySigningInformation(file, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess else { return nil }
+    return (info as? [CFString: Any])?[kSecCodeInfoTeamIdentifier] as? String
+}
+
+// The passphrase of the vault with the login key for the servers. The keychain of the Mac holds it, and asks its user at
+// every start when a build without a certificate put it there. A signed app keeps a copy of its own, which it and its later
+// versions read without a question.
 func vaultPassphrase() throws -> String {
-    let item: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "KYUU", kSecAttrAccount: "vault"]
-    var found: CFTypeRef?
-    let status = SecItemCopyMatching(item.merging([kSecReturnData: true]) { $1 } as CFDictionary, &found)
-    if status == errSecSuccess, let raw = found as? Data, let text = String(data: raw, encoding: .utf8) { return text }
-    guard status == errSecItemNotFound else { throw KeychainError(status: status) }
+    func item(_ account: String) -> [CFString: Any] { [kSecClass: kSecClassGenericPassword, kSecAttrService: "KYUU", kSecAttrAccount: account] }
+    func read(_ account: String) throws -> String? {
+        var found: CFTypeRef?
+        let status = SecItemCopyMatching(item(account).merging([kSecReturnData: true]) { $1 } as CFDictionary, &found)
+        if status == errSecSuccess, let raw = found as? Data, let text = String(data: raw, encoding: .utf8) { return text }
+        guard status == errSecItemNotFound else { throw KeychainError(status: status) }
+        return nil
+    }
+    func add(_ text: String, _ account: String) -> OSStatus {
+        SecItemAdd(item(account).merging([kSecValueData: Data(text.utf8)]) { $1 } as CFDictionary, nil)
+    }
+    let own = signingTeam().map { "vault " + $0 }
+    if let own, let text = try read(own) { return text }
+    if let text = try read("vault") {
+        if let own { _ = add(text, own) }
+        return text
+    }
     var bytes = [UInt8](repeating: 0, count: 32)
     let made = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
     guard made == errSecSuccess else { throw KeychainError(status: made) }
     let text = bytes.map { String(format: "%02x", $0) }.joined()
-    let added = SecItemAdd(item.merging([kSecValueData: Data(text.utf8)]) { $1 } as CFDictionary, nil)
+    let added = add(text, "vault")
     guard added == errSecSuccess else { throw KeychainError(status: added) }
     return text
 }
