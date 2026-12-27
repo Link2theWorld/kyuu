@@ -140,12 +140,22 @@ export async function copyNear(button, t) {
   }
 }
 // Redraws without moving the focus or folding what is open.
-export function keepFocus(work, from = document.activeElement?.closest('button')) {
-  const again = from && Object.entries(from.dataset).find(([n]) => n !== 'tip');
+export function keepFocus(work, from = document.activeElement?.closest('button, a, summary')) {
+  const again = from && twin(from);
+  const place = again ? [...document.querySelectorAll(again)].indexOf(from) : 0;
   const open = [...document.querySelectorAll('details[open]')].map((el) => el.dataset.fold);
   work();
   for (const el of document.querySelectorAll('details')) el.open = open.includes(el.dataset.fold);
-  if (again) document.querySelector(`button[data-${again[0].replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(again[1])}"]`)?.focus({ preventScroll: true });
+  if (!again) return;
+  const found = document.querySelectorAll(again);
+  (found[place] || found[0])?.focus({ preventScroll: true });
+}
+// The selector that finds a button, link or summary again after a redraw.
+function twin(el) {
+  if (el.tagName === 'A') return `a[href="${CSS.escape(el.getAttribute('href'))}"]`;
+  if (el.tagName === 'SUMMARY') return `details[data-fold="${CSS.escape(el.parentElement.dataset.fold)}"] > summary`;
+  const mark = Object.entries(el.dataset).find(([n]) => n !== 'tip');
+  return mark && `button[data-${mark[0].replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(mark[1])}"]`;
 }
 // Names for buttons and values for charts show up at the pointer.
 export function showTips() {

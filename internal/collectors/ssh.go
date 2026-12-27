@@ -228,6 +228,13 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 		return nil, err
 	}
 	markOwnKey(facts, ssh.FingerprintSHA256(signer.PublicKey()))
+	if ref := strings.TrimSpace(target.EnforceKeyVaultRef); ref != "" {
+		if pemKey, err := c.Vault.Get(ref); err == nil {
+			if writer, err := ssh.ParsePrivateKey([]byte(pemKey)); err == nil {
+				markOwnKey(facts, ssh.FingerprintSHA256(writer.PublicKey()))
+			}
+		}
+	}
 
 	if strings.TrimSpace(target.DockerProxyURL) != "" {
 		dc := c.DockerClient
@@ -244,7 +251,7 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	return facts, nil
 }
 
-// markOwnKey tells the key that kyuu logs in with from the others.
+// markOwnKey tells a key that kyuu logs in with from the others.
 func markOwnKey(facts []core.Fact, fingerprint string) {
 	for i := range facts {
 		if f := &facts[i]; f.Kind == FactHostAuthKey && f.Data["fingerprint"] == fingerprint {

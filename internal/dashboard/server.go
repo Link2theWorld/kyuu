@@ -46,6 +46,7 @@ type Config struct {
 	Abuse                     AbuseDesk      // nil when this process prepares no reports
 	Servers                   ServerDesk     // nil when this process cannot change its servers
 	Cloudflare                CloudflareDesk // nil when this process cannot connect Cloudflare
+	Trust                     TrustDesk      // nil when this process cannot change its trusted keys
 	Sample                    bool           // the servers are those of kyuu demo
 	// Locked reports whether this process asks for the passphrase of the vault in its terminal, without which it cannot
 	// audit the servers in kyuu.yaml.
@@ -159,7 +160,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isWriteRoute(path string) bool {
-	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" || path == "/api/v1/cloudflare" || path == "/api/v1/board" {
+	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" || path == "/api/v1/cloudflare" || path == "/api/v1/board" || path == "/api/v1/trust" {
 		return true
 	}
 	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/", "/api/v1/servers/", "/api/v1/cloudflare/"} {
@@ -185,6 +186,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/servers/", s.handleAPIServers)
 	s.mux.HandleFunc("/api/v1/cloudflare", s.handleAPICloudflare)
 	s.mux.HandleFunc("/api/v1/cloudflare/", s.handleAPICloudflare)
+	s.mux.HandleFunc("/api/v1/trust", s.handleAPITrust)
 	s.mux.HandleFunc("/api/v1/overview", s.handleAPIOverview)
 	s.mux.HandleFunc("/api/v1/topology", s.handleAPITopology)
 	s.mux.HandleFunc("/api/v1/findings", s.handleAPIFindings)

@@ -84,9 +84,12 @@ func plannedWork(d llm.ChatDecision, home dashboard.HomeResponse, done []agents.
 		if !role.IsSpecialist() || work.has(role) || (chatWork{tasks: done}).has(role) {
 			continue
 		}
-		work.tasks = append(work.tasks, agents.SpecialistTask{Agent: role, Objective: t.Goal})
+		work.tasks = append(work.tasks, agents.SpecialistTask{Agent: role, Objective: t.Goal, Level: t.Level})
 	}
-	return work.placed(ids)
+	if len(ids) == 1 && work.has(agents.RoleForensics) {
+		work.server = ids[0]
+	}
+	return work // the AI looks at several servers itself
 }
 
 // placed gives forensics its one server, or takes it out and asks for one.

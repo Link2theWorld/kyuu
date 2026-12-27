@@ -712,6 +712,7 @@ type FirewallHotDeployProvider interface {
 type SpecialistTask struct {
 	Agent        AgentRole   `json:"agent"`
 	Objective    string      `json:"objective"`
+	Level        llm.Level   `json:"level,omitempty"` // empty for the usual one
 	FocusTargets []string    `json:"focus_targets,omitempty"`
 	DependsOn    []AgentRole `json:"depends_on,omitempty"`
 }

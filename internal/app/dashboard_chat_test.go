@@ -635,6 +635,50 @@ func TestDashboardChatAIAnswersWithoutSeeingNames(t *testing.T) {
 	}
 }
 
+// A small model sorts the messages. What it says about safety never reaches the person.
+func TestDashboardChatUsesTheChosenModel(t *testing.T) {
+	var asked []string
+	ai := &chatTestAI{}
+	ai.reply = func(req llm.CompletionRequest) (string, error) {
+		asked = append(asked, req.Choice.Model)
+		if strings.Contains(req.SystemPrompt, "Choose the topic") {
+			return `{"topic":"answer","level":"quick","answer":"` + req.Choice.Model + ` 说没人得手。"}`, nil
+		}
+		return `{"answer":"` + req.Choice.Model + ` 说没人得手。"}`, nil
+	}
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		withChatAI(ai)(c)
+		c.Config.LLM.Model = ""
+	})
+	e.chat.models[chatEngineAPI] = modelList{provider: "openai", models: []llm.Model{{ID: "gpt-9-luna"}, {ID: "gpt-9-sol"}, {ID: "gpt-9-astra"}}}
+	for _, q := range []string{"有人打进来了吗", "昨天谁来得最多"} { // the second is plain, but the answer judges
+		asked = nil
+		wantSaid(t, e.ask(t, q, ""), "gpt-9-astra 说没人得手。")
+		if !slices.Equal(asked, []string{"gpt-9-luna", "gpt-9-astra"}) {
+			t.Errorf("%s went to %v", q, asked)
+		}
+	}
+
+	// What somebody chose looks and judges, and does not slow down the first step.
+	if err := e.chat.SetModel(context.Background(), "gpt-9-sol", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	asked = nil
+	wantSaid(t, e.ask(t, "有人打进来了吗", ""), "gpt-9-sol 说没人得手。")
+	if !slices.Equal(asked, []string{"gpt-9-luna", "gpt-9-sol"}) {
+		t.Errorf("with a choice it went to %v", asked)
+	}
+	// The next version of it takes over, and without one the best model does.
+	for _, next := range []string{"gpt-10-sol", "gpt-10-astra"} {
+		e.chat.models[chatEngineAPI] = modelList{provider: "openai", models: []llm.Model{{ID: "gpt-10-luna"}, {ID: next}}}
+		asked = nil
+		e.ask(t, "有人打进来了吗", "")
+		if !slices.Equal(asked, []string{"gpt-10-luna", next}) {
+			t.Errorf("after an update it went to %v, want %s", asked, next)
+		}
+	}
+}
+
 func TestDashboardChatDropsPreRestartHistory(t *testing.T) {
 	home := dashboard.HomeResponse{
 		Servers: []dashboard.HomeServer{{ID: "payrollbox"}},

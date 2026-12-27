@@ -239,8 +239,13 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 			continue
 		}
 		severity := core.RiskMedium
-		if h := hosts[s.targetID]; h != nil && h.SSHD != nil && !h.SSHD.AcceptsPasswords() {
-			severity = core.RiskLow // only the holder of a key gets in
+		if h := hosts[s.targetID]; h != nil && h.SSHD != nil {
+			if h.SSHD.KeysOnly && answersAsSSHD(s, h.SSHD) {
+				continue // only the holder of a key gets in, as it should be
+			}
+			if !h.SSHD.AcceptsPasswords() {
+				severity = core.RiskLow
+			}
 		}
 
 		ev := map[string]any{
@@ -386,6 +391,12 @@ func isSSHSocket(s socketCandidate) bool {
 	svc := strings.ToLower(s.service)
 	proc := strings.ToLower(s.process)
 	return s.port == 22 || svc == "ssh" || proc == "sshd"
+}
+
+// answersAsSSHD reports whether the settings of the sshd of the host apply to the socket: a container or another SSH
+// server has its own. systemd holds the socket until the first login.
+func answersAsSSHD(s socketCandidate, sshd *remediation.HostSSHD) bool {
+	return slices.Contains(sshd.Ports, s.port) && slices.Contains([]string{"sshd", "systemd"}, strings.ToLower(s.process))
 }
 
 func isProxyRouteBehindTunnel(upstream, hostHeader string, tunnels []core.Fact) bool {

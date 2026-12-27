@@ -8,6 +8,10 @@
 # minimal `/etc/sudoers.d/kyuu-ro` whitelist, and optionally starts a loopback-
 # bound read-only `tecnativa/docker-socket-proxy` container (`POST=0`).
 #
+# With --decoy-log, --decoy-keys and --decoy-uses it names the logs of
+# honeypots on this host in `/etc/kyuu/decoy-logs`, which KYUU then sums up at
+# each check.
+#
 # With --enforce it also installs the separate write channel: the `kyuu-enforce`
 # SSH account (its own key, forced command), the root-owned typed firewall
 # script `/usr/local/sbin/kyuu-enforce`, and `/etc/sudoers.d/kyuu-enforce`
@@ -36,6 +40,8 @@ DRY_RUN=0
 ENFORCE=0
 ENFORCE_PUBKEY="${KYUU_ENFORCE_PUBKEY:-}"
 ENFORCE_SRC=""
+DECOY_LIST="/etc/kyuu/decoy-logs"
+DECOY_LOGS=""
 
 usage() {
     cat <<'EOF'
@@ -46,6 +52,11 @@ Options:
   --collector-src PATH    Path to kyuu-readonly-collect.sh (defaults to sibling script)
   --with-docker-proxy     Deploy loopback-only read-only tecnativa/docker-socket-proxy (POST=0)
   --proxy-bind ADDR       Bind address for docker-socket-proxy (default: 127.0.0.1:2375:2375)
+  --decoy-log PATH        Log of a honeypot on this host, an absolute path or a quoted glob, one JSON object on
+                          each line. This and the next two can be given more than once and replace the list in
+                          /etc/kyuu/decoy-logs
+  --decoy-keys PATH       List of the fake keys that a honeypot gave away
+  --decoy-uses PATH       Log of a listener that the fake keys lead to
   --enforce               Install the kyuu-enforce write channel (separate user, key and sudoers entry)
   --enforce-pubkey KEY    SSH public key of the write identity (or set KYUU_ENFORCE_PUBKEY)
   --enforce-src PATH      Path to kyuu-enforce.sh (defaults to sibling script)
@@ -73,6 +84,23 @@ while [ "$#" -gt 0 ]; do
         --proxy-bind)
             [ "$#" -ge 2 ] || { echo "error: --proxy-bind requires IP:PORT:2375" >&2; exit 2; }
             DOCKER_PROXY_BIND="$2"
+            shift 2
+            ;;
+        --decoy-log|--decoy-keys|--decoy-uses)
+            [ "$#" -ge 2 ] || { echo "error: $1 requires a path" >&2; exit 2; }
+            case "$2" in
+                *"
+"*) echo "error: $1 takes one path" >&2; exit 2 ;;
+                /*) ;;
+                *) echo "error: $1 requires an absolute path" >&2; exit 2 ;;
+            esac
+            # A log stands alone on its line. The others have their kind in front.
+            case "$1" in
+                --decoy-log) DECOY_LOGS="${DECOY_LOGS}$2
+" ;;
+                *) DECOY_LOGS="${DECOY_LOGS}${1#--decoy-} $2
+" ;;
+            esac
             shift 2
             ;;
         --enforce)
@@ -208,6 +236,13 @@ install_sudoers() {
     mv -f "$1" "$2"
 }
 
+# decoy_list_text: what goes into the list.
+decoy_list_text() {
+    printf '# Logs of honeypots, one path or glob on each line\n'
+    printf '# keys PATH: the fake keys that they gave away. uses PATH: who used one elsewhere\n'
+    printf '%s' "$DECOY_LOGS"
+}
+
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] Ensure restricted user '${KYUU_USER}' exists (no sudo/wheel/docker group)"
     echo "[dry-run] Install root-owned collector to ${COLLECTOR_DEST} (0755)"
@@ -218,6 +253,10 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] Validate and install minimal sudoers whitelist to ${SUDOERS_DEST} (0440)"
     if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
         echo "[dry-run] Deploy read-only ${DOCKER_PROXY_IMAGE} (${DOCKER_PROXY_BIND}, POST=0)"
+    fi
+    if [ -n "$DECOY_LOGS" ]; then
+        echo "[dry-run] Write the logs of the honeypots to ${DECOY_LIST} (0644):"
+        decoy_list_text | sed 's/^/          /'
     fi
     if [ "$ENFORCE" -eq 1 ]; then
         echo "[dry-run] Ensure write-channel user '${ENFORCE_USER}' exists (no sudo/wheel/docker group)"
@@ -340,7 +379,17 @@ if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
         "$DOCKER_PROXY_IMAGE" >/dev/null
 fi
 
-# 6. Optionally install the kyuu-enforce write channel
+# 6. Optionally name the logs of the honeypots. kyuu-look.sh reads the list only when root alone can change it.
+if [ -n "$DECOY_LOGS" ]; then
+    install -d -o root -g root -m 0755 "${DECOY_LIST%/*}"
+    TMP_DECOY=$(mktemp "${DECOY_LIST}.tmp.XXXXXX")
+    decoy_list_text > "$TMP_DECOY"
+    chown root:root "$TMP_DECOY"
+    chmod 0644 "$TMP_DECOY"
+    mv -f "$TMP_DECOY" "$DECOY_LIST"
+fi
+
+# 7. Optionally install the kyuu-enforce write channel
 if [ "$ENFORCE" -eq 1 ]; then
     if [ ! -x /usr/bin/sudo ]; then
         echo "error: --enforce requires /usr/bin/sudo" >&2

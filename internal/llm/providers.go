@@ -23,7 +23,7 @@ const (
 
 const (
 	defaultDeepSeekBaseURL = "https://api.deepseek.com"
-	defaultDeepSeekModel   = "deepseek-chat"
+	defaultDeepSeekModel   = "deepseek-flash" // DeepSeek and Google move these two names to their newest model
 	defaultGeminiBaseURL   = "https://generativelanguage.googleapis.com/v1beta/openai"
 	defaultGeminiModel     = "gemini-flash-latest"
 )

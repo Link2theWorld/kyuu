@@ -1,0 +1,133 @@
+// The pages about what the person has: all servers and sites, one of them, and one group of things on it.
+import { badge, fact, lead } from './charts.js';
+import { zonePage, zoneTile } from './cloudflare.js';
+import { fill } from './i18n.js';
+import { bait, baitUse, baitsOn, honeypotFact, honeypotHours, honeypotPill } from './honeypots.js';
+import { html } from './html.js';
+import { icon } from './icons.js';
+import { lookUp, missed, missedTitle, named, unsure, whyMissed } from './page.js';
+import { SETUP, againButton } from './servers.js';
+
+// UI copy. Each entry is [zh, en, ko, ja].
+const T = {
+  fine: ['{n} 台服务器，一切正常', '{n} server{s}, all fine', '서버 {n}대, 모두 정상', 'サーバー {n} 台、すべて正常'],
+  care: ['{n} 台服务器要处理', '{n} server{s} to look after', '살펴볼 서버 {n}대', '対応が必要なサーバー {n} 台'],
+  shut: ['没有对外的门', 'No open doors', '열린 문 없음', '開いているドアはありません'],
+  apps: ['在运行的软件', 'Running software', '실행 중인 소프트웨어', '動作中のソフトウェア'],
+};
+const say = (t, key, v) => fill(T[key][t.at], v);
+const enc = encodeURIComponent;
+const DOORS = 8;
+const DOORS_NARROW = 4;
+const SITES = 24;
+
+/* ---------- Services ---------- */
+const SIGNS = { 'p:ssh': 'key', 'p:web': 'web', 'p:mail': 'mail', 'p:dns': 'globe', 'p:rdp': 'assets', 'p:share': 'folder', 'p:winrm': 'wrench' };
+const sign = (n) => SIGNS[n] || (/sql|postgres|mongo|redis|maria|elastic/i.test(n) ? 'db' : /python|node|java|php|ruby|perl/i.test(n) ? 'code' : 'box');
+// Ports of the same service are one thing. Those with an alert come first, then the services that have a name.
+function services(k, ports) {
+  const all = new Map();
+  for (const p of ports) {
+    const a = k.alertById(p.a);
+    const key = `${a ? a.id : ''} ${p.n}`;
+    const s = all.get(key) || { n: p.n, name: k.service(p.n), a, ports: [] };
+    if (!s.ports.includes(p.port)) s.ports.push(p.port);
+    all.set(key, s);
+  }
+  const order = (s) => (s.a ? 0 : s.n.startsWith('p:') ? 1 : 2);
+  return [...all.values()].sort((a, b) => order(a) - order(b));
+}
+const few = (ports) => (ports.length > 2 ? `×${ports.length}` : ports.join(' · '));
+function door(k, s) {
+  const inside = html`${icon(s.a ? 'open' : sign(s.n), 20)}<span>${s.name}</span><small class="num">${few(s.ports)}</small>`;
+  const tip = s.a ? k.copy(s.a).title : `${s.name}\n${s.ports.join(', ')}`;
+  return s.a ? html`<a class="door ${s.a.u}" href="#alerts/${s.a.id}" data-tip="${tip}">${inside}</a>` : html`<div class="door" data-tip="${tip}">${inside}</div>`;
+}
+
+/* ---------- All ---------- */
+const PIPS = 16;
+// Each open door of a server is one square.
+const pips = (k, s) => (s.open.length ? html`<span class="pips" data-tip="${`${k.t('openDoors')} ${s.open.length}`}">${icon('globe', 15)}${s.open.slice(0, PIPS).map((o) => html`<i class="${k.alertById(o.a)?.u || ''}"></i>`)}${s.open.length > PIPS ? html`<small class="num">+${s.open.length - PIPS}</small>` : ''}</span>` : '');
+function tile(k, [s, st]) {
+  const { t, d } = k;
+  const calm = st.cls === 'good' || st.cls === 'miss' && s.why;
+  return html`<a class="spot ${st.cls}" href="#assets/${enc(s.id)}"><span class="spot-top">${badge('assets', st.cls)}<span class="pills">${honeypotPill(t, s)}${calm ? '' : html`<span class="pill ${st.cls}">${st.label}</span>`}</span></span>
+    <b>${s.id}</b>${s.why ? html`<span class="muted">${k.missName(s)} · ${whyMissed(t, d, s)}</span>` : ''}${pips(k, s)}${s.unread.length ? html`<span class="pips">${icon('ask', 15)}${t('unread')} ${s.unread.length}</span>` : ''}${baitUse(t, d, s)}${honeypotHours(t, d, s)}</a>`;
+}
+const gaps = (k) => (k.d.missed.length
+  ? html`<section class="card c12">${k.head('warn', k.t('missed'))}<ul class="rows">${k.d.missed.map((m) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${m.id}</b><span class="sub">${whyMissed(k.t, k.d, m)}</span></span></li>`)}</ul></section>` : '');
+function all(k) {
+  const { t, d } = k;
+  const list = k.sortedServers();
+  const care = list.filter(([, st]) => ['intr', 'now', 'soon'].includes(st.cls)).length;
+  const zones = d.cloudflare || [];
+  const says = care ? lead('warn', say(t, 'care', { n: care }), 'now')
+    : missed(d).length ? lead('warn', missedTitle(t, d), 'now')
+      : list.length ? lead('okRing', say(t, 'fine', { n: list.length }), 'good') : '';
+  return html`<div class="grid">${says}
+    ${list.length || zones.length ? html`<div class="spots c12">${list.map((x) => tile(k, x))}${zones.map((z) => zoneTile(t, z))}</div>`
+    : html`<section class="card c12"><div class="empty">${t(d.audit === 'running' || d.audit === 'failed' ? unsure(d) : 'noServers')}</div></section>`}
+    ${gaps(k)}
+    ${d.sites.length ? html`<section class="card c12">${k.head('web', t('sites'), '', html`<b class="go-end num">${d.sites.length}</b>`)}<div class="chips">${d.sites.slice(0, SITES).map((x) => html`<span class="chip">${icon('web', 15)}${x}</span>`)}</div>${d.sites.length > SITES ? html`<details data-fold="sites"><summary>${t('more', { n: d.sites.length - SITES })}</summary><div class="chips">${d.sites.slice(SITES).map((x) => html`<span class="chip">${icon('web', 15)}${x}</span>`)}</div></details>` : ''}</section>` : ''}</div>`;
+}
+
+/* ---------- One server ---------- */
+const alertsOn = (k, s) => k.rowsNow().filter((r) => r.alerts.some((a) => a.host === s.id));
+// The decoys of KYUU, and those that came with a honeypot.
+const decoysOn = (d, s) => [...d.decoys.filter((x) => x.host === s.id), ...baitsOn(d, s)];
+function server(k, s) {
+  const { t, d } = k;
+  const st = k.serverState(s);
+  const here = `#assets/${enc(s.id)}`;
+  const doors = services(k, s.open);
+  const fit = innerWidth < 760 ? DOORS_NARROW : DOORS;
+  const shown = doors.length > fit ? doors.slice(0, fit - 1) : doors;
+  const alerts = alertsOn(k, s);
+  const decoys = decoysOn(d, s);
+  const facts = [
+    alerts.length && { ic: 'alerts', n: alerts.length, name: t('alerts'), href: `${here}/alerts`, tone: alerts[0].u },
+    s.open.length && { ic: 'open', n: s.open.length, name: t('openDoors'), href: `${here}/open` },
+    s.inside.length && { ic: 'lock', n: s.inside.length, name: t('insideOnly'), href: `${here}/inside` },
+    s.apps.length && { ic: 'box', n: s.apps.length, name: say(t, 'apps'), href: `${here}/apps` },
+    decoys.length && { ic: 'file', n: decoys.length, name: t('decoys'), href: `${here}/decoys` },
+    s.unread.length && { ic: 'ask', n: s.unread.length, name: t('unread'), href: `${here}/unread` },
+  ].filter(Boolean);
+  const shut = !s.open.length && !s.why && html`<div class="door shut">${icon('lock', 20)}<span>${say(t, 'shut')}</span></div>`;
+  return html`<div class="grid"><section class="card c12 street"><div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion?.host === s.id ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${k.country(d.intrusion.cc)}</span>` : ''}</div>
+      <article class="house ${st.cls}"><div class="doors">${shown.map((x) => door(k, x))}${doors.length > shown.length ? html`<a class="door" href="${here}/open">${icon('list', 20)}<span>+${doors.length - shown.length}</span></a>` : ''}${shut}</div>
+        <div class="room">${badge('assets', st.cls, 32)}<div><h2>${st.name}</h2>${s.why ? html`<p>${whyMissed(t, d, s)}</p>` : ''}<span class="muted">${s.os || ''}</span></div>${honeypotPill(t, s)}${SETUP.includes(s.why) ? againButton(t, d, s.id) : ''}</div></article></section>
+    <div class="facts-grid c12">${facts.map(fact)}${honeypotFact(t, d, s)}</div></div>`;
+}
+
+/* ---------- One group of things ---------- */
+const thing = (k, s) => html`<li class="thing${s.a ? ` ${s.a.u}` : ''}">${badge(s.a ? 'open' : sign(s.n), s.a?.u, 22)}<div><b>${s.name}</b><div class="chips">${s.ports.map((p) => html`<span class="chip num">${p}</span>`)}</div></div>${s.a ? html`<a class="btn small quiet" href="#alerts/${s.a.id}">${k.t('seeFix')}</a>` : ''}</li>`;
+const things = (list) => html`<ul class="things c12">${list}</ul>`;
+const DRAW = {
+  open: (k, s) => things(services(k, s.open).map((x) => thing(k, x))),
+  inside: (k, s) => things(services(k, s.inside).map((x) => thing(k, x))),
+  apps: (k, s) => things([...new Set(s.apps)].map((n) => html`<li class="thing">${badge('box', '', 22)}<div><b>${n}</b></div></li>`)),
+  decoys: (k, s) => things(decoysOn(k.d, s).map((x) => (x.host ? k.decoy(x) : bait(k.t, x)))),
+  alerts: (k, s) => html`<section class="card c12"><ul class="rows">${alertsOn(k, s).map(k.alertRow)}</ul></section>`,
+  unread: (k, s) => html`<section class="card c12"><div class="chips">${s.unread.map((p) => html`<span class="chip big">${icon('ask', 15)}${named(k.t, 'u:', p)}</span>`)}</div>${lookUp(k.t, k.d, [s])}</section>`,
+};
+const NAMES = { open: 'openDoors', inside: 'insideOnly', decoys: 'decoys', alerts: 'alerts', unread: 'unread' };
+
+// A group with nothing in it has no page of its own.
+const partOf = (k, s, part) => Object.hasOwn(DRAW, part) && (part === 'alerts' ? alertsOn(k, s) : part === 'decoys' ? decoysOn(k.d, s) : s[part]).length > 0;
+
+const serverAt = (d, id) => d.servers.find((s) => s.id === id);
+// A site at Cloudflare can have the name of a server.
+const zoneAt = (d, id) => (d.cloudflare || []).find((z) => z.name === id);
+const onlyZone = (d, id, part) => !serverAt(d, id) || (part === 'cloudflare' && zoneAt(d, id));
+// What the levels of an address are called. One that leads nowhere has none.
+export function assetsTrail(k, [id, part]) {
+  const { t, d } = k;
+  if (!onlyZone(d, id, part)) return partOf(k, serverAt(d, id), part) ? [id, NAMES[part] ? t(NAMES[part]) : say(t, part)] : [id];
+  return zoneAt(d, id) ? [id] : [];
+}
+export function assetsPage(k, [id, part]) {
+  const s = serverAt(k.d, id);
+  if (!onlyZone(k.d, id, part)) return partOf(k, s, part) ? html`<div class="grid">${DRAW[part](k, s)}</div>` : server(k, s);
+  const z = zoneAt(k.d, id);
+  return z ? zonePage(k.t, k.d, z, k) : all(k);
+}

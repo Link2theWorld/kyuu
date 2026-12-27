@@ -53,7 +53,7 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
 
 ```sh
 # Linux (amd64) — 可按需替换为 linux_arm64、darwin_arm64 或 darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0/kyuu_v0.11.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.12.0/kyuu_v0.12.0_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # 离线运行内置 3 节点靶场 + 模拟金丝雀入侵（无需连接真实服务器或 Docker）
@@ -68,16 +68,16 @@ chmod +x kyuu
 `SHA256SUMS` 由 KYUU 的发布流程签名。先验证签名，再用它核对二进制：
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.12.0"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.11.0" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.12.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # 平台名要和下载的一致；macOS 上改用 `shasum -a 256 -c -`
-grep ' kyuu_v0.11.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v0.12.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 两条命令应分别输出 `Verified OK` 和 `kyuu: OK`。
@@ -116,7 +116,7 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 ### 1. 下载 KYUU
 
 ```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0/kyuu_v0.11.0_linux_amd64" -o kyuu && chmod +x kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.12.0/kyuu_v0.12.0_linux_amd64" -o kyuu && chmod +x kyuu
 ```
 
 把 KYUU 下载到当前目录并允许它运行，后面的命令也在这个目录里运行。苹果芯片的 Mac 把 `linux_amd64` 换成 `darwin_arm64`，英特尔芯片的 Mac 换成 `darwin_amd64`，ARM 芯片的 Linux 换成 `linux_arm64`。
@@ -160,6 +160,8 @@ ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.p
 ```
 
 在服务器上新建只读账号 `kyuu-ro`，KYUU 用它登录时只能运行采集脚本。服务器上没有 `sudo` 时会先装上。不用 `root` 登录时，在 `sh` 前加 `sudo`。看到 `KYUU target onboarding complete` 就完成了。
+
+服务器上有蜜罐时，加上 `--decoy-log '/srv/honeypot/*.jsonl'` 写明它的日志，可以写多次。路径存进 `/etc/kyuu/decoy-logs`，每行一个，也可以手动改；这个文件和它所在的目录只能让 root 修改。日志每行一个 JSON，用到的字段见[英文说明](README.md#3-run-the-onboarding-script-on-the-server)。每次检查时汇总最近 24 小时，结果在「入侵」页的「蜜罐」一栏。蜜罐会给每个来访者发假钥匙时，用 `--decoy-keys` 写明发放记录，用 `--decoy-uses` 写明假钥匙指向的监听程序的日志，就能看到一共发出多少把、谁拿到别处用了。钥匙本身不会离开服务器。
 
 ### 4. 记录并核对服务器的指纹
 
@@ -387,7 +389,7 @@ kyuu ask "列出高危问题" --provider antigravity
 
 可用 `kyuu init --llm-provider antigravity` 初始化，或在现有配置中设置 `llm.provider` 和 `llm.no_llm: false`，移除 API 地址和密钥引用。CLI 默认使用客户端的模型，也可用 `--llm-model` 指定。原有 `claude` 仍代表 Anthropic API。
 
-每次推理都从标准输入传递脱敏内容。客户端的登录、网络、记录和计费规则照常生效，用量上限按 KYUU 发出的文本估算。控制台对话使用命令行客户端时，用量由客户端的订阅限制。同一段对话由客户端接着答，脱敏后的内容会留在它自己的历史记录里。答案边写边显示，Codex 只在写完时一次给出。传入 `--no-llm` 可禁用推理。此功能无需先注册 MCP。
+每次推理都从标准输入传递脱敏内容。客户端的登录、网络、记录和计费规则照常生效，用量上限按 KYUU 发出的文本估算。控制台对话使用命令行客户端时，用量由客户端的订阅限制。同一段对话由客户端接着答，脱敏后的内容会留在它自己的历史记录里。答案边写边显示，干活时也可以接着补充。控制台对话用哪个模型由你选，名单是你的 AI 现有的最新型号，出了新版会自动换上；思考强度按任务自动调。KYUU 调用 Codex 时会关掉你 ChatGPT 账号连着的应用，比如邮箱和网盘。传入 `--no-llm` 可禁用推理。此功能无需先注册 MCP。
 
 在 `kyuu ask` 后加 `--json`，查看 `llm_used`。值为 `true` 表示查询使用了模型返回的筛选条件。值为 `false` 表示查询使用了本地规则，例如模型不可用、超出预算或输出格式无效时。
 
@@ -411,7 +413,7 @@ kyuu ask "列出高危问题" --provider antigravity
 1. **零重型依赖（纯 SQLite）**：内嵌纯 Go SQLite（WAL 模式），拒绝 ELK / Kafka / Neo4j 运维负担。
 2. **确定性优先，LLM 可选（`--no-llm` 完全等价）**：漏洞匹配、可达性分级、零信任评分、取证规则与 Top 5 排序均由确定性代码完成。
 3. **采集只读，写入走独立身份**：采集只用受限的只读凭据；写操作只经过运维在每台目标机上安装的 `kyuu-enforce` 身份、可选的 Cloudflare WAF token、`enforcement.ai_apps` 中的管理员密钥，以及在 KYUU 所在主机上可选启用的 `--auto-contain`。每次写入都可回滚，防火墙规则会过期，动作执行前先写入 SHA-256 哈希链审计账本；修复命令、出站白名单、账号锁定与诱饵部署包仍以人工审核的命令、diff 或脚本形式输出。
-4. **原始数据永不出本地**：外部 LLM 与 MCP 仅接收双层脱敏后的结构化事实；明文密钥永不入库、永不外传。
+4. **原始数据留在本地**：审计、报告、`kyuu ask` 与 MCP 只发出双层脱敏后的结构化事实。对话里的智能体会逐条读取进程、日志行和文件，在你指定文件夹后也会读[源代码](docs/FAQ.md)；读到的内容会发给你选的 AI，KYUU 认得的密钥会先遮住。
 5. **采集数据一律视为不可信输入**：对攻击者可控的 UA、日志与 HTTP 负载做截断、转义、防提示词注入隔离与严格 JSON Schema 校验。
 6. **寄生式工作流集成**：直接接入团队现有的聊天、值班、工单与 CI 工具，不强迫每天盯新控制台。
 

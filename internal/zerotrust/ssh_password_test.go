@@ -1,7 +1,9 @@
 package zerotrust_test
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,13 +29,20 @@ func TestSSHPasswordLogin(t *testing.T) {
 	for name, tc := range map[string]struct {
 		sshd     data
 		users    []data
-		tunnel   bool // sshd answers in the tunnel only
+		tunnel   bool   // sshd answers in the tunnel only
+		process  string // that listens on port 22, if not sshd
 		want     string
 		severity core.RiskLevel // of the finding about the open port
 	}{
 		"password of an administrator": {users: []data{ops}, want: "HIGH [ops]", severity: core.RiskMedium},
-		"passwords off":                {sshd: data{"password_auth": false}, users: []data{ops}, severity: core.RiskLow},
-		"password after a key":         {sshd: data{"authenticationmethods": "publickey,password"}, users: []data{ops}, severity: core.RiskLow},
+		"passwords off":                {sshd: data{"password_auth": false}, users: []data{ops}},
+		"password after a key":         {sshd: data{"authenticationmethods": "publickey,password"}, users: []data{ops}},
+		"passwords off, not for all":   {sshd: data{"password_auth": false, "match_blocks": 1, "match_open": 1}, users: []data{ops}, severity: core.RiskLow},
+		"passwords off, elsewhere":     {sshd: data{"password_auth": false, "ports": []int{2222}}, users: []data{ops}, severity: core.RiskLow},
+		"another SSH server":           {sshd: data{"password_auth": false}, process: "dropbear", users: []data{ops}, severity: core.RiskLow},
+		"password setting not read":    {sshd: data{"password_auth": nil}, users: []data{ops}, severity: core.RiskLow},
+		"Match blocks not counted":     {sshd: data{"password_auth": false, "match_open": nil}, users: []data{ops}, severity: core.RiskLow},
+		"settings not read":            {users: []data{ops}, severity: core.RiskMedium},
 		"password as another way in":   {sshd: data{"authenticationmethods": "publickey,password password"}, users: []data{ops}, want: "HIGH [ops]", severity: core.RiskMedium},
 		"nobody has a password":        {users: []data{with(ops, data{"has_password": false})}, severity: core.RiskMedium},
 		"password states not read":     {users: []data{{"username": "ops", "uid": 1000, "interactive_shell": true}}, want: "HIGH []", severity: core.RiskMedium},
@@ -52,9 +61,12 @@ func TestSSHPasswordLogin(t *testing.T) {
 			}
 			facts := []core.Fact{
 				core.NewFact("ssh", "web", "host.meta", "web", data{"os_id": "ubuntu"}),
-				core.NewFact("ssh", "web", "host.sshd", "web", with(data{"ports": []int{22}, "password_auth": true, "pubkey_auth": true, "root_login": "without-password"}, tc.sshd)),
-				core.NewFact("ssh", "web", "host.socket", "ssh", data{"proto": "tcp", "bind_address": bind, "port": 22, "process": "sshd", "firewall_allowed": true}),
+				core.NewFact("ssh", "web", "host.sshd", "web", with(data{"ports": []int{22}, "password_auth": true, "match_blocks": 0, "match_open": 0, "pubkey_auth": true, "root_login": "without-password"}, tc.sshd)),
+				core.NewFact("ssh", "web", "host.socket", "ssh", data{"proto": "tcp", "bind_address": bind, "port": 22, "process": cmp.Or(tc.process, "sshd"), "firewall_allowed": true}),
 				core.NewFact("ssh", "web", "host.tunnel", "ts", data{"kind": "tailscale", "interface": "tailscale0", "addresses": []string{"100.101.102.103/32"}, "active": true}),
+			}
+			if name == "settings not read" {
+				facts = slices.DeleteFunc(facts, func(f core.Fact) bool { return f.Kind == "host.sshd" })
 			}
 			for _, u := range tc.users {
 				facts = append(facts, core.NewFact("ssh", "web", "host.user", u["username"].(string), u))

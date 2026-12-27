@@ -3,13 +3,16 @@ package llm
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,7 +28,7 @@ const (
 	defaultOllamaBaseURL = "http://127.0.0.1:11434"
 	defaultOpenAIBaseURL = "https://api.openai.com"
 	defaultOllamaModel   = "llama3.2"
-	defaultOpenAIModel   = "gpt-4o-mini"
+	defaultOpenAIModel   = "gpt-6-luna" // until the list of models is there
 	reasoningTokens      = 4000
 )
 
@@ -40,6 +43,9 @@ type CompletionRequest struct {
 	Session *Session
 	// Tools lets a CLI client work in steps with the tools of KYUU. See CanUseTools.
 	Tools *ToolAccess
+	// Level tells WithChoice what the request deserves. Choice is what the client uses then.
+	Level  Level
+	Choice Choice
 }
 
 // ToolAccess is what a CLI client may use in one run, besides thinking.
@@ -178,7 +184,8 @@ func NewAPIClient(cfg core.LLMConfig, apiKey string, httpClient *http.Client) (C
 			return nil, fmt.Errorf("llm: provider %q requires llm.base_url", provider)
 		}
 		model := strings.TrimSpace(cfg.Model)
-		if model == "" {
+		auto := model == ""
+		if auto {
 			model = defaults.model
 		}
 		if model == "" {
@@ -188,6 +195,7 @@ func NewAPIClient(cfg core.LLMConfig, apiKey string, httpClient *http.Client) (C
 			provider: provider,
 			endpoint: resolveOpenAIEndpoint(baseURL),
 			model:    model,
+			auto:     auto,
 			apiKey:   apiKey,
 			http:     httpClient,
 		}, nil
@@ -234,6 +242,7 @@ type OpenAIClient struct {
 	provider string
 	endpoint string
 	model    string
+	auto     bool // nobody chose the model
 	apiKey   string
 	http     *http.Client
 }
@@ -243,7 +252,8 @@ func NewOpenAIClient(baseURL, model, apiKey string, httpClient *http.Client) *Op
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = defaultOpenAIBaseURL
 	}
-	if strings.TrimSpace(model) == "" {
+	auto := strings.TrimSpace(model) == ""
+	if auto {
 		model = defaultOpenAIModel
 	}
 	if httpClient == nil {
@@ -253,6 +263,7 @@ func NewOpenAIClient(baseURL, model, apiKey string, httpClient *http.Client) *Op
 		provider: "openai",
 		endpoint: resolveOpenAIEndpoint(baseURL),
 		model:    model,
+		auto:     auto,
 		apiKey:   strings.TrimSpace(apiKey),
 		http:     httpClient,
 	}
@@ -266,6 +277,68 @@ func (c *OpenAIClient) Provider() string {
 }
 
 func (c *OpenAIClient) Model() string { return c.model }
+
+func (c *OpenAIClient) listKey() string { return signIn(c.endpoint, c.apiKey) }
+
+// signIn is a key for a map that does not hold the API key itself.
+func signIn(endpoint, apiKey string) string {
+	return fmt.Sprintf("%s %x", endpoint, sha256.Sum256([]byte(apiKey)))
+}
+
+// chatModels match the models for text among all that a provider has, without those of a fixed date.
+var chatModels = map[string]*regexp.Regexp{
+	ProviderOpenAI:   regexp.MustCompile(`^gpt-[0-9.]+-(luna|terra|sol|astra)$`),
+	ProviderDeepSeek: regexp.MustCompile(`^deepseek-(v[0-9.]+-)?(flash|pro)$`),
+}
+
+func (c *OpenAIClient) list(ctx context.Context) ([]Model, error) {
+	known := chatModels[c.Provider()]
+	if known == nil {
+		return nil, nil
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(c.endpoint, "/chat/completions")+"/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	if c.apiKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, &StatusError{Provider: c.Provider(), Code: resp.StatusCode}
+	}
+	type entry struct {
+		ID      string `json:"id"`
+		Created int64  `json:"created"`
+	}
+	var all struct {
+		Data []entry `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxLLMResponseBytes)).Decode(&all); err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(all.Data, func(a, b entry) int {
+		return cmp.Or(cmp.Compare(b.Created, a.Created), strings.Compare(b.ID, a.ID))
+	})
+	var out []Model
+	for _, m := range all.Data {
+		if known.MatchString(m.ID) {
+			out = append(out, Model{ID: m.ID, Name: m.ID})
+		}
+	}
+	return out, nil
+}
+
+func (c *OpenAIClient) modelFor(ctx context.Context, req CompletionRequest) string {
+	if req.Choice.Model != "" || !c.auto {
+		return firstText(req.Choice.Model, c.model)
+	}
+	return newestFor(ctx, c, c.model, req.Level)
+}
 
 type openAIChatMessage struct {
 	Role    string `json:"role"`
@@ -312,7 +385,7 @@ func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (Com
 	}
 	zero := 0.0
 	payload := openAIChatRequest{
-		Model: c.model,
+		Model: c.modelFor(ctx, req),
 		Messages: []openAIChatMessage{
 			{Role: "system", Content: req.SystemPrompt},
 			{Role: "user", Content: req.UserPrompt},
@@ -330,10 +403,15 @@ func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (Com
 		if stream {
 			p.Stream, p.StreamOptions = true, &openAIStreamOptions{IncludeUsage: true}
 		}
+		// Reasoning models take no temperature and count their thinking against the limit, which has another name.
+		reasons := func() { p.Temperature, p.MaxTokens, p.MaxCompletionTokens = nil, 0, maxTok+reasoningTokens }
+		known := c.Provider() == ProviderOpenAI && chatModels[ProviderOpenAI].MatchString(p.Model)
+		if known {
+			reasons()
+		}
 		out, err := c.post(ctx, req, p)
-		if c.Provider() == ProviderOpenAI && badRequest(err) {
-			// Reasoning models take no temperature and count their thinking against the limit, which has another name.
-			p.Temperature, p.MaxTokens, p.MaxCompletionTokens = nil, 0, maxTok+reasoningTokens
+		if c.Provider() == ProviderOpenAI && !known && badRequest(err) {
+			reasons()
 			out, err = c.post(ctx, req, p)
 		}
 		return out, err
@@ -398,16 +476,11 @@ func (c *OpenAIClient) post(ctx context.Context, req CompletionRequest, payload 
 	if compTok <= 0 {
 		compTok = EstimateTokens(content)
 	}
-	model := parsed.Model
-	if model == "" {
-		model = c.model
-	}
-
 	return CompletionResponse{
 		Content:          content,
 		PromptTokens:     promptTok,
 		CompletionTokens: compTok,
-		Model:            model,
+		Model:            firstText(parsed.Model, payload.Model),
 	}, nil
 }
 

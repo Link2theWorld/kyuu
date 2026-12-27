@@ -167,6 +167,7 @@ const chosen = (d) => d.abuse.reports.filter((r) => waits(r) && !r.form && picke
 const hasSource = (a) => a.logs || a.has_records;
 export const waitingReports = (d) => (d.interactive && d.abuse?.waiting) || 0;
 export const reportLabel = (t) => say(t, 'reportBtn');
+export const reportsName = (t) => say(t, 'title');
 
 const fmtTime = (t, iso) => {
   if (!iso) return '';

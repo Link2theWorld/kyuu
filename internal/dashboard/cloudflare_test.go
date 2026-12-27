@@ -175,17 +175,20 @@ let home = {
 };
 const hash = '#assets';
 `+openPage+showPage+`
-const text = await show(home, '#assets');
-assert.ok(text.includes('example.org'), 'zone 1 missing');
+let text = await show(home, '#assets');
+assert.ok(text.includes('href="#assets/example.org/cloudflare"') && text.includes('href="#assets/shop.example.org/cloudflare"'), 'a zone is missing');
+text = await show(home, '#assets/example.org');
 assert.ok(text.includes('Free'), 'plan missing');
 assert.ok(text.includes('>0</b>'), 'zero state must display 0, not empty');
+text = await show(home, '#assets/shop.example.org/cloudflare');
 assert.ok(text.includes('At least 10000'), 'capped count missing "At least"');
 assert.ok(text.includes('Could not read: No permission'), 'error reason missing');
-assert.ok(text.includes('Blocked <b class="num">9000</b>'), 'blocked count missing');
-assert.ok(text.includes('Challenged <b class="num">3000</b>'), 'challenged count missing');
-assert.ok(text.includes('Logged only <b class="num">40</b>'), 'logged count missing');
+assert.ok(text.includes('>9000</b><span>Blocked<'), 'blocked count missing');
+assert.ok(text.includes('>3000</b><span>Challenged<'), 'challenged count missing');
+assert.ok(text.includes('>40</b><span>Logged only<'), 'logged count missing');
 
 // Top bar Add menu offers both Server and Cloudflare.
+await show(home, '#assets');
 await press({ menu: 'add' });
 assert.ok(page.top.innerHTML.includes('data-server=""'), 'Add menu missing Server');
 assert.ok(page.top.innerHTML.includes('data-cloudflare=""'), 'Add menu missing Cloudflare');

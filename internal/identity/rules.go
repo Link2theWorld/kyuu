@@ -270,6 +270,16 @@ func (idx hostIdentityIndex) takesPassword(u *userRecord) bool {
 	return u.interactiveShell && !idx.hosts[u.targetID].Account(u.username).Locked()
 }
 
+// onlyKeyOpens reports whether the account is known to have no password, on a host where sshd takes none.
+func (idx hostIdentityIndex) onlyKeyOpens(u *userRecord) bool {
+	h := idx.hosts[u.targetID]
+	if h == nil || h.SSHD == nil || !h.SSHD.KeysOnly {
+		return false
+	}
+	a := h.Account(u.username)
+	return a != nil && a.Locked()
+}
+
 func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 	idx := hostIdentityIndex{
 		users:      make(map[string]map[string]*userRecord),
@@ -672,11 +682,15 @@ func evaluateNopasswdSudo(eval core.EvalContext) ([]core.Finding, error) {
 				sudoFile = "/etc/sudoers"
 			}
 			legacy := isLegacyAccountName(username)
+			unused := legacy || !u.interactiveShell || u.inactiveDays != nil && *u.inactiveDays >= StaleAccountWarningDays
+			if !unused && idx.onlyKeyOpens(u) && username != core.DefaultEnforceSSHUser { // KYUU gives this one a single command
+				continue // there is no password that sudo could ask for
+			}
 			severity := core.RiskMedium
 			switch {
 			case slices.Contains(cloudSudoers, sudoFile):
 				severity = core.RiskLow
-			case legacy, !u.interactiveShell, u.inactiveDays != nil && *u.inactiveDays >= StaleAccountWarningDays:
+			case unused:
 				severity = core.RiskHigh
 			}
 
@@ -1156,10 +1170,7 @@ func isRestrictedCollectorKey(k authKeyRecord, u userRecord, cfg *core.Config) b
 	if isRestrictedCollectorAccount(u, cfg) || k.username == "kyuu-ro" {
 		return true
 	}
-	if k.forcedCommand != "" && strings.Contains(k.forcedCommand, "kyuu-readonly-collect") {
-		return true
-	}
-	return false
+	return strings.Contains(k.forcedCommand, "kyuu-readonly-collect")
 }
 
 func isInteractiveShell(shell string) bool {

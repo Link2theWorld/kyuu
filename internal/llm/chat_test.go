@@ -51,7 +51,7 @@ func TestChatRouteRedactsAndRestores(t *testing.T) {
 	cl := &chatClient{reply: "```json\n{\"topic\":\"answer\",\"id\":\"\",\"answer\":\"HOST_01 was reached from IP_PUB_01.\"}\n```"}
 	budget := &chatBudget{}
 	c := &Chat{Client: cl, Config: core.LLMConfig{DailyTokenBudget: 1000}, Budget: budget}
-	got, err := c.Route(context.Background(), "what happened to payroll-db?", "English", chatFacts())
+	got, err := c.Route(context.Background(), "what happened to payroll-db?", "English", chatFacts(), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestChatRouteRedactsAndRestores(t *testing.T) {
 		History: []ChatTurn{{From: "person", Text: `check CORP\alice_admin on web&edge and payrollbox`}},
 		Reports: []ChatReport{{Agent: "identity", Text: `CORP\alice_admin on web&edge`}},
 	}
-	if _, err := c2.Route(context.Background(), `check CORP\alice_admin on web&edge and payrollbox`, "English", escaped); err != nil {
+	if _, err := c2.Route(context.Background(), `check CORP\alice_admin on web&edge and payrollbox`, "English", escaped, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, secret := range []string{"web&edge", `web\u0026edge`, `CORP\alice_admin`, `CORP\\alice_admin`, "payrollbox"} {
@@ -105,20 +105,20 @@ func TestChatStopsAtBudgetAndRejectsBadReplies(t *testing.T) {
 	ctx := context.Background()
 	cl := &chatClient{reply: `{"answer":"ok"}`}
 	c := &Chat{Client: cl, Config: core.LLMConfig{DailyTokenBudget: 1000}, Budget: &chatBudget{full: true}}
-	if _, err := c.Route(ctx, "hi", "English", ChatFacts{}); !errors.Is(err, ErrChatBudget) || len(cl.sent) != 0 {
+	if _, err := c.Route(ctx, "hi", "English", ChatFacts{}, true); !errors.Is(err, ErrChatBudget) || len(cl.sent) != 0 {
 		t.Fatalf("budget: err=%v calls=%d", err, len(cl.sent))
 	}
 	for _, reply := range []string{"", "sure, I will", `{"topic":"check","run":"rm -rf /"}`} {
 		c := &Chat{Client: &chatClient{reply: reply}}
-		if got, err := c.Route(ctx, "hi", "English", ChatFacts{}); err == nil {
+		if got, err := c.Route(ctx, "hi", "English", ChatFacts{}, true); err == nil {
 			t.Errorf("%q was accepted: %+v", reply, got)
 		}
 	}
-	if _, err := (&Chat{Client: &chatClient{reply: `{"answer":" "}`}}).Explain(ctx, "hi", "English", ChatFacts{}, false); !errors.Is(err, ErrEmptyExplanation) {
+	if _, err := (&Chat{Client: &chatClient{reply: `{"answer":" "}`}}).Explain(ctx, "hi", "English", ChatFacts{}, LevelNormal, false); !errors.Is(err, ErrEmptyExplanation) {
 		t.Errorf("empty explanation: %v", err)
 	}
 	long := &chatClient{reply: `{"answer":"` + strings.Repeat("长", maxChatAnswerRunes+50) + `"}`}
-	if got, err := (&Chat{Client: long}).Explain(ctx, "hi", "Chinese", ChatFacts{}, false); err != nil || len([]rune(got.Answer)) != maxChatAnswerRunes {
+	if got, err := (&Chat{Client: long}).Explain(ctx, "hi", "Chinese", ChatFacts{}, LevelNormal, false); err != nil || len([]rune(got.Answer)) != maxChatAnswerRunes {
 		t.Errorf("long answer: %d runes, %v", len([]rune(got.Answer)), err)
 	}
 }
@@ -150,7 +150,7 @@ func TestChatAnswerGrowsInOneSession(t *testing.T) {
 	facts.History = []ChatTurn{{From: "person", Text: "an earlier question"}}
 	ask := func(message string) string {
 		t.Helper()
-		if _, err := chat.Route(context.Background(), message, "English", facts); err != nil {
+		if _, err := chat.Route(context.Background(), message, "English", facts, true); err != nil {
 			t.Fatal(err)
 		}
 		return client.sent[len(client.sent)-1].UserPrompt
@@ -188,7 +188,7 @@ func TestChatAnswerGrowsInOneSession(t *testing.T) {
 
 	// An unreadable reply or empty explanation resets the session so the next turn sends data and history again.
 	client.reply = "not json at all"
-	if _, err := chat.Route(context.Background(), "sixth", "English", facts); err == nil || chat.Session.ID != "" {
+	if _, err := chat.Route(context.Background(), "sixth", "English", facts, true); err == nil || chat.Session.ID != "" {
 		t.Fatalf("bad reply kept session %+v (err=%v)", chat.Session, err)
 	}
 	client.reply = `{"topic":"answer","answer":"ok"}`
@@ -196,7 +196,7 @@ func TestChatAnswerGrowsInOneSession(t *testing.T) {
 		t.Fatalf("next turn after bad reply omitted data or history: %s", sent)
 	}
 	client.reply = `{"answer":""}`
-	if _, err := chat.Explain(context.Background(), "eighth", "English", facts, false); !errors.Is(err, ErrEmptyExplanation) || chat.Session.ID != "" {
+	if _, err := chat.Explain(context.Background(), "eighth", "English", facts, LevelNormal, false); !errors.Is(err, ErrEmptyExplanation) || chat.Session.ID != "" {
 		t.Fatalf("empty explanation kept session %+v (err=%v)", chat.Session, err)
 	}
 	client.reply = `{"topic":"answer","answer":"ok"}`

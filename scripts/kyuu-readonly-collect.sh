@@ -1890,12 +1890,35 @@ emit_sshd() {
             ;;
     esac
     # The first value counts: files in sshd_config.d override sshd_config where Include comes before its settings.
+    # Match blocks count in those files too, wherever the Include is. match_open counts the lines in them that can let
+    # a password in again, and the files that nobody reads here.
     if [ -r /etc/ssh/sshd_config ]; then
-        awk '
-            tolower($1) ~ /^(password|kbdinteractive|challengeresponse)authentication$/ { set = 1 }
-            tolower($1) == "include" && /sshd_config\.d/ && !set { inc = 1 }
-            tolower($1) == "match" { m++ }
-            END { printf "include_dir=%s\nmatch_blocks=%d\n", (inc ? "yes" : "no"), m + 0 }' /etc/ssh/sshd_config
+        for es_file in /etc/ssh/sshd_config.d/*.conf; do
+            [ -r "$es_file" ] && { echo "@file"; cat "$es_file"; echo; }
+        done | awk -v main=/etc/ssh/sshd_config '
+            function line(   key) {
+                gsub(/[="]/, " "); key = tolower($1)
+                if (key == "@file") inside = 0
+                else if (key == "match") { inside = 1; blocks++ }
+                else if (inside && key ~ /^(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|skeyauthentication|permitemptypasswords|authenticationmethods|include)$/ && tolower($2) != "no") open++
+                return key
+            }
+            # A file in sshd_config.d can include more files. Those of Red Hat include a list of ciphers.
+            { if (line() == "include" && !inside && $2 !~ /^\/etc\/crypto-policies\//) open++ }
+            END {
+                dir = blocks; dir_open = open; blocks = open = inside = 0
+                while ((getline < main) > 0) {
+                    key = line()
+                    if (key ~ /^(password|kbdinteractive|challengeresponse)authentication$/) set = 1
+                    if (key != "include") continue
+                    for (i = 2; i <= NF && $i !~ /^#/; i++) {
+                        if ($i ~ /sshd_config\.d/) { used = 1; if (!set) inc = 1 }
+                        if ($i !~ /sshd_config\.d\/[^\/]*\.conf$/) open++
+                    }
+                }
+                if (used) { blocks += dir; open += dir_open }
+                printf "include_dir=%s\nmatch_blocks=%d\nmatch_open=%d\n", (inc ? "yes" : "no"), blocks, open
+            }'
     fi
     return 0
 }
@@ -2778,6 +2801,11 @@ emit_web_servers() {
 }
 # <<< web servers
 
+# emit_decoy_logs: whether the owner of the host named logs of honeypots for "kyuu-look.sh decoys".
+emit_decoy_logs() {
+    [ ! -e /etc/kyuu/decoy-logs ] || echo yes
+}
+
 is_root() {
     [ "$(id -u 2>/dev/null || echo 1)" = "0" ]
 }
@@ -2804,6 +2832,7 @@ if [ "$MODE" = "protected" ]; then
     section PROTECTED_PROGRAMS emit_programs
     section PROTECTED_ACCOUNTS emit_accounts
     section PROTECTED_LASTLOG emit_lastlog
+    section PROTECTED_DECOY_LOGS emit_decoy_logs
     exit 0
 fi
 
@@ -2958,6 +2987,7 @@ echo "os_version=${OS_VERSION:-unknown}"
 echo "collector=${COLLECTOR_VERSION}"
 if [ -z "$ROOT_PREFIX" ]; then
     echo "kernel=$(uname -r 2>/dev/null || true)"
+    echo "decoy_logs=$(either DECOY_LOGS emit_decoy_logs)"
 fi
 
 if [ "$MODE" = "live" ]; then
