@@ -6,6 +6,12 @@ import { icon } from './icons.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
+  // Source code for a chat
+  codeTitle: ['让 AI 读你的代码', 'Let the AI read your code', 'AI에게 코드 읽히기', 'AI にコードを読ませる'],
+  codeCost: ['代码会发给你选的 AI。密钥文件和认得出的密码不发，有的密码可能认不出来。', 'The code goes to the AI you chose. Key files and passwords that KYUU recognizes stay here. It may miss some.', '코드는 선택한 AI로 전송됩니다. 키 파일과 KYUU가 알아본 비밀번호는 보내지 않지만, 놓치는 것이 있을 수 있습니다.', 'コードは選んだ AI に送られます。鍵ファイルと KYUU が見分けたパスワードは送りませんが、見落とすことがあります。'],
+  codeFolder: ['代码文件夹', 'Folder with the code', '코드 폴더', 'コードのフォルダー'],
+  codeUse: ['用这个文件夹', 'Use this folder', '이 폴더 사용', 'このフォルダーを使う'],
+  codeDrop: ['不再读', 'Stop reading it', '그만 읽기', '読むのをやめる'],
   // Records and rules
   same: ['账本 {ledger} 条，真实 {rules} 条，相差 {differ}', '{ledger} in the records, {rules} on the servers, difference {differ}', '기록 {ledger}건, 서버 {rules}건, 차이 {differ}', '記録 {ledger} 件、サーバー {rules} 件、差 {differ}'],
   comparedAt: ['{time}核对', 'Compared {time}', '{time} 대조', '{time}に照合'],
@@ -63,6 +69,7 @@ const T = {
   denyAll: ['全部拒绝', 'Reject all', '모두 거부', 'すべて却下'],
   showAll: ['查看地址', 'Show the addresses', '주소 보기', 'アドレスを見る'],
   hideAll: ['收起', 'Hide', '접기', '閉じる'],
+  report: ['举报', 'Report', '신고', '通報'],
   allowed: ['正在封锁攻击 {host} 的新地址', 'New addresses that attack {host} are blocked', '{host}을(를) 공격하는 새 주소를 차단하는 중', '{host} を攻撃する新しいアドレスをブロック中'],
   endsAt: ['{time}结束', 'Ends {time}', '{time} 종료', '{time}に終了'],
   stop: ['停止', 'Stop', '중지', '停止'],
@@ -187,11 +194,11 @@ export function attack(t, d, k, { open, card, reason }) {
   const more = k.requests - rows.length;
   return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${say(t, 'many', { host: k.host, n: k.sources })}</b><span>${about(t, 'd', k.deed)}</span>
     ${T[`l:${k.deed}`] ? html`<p>${say(t, `l:${k.deed}`)}</p>` : ''}${k.unsure ? html`<p>${say(t, 'y:unsure_server')}</p>` : ''}<p>${k.working ? say(t, 'working') : k.failure ? failure(t, k.failure, k.host) : k.blocked ? reason(k.blocked, { target_id: k.host }) : say(t, 'later')}</p>
-    <div>${!d.interactive || k.working ? '' : html`${k.blocked ? '' : html`<button class="btn" data-verb="approve" data-id="${k.id}">${say(t, 'approveAll')}</button>`}<button class="btn quiet" data-verb="deny" data-id="${k.id}">${say(t, 'denyAll')}</button>`}<button class="btn quiet" data-open="${k.id}" aria-expanded="${open}">${say(t, open ? 'hideAll' : 'showAll')}</button></div></div>
+    <div>${!d.interactive || k.working ? '' : html`${k.blocked ? '' : html`<button class="btn" data-verb="approve" data-id="${k.id}">${say(t, 'approveAll')}</button>`}<button class="btn quiet" data-verb="deny" data-id="${k.id}">${say(t, 'denyAll')}</button>`}<button class="btn quiet" data-open="${k.id}" aria-expanded="${open}">${say(t, open ? 'hideAll' : 'showAll')}</button>${d.interactive && d.abuse ? html`<button class="btn quiet" data-report-event="attack:${k.id}">${say(t, 'report')}</button>` : ''}</div></div>
     ${open ? html`${rows.map(card)}${more > 0 ? html`<p class="muted">${t('more', { n: more })}</p>` : ''}` : ''}`;
 }
 // The attacks whose new sources are blocked because the person said so.
-export const allowed = (t, d, when) => d.blocking.allowed.map((k) => html`<div class="did">${icon('protection', 22)}<span><b>${say(t, 'allowed', { host: k.host })}</b><small>${about(t, 'd', k.deed)}</small><small>${say(t, 'endsAt', { time: when(k.until) })}</small></span>${d.interactive ? html`<button data-verb="deny" data-id="${k.id}">${say(t, 'stop')}</button>` : ''}</div>`);
+export const allowed = (t, d, when) => d.blocking.allowed.map((k) => html`<div class="did">${icon('protection', 22)}<span><b>${say(t, 'allowed', { host: k.host })}</b><small>${about(t, 'd', k.deed)}</small><small>${say(t, 'endsAt', { time: when(k.until) })}</small></span>${d.interactive && d.abuse ? html`<button data-report-event="attack:${k.id}">${say(t, 'report')}</button>` : ''}${d.interactive ? html`<button data-verb="deny" data-id="${k.id}">${say(t, 'stop')}</button>` : ''}</div>`);
 export const ending = (t, a) => about(t, 'e', a.ended);
 // An open action that no server has confirmed, or whose end none has.
 export const unsettled = (a) => a.state === 'undoing' || a.state === 'unsure';
@@ -245,4 +252,10 @@ export async function askOwner(t, box, address) {
 export async function askUndo(t, box) {
   const why = await ask(box, say(t, 'undoWhy'), [['mistake', say(t, 'mistake')], ['done', say(t, 'noNeed')], ['', t('cancel')]]);
   return why && (why === 'mistake' ? { reason: why } : {});
+}
+// The folder with source code for a chat. Empty takes it away, and nothing leaves it as it is.
+export async function askCode(t, box, now) {
+  const field = html`<p>${say(t, 'codeCost')}</p><input name="folder" aria-label="${say(t, 'codeFolder')}" value="${now}" placeholder="~/my-site" autocomplete="off" autocapitalize="off" spellcheck="false">`;
+  const did = await ask(box, say(t, 'codeTitle'), [['yes', say(t, 'codeUse')], ...(now ? [['no', say(t, 'codeDrop')]] : []), ['', t('cancel')]], field);
+  return { yes: box.querySelector('input').value.trim() || undefined, no: '' }[did];
 }

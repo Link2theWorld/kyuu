@@ -613,7 +613,30 @@ The AI is a CLI that the user is signed in to, Ollama, or an API. An API key ent
 | Intrusion | Forensics with evidence capture for configured servers, and identity when there are facts, then enforcement for the attacker's address and the evidence findings |
 | Fix, alert | Enforcement for the active findings, plus commands for the rest |
 
-- Agents read stored facts and propose. Only the enforcer changes anything, through the same classifier and limits as `kyuu enforce`.
+#### Tools
+
+With Claude Code or Codex, an agent works out its own steps and calls tools of KYUU until it has the answer. `internal/toolbridge` serves them over the Model Context Protocol, on a loopback port with a token that ends with the run. The CLI gets no tool of its own except web search, and the code agent not even that. Other AIs get the same tools through a JSON loop in `internal/agents`.
+
+| Agent | Tools | Works on |
+| --- | --- | --- |
+| Those that check servers | `look_at_server`: processes, connections, one process, a service and its log, a file's owner and times, a directory, recent changes, a package, a container, logins | A server, through `scripts/kyuu-look.sh` and the read-only account. A server that was added with an older KYUU needs the onboarding script again |
+| Code | `list_code`, `search_code`, `read_code`; with Docker also `check_code`, see [CODE_CHECKS.md](CODE_CHECKS.md) | A folder that the person names, on the computer that runs KYUU |
+| Blocking | `list_blocks`, `block_address`, `close_port`, `lift_block`, and those for Cloudflare | The firewall of a server, or Cloudflare |
+| Report | `prepare_reports`, `list_reports`; none that sends | Letters to the networks of attackers, see [ABUSE_REPORTS.md](ABUSE_REPORTS.md). A person sends them on the page |
+
+The working mode, which is `enforcement.mode`, decides about each call:
+
+| | Read only (`observe`) | Ask me first (`approve_only`) | Automatic (`auto`) |
+| --- | --- | --- | --- |
+| Look, collect, prepare | Runs | Runs | Runs |
+| Change a server or Cloudflare | Refused. A block is kept as a draft that never takes effect | A person agrees on the page | Runs, within the limits of the enforcer |
+| Download the code checkers | A person agrees | A person agrees | A person agrees |
+
+In automatic mode the enforcer blocks an address for the blocking agent only if the person wrote that address in the message. An address that the AI picked waits for a yes.
+
+The code agent reads a copy. KYUU leaves out what belongs to no program, such as `.env` files, and masks the secrets that it recognises. The AI service sees the rest of the code, and a password in an unusual form can be among it. The ledger records each time.
+
+- Agents look and propose. Only the enforcer changes anything, through the same classifier and limits as `kyuu enforce`.
 - `approve_only`, the default, queues every block for a person. The console can choose a stricter mode than `kyuu.yaml`, never a looser one.
 - Conversations, response steps, and the chosen AI are kept in `console.json` next to the database (`0600`): 50 conversations, 200 messages each. Three runs at a time, 20 minutes each.
 

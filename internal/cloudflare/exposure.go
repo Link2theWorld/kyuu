@@ -202,6 +202,10 @@ type cfZone struct {
 	Account struct {
 		ID string `json:"id"`
 	} `json:"account"`
+	Plan struct {
+		Name     string `json:"name"`
+		LegacyID string `json:"legacy_id"`
+	} `json:"plan"`
 }
 
 // cfAccessApp is an application of Cloudflare Access, which asks for a login in front of its names.
@@ -472,6 +476,9 @@ func (c *ExposureCollector) fetchZoneSecurityFact(ctx context.Context, token, ta
 		"waf_enabled":             wafEnabled,
 		"managed_ruleset_enabled": managedEnabled,
 		"custom_waf_rule_count":   customActiveRules,
+	}
+	if plan := core.SanitizeUntrustedText(firstCFString(z.Plan.Name, z.Plan.LegacyID), 48); plan != "" {
+		data["zone_plan"] = plan
 	}
 	f := core.NewFact(c.ID(), targetID, FactCloudflareZoneSecurity, z.ID, data)
 	f.CollectedAt = collectedAt

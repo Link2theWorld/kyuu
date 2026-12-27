@@ -17,6 +17,11 @@ It asks before it blocks an address from which somebody logged in with a key in 
 
 Every rule ends by itself (default 24h), and `kyuu enforce off` ends all of them at once. See [How an action begins and ends](AGENTIC_DEFENSE.md#how-an-action-begins-and-ends).
 
+### Can the agents change my servers?
+That depends on the mode. Read only: they change nothing. Ask me first, the default: each change waits for your yes on the page. Automatic: changes run, within the limits that keep you from being locked out, and only an address that you wrote in the message is blocked right away.
+
+When they read source code, it goes to the AI you chose. Files such as `.env` are left out and the secrets that KYUU recognises are masked. A password in an unusual form can slip through.
+
 ### Does KYUU perform hack-back or offensive counter-scans?
 Never. KYUU is strictly defensive: its decoys, AI tarpit, and direct blocking only deceive, record, and drop/challenge traffic on the operator's own hosts and edge. Zero offensive payloads and zero outbound connections to attacker IPs exist in the codebase.
 
@@ -40,8 +45,13 @@ KYUU 不会关闭 SSH 端口。它不封 `allow_cidrs` 里的地址、它自己�
 
 每条规则到时间自己失效（默认 24 小时），`kyuu enforce off` 一次撤掉全部。详见 [How an action begins and ends](AGENTIC_DEFENSE.md#how-an-action-begins-and-ends)。
 
-### 4. KYUU 的诱饵和 AI 焦油坑会反攻（hack-back）吗？
+### 4. 智能体能动我的服务器吗？
+看你选的模式。只读：什么都不改。先问我（默认）：每次改动先在页面上等你同意。自动：直接执行，但仍受防误封规则约束，而且只有你在消息里写明的地址才会直接封。
+
+它读源代码时，代码会发给你选的 AI。`.env` 这类文件不读，认得出的密钥会先隐去；写法特殊的密码可能漏掉。
+
+### 5. KYUU 的诱饵和 AI 焦油坑会反攻（hack-back）吗？
 绝不反攻。所有诱饵、AI 焦油坑与阻断仅在运维者自己的主机和边缘网关上记录、消耗自动化扫描器成本或丢弃/质询流量，代码库不含任何反扫或攻击载荷。
 
-### 5. KYUU 和 Wazuh、CrowdSec、Trivy 是什么关系？
+### 6. KYUU 和 Wazuh、CrowdSec、Trivy 是什么关系？
 KYUU 面向不需要重型 Elasticsearch/SIEM 集群的个人开发者、Homelab 与精简团队（单 Go 二进制 + 嵌入式 SQLite，空闲时约 `35 MB` 内存），覆盖从暴露面发现、自托管 AI 栈（Ollama / Open WebUI / LiteLLM / MCP Inspector）审计到主动诱饵与可逆阻断的完整闭环；与 CI 镜像扫描（Trivy）和边缘封禁（CrowdSec，内置 LAPI 联动）互补协同。

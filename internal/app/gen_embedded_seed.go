@@ -31,6 +31,7 @@ var seedFiles = []string{
 	"demo/fixtures/host-03/external_view.json",
 	"scripts/kyuu-target-init.sh",
 	"scripts/kyuu-readonly-collect.sh",
+	"scripts/kyuu-look.sh",
 	"scripts/kyuu-enforce.sh",
 	"scripts/kyuu-target-init.ps1",
 }

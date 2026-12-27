@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,6 +29,13 @@ func CLIExecutable(provider string) string {
 		return ""
 	}
 }
+
+const (
+	bridgeName     = "kyuu"
+	bridgeTokenEnv = "KYUU_BRIDGE_TOKEN"
+	// toolCallTimeout leaves a person time to answer before a tool runs.
+	toolCallTimeout = 12 * time.Minute
+)
 
 type cliClient struct {
 	provider string
@@ -60,6 +68,13 @@ func (c *cliClient) Model() string {
 // supported. The temporary working directory contains no KYUU files.
 func (c *cliClient) request(req CompletionRequest) ([]string, []byte, error) {
 	prompt := "Answer only the supplied request. Do not use tools or read files.\n" + req.SystemPrompt
+	tools := req.Tools
+	if tools != nil {
+		if !CanUseTools(c.provider) {
+			return nil, nil, fmt.Errorf("llm: %s cannot use the tools of KYUU", c.provider)
+		}
+		prompt = req.SystemPrompt
+	}
 	if req.MaxTokens > 0 {
 		prompt += fmt.Sprintf("\nLimit the answer to %d tokens.", req.MaxTokens)
 	}
@@ -68,9 +83,23 @@ func (c *cliClient) request(req CompletionRequest) ([]string, []byte, error) {
 	var args []string
 	switch c.provider {
 	case ProviderClaudeCode:
-		args = []string{"-p", "--output-format", "stream-json", "--verbose", "--tools", "",
-			"--max-turns", "1", "--permission-mode", "dontAsk", "--disable-slash-commands",
-			"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--settings", `{"disableAllHooks":true}`}
+		// dontAsk refuses whatever allowedTools does not name. Bash and the tools that write are not even there.
+		builtin, allowed, turns, servers := "", []string(nil), 1, `{"mcpServers":{}}`
+		if tools != nil {
+			turns, servers = max(1, tools.Turns), tools.config
+			if tools.Search {
+				builtin, allowed = "WebSearch", []string{"WebSearch"}
+			}
+			for _, name := range tools.Names {
+				allowed = append(allowed, "mcp__"+bridgeName+"__"+name)
+			}
+		}
+		args = []string{"-p", "--output-format", "stream-json", "--verbose", "--tools", builtin,
+			"--max-turns", strconv.Itoa(turns), "--permission-mode", "dontAsk", "--disable-slash-commands", "--restricted",
+			"--strict-mcp-config", "--mcp-config", servers, "--settings", `{"disableAllHooks":true}`}
+		if len(allowed) > 0 {
+			args = append(args, "--allowedTools", strings.Join(allowed, ","))
+		}
 		if req.OnText != nil {
 			args = append(args, "--include-partial-messages")
 		}
@@ -83,6 +112,17 @@ func (c *cliClient) request(req CompletionRequest) ([]string, []byte, error) {
 	case ProviderCodex:
 		args = []string{"exec", "--skip-git-repo-check", "--sandbox", "read-only",
 			"--ignore-user-config", "--json", "-c", "features.shell_tool=false", "-c", "features.unified_exec=false"}
+		if tools != nil {
+			args = append(args, "-c", "mcp_servers."+bridgeName+".url="+strconv.Quote(tools.URL),
+				"-c", "mcp_servers."+bridgeName+".bearer_token_env_var="+strconv.Quote(bridgeTokenEnv),
+				"-c", "mcp_servers."+bridgeName+`.default_tools_approval_mode="approve"`,
+				"-c", "mcp_servers."+bridgeName+".tool_timeout_sec="+strconv.Itoa(int(toolCallTimeout.Seconds())))
+			search := "disabled"
+			if tools.Search {
+				search = "live"
+			}
+			args = append(args, "--web-search", search)
+		}
 		if req.Session == nil {
 			args = append(args, "--ephemeral")
 		}
@@ -182,7 +222,43 @@ func cliDir(session bool) (dir string, done func(), err error) {
 	return dir, func() { _ = os.RemoveAll(dir) }, err
 }
 
+// writeConfig puts the address and the token of the bridge into a file: every user of the computer can read the
+// arguments of a program.
+func (t *ToolAccess) writeConfig() (file string, remove func(), err error) {
+	dir, err := os.MkdirTemp("", "kyuu-bridge-*") // 0700
+	if err != nil {
+		return "", nil, err
+	}
+	remove = func() { _ = os.RemoveAll(dir) }
+	raw, err := json.Marshal(map[string]any{"mcpServers": map[string]any{bridgeName: map[string]any{
+		"type": "http", "url": t.URL, "headers": map[string]string{"Authorization": "Bearer " + t.Token},
+	}}})
+	if err == nil {
+		file = filepath.Join(dir, "servers.json")
+		err = os.WriteFile(file, raw, 0o600)
+	}
+	if err != nil {
+		remove()
+		return "", nil, err
+	}
+	return file, remove, nil
+}
+
 func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+	limit, env := 2*time.Minute, cliEnvironment()
+	if req.Tools != nil {
+		access := *req.Tools // the caller's stays as it is
+		file, remove, err := access.writeConfig()
+		if err != nil {
+			return CompletionResponse{}, err
+		}
+		defer remove()
+		access.config, req.Tools = file, &access
+		if access.Timeout > 0 {
+			limit = access.Timeout
+		}
+		env = append(env, bridgeTokenEnv+"="+access.Token, fmt.Sprintf("MCP_TOOL_TIMEOUT=%d", toolCallTimeout.Milliseconds()))
+	}
 	args, input, err := c.request(req)
 	if err != nil {
 		return CompletionResponse{}, err
@@ -193,12 +269,12 @@ func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (Comple
 	}
 	defer done()
 
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	reply := cliReply{provider: c.provider, onText: req.OnText}
 	output := cliOutput{line: reply.read}
 	cmd := exec.CommandContext(ctx, c.path, args...)
-	cmd.Dir, cmd.Env = dir, cliEnvironment()
+	cmd.Dir, cmd.Env = dir, env
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(input), &output
 	cmd.WaitDelay = 2 * time.Second
 	// Don't echo errors, prompts or authentication links from the child.

@@ -352,13 +352,22 @@ a.tile:hover { background: var(--inset); }
 .house.intr .muted, .house.intr h3 { color: inherit; }
 .room-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin-bottom: 16px; }
 .room-top b { font-size: 17px; font-weight: 600; }
-.room-top .pill { margin-left: auto; }
+.room-top .pill, .room-top .pills { margin-left: auto; }
+.room-top .pills { display: flex; gap: 6px; }
+.room-top .pills .pill { margin-left: 0; }
 .house.intr .room-top .pill { background: var(--intr); color: #fff; }
 [data-theme="dark"] .house.intr .room-top .pill { color: #2b0709; }
 .room h3 { margin: 14px 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 99px; background: var(--inset); font-size: 13px; }
 .house.intr .chip { background: color-mix(in srgb, var(--card) 55%, transparent); }
+.cf-nums { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+.cf-nums b { display: block; font-size: 22px; line-height: 1.15; font-weight: 700; }
+.cf-nums span { font-size: 12px; }
+.cf-cols { height: 56px; }
+.cf-acts { margin-top: 12px; }
+.cf-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; }
+.cf-state { font-size: 13px; }
 
 .empty { display: grid; justify-items: center; gap: 12px; padding: 44px 0; font-size: 17px; font-weight: 600; }
 .empty svg { color: var(--good); }
@@ -405,6 +414,25 @@ dialog .bad { color: var(--on-warn-soft); font-weight: 600; }
 dialog .wait { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 dialog details { margin-top: 12px; }
 dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; border-radius: var(--r-block); background: var(--block); font-size: 12px; line-height: 1.6; }
+dialog .cf-picks { display: grid; gap: 8px; max-height: 36vh; overflow-y: auto; }
+dialog .cf-pick { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--r-block); background: var(--block); font-weight: 400; cursor: pointer; }
+dialog .cf-pick input { width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; flex: none; accent-color: var(--accent); }
+dialog .cf-rem { margin-top: 10px; }
+/* Abuse report dialog */
+dialog:has(.abuse-dlg) { width: min(560px, calc(100vw - 32px)); }
+dialog .pair-eq { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+dialog .lbl { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 600; }
+dialog .ok-line { display: flex; align-items: center; gap: 8px; color: var(--good); font-weight: 600; }
+dialog .abuse-steps { display: grid; gap: 12px; margin-top: 18px; }
+dialog .abuse-steps li { display: flex; align-items: center; gap: 12px; color: var(--muted); font-weight: 600; }
+dialog .abuse-steps li i { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 99px; background: var(--inset); }
+dialog .abuse-steps li.active { color: var(--ink); }
+dialog .abuse-steps li.active i { background: var(--accent-soft); color: var(--on-accent-soft); }
+dialog .abuse-steps li.done { color: var(--ink); }
+dialog .abuse-steps li.done i { background: var(--good); color: var(--card); }
+dialog [data-part] { display: contents; }
+dialog .abuse-dlg .rows { max-height: 56vh; }
+dialog .abuse-letter { max-height: 32vh; overflow: auto; padding: 14px 16px; border-radius: var(--r-block); background: var(--block); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 
 /* Chat */
 [data-page="chat"] .main { display: flex; flex-direction: column; height: 100dvh; padding-bottom: 24px; }
@@ -468,6 +496,11 @@ dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; borde
 .did button:hover { background: var(--hover); }
 .did.soon { background: var(--warn-soft); color: var(--on-warn-soft); }
 .did.off { padding-block: 9px; background: var(--block); color: var(--muted); }
+.toggle { position: relative; flex: none; width: 46px; height: 26px; margin-top: 1px; border-radius: 99px; background: var(--inset); }
+.toggle i { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--muted); transition: left .15s, background-color .15s; }
+.toggle[aria-checked="true"] { background: var(--accent); }
+.toggle[aria-checked="true"] i { left: 23px; background: #fff; }
+.toggle:disabled { opacity: .6; }
 .start { display: grid; justify-items: center; gap: 18px; text-align: center; }
 .log > .start { margin: auto; }
 .start .face { width: 76px; height: 76px; border-radius: 26px; }
@@ -478,10 +511,12 @@ dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; borde
 .say textarea { display: block; width: 100%; max-height: 140px; padding: 4px 8px 10px; border: 0; background: none; color: inherit; font: inherit; font-size: 16px; resize: none; field-sizing: content; }
 .say textarea:focus-visible { outline: none; }
 .say textarea::placeholder { color: var(--muted); }
-.say-bar { display: flex; align-items: center; gap: 6px; }
+.say-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 6px; }
+.say-bar > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .say-bar .pick > button { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 12px; border-radius: 99px; background: var(--inset); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.say-bar .chip-code { display: flex; align-items: center; gap: 7px; max-width: 100%; min-height: 36px; padding: 0 12px; border-radius: 99px; background: var(--inset); font-size: 14px; font-weight: 600; white-space: nowrap; }
+.say-bar .chip-code span { overflow: hidden; text-overflow: ellipsis; }
 .say-bar .menu { right: auto; left: 0; top: auto; bottom: 44px; }
-#say-bar > :last-child { margin-left: auto; }
 .send { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 99px; background: var(--button); color: var(--on-button); }
 
 /* Team tree: the lead at the top, one branch per agent. */

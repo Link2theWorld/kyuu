@@ -567,10 +567,18 @@ func NewForensicsAgentSpec(providers Providers) AgentSpec {
 			Handler: func(ctx context.Context, _ map[string]any) (any, error) {
 				snapPtr, ok := bb.ForensicSnapshot()
 				var snap ForensicSnapshotSummary
-				if ok && snapPtr != nil {
+				switch {
+				case ok && snapPtr != nil:
 					snap = *snapPtr
-				} else {
+				case providers.Forensics == nil:
 					snap = synthesizeSnapshotFromFacts(bb.Target(), bb.Facts())
+					bb.SetForensicSnapshot(RoleForensics, snap)
+				default: // the facts of the last audit are no evidence, so they do not stand in for a snapshot that can be sealed
+					var err error
+					if snap, err = providers.Forensics.CaptureSnapshot(ctx, bb.Target()); err != nil {
+						snap = synthesizeSnapshotFromFacts(bb.Target(), bb.Facts())
+						break
+					}
 					bb.SetForensicSnapshot(RoleForensics, snap)
 				}
 

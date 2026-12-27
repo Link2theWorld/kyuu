@@ -49,15 +49,15 @@ func versionOf(path string) (v fileVersion) {
 	return v
 }
 
-// auditsOf describes what serve audits with cfg: the servers, and whose login keys are known.
+// auditsOf describes what serve audits with cfg: the servers, login keys, and Cloudflare settings.
 func auditsOf(cfg *core.Config) string {
-	raw, _ := json.Marshal([]any{hasAuditSources(cfg), cfg.Targets, cfg.Trust})
+	raw, _ := json.Marshal([]any{hasAuditSources(cfg), cfg.Targets, cfg.Trust, cfg.Cloudflare})
 	return string(raw)
 }
 
 // next returns the first config that audits something else. asks tells when the terminal begins and ends to ask for
-// the passphrase of its vault. It returns nil when ctx is done.
-func (w *configWatch) next(ctx context.Context, g GlobalOptions, say func(string), asks func(bool)) *serveConfig {
+// the passphrase of its vault, which it does not when somebody typed it on the page. It returns nil when ctx is done.
+func (w *configWatch) next(ctx context.Context, g GlobalOptions, key *vaultKey, say func(string), asks func(bool)) *serveConfig {
 	path := g.configFile()
 	last := versionOf(path)
 	tick := time.NewTicker(configPoll)
@@ -81,6 +81,7 @@ func (w *configWatch) next(ctx context.Context, g GlobalOptions, say func(string
 		}
 		if err == nil {
 			say(fmt.Sprintf(" KYUU serve · %s has other servers or login keys", filepath.Base(path)))
+			g.Passphrase = firstNonEmpty(key.known(), g.Passphrase)
 			var pass string
 			if pass, err = unlock(g, cfg, say, asks); err == nil {
 				return &serveConfig{cfg, pass}

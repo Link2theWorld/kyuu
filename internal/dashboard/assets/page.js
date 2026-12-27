@@ -101,7 +101,7 @@ export const themes = (t, theme) => html`<button class="round" data-theme-toggle
 export const story = (x, t) => t(x.decoy === 'dEnv' ? 'heroIntrusionSub' : 'heroDecoySub', { host: x.host });
 // Commands with a copy button. id tells the buttons of a page apart.
 export const command = (t, id, text, heading, notes) =>
-  html`<div class="cmd">${heading ? html`<h3>${heading}</h3>` : ''}${notes}<pre class="mono">${text}</pre><button data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>`;
+  html`<div class="cmd">${heading ? html`<h3>${heading}</h3>` : ''}${notes}<pre class="mono">${text}</pre><button type="button" data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>`;
 // Software of these servers that nobody looked up. The command sends the list of it away.
 export const lookUp = (t, d, servers) => (servers.some((s) => s.sync) ? html`<p class="muted">${t('lookUp')}</p>${command(t, 'sync', d.commands.sync)}` : '');
 // The parts of a fix in the order they are used, up to its undo.

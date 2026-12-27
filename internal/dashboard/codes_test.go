@@ -13,6 +13,24 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
 
+// The page must have a way to change each setting that the server takes.
+func TestPageChangesEverySetting(t *testing.T) {
+	src, err := os.ReadFile("chat.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := regexp.MustCompile(`(?m)^\tcase "(\w+)":\n\t\tapply = `).FindAllStringSubmatch(string(src), -1)
+	if len(names) < 2 {
+		t.Fatalf("found only %d settings", len(names))
+	}
+	js := dashboard.EmbeddedScripts()["app.js"]
+	for _, m := range names {
+		if !strings.Contains(js, "'settings/"+m[1]+"'") {
+			t.Errorf("app.js never changes the setting %q", m[1])
+		}
+	}
+}
+
 // Every code the server can send must have copy. TestConsoleCopyIsCompleteInFourLanguages checks the copy itself.
 func TestEveryCodeHasCopy(t *testing.T) {
 	src, err := os.ReadFile("codes.go")

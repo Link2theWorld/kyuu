@@ -55,12 +55,14 @@ type AuditState struct {
 type HomeResponse struct {
 	GeneratedAt string                  `json:"generated_at"`
 	Interactive bool                    `json:"interactive"`
-	Identity    string                  `json:"identity"` // the name under which this page approves actions
-	Audit       string                  `json:"audit"`    // why there are no results; empty after an audit
-	Audits      *HomeAudits             `json:"audits"`   // null when this process has nothing to audit
-	Locked      bool                    `json:"locked"`   // the terminal of this process asks for the passphrase of the vault
-	Sample      bool                    `json:"sample"`   // the servers are those of kyuu demo
-	Setup       *ServerSetup            `json:"setup"`    // null where this page cannot connect a server
+	Identity    string                  `json:"identity"`             // the name under which this page approves actions
+	Audit       string                  `json:"audit"`                // why there are no results; empty after an audit
+	Audits      *HomeAudits             `json:"audits"`               // null when this process has nothing to audit
+	Locked      bool                    `json:"locked"`               // the terminal of this process asks for the passphrase of the vault
+	Sample      bool                    `json:"sample"`               // the servers are those of kyuu demo
+	Setup       *ServerSetup            `json:"setup"`                // null where this page cannot connect a server
+	CFSetup     *CloudflareSetup        `json:"cf_setup,omitempty"`   // null where this page cannot connect Cloudflare
+	Cloudflare  []HomeCloudflareZone    `json:"cloudflare,omitempty"` // connected Cloudflare zones
 	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Incidents   []HomeIncident          `json:"incidents"`
@@ -84,7 +86,8 @@ type HomeResponse struct {
 	Record      *HomeRecord             `json:"record"`          // null for sample data and before the vault is open
 	Engine      string                  `json:"engine"`
 	Engines     []ChatEngine            `json:"engines"`
-	TakesKey    bool                    `json:"takes_key,omitempty"` // this page may enter an API key
+	TakesKey    bool                    `json:"takes_key,omitempty"`  // this page may enter an API key
+	TakesCode   bool                    `json:"takes_code,omitempty"` // this page may choose a folder with source code
 }
 
 // HomeRecord is what the person has done with KYUU so far. It names no server and no address.
@@ -193,6 +196,7 @@ type HomeSource struct {
 
 // HomeEvent is one recent decoy event.
 type HomeEvent struct {
+	ID      string `json:"id,omitempty"`
 	At      string `json:"at"`
 	Kind    string `json:"kind"` // "intrusion" | "probe"
 	Decoy   string `json:"n"`
@@ -227,7 +231,18 @@ func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 		setup := s.cfg.Servers.ServerSetup()
 		home.Setup = &setup
 	}
+	if s.chatEnabled() && s.cfg.Cloudflare != nil && onThisComputer(r) {
+		cfSetup := s.cfg.Cloudflare.CloudflareSetup()
+		if cfSetup.ReadURL == "" {
+			cfSetup.ReadURL = CloudflareReadTokenURL()
+		}
+		if cfSetup.WAFURL == "" {
+			cfSetup.WAFURL = CloudflareWAFTokenURL()
+		}
+		home.CFSetup = &cfSetup
+	}
 	home.TakesKey = s.takesAPIKey(r) && slices.ContainsFunc(home.Engines, func(e ChatEngine) bool { return e.ID == "api" })
+	home.TakesCode = s.takesAPIKey(r) && (home.Engine == "claude-code" || home.Engine == "codex") // see llm.CanUseTools
 	s.writeJSON(w, status, home)
 }
 
@@ -363,6 +378,9 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	used := s.fillDecoyActivity(&out, decoys, events, verified, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
+	if out.Cloudflare, err = s.homeCloudflareZones(ctx, facts, now); err != nil {
+		return HomeResponse{}, err
+	}
 
 	var reports []core.AbuseReport
 	switch {
@@ -888,7 +906,7 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 			hits[trap.ID]++
 		}
 
-		view := HomeEvent{At: at, Kind: "probe", Decoy: decoyKind(trap.PluginID), IP: escapeUntrustedField(ev.SourceIP, 64), Country: cc, Path: escapeUntrustedField(core.DefangURL(firstNonEmpty(ev.RoutePath, "/")), 80)}
+		view := HomeEvent{ID: escapeUntrustedField(ev.ID, 64), At: at, Kind: "probe", Decoy: decoyKind(trap.PluginID), IP: escapeUntrustedField(ev.SourceIP, 64), Country: cc, Path: escapeUntrustedField(core.DefangURL(firstNonEmpty(ev.RoutePath, "/")), 80)}
 		if intrusion {
 			used[trap.ID] = true
 			view.Kind = "intrusion"

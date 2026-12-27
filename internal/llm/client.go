@@ -38,6 +38,30 @@ type CompletionRequest struct {
 	OnText func(string)
 	// Session continues a conversation that a CLI client keeps. Other clients ignore it.
 	Session *Session
+	// Tools lets a CLI client work in steps with the tools of KYUU. See CanUseTools.
+	Tools *ToolAccess
+}
+
+// ToolAccess is what a CLI client may use in one run, besides thinking.
+type ToolAccess struct {
+	URL     string // of the bridge, on loopback
+	Token   string
+	Names   []string // tools of the bridge
+	Search  bool     // it may search the web. Not together with source code: a search could carry some of it away
+	Turns   int
+	Timeout time.Duration
+
+	config string // file with URL and Token
+}
+
+// CanUseTools reports whether a provider is a CLI client that takes a ToolAccess.
+func CanUseTools(provider string) bool {
+	switch NormalizeProvider(provider) {
+	case ProviderClaudeCode, ProviderCodex:
+		return true
+	default:
+		return false
+	}
 }
 
 // Session is a conversation that a CLI client keeps under its own sign-in. An empty ID starts one.

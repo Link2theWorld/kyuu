@@ -8,3 +8,9 @@ import _ "embed"
 //
 //go:embed kyuu-readonly-collect.sh
 var ReadonlyCollect string
+
+// Look answers one question about a host, such as what a process is. The collector hands it over when the forced
+// command gets "kyuu-look"; hosts without the forced command get it streamed.
+//
+//go:embed kyuu-look.sh
+var Look string

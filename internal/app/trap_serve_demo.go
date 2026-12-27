@@ -850,6 +850,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 	}
 
+	// Without a way to act on any server, the audits propose no action. The working mode can be chosen all the same: it
+	// also says what the agents may do.
 	var enforceRT *enforcementRuntime
 	if cfg.EnforcementEnabled() {
 		enforceRT = checkRT
@@ -1156,6 +1158,20 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	auditCtx, stopAudit := context.WithCancel(ctx)
 	defer stopAudit()
+	var cfWG sync.WaitGroup
+	var cfRefresh *cloudflareRefresher
+	if cfg.Cloudflare.Enabled {
+		cfRefresh = &cloudflareRefresher{
+			g:     g,
+			cfg:   cfg,
+			vault: vault,
+			st:    st,
+			say:   writeOut,
+			changed: func() {
+				publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Cloudflare attack data updated"})
+			},
+		}
+	}
 	hasSources := hasAuditSources(cfg)
 	audits := &serveAudits{ctx: auditCtx, now: g.nowUTC, done: make(chan error, 1), run: func(ctx context.Context) error {
 		if !hasSources {
@@ -1166,6 +1182,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
 			err = errors.Join(err, recordStoppedAudit(ctx, st, disp, g.nowUTC(), err))
 		}
+		// Refresh Cloudflare attack aggregates alongside audits; a failure never fails the audit.
+		cfRefresh.refresh(ctx, true)
 		return err
 	}}
 	var locked atomic.Bool             // the terminal asks for the passphrase of a vault
@@ -1210,7 +1228,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				Vault:     vault,
 				Ledger:    ledger,
 				EnforceRT: ownerRT,
+				Enforcer:  checkRT.enforcer,
 				Publish:   publishDashEvent,
+				Abuse:     abuseSvc,
 				Home:      func(ctx context.Context) (dashboard.HomeResponse, error) { return builtDash.Home(ctx) },
 			})
 			if err != nil {
@@ -1218,10 +1238,21 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			}
 			defer dashChat.Close()
 			chat = dashChat
+			abuseSvc.writer = func() AbuseWriter {
+				ai, _, err := dashChat.lead("")
+				dashChat.dropSession("")
+				if err != nil || ai == nil || ai.Client == nil {
+					return nil
+				}
+				return NewAbuseWriter(ai.Client)
+			}
 		}
-		var servers dashboard.ServerDesk
-		if dashboardInteractive && !isSample(cfg) && runtime.GOOS != "windows" { // its ssh cannot share a login
-			desk := &serverDesk{g: g, cfg: cfg, st: st, load: run.watch.load, say: writeOut, restart: func(c *serveConfig) {
+		var (
+			servers dashboard.ServerDesk
+			cfDesk  dashboard.CloudflareDesk
+		)
+		if dashboardInteractive && !isSample(cfg) {
+			shared := &setupDesk{key: abuseSvc.key, g: g, cfg: cfg, st: st, load: run.watch.load, say: writeOut, restart: func(c *serveConfig) {
 				select {
 				case next <- c:
 				default: // it starts again already, and then looks at kyuu.yaml
@@ -1229,8 +1260,12 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			}, changed: func() {
 				publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Server setup changed"})
 			}}
-			go desk.watch(ctx)
-			servers = desk
+			cfDesk = &cloudflareDesk{setupDesk: shared}
+			if runtime.GOOS != "windows" { // its ssh cannot share a login
+				desk := &serverDesk{setupDesk: shared}
+				go desk.watch(ctx)
+				servers = desk
+			}
 		}
 
 		var dErr error
@@ -1251,6 +1286,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Audits:            consoleAudits,
 			Abuse:             abuseSvc,
 			Servers:           servers,
+			Cloudflare:        cfDesk,
 			Sample:            isSample(cfg),
 			Locked:            locked.Load,
 			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),
@@ -1334,6 +1370,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				return err
 			}
 			defer st.Close()
+			cfRefresh.refreshWithStore(ctx, st, true)
 		}
 		sweepEnforcement(ctx, true)
 		if opts.FlushRecon {
@@ -1495,6 +1532,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	auditTicker := time.NewTicker(intervalDur)
 	defer auditTicker.Stop()
+	cfTicker := time.NewTicker(cloudflareRefreshInterval)
+	defer cfTicker.Stop()
 	dailyTicker := time.NewTicker(24 * time.Hour)
 	defer dailyTicker.Stop()
 	wafExpiryTicker := time.NewTicker(time.Minute)
@@ -1568,12 +1607,13 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			}
 		}
 		audits.wait(shutCtx)
+		cfWG.Wait()
 	}
 
 	run.ready(boundAddr, activeDashAddr)
 	audits.start()
 	go func() {
-		c := run.watch.next(ctx, g, writeOut, func(asks bool) {
+		c := run.watch.next(ctx, g, abuseSvc.key, writeOut, func(asks bool) {
 			locked.Store(asks)
 			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Passphrase prompt in the terminal"})
 		})
@@ -1596,6 +1636,10 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			return sErr
 		case <-auditTicker.C:
 			audits.start()
+		case <-cfTicker.C:
+			if cfRefresh != nil {
+				cfWG.Go(func() { cfRefresh.refresh(auditCtx, false) })
+			}
 		case err := <-audits.done:
 			audits.finish()
 			if ctx.Err() == nil {

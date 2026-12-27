@@ -364,6 +364,16 @@ func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.
 	}
 	stats.TokenUsageDeleted, _ = res.RowsAffected()
 
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cloudflare_edge_hours WHERE hour_utc < ?`, cutoffStr); err != nil {
+		return stats, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cloudflare_edge_seen WHERE event_at < ?`, cutoffStr); err != nil {
+		return stats, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM cloudflare_zones WHERE updated_at < ?`, cutoffStr); err != nil {
+		return stats, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return stats, err
 	}

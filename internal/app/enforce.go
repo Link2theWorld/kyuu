@@ -89,6 +89,15 @@ func enforcementGuard(cfg *core.Config, maxTTL time.Duration) (containment.Polic
 	return guard, allow, nil
 }
 
+// enforcementLimit returns the most permissive mode that a person may choose while KYUU runs: the one that kyuu.yaml
+// names, or any when it names none.
+func enforcementLimit(cfg *core.Config, mode containment.Mode) containment.Mode {
+	if strings.TrimSpace(cfg.Enforcement.Mode) == "" {
+		return containment.ModeAuto
+	}
+	return mode
+}
+
 func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOptions) (*enforcementRuntime, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("app: nil config")
@@ -199,7 +208,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		wafRules = newWAFRuleActions(g, cfg, opts, st, ledger, opts.Host)
 	}
 	enf, err := containment.NewEnforcer(containment.EnforcerConfig{
-		Mode: mode,
+		Mode: mode, Limit: enforcementLimit(cfg, mode),
 		Classifier: containment.ClassifierConfig{
 			Rules:       rules,
 			Guard:       guard,

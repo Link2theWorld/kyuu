@@ -34,6 +34,11 @@ func (w chatWork) has(role agents.AgentRole) bool {
 	return slices.ContainsFunc(w.tasks, func(t agents.SpecialistTask) bool { return t.Agent == role })
 }
 
+// only says whether nobody else than roles has a task.
+func (w chatWork) only(roles ...agents.AgentRole) bool {
+	return len(w.tasks) > 0 && !w.which && !slices.ContainsFunc(w.tasks, func(t agents.SpecialistTask) bool { return !slices.Contains(roles, t.Agent) })
+}
+
 func (w chatWork) without(role agents.AgentRole) chatWork {
 	w.tasks = slices.DeleteFunc(slices.Clone(w.tasks), func(t agents.SpecialistTask) bool { return t.Agent == role })
 	return w

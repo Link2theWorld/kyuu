@@ -175,9 +175,13 @@ func (e *Enforcer) applyLeg(ctx context.Context, leg string, rec core.Enforcemen
 	case LegHost:
 		return e.applyHost(ctx, rec, c, EnforceApply)
 	case LegEdge:
+		action := c.Block.EdgeAction
+		if action == "" {
+			action = cloudflare.WAFActionBlock
+		}
 		r, err := e.cfg.Edge.MitigateIP(ctx, BlockIPSpec{
 			IP: c.Block.Source, TTL: rec.ExpiresAt.Sub(e.now()), UseCloudflareEdge: true,
-			CloudflareAction: cloudflare.WAFActionBlock, Reason: "kyuu enforcement " + rec.ID, RequestID: rec.ID,
+			CloudflareAction: action, Reason: "kyuu enforcement " + rec.ID, RequestID: rec.ID,
 		})
 		if err == nil && r.Metadata["status"] == "queued_for_approval" {
 			err = errors.New("edge rule was queued, not applied")

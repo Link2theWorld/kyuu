@@ -8,32 +8,45 @@ import (
 // Codes name why the console cannot do something. i18n.js holds the text for each one, in the languages of the page.
 // The first group also explains why a pending action cannot be approved.
 const (
-	CodeNoRuntime     = "runtime"     // no `enforcement:` in kyuu.yaml
-	CodeNoHostChannel = "host"        // no write account on the target
-	CodeNoEdge        = "edge"        // no Cloudflare
-	CodeNoLocalWAF    = "local_waf"   // the rule is for the local proxy, which is off
-	CodeNoChannel     = "no_channel"  // nothing that can be set up would carry out the action
-	CodeNoWAFModify   = "waf_modify"  // auto_defense.allow_waf_modify is false
-	CodeNoApprover    = "approver"    // the console is not in cloudflare.waf.allowed_approvers
-	CodePaused        = "paused"      // the mode in effect does not execute actions
-	CodeHandled       = "handled"     // approved, rejected or undone meanwhile
-	CodeLate          = "late"        // the approval window is over
-	CodeRefused       = "refused"     // a deny rule or a guard
-	CodeRuleChanged   = "changed"     // another rule now waits for approval
-	CodeUnconfirmed   = "unconfirmed" // the outcome of a write is not known yet
-	CodeOldScript     = "old_script"  // the server has the kyuu-enforce.sh of an earlier KYUU
-	CodePF            = "pf"          // pf on this Mac does not read the rules of KYUU
-	CodeNotAddress    = "address"     // what was entered is no address
-	CodeBusy          = "busy"        // the chat is still running
-	CodeNotServer     = "server"      // what was entered is not the address of a server
-	CodeNoKeyFile     = "no_key_file" // the key file of the person cannot be read
-	CodePassphrase    = "passphrase"  // the passphrase does not open the vault
-	CodeHasBlocks     = "has_blocks"  // KYUU still blocks something on this server
-	CodeUnknownKey    = "unknown_key" // nothing about the API key says whose it is
-	CodeKeyRefused    = "key_refused" // the AI provider does not accept the API key
-	CodeNoAnswer      = "no_answer"   // the AI provider did not answer the test question
-	CodeBadName       = "bad_name"    // a name that the leaderboard does not take
-	CodeSignIn        = "sign_in"
+	CodeNoRuntime       = "runtime"     // no `enforcement:` in kyuu.yaml
+	CodeNoHostChannel   = "host"        // no write account on the target
+	CodeNoEdge          = "edge"        // no Cloudflare
+	CodeNoLocalWAF      = "local_waf"   // the rule is for the local proxy, which is off
+	CodeNoChannel       = "no_channel"  // nothing that can be set up would carry out the action
+	CodeNoWAFModify     = "waf_modify"  // auto_defense.allow_waf_modify is false
+	CodeNoApprover      = "approver"    // the console is not in cloudflare.waf.allowed_approvers
+	CodePaused          = "paused"      // the mode in effect does not execute actions
+	CodeHandled         = "handled"     // approved, rejected or undone meanwhile
+	CodeLate            = "late"        // the approval window is over
+	CodeRefused         = "refused"     // a deny rule or a guard
+	CodeRuleChanged     = "changed"     // another rule now waits for approval
+	CodeUnconfirmed     = "unconfirmed" // the outcome of a write is not known yet
+	CodeOldScript       = "old_script"  // the server has the kyuu-enforce.sh of an earlier KYUU
+	CodePF              = "pf"          // pf on this Mac does not read the rules of KYUU
+	CodeNotAddress      = "address"     // what was entered is no address
+	CodeBusy            = "busy"        // the chat is still running
+	CodeNotServer       = "server"      // what was entered is not the address of a server
+	CodeNoKeyFile       = "no_key_file" // the key file of the person cannot be read
+	CodePassphrase      = "passphrase"  // the passphrase does not open the vault
+	CodeHasBlocks       = "has_blocks"  // KYUU still blocks something on this server
+	CodeUnknownKey      = "unknown_key" // nothing about the API key says whose it is
+	CodeKeyRefused      = "key_refused" // the AI provider does not accept the API key
+	CodeNoAnswer        = "no_answer"   // the AI provider did not answer the test question
+	CodeBadName         = "bad_name"    // a name that the leaderboard does not take
+	CodeSignIn          = "sign_in"
+	CodeNoFolder        = "folder"           // no folder with source code
+	CodeCFToken         = "cf_refused"       // Cloudflare did not accept the token
+	CodeCFWriteToken    = "cf_write_token"   // the read token can also write
+	CodeCFSameToken     = "cf_same_token"    // the blocking token is the same as the read token
+	CodeCFNoZones       = "cf_no_zones"      // no Cloudflare zone was selected
+	CodeCFWAFPerm       = "cf_waf_perm"      // the blocking token cannot manage WAF rules on this zone
+	CodeCFHasBlocks     = "cf_has_blocks"    // KYUU still has an active rule on Cloudflare
+	CodeCFUnreachable   = "cf_unreachable"   // could not reach Cloudflare
+	CodeMailUnsupported = "mail_unsupported" // Outlook/Hotmail no longer take a password over SMTP
+	CodeNeedSMTP        = "need_smtp"        // no SRV record found; operator must enter host:port
+	CodeNoEvent         = "no_event"         // recorded event could not be found
+	CodeBadPeriod       = "bad_period"       // start or end of period is invalid
+	CodeMailBad         = "mail_bad"         // mail settings are missing or invalid
 )
 
 // CodedError is a failure that the page can explain. Err stays the text for API clients.

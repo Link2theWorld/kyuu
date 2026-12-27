@@ -145,6 +145,7 @@ type DefenseResponse struct {
 // DefenseRuntimeSnapshot is supplied by an attached ConsoleController from kyuu serve.
 type DefenseRuntimeSnapshot struct {
 	ConfiguredMode     string
+	LimitMode          string // the most permissive mode that the console may choose
 	EffectiveMode      string
 	Stopped            bool
 	EnforcementEnabled bool
@@ -274,6 +275,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 	var missions []MissionJobView
 	var approveBlocked func(core.EnforcementRecord, string) string
 	blocking := homeBlocking(DefenseRuntimeSnapshot{})
+	limitMode := ""
 	if s.cfg.Console != nil {
 		snap, err := s.cfg.Console.DefenseSnapshot(ctx)
 		if err != nil {
@@ -285,6 +287,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 		if snap.EffectiveMode != "" {
 			effectiveMode = cleanSafeProse(snap.EffectiveMode)
 		}
+		limitMode = cleanSafeProse(snap.LimitMode)
 		stopped = snap.Stopped
 		caps.EnforcementEnabled = snap.EnforcementEnabled
 		caps.AutoDefenseEnabled = snap.AutoDefenseEnabled
@@ -296,7 +299,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 		approveBlocked = snap.ApproveBlocked
 		blocking = homeBlocking(snap)
 	}
-	blocking.Enabled, blocking.Mode, blocking.Limit = caps.EnforcementEnabled, effectiveMode, configuredMode
+	blocking.Enabled, blocking.Mode, blocking.Limit = caps.EnforcementEnabled, effectiveMode, firstNonEmpty(limitMode, configuredMode)
 	blocking.Waiting, blocking.Active = waiting, open
 	caps.Interactive = s.interactiveEnabled()
 	if !caps.Interactive {

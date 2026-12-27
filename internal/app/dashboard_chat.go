@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/codecopy"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
@@ -65,10 +67,14 @@ type dashboardChatConfig struct {
 	Vault     *security.Vault
 	Ledger    *security.Ledger
 	EnforceRT *enforcementRuntime
-	Publish   func(dashboard.StreamEvent)
+	// Enforcer keeps the working mode. kyuu serve has it without EnforceRT too. The default is that of EnforceRT.
+	Enforcer *containment.Enforcer
+	Publish  func(dashboard.StreamEvent)
+	Abuse    *abuseService // nil without reports
 	// Home returns the data the console pages draw, so answers match what the person sees.
-	Home    func(context.Context) (dashboard.HomeResponse, error)
-	Timeout time.Duration
+	Home       func(context.Context) (dashboard.HomeResponse, error)
+	Timeout    time.Duration
+	AskTimeout time.Duration
 
 	// Injectable hooks for offline deterministic testing.
 	RunAuditFn func(context.Context) error
@@ -97,11 +103,13 @@ type dashboardChat struct {
 	path string
 	wg   sync.WaitGroup
 
-	mu        sync.Mutex
-	state     consoleState
-	runs      map[string]*chatRun
-	names     map[string]*llm.Redactor // placeholders of each conversation, kept in memory only
-	knownFrom map[string]int           // first message index whose names have placeholders
+	mu         sync.Mutex
+	state      consoleState
+	runs       map[string]*chatRun
+	askTurns   map[string]chan struct{} // one question at a time per conversation
+	askWaiters map[string]*askWaiter
+	names      map[string]*llm.Redactor // placeholders of each conversation, kept in memory only
+	knownFrom  map[string]int           // first message index whose names have placeholders
 	// What a CLI remembers of a conversation holds these placeholders, so it is not used after a restart either.
 	sessions map[string]chatSession
 	vault    *security.Vault // with the key of state.API
@@ -194,6 +202,12 @@ func (c *dashboardChat) load() error {
 		}
 		if ch.Running {
 			c.endLocked(ch, &dashboard.ChatText{Key: "lCut"})
+		}
+		// A question from before the restart has nobody left to answer it in a run.
+		for i := range ch.Messages {
+			if a := ch.Messages[i].Ask; a != nil && a.State == dashboard.ChatAskWaiting {
+				a.State = dashboard.ChatAskOver
+			}
 		}
 	}
 	return nil
@@ -501,12 +515,20 @@ func (c *dashboardChat) session(chatID, engine string) *llm.Session {
 
 /* ---------- Blocking and response steps ---------- */
 
+// modeKeeper returns what keeps the working mode, or nil.
+func (c *dashboardChat) modeKeeper() *containment.Enforcer {
+	if rt := c.cfg.EnforceRT; rt != nil {
+		return rt.enforcer
+	}
+	return c.cfg.Enforcer
+}
+
 // SetBlockingMode changes the runtime enforcement mode within the limit set by kyuu.yaml.
 func (c *dashboardChat) SetBlockingMode(ctx context.Context, mode, actor string) error {
-	if c.cfg.EnforceRT == nil {
+	enforcer := c.modeKeeper()
+	if enforcer == nil {
 		return &dashboard.CodedError{Code: dashboard.CodeNoRuntime, Err: fmt.Errorf("%w: enforcement is not enabled in kyuu.yaml", dashboard.ErrChatInvalid)}
 	}
-	enforcer := c.cfg.EnforceRT.enforcer
 	switch m := containment.Mode(mode); m {
 	case containment.ModeObserve:
 		_, err := enforcer.Off(ctx, actor) // the page shows what is left somewhere
@@ -626,6 +648,15 @@ func copyChat(ch *dashboard.Chat) dashboard.Chat {
 	out.Actions = append([]string(nil), ch.Actions...)
 	out.Attacks = append([]string(nil), ch.Attacks...)
 	out.Messages = append([]dashboard.ChatMessage{}, ch.Messages...)
+	for i, m := range out.Messages {
+		if m.Ask != nil {
+			a := *m.Ask
+			out.Messages[i].Ask = &a
+			if a.State == dashboard.ChatAskWaiting {
+				out.Ask = true
+			}
+		}
+	}
 	out.Agents = make(map[string]dashboard.ChatAgent, len(ch.Agents))
 	for role, a := range ch.Agents {
 		a.Tools = append([]string(nil), a.Tools...)
@@ -692,6 +723,13 @@ func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor
 	if text == "" || !validChatTopic(req.Topic) {
 		return dashboard.Chat{}, dashboard.ErrChatInvalid
 	}
+	folder := ""
+	if req.Code != nil && strings.TrimSpace(*req.Code) != "" {
+		var err error
+		if folder, err = codecopy.Check(collectors.ExpandHome(strings.TrimSpace(*req.Code))); err != nil {
+			return dashboard.Chat{}, &dashboard.CodedError{Code: dashboard.CodeNoFolder, Err: err}
+		}
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -719,6 +757,9 @@ func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor
 	if ch.Archived {
 		ch.Archived, ch.Kept = false, true
 	}
+	if req.Code != nil {
+		ch.Code = folder
+	}
 	ch.Running, ch.Failed = true, false
 	ch.Agents = make(map[string]dashboard.ChatAgent)
 	c.promoteLocked(ch)
@@ -730,7 +771,7 @@ func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor
 
 	ctx, stopTimer := context.WithTimeout(c.cfg.ParentCtx, c.cfg.Timeout)
 	runCtx, cancel := context.WithCancelCause(ctx)
-	run := &chatRun{c: c, id: ch.ID, asked: ch.UpdatedAt, text: text, lang: req.Lang, actor: actor, cancel: cancel, done: make(chan struct{})}
+	run := &chatRun{c: c, id: ch.ID, asked: ch.UpdatedAt, text: text, lang: req.Lang, actor: actor, folder: ch.Code, cancel: cancel, done: make(chan struct{})}
 	c.runs[ch.ID] = run
 	c.wg.Add(1)
 	go func() {

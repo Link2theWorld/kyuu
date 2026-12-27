@@ -31,11 +31,23 @@ const firewallEventsQuery = `query ListFirewallEvents($zoneTag: string, $filter:
   viewer {
     zones(filter: {zoneTag: $zoneTag}) {
       firewallEventsAdaptive(filter: $filter, limit: 1000, orderBy: [datetime_DESC]) {
-        rayName clientIP datetime action source
+        rayName clientIP clientCountryName datetime action source clientRequestPath ruleId
       }
     }
   }
 }`
+
+// FirewallEvent is one sanitized security event from Cloudflare's firewallEventsAdaptive API.
+type FirewallEvent struct {
+	RayID    string
+	ClientIP string
+	Country  string
+	At       time.Time
+	Action   string
+	Source   string
+	Path     string // URI path without query string
+	RuleID   string
+}
 
 type SecurityEventsCollector struct {
 	api *ExposureCollector
@@ -95,63 +107,136 @@ func (c *SecurityEventsCollector) Collect(ctx context.Context, target core.Targe
 }
 
 type firewallEvent struct {
-	RayName, ClientIP, Datetime, Action, Source string
+	RayName           string `json:"rayName"`
+	ClientIP          string `json:"clientIP"`
+	ClientCountryName string `json:"clientCountryName"`
+	Datetime          string `json:"datetime"`
+	Action            string `json:"action"`
+	Source            string `json:"source"`
+	ClientRequestPath string `json:"clientRequestPath"`
+	RuleID            string `json:"ruleId"`
 }
 
-// collectZone reads the events of the lookback, newest first. The API has no cursor: the next page begins with the second in
-// which the last one ended. https://developers.cloudflare.com/analytics/graphql-api/features/pagination/
-func (c *SecurityEventsCollector) collectZone(ctx context.Context, token, target, zone string, now time.Time) ([]core.Fact, error) {
-	since, until := now.Add(-SecurityEventsLookback), now
-	var facts []core.Fact
+// FetchFirewallEvents reads firewallEventsAdaptive for zone over [since, until], capped at 10,000 events (10 pages).
+// When the cap is reached, capped is true and err is nil so callers can report "at least".
+func FetchFirewallEvents(ctx context.Context, baseURL, token, zone string, since, until time.Time, client *http.Client) ([]FirewallEvent, bool, error) {
+	events, _, capped, err := fetchFirewallEventsWindow(ctx, baseURL, token, zone, since, until, client)
+	return events, capped, err
+}
+
+func fetchFirewallEventsWindow(ctx context.Context, baseURL, token, zone string, since, until time.Time, client *http.Client) ([]FirewallEvent, time.Time, bool, error) {
+	since = since.UTC().Truncate(time.Second)
+	until = until.UTC().Truncate(time.Second)
+	now := until
+	var out []FirewallEvent
 	seen := make(map[string]bool)
 	for page := 0; ; page++ {
-		partly := fmt.Errorf("the events before %s were not read, there are too many", until.Format(time.RFC3339))
 		if page == maxFirewallEventPages {
-			return facts, partly
+			return out, until, true, nil
 		}
-		events, err := c.firewallEvents(ctx, token, zone, since, until)
+		rawEvents, err := queryFirewallEventsPage(ctx, baseURL, token, zone, since, until, client)
 		if err != nil {
-			return facts, err
+			return out, until, false, err
 		}
 		oldest := until
-		for _, event := range events {
-			ip, ipErr := netip.ParseAddr(event.ClientIP)
+		for _, event := range rawEvents {
 			at, timeErr := time.Parse(time.RFC3339Nano, event.Datetime)
 			if timeErr == nil && at.Before(oldest) {
 				oldest = at.UTC()
 			}
-			if ipErr != nil || ip.Zone() != "" || timeErr != nil || at.Before(since) || at.After(now) {
+			if timeErr != nil || at.Before(since) || at.After(now) {
 				continue
 			}
-			address, occurredAt := ip.Unmap().String(), at.UTC().Format(time.RFC3339Nano)
+			address := ""
+			if ip, ipErr := netip.ParseAddr(strings.TrimSpace(event.ClientIP)); ipErr == nil && ip.Zone() == "" {
+				address = ip.Unmap().String()
+			}
+			occurredAt := at.UTC().Format(time.RFC3339Nano)
 			action := core.SanitizeUntrustedText(event.Action, 40)
 			source := core.SanitizeUntrustedText(event.Source, 40)
 			ray := core.SanitizeUntrustedText(event.RayName, 40)
-			key := core.ComputeFingerprint(zone, address, strings.Join([]string{occurredAt, ray, action, source}, "/"))
+			country := CleanCountryCode(event.ClientCountryName)
+			pathOnly, _, _ := strings.Cut(event.ClientRequestPath, "?")
+			pathOnly = core.SanitizeUntrustedText(strings.TrimSpace(pathOnly), 160)
+			ruleID := core.SanitizeUntrustedText(strings.TrimSpace(event.RuleID), 64)
+			key := core.ComputeFingerprint(zone, address, strings.Join([]string{occurredAt, ray, action, source, ruleID, pathOnly}, "/"))
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			fact := core.NewFact(c.ID(), target, FactSecurityEvent, key, map[string]any{
-				"zone_id": zone, "source_ip": address, "event_at": occurredAt, "ray_id": ray,
-				"action": action, "source": source,
+			out = append(out, FirewallEvent{
+				RayID:    ray,
+				ClientIP: address,
+				Country:  country,
+				At:       at.UTC(),
+				Action:   action,
+				Source:   source,
+				Path:     pathOnly,
+				RuleID:   ruleID,
 			})
-			fact.CollectedAt = now
-			facts = append(facts, fact)
 		}
 		switch {
-		case len(events) < firewallEventsPerPage:
-			return facts, nil
+		case len(rawEvents) < firewallEventsPerPage:
+			return out, until, false, nil
 		case !oldest.Before(until): // one second has more events than a page
-			return facts, partly
+			return out, until, true, nil
 		}
 		until = oldest
 	}
 }
 
-// firewallEvents reads one page. It asks again when the API is busy, which it says with a 503, or with a 429 that names a
+// collectZone reads the events of the lookback, newest first. The API has no cursor: the next page begins with the second in
+// which the last one ended. https://developers.cloudflare.com/analytics/graphql-api/features/pagination/
+func (c *SecurityEventsCollector) collectZone(ctx context.Context, token, target, zone string, now time.Time) ([]core.Fact, error) {
+	since := now.Add(-SecurityEventsLookback)
+	events, stoppedAt, capped, err := fetchFirewallEventsWindow(ctx, c.api.cfg.BaseURL, token, zone, since, now, c.api.httpClient())
+	facts := make([]core.Fact, 0, len(events))
+	seen := make(map[string]bool)
+	for _, ev := range events {
+		if ev.ClientIP == "" {
+			continue
+		}
+		occurredAt := ev.At.UTC().Format(time.RFC3339Nano)
+		key := core.ComputeFingerprint(zone, ev.ClientIP, strings.Join([]string{occurredAt, ev.RayID, ev.Action, ev.Source}, "/"))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		data := map[string]any{
+			"zone_id": zone, "source_ip": ev.ClientIP, "event_at": occurredAt, "ray_id": ev.RayID,
+			"action": ev.Action, "source": ev.Source,
+		}
+		if ev.Country != "" {
+			data["country"] = ev.Country
+		}
+		if ev.Path != "" {
+			data["path"] = ev.Path
+		}
+		if ev.RuleID != "" {
+			data["rule_id"] = ev.RuleID
+		}
+		fact := core.NewFact(c.ID(), target, FactSecurityEvent, key, data)
+		fact.CollectedAt = now
+		facts = append(facts, fact)
+	}
+	if err != nil {
+		return facts, err
+	}
+	if capped {
+		return facts, fmt.Errorf("the events before %s were not read, there are too many", stoppedAt.Format(time.RFC3339))
+	}
+	return facts, nil
+}
+
+// queryFirewallEventsPage reads one page. It asks again when the API is busy, which it says with a 503, or with a 429 that names a
 // short wait: https://developers.cloudflare.com/analytics/graphql-api/errors/
-func (c *SecurityEventsCollector) firewallEvents(ctx context.Context, token, zone string, since, until time.Time) ([]firewallEvent, error) {
+func queryFirewallEventsPage(ctx context.Context, baseURL, token, zone string, since, until time.Time, client *http.Client) ([]firewallEvent, error) {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = DefaultAPIBaseURL
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
 	body, err := json.Marshal(map[string]any{
 		"query": firewallEventsQuery,
 		"variables": map[string]any{
@@ -163,13 +248,13 @@ func (c *SecurityEventsCollector) firewallEvents(ctx context.Context, token, zon
 		return nil, err
 	}
 	for try, wait := 1, 2*time.Second; ; try, wait = try+1, wait*2 {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.api.cfg.BaseURL, "/")+"/graphql", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/graphql", bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := c.api.httpClient().Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
 		}

@@ -505,7 +505,7 @@ func TestInitNextStepsFillInRealValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	scripts := filepath.Join(dir, ".kyuu", "scripts")
-	copied := "'" + filepath.Join(scripts, "kyuu-target-init.sh") + "' '" + filepath.Join(scripts, "kyuu-readonly-collect.sh") + "' "
+	copied := "'" + filepath.Join(scripts, "kyuu-target-init.sh") + "' '" + filepath.Join(scripts, "kyuu-readonly-collect.sh") + "' '" + filepath.Join(scripts, "kyuu-look.sh") + "' "
 	onboard := `kyuu-target-init.sh --pubkey '` + res.SSHPublicKey + `'"`
 	record := func(portAndHost string) string {
 		return "mkdir -p " + filepath.Dir(hosts) + " && ssh-keyscan -p " + portAndHost + " >> " + hosts

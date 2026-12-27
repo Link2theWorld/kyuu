@@ -1,0 +1,506 @@
+# The rules for Semgrep, written for KYUU and under its licence. See docs/CODE_CHECKS.md for why these and not the public
+# set. A message must not hold a value from the code ($X), because it is shown as it is.
+rules:
+  # PHP
+  - id: php-shell
+    languages: [php]
+    severity: CRITICAL
+    message: A value from the request becomes part of a shell command
+    mode: taint
+    pattern-sources: &php-request
+      - pattern-either:
+          - pattern: $_GET
+          - pattern: $_POST
+          - pattern: $_REQUEST
+          - pattern: $_COOKIE
+          - pattern: $_FILES
+          - pattern: file_get_contents("php://input")
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: escapeshellarg(...)
+          - pattern: intval(...)
+          - pattern: (int) $X
+    pattern-sinks:
+      - pattern-either:
+          - pattern: system(...)
+          - pattern: exec(...)
+          - pattern: shell_exec(...)
+          - pattern: passthru(...)
+          - pattern: popen(...)
+          - pattern: proc_open(...)
+          - pattern: "`...`"
+  - id: php-eval
+    languages: [php]
+    severity: CRITICAL
+    message: A value from the request is run as PHP code
+    mode: taint
+    pattern-sources: *php-request
+    pattern-sinks:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: assert(...)
+          - pattern: create_function(...)
+  - id: php-include
+    languages: [php]
+    severity: CRITICAL
+    message: The request decides which file is included as code
+    mode: taint
+    pattern-sources: *php-request
+    pattern-sanitizers:
+      - pattern: basename(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: include $X
+          - pattern: include_once $X
+          - pattern: require $X
+          - pattern: require_once $X
+  - id: php-sql
+    languages: [php]
+    severity: CRITICAL
+    message: A value from the request becomes part of an SQL query
+    mode: taint
+    pattern-sources: *php-request
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: intval(...)
+          - pattern: (int) $X
+          - pattern: (float) $X
+          - pattern: absint(...)
+          - pattern: esc_sql(...)
+          - pattern: mysqli_real_escape_string(...)
+          - pattern: $C->real_escape_string(...)
+          - pattern: $C->quote(...)
+          - pattern: $C->prepare($Q, $A, ...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: mysqli_query($C, $Q, ...)
+              - pattern: mysql_query($Q, ...)
+              - pattern: pg_query($C, $Q)
+              - pattern: $DB->query($Q, ...)
+              - pattern: $DB->exec($Q)
+              - pattern: $DB->prepare($Q)
+              - pattern: $DB->get_results($Q, ...)
+              - pattern: $DB->get_row($Q, ...)
+              - pattern: $DB->get_var($Q, ...)
+          - focus-metavariable: $Q
+  - id: php-output
+    languages: [php]
+    severity: HIGH
+    message: A value from the request is written into the page unchanged, so it can bring a script along
+    mode: taint
+    pattern-sources: *php-request
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: htmlspecialchars(...)
+          - pattern: htmlentities(...)
+          - pattern: esc_html(...)
+          - pattern: esc_attr(...)
+          - pattern: esc_url(...)
+          - pattern: wp_kses(...)
+          - pattern: wp_kses_post(...)
+          - pattern: sanitize_text_field(...)
+          - pattern: json_encode(...)
+          - pattern: urlencode(...)
+          - pattern: intval(...)
+          - pattern: (int) $X
+          - pattern: count(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: echo ...;
+          - pattern: print($X)
+          - pattern: printf(...)
+  - id: php-unserialize
+    languages: [php]
+    severity: HIGH
+    message: A value from the request is unserialized, which can create any object of the program
+    mode: taint
+    pattern-sources: *php-request
+    pattern-sinks:
+      - pattern: unserialize($X)
+  - id: php-upload-name
+    languages: [php]
+    severity: HIGH
+    message: An upload keeps the name that the visitor gave it, so it can be a PHP file
+    mode: taint
+    pattern-sources:
+      - pattern: $_FILES[...]["name"]
+    pattern-sinks:
+      - patterns:
+          - pattern: move_uploaded_file($FROM, $TO)
+          - focus-metavariable: $TO
+  - id: php-tls-off
+    languages: [php]
+    severity: HIGH
+    message: The certificate of the other server is not checked
+    pattern-either:
+      - pattern: curl_setopt($C, CURLOPT_SSL_VERIFYPEER, false)
+      - pattern: curl_setopt($C, CURLOPT_SSL_VERIFYPEER, 0)
+      - pattern: "[..., CURLOPT_SSL_VERIFYPEER => false, ...]"
+      - pattern: "[..., CURLOPT_SSL_VERIFYPEER => 0, ...]"
+  - id: php-password-hash
+    languages: [php]
+    severity: MEDIUM
+    message: A password is stored with a hash that is quick to guess, password_hash is made for this
+    patterns:
+      - pattern-either:
+          - pattern: md5($X)
+          - pattern: sha1($X)
+      - metavariable-regex:
+          metavariable: $X
+          regex: (?i).*(passw|pwd)
+
+  # JavaScript and TypeScript
+  - id: js-shell
+    languages: [javascript, typescript]
+    severity: HIGH
+    message: A shell command is put together from values
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      const {..., exec, ...} = require("child_process");
+                      ...
+                  - pattern-inside: |
+                      import {..., exec, ...} from "child_process";
+                      ...
+                  - pattern-inside: |
+                      import {..., exec, ...} from "node:child_process";
+                      ...
+              - pattern: exec($CMD, ...)
+          - pattern: child_process.exec($CMD, ...)
+          - pattern: child_process.execSync($CMD, ...)
+          - pattern: require("child_process").exec($CMD, ...)
+          - pattern: execSync($CMD, ...)
+      - metavariable-pattern:
+          metavariable: $CMD
+          pattern-either:
+            - pattern: "`...${$X}...`"
+            - pattern: $A + $B
+  - id: js-eval
+    languages: [javascript, typescript]
+    severity: HIGH
+    message: A value is run as code
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: new Function(..., $X)
+      - pattern-not: eval("...")
+      - pattern-not: new Function(..., "...")
+  - id: js-html
+    languages: [javascript, typescript]
+    severity: MEDIUM
+    message: A value is written into the page as HTML, so it can bring a script along
+    patterns:
+      - pattern-either:
+          - pattern: $E.innerHTML = $X
+          - pattern: $E.outerHTML = $X
+          - pattern: document.write($X)
+          - pattern: $E.insertAdjacentHTML($P, $X)
+          - pattern: "<$T dangerouslySetInnerHTML={{__html: $X}} />"
+      - metavariable-pattern:
+          metavariable: $X
+          patterns:
+            - pattern-not: '"..."'
+            - pattern-not: DOMPurify.sanitize(...)
+            - pattern-not: $D.sanitize(...)
+            - pattern-not: JSON.stringify(...)
+  - id: js-sql
+    languages: [javascript, typescript]
+    severity: HIGH
+    message: An SQL query is put together from values
+    patterns:
+      - pattern-either:
+          - pattern: $DB.query($Q, ...)
+          - pattern: $DB.execute($Q, ...)
+          - pattern: $DB.raw($Q, ...)
+          - pattern: $DB.$queryRawUnsafe($Q, ...)
+          - pattern: $DB.$executeRawUnsafe($Q, ...)
+      - metavariable-pattern:
+          metavariable: $Q
+          patterns:
+            - pattern-either:
+                - pattern: "`...${$X}...`"
+                - pattern: '"..." + $X'
+                - pattern: $Y + "..." + $X
+            - pattern-not: '"..."'
+      - metavariable-regex:
+          metavariable: $Q
+          regex: (?is).*\b(select|insert|update|delete|where|from)\b
+  - id: js-path
+    languages: [javascript, typescript]
+    severity: HIGH
+    message: The request decides which file is read or written
+    mode: taint
+    pattern-sources: &js-request
+      - pattern-either:
+          - pattern: req.query
+          - pattern: req.params
+          - pattern: req.body
+          - pattern: request.query
+          - pattern: request.params
+          - pattern: request.body
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: path.basename(...)
+          - pattern: basename(...)
+          - pattern: parseInt(...)
+          - pattern: Number(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: fs.readFile($P, ...)
+              - pattern: fs.readFileSync($P, ...)
+              - pattern: fs.createReadStream($P, ...)
+              - pattern: fs.writeFile($P, ...)
+              - pattern: fs.writeFileSync($P, ...)
+              - pattern: fs.unlink($P, ...)
+              - pattern: res.sendFile($P)
+              - pattern: res.download($P, ...)
+          - focus-metavariable: $P
+  - id: js-redirect
+    languages: [javascript, typescript]
+    severity: MEDIUM
+    message: The request decides where the visitor is sent
+    mode: taint
+    pattern-sources: *js-request
+    pattern-sinks:
+      - pattern-either:
+          - pattern: res.redirect(...)
+          - pattern: response.redirect(...)
+  - id: js-tls-off
+    languages: [javascript, typescript]
+    severity: HIGH
+    message: The certificate of the other server is not checked
+    pattern-either:
+      - pattern: "{..., rejectUnauthorized: false, ...}"
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+      - pattern: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0"
+  - id: js-jwt-unsigned
+    languages: [javascript, typescript]
+    severity: HIGH
+    message: A login token is accepted without a signature
+    pattern-either:
+      - pattern: 'jwt.verify($T, $K, {..., algorithms: [..., "none", ...], ...}, ...)'
+      - pattern: 'jwt.sign($T, $K, {..., algorithm: "none", ...}, ...)'
+  - id: js-cors-any
+    languages: [javascript, typescript]
+    severity: MEDIUM
+    message: Every website may send requests with the login of a visitor and read the answers
+    pattern: "cors({..., origin: true, ..., credentials: true, ...})"
+
+  # Python
+  - id: py-shell
+    languages: [python]
+    severity: HIGH
+    message: A shell command is put together from values
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$F($CMD, ..., shell=True, ...)
+          - pattern: asyncio.create_subprocess_shell($CMD, ...)
+          - pattern: os.system($CMD)
+          - pattern: os.popen($CMD, ...)
+      - metavariable-pattern:
+          metavariable: $CMD
+          patterns:
+            - pattern-not: '"..."'
+            - pattern-not: "[...]"
+  - id: py-eval
+    languages: [python]
+    severity: HIGH
+    message: A value is run as code
+    patterns:
+      - pattern-either:
+          - pattern: eval($X, ...)
+          - pattern: exec($X, ...)
+      - pattern-not: eval("...", ...)
+      - pattern-not: exec("...", ...)
+  - id: py-unsafe-load
+    languages: [python]
+    severity: MEDIUM
+    message: Loading this data can run code that is hidden in it
+    patterns:
+      - pattern-either:
+          - pattern: pickle.load(...)
+          - pattern: pickle.loads(...)
+          - pattern: marshal.loads(...)
+          - pattern: yaml.unsafe_load(...)
+          - pattern: yaml.load($X)
+          - pattern: yaml.load($X, ..., Loader=yaml.Loader, ...)
+          - pattern: yaml.load($X, ..., Loader=yaml.UnsafeLoader, ...)
+  - id: py-sql
+    languages: [python]
+    severity: HIGH
+    message: An SQL query is put together from values
+    patterns:
+      - pattern-either:
+          - pattern: $DB.execute($Q, ...)
+          - pattern: $DB.executemany($Q, ...)
+          - pattern: $DB.executescript($Q)
+          - pattern: $DB.objects.raw($Q, ...)
+      - metavariable-pattern:
+          metavariable: $Q
+          patterns:
+            - pattern-either:
+                - pattern: f"...{$X}..."
+                - pattern: '"..." % $X'
+                - pattern: '"...".format(...)'
+                - pattern: '"..." + $X'
+                - pattern: $Y + "..." + $X
+            - pattern-not: '"..."'
+  - id: py-request
+    languages: [python]
+    severity: HIGH
+    message: A value from the request decides which file is opened or which template is run
+    mode: taint
+    pattern-sources: &py-request
+      - pattern-either:
+          - pattern: flask.request.$W
+          - pattern: request.args
+          - pattern: request.form
+          - pattern: request.values
+          - pattern: request.GET
+          - pattern: request.POST
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: secure_filename(...)
+          - pattern: werkzeug.utils.secure_filename(...)
+          - pattern: os.path.basename(...)
+          - pattern: int(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($P, ...)
+              - pattern: flask.send_file($P, ...)
+              - pattern: send_file($P, ...)
+              - pattern: flask.render_template_string($P, ...)
+              - pattern: render_template_string($P, ...)
+          - focus-metavariable: $P
+  - id: py-fetch
+    languages: [python]
+    severity: MEDIUM
+    message: The request decides which address the server itself opens
+    mode: taint
+    pattern-sources: *py-request
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.$F($U, ...)
+              - pattern: httpx.$F($U, ...)
+              - pattern: urllib.request.urlopen($U, ...)
+          - focus-metavariable: $U
+  - id: py-tls-off
+    languages: [python]
+    severity: HIGH
+    message: The certificate of the other server is not checked
+    pattern-either:
+      - pattern: requests.$F(..., verify=False, ...)
+      - pattern: httpx.$F(..., verify=False, ...)
+      - pattern: ssl._create_unverified_context(...)
+      - pattern: ssl._create_default_https_context = ssl._create_unverified_context
+  - id: py-debug
+    languages: [python]
+    severity: HIGH
+    message: Flask runs with its debugger, which lets a visitor run code
+    patterns:
+      - pattern-inside: |
+          import flask
+          ...
+      - pattern: $APP.run(..., debug=True, ...)
+  - id: py-password-hash
+    languages: [python]
+    severity: MEDIUM
+    message: A password is stored with a hash that is quick to guess
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.md5($X)
+          - pattern: hashlib.sha1($X)
+          - pattern: hashlib.sha256($X)
+      - metavariable-regex:
+          metavariable: $X
+          regex: (?i).*(passw|pwd)
+
+  # Go
+  - id: go-shell
+    languages: [go]
+    severity: HIGH
+    message: A shell command is put together from values
+    patterns:
+      - pattern-either:
+          - pattern: exec.Command("=~/^(.*\/)?(ba|z|da)?sh$/", "-c", $CMD, ...)
+          - pattern: exec.CommandContext($CTX, "=~/^(.*\/)?(ba|z|da)?sh$/", "-c", $CMD, ...)
+      - metavariable-pattern:
+          metavariable: $CMD
+          pattern-either:
+            - pattern: fmt.Sprintf(...)
+            - pattern: $A + $B
+  - id: go-sql
+    languages: [go]
+    severity: HIGH
+    message: An SQL query is put together from values
+    patterns:
+      - pattern-either:
+          - pattern: $DB.Query($Q, ...)
+          - pattern: $DB.QueryRow($Q, ...)
+          - pattern: $DB.Exec($Q, ...)
+          - pattern: $DB.QueryContext($CTX, $Q, ...)
+          - pattern: $DB.QueryRowContext($CTX, $Q, ...)
+          - pattern: $DB.ExecContext($CTX, $Q, ...)
+      - metavariable-pattern:
+          metavariable: $Q
+          patterns:
+            - pattern-either:
+                - pattern: fmt.Sprintf(...)
+                - pattern: '"..." + $X'
+                - pattern: $Y + "..." + $X
+            - pattern-not: '"..."'
+  - id: go-tls-off
+    languages: [go]
+    severity: HIGH
+    message: The certificate of the other server is not checked
+    pattern: "tls.Config{..., InsecureSkipVerify: true, ...}"
+
+  # Java
+  - id: java-sql
+    languages: [java]
+    severity: HIGH
+    message: An SQL query is put together from values
+    patterns:
+      - pattern-either:
+          - pattern: $S.executeQuery($Q)
+          - pattern: $S.executeUpdate($Q)
+          - pattern: $S.prepareStatement($Q, ...)
+          - pattern: $S.createNativeQuery($Q, ...)
+      - metavariable-pattern:
+          metavariable: $Q
+          patterns:
+            - pattern-either:
+                - pattern: $A + $B
+                - pattern: String.format(...)
+            - pattern-not: '"..."'
+  - id: java-shell
+    languages: [java]
+    severity: HIGH
+    message: A command is put together from values
+    patterns:
+      - pattern: Runtime.getRuntime().exec($A + $B, ...)
+      - pattern-not: Runtime.getRuntime().exec("..." + "...", ...)
+
+  # Ruby
+  - id: rb-shell
+    languages: [ruby]
+    severity: HIGH
+    message: A shell command is put together from values
+    pattern-either:
+      - pattern: system("...#{$X}...")
+      - pattern: exec("...#{$X}...")
+      - pattern: "`...#{$X}...`"
+  - id: rb-sql
+    languages: [ruby]
+    severity: HIGH
+    message: An SQL query is put together from values
+    pattern-either:
+      - pattern: $M.where("...#{$X}...", ...)
+      - pattern: $M.find_by_sql("...#{$X}...")
+      - pattern: $M.execute("...#{$X}...")

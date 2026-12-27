@@ -218,7 +218,7 @@ func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
-	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"] + scripts["ai.js"]
+	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"] + scripts["ai.js"] + scripts["cloudflare.js"]
 	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
 	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
 	variable := regexp.MustCompile(`\{\w+\}`)
@@ -433,6 +433,29 @@ func (s *stubChat) SetIntrusionApart(_ context.Context, id string, apart bool) e
 	s.steps = map[string]dashboard.IntrusionProgress{id: {Apart: apart}}
 	return nil
 }
+func (s *stubChat) AnswerAsk(_ context.Context, chatID, askID string, yes bool, actor string) error {
+	s.log("ask", chatID, askID, fmt.Sprint(yes), actor)
+	for i := range s.chats {
+		c := &s.chats[i]
+		if c.ID != chatID {
+			continue
+		}
+		for j := range c.Messages {
+			m := &c.Messages[j]
+			if m.Ask != nil && m.Ask.ID == askID {
+				if m.Ask.State != dashboard.ChatAskWaiting {
+					return dashboard.ErrChatInvalid
+				}
+				m.Ask.State = dashboard.ChatAskNo
+				if yes {
+					m.Ask.State = dashboard.ChatAskYes
+				}
+				return nil
+			}
+		}
+	}
+	return dashboard.ErrChatNotFound
+}
 func (s *stubChat) Archive(id string, _ bool) (dashboard.Chat, error) {
 	s.log("archive", id)
 	return s.Chat(id)
@@ -576,7 +599,7 @@ func TestChatRoutes(t *testing.T) {
 func TestChatRoutesRejectOtherSites(t *testing.T) {
 	chat := &stubChat{}
 	srv, _ := newChatServer(t, chat)
-	for _, path := range []string{"/api/v1/audits", "/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0"} {
+	for _, path := range []string{"/api/v1/audits", "/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/chats/c1/asks/a1", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0"} {
 		for name, change := range map[string]func(*http.Request){
 			"other origin": func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
 			"form post": func(r *http.Request) {

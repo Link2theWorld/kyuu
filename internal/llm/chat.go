@@ -24,17 +24,18 @@ var ErrChatBudget = errors.New("llm: token budget reached")
 
 // ChatFacts is what the lead agent may know when it answers. Every string is redacted before it is sent.
 type ChatFacts struct {
-	Audit      string          `json:"audit,omitempty"` // why there are no results: "none" | "running" | "failed"
-	NotChecked []ChatGap       `json:"not_checked,omitempty"`
-	Intrusions []ChatIntrusion `json:"intrusions"`
-	Incidents  []ChatIncident  `json:"incidents,omitempty"`
-	About      string          `json:"about,omitempty"` // the incident of this conversation
-	Decoys     []ChatDecoy     `json:"decoys"`          // in place now
-	Alerts     []ChatAlert     `json:"alerts"`
-	Servers    []ChatServer    `json:"servers"`
-	Blocking   string          `json:"blocking"`
-	History    []ChatTurn      `json:"history,omitempty"`
-	Reports    []ChatReport    `json:"reports,omitempty"` // of the specialists in this run
+	Audit               string          `json:"audit,omitempty"` // why there are no results: "none" | "running" | "failed"
+	NotChecked          []ChatGap       `json:"not_checked,omitempty"`
+	Intrusions          []ChatIntrusion `json:"intrusions"`
+	Incidents           []ChatIncident  `json:"incidents,omitempty"`
+	About               string          `json:"about,omitempty"` // the incident of this conversation
+	Decoys              []ChatDecoy     `json:"decoys"`          // in place now
+	Alerts              []ChatAlert     `json:"alerts"`
+	Servers             []ChatServer    `json:"servers"`
+	Blocking            string          `json:"blocking"`
+	History             []ChatTurn      `json:"history,omitempty"`
+	Reports             []ChatReport    `json:"reports,omitempty"` // of the specialists in this run
+	Code, Guard, Report bool            `json:"-"`                 // whether these specialists have something to work with
 }
 
 // ChatReport is what one specialist found.
@@ -135,6 +136,20 @@ const chatSpecialists = "surface: ports open to the internet, firewall, websites
 	"forensics: traces of a break-in in the processes, connections, logins and start-up entries of one server; needs server\n" +
 	"response: prepares the fixes for what the others find\n"
 
+func (f ChatFacts) specialists() string {
+	out := chatSpecialists
+	if f.Code {
+		out += "code: reads the source code of the person's program and finds its weaknesses. Ask it whatever is about the program, the project or the code\n"
+	}
+	if f.Guard {
+		out += "guard: blocks an address or closes a port, on a server or at Cloudflare, lifts a block, and tells what is blocked and what Cloudflare stopped. Send it when the person asks for a block\n"
+	}
+	if f.Report {
+		out += "report: prepares letters that report attackers to their networks, for a day, a period or one intrusion, and tells what was reported. The person sends them. Send it when the person wants to report or complain about an attacker\n"
+	}
+	return out
+}
+
 func chatRules(lang string) string {
 	return fmt.Sprintf(
 		"You are the lead agent of KYUU, a tool that protects servers. You talk to someone who is not a security expert.\n"+
@@ -163,7 +178,7 @@ func (c *Chat) Route(ctx context.Context, message, lang string, facts ChatFacts)
 		"fix: apply the fixes KYUU can apply itself\n" +
 		"alert: with an alert id, handle that alert\n" +
 		"answer: anything the data already answers, and anything else; write the answer in at most 4 short sentences\n" +
-		"Specialists:\n" + chatSpecialists +
+		"Specialists:\n" + facts.specialists() +
 		`Format: {"topic":"","id":"","answer":"","server":"","scan":false,"tasks":[{"agent":"","goal":""}]}`
 	return c.complete(ctx, system, message, facts, true)
 }
@@ -176,7 +191,7 @@ func (c *Chat) Explain(ctx context.Context, message, lang string, facts ChatFact
 		"In at most 3 short sentences, answer the person, and say what to do first when there is something to do.\n"
 	if more {
 		system += "Only when the result leaves the request open and a specialist who has not reported could settle it, leave answer empty and give that specialist a task. " +
-			"goal says what to find out, in one plain sentence of at most 12 words. server is the id of one server, or empty.\nSpecialists:\n" + chatSpecialists +
+			"goal says what to find out, in one plain sentence of at most 12 words. server is the id of one server, or empty.\nSpecialists:\n" + facts.specialists() +
 			`Format: {"answer":"","server":"","tasks":[{"agent":"","goal":""}]}`
 	} else {
 		system += `Format: {"answer":""}`
