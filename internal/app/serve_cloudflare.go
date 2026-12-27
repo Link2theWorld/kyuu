@@ -39,6 +39,7 @@ var (
 // cloudflareDesk connects and removes Cloudflare from the Web Console, sharing vault, locking and restart with serverDesk.
 type cloudflareDesk struct {
 	*setupDesk
+	tryMu sync.Mutex
 }
 
 func (d *cloudflareDesk) CloudflareSetup() dashboard.CloudflareSetup {

@@ -27,7 +27,8 @@ export async function api(path, body) {
   let res;
   let out;
   try {
-    res = await fetch(`/api/v1/${path}`, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const form = body instanceof FormData;
+    res = await fetch(`/api/v1/${path}`, body && { method: 'POST', headers: form ? { 'X-Kyuu-Action': '1' } : { 'Content-Type': 'application/json' }, body: form ? body : JSON.stringify(body) });
     out = await res.json();
   } catch (e) {
     throw failure(e.message, 'offline');

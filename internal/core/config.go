@@ -249,6 +249,15 @@ type Config struct {
 	Enforcement  EnforcementConfig  `json:"enforcement,omitempty" yaml:"enforcement,omitempty"`
 	AutoDefense  AutoDefenseConfig  `json:"auto_defense,omitempty" yaml:"auto_defense,omitempty"`
 	Abuse        AbuseConfig        `json:"abuse,omitzero" yaml:"abuse,omitempty"`
+	Upkeep       UpkeepConfig       `json:"upkeep,omitzero" yaml:"upkeep,omitempty"`
+}
+
+// UpkeepConfig is about KYUU itself. The first two ask other computers for something every day. Nil means that nobody has
+// chosen yet, and then KYUU does not ask.
+type UpkeepConfig struct {
+	CheckReleases     *bool  `json:"check_releases,omitempty" yaml:"check_releases,omitempty"`         // github.com, for a newer version
+	CompareAdvisories *bool  `json:"compare_advisories,omitempty" yaml:"compare_advisories,omitempty"` // osv.dev, which gets the names and versions of the programs
+	PingURLVaultRef   string `json:"ping_url_vault_ref,omitempty" yaml:"ping_url_vault_ref,omitempty"` // a monitoring service that tells when KYUU goes quiet
 }
 
 // TrapsConfig configures optional Module 5 decoy value kinds, external decoy routes, and the protocol listener.

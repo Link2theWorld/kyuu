@@ -11,6 +11,9 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
+// NeedsSync ends a part of NotCompared that a sync with the inventory of the servers would settle.
+const NeedsSync = "run kyuu intel sync --inventory"
+
 // NotCompared returns, for each of the hosts that facts describe, a fact with the core.AdvisoriesPart of what the audit
 // did not read. Without it, a host whose holes nobody looked up would have none.
 func (db *IntelDB) NotCompared(facts []core.Fact, now time.Time) []core.Fact {
@@ -64,7 +67,7 @@ func (db *IntelDB) NotCompared(facts []core.Fact, now time.Time) []core.Fact {
 			parts = append(parts, "none for "+strings.Join(unknown, ", "))
 		}
 		if len(pending) > 0 {
-			parts = append(parts, "not compared with those for "+strings.Join(pending, ", ")+" yet, run kyuu intel sync --inventory")
+			parts = append(parts, "not compared with those for "+strings.Join(pending, ", ")+" yet, "+NeedsSync)
 		}
 		if len(streams[host]) > 0 {
 			parts = append(parts, "module stream unknown for "+strings.Join(slices.Sorted(maps.Keys(streams[host])), ", "))

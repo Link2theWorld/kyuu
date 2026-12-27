@@ -15,10 +15,13 @@ import { QUESTION } from './keys.js';
 import { morph, still, turnTheme, watchFocus, zoom } from './motion.js';
 import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, inOrder, isNew, keepFocus, languages, menu as choices, missed, missedTitle, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
 import { protectionPage, protectionTrail } from './protection.js';
+import { createSettings, settingsPage, settingsTrail, upkeepAsks, upkeepNews } from './settings.js';
 import { addButton, createServers, samplePill, toMine, toSample, toShell } from './servers.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
+// The page about KYUU itself stands apart from the others, and only where KYUU can be changed.
+const pages = () => (d.upkeep ? [...PAGES, 'settings'] : PAGES);
 const URGENCY = ['now', 'soon', 'later'];
 const MODES = { observe: 'mWatch', approve_only: 'mAsk', auto: 'mAuto' };
 const MODE_SUB = { observe: 'mWatchSub', approve_only: 'mAskSub', auto: 'mAutoSub' };
@@ -119,6 +122,15 @@ const keyForm = createKeyForm($('ask'), {
   send: async (path, body) => {
     setHome(await api(path, body));
     repaint();
+  },
+  words: (code) => reason(code),
+});
+
+const settings = createSettings($('ask'), {
+  send: async (path, body) => {
+    setHome(await api(path, body));
+    repaint();
+    return d;
   },
   words: (code) => reason(code),
 });
@@ -334,7 +346,7 @@ const kit = {
   modes: () => modes(), modeSub: () => MODE_SUB[d.blocking.mode] || 'mAskSub', modeHint: () => modeHint(),
 };
 // The names of the open levels of a page, from the outside to the inside. An address that leads nowhere has none.
-const TRAILS = { intrusions: intrusionsTrail, alerts: alertsTrail, assets: assetsTrail, protection: protectionTrail };
+const TRAILS = { intrusions: intrusionsTrail, alerts: alertsTrail, assets: assetsTrail, protection: protectionTrail, settings: settingsTrail };
 const trail = () => TRAILS[ui.page]?.(kit, ui.path) || [];
 /* ---------- Pages ---------- */
 const VIEWS = {
@@ -344,7 +356,7 @@ const VIEWS = {
     const recent = d.intrusions[0];
     return html`<div class="grid">${hero()}
       <a class="card c4" href="#protection"><div class="score">${gauge()}<b>${t('score')}</b>${scorePill()}</div></a>
-      ${gapLine(d.intrusion || d.alerts.some((a) => a.u !== 'later'))}
+      ${gapLine(d.intrusion || d.alerts.some((a) => a.u !== 'later'))}${upkeepNews(kit)}${upkeepAsks(kit)}
       <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${num(d.intrusions.length)}<small>${recent ? when(recent.at) : t(blind() ? 'notChecked' : 'noIntrusion')}</small></p><br>${hours()}</section>
       <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${num(count(rows.length))}</p><br>${rows.length ? html`${split(c)}<br>${splitLegend(c)}` : unsure(d) ? html`<span class="pill">${t(unsure(d))}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
       <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${num(serverCount())}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
@@ -355,6 +367,7 @@ const VIEWS = {
   alerts: () => alertsPage(kit, ui.path),
   assets: () => assetsPage(kit, ui.path),
   protection: () => protectionPage(kit, ui.path),
+  settings: () => settingsPage(kit, ui.path),
   chat: () => (d.interactive ? chat.view() : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),
 };
 
@@ -404,6 +417,7 @@ async function change(b, k) {
   } else if (k.step) setHome(await api(`intrusions/${k.of}/steps/${k.step}`, { done: b.ariaPressed !== 'true' }));
   else if (k.apart) setHome(await api(`intrusions/${k.apart}/apart`, { done: k.on === '1' }));
   else if (k.mine) await claim(k.mine);
+  else if (k.upkeep) await settings.click(k.upkeep);
   else if (k.engine) setHome(await api('settings/engine', { value: k.engine }));
   else if ('model' in k) setHome(await api('settings/model', { value: k.model }));
   else {
@@ -436,7 +450,7 @@ function topBar() {
     ${samplePill(t, d)}${toMine(t, d, 'round')}
     ${addControl()}
     ${ui.page === 'overview' || (ui.page === 'alerts' && !names.length) ? auditButton(t, d, 'round') : ''}
-    ${languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}`);
+    ${languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}${d.upkeep && ui.page === 'overview' ? html`<a class="round to-settings" href="#settings" aria-label="${t('settings')}">${icon('settings', 20)}</a>` : ''}`);
 }
 const parts = (address) => address.split('/').map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
 let onShow; // the address that was drawn last
@@ -444,7 +458,7 @@ function render() {
   t = makeT(ui.lang);
   const address = location.hash.slice(1);
   const [page, ...path] = parts(address);
-  ui.page = pick(page, PAGES, landing);
+  ui.page = pick(page, pages(), landing);
   ui.path = ui.page === page ? path : landing === 'alerts' && boot.open ? [boot.open] : [];
   const arriving = address !== onShow;
   onShow = address;
@@ -456,6 +470,7 @@ function draw() {
   document.title = `${trail().at(-1) ?? t(ui.page)} · KYUU`;
   document.body.dataset.page = ui.page;
   chat.bind(t, d);
+  settings.bind(t, d);
   updateAbuse(t, d);
   side();
   topBar();
@@ -505,7 +520,7 @@ function side() {
   const open = d.incidents.filter((i) => !i.handled).length;
   const counts = { chat: chat.waiting(), intrusions: open, alerts: rowsNow().length, protection: chat.waitingElsewhere() + waitingReports(d) };
   const tone = { chat: ' ask', intrusions: ' intr', alerts: '', protection: ' ask' };
-  put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}${levelsLink()}</nav>`);
+  put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}${levelsLink()}${d.upkeep ? html`<a class="to-settings" href="#settings"${ui.page === 'settings' ? html` aria-current="page"` : ''}>${icon('settings', 21)}<span>${t('settings')}</span>${d.upkeep.release ? html`<span class="count">1</span>` : ''}</a>` : ''}</nav>`);
 }
 
 document.addEventListener('click', async (e) => {
@@ -560,7 +575,7 @@ document.addEventListener('click', async (e) => {
   else if (k.foreign) ui.foreign.delete(k.foreign) || ui.foreign.add(k.foreign);
   else if (k.urgency) ui.urgency = ui.urgency === k.urgency ? 'all' : k.urgency;
   else if (k.span) ui.span = k.span;
-  else if (k.mode || k.engine || 'model' in k || k.verb || k.step || k.apart || k.abuse || k.mine || 'audit' in k || 'owner' in k) {
+  else if (k.mode || k.engine || 'model' in k || k.verb || k.step || k.apart || k.abuse || k.mine || k.upkeep || 'audit' in k || 'owner' in k) {
     if (b.ariaDisabled === 'true' || !(await act(b, () => change(b, k)))) return;
   }
   else if (k.copy) {
@@ -593,6 +608,7 @@ document.addEventListener('compositionend', () => { composing = false; setTimeou
 
 showTips();
 watchFocus();
+document.addEventListener('kyuushell', () => { if (d) repaint(); });
 // Going up shows the page where the person left it.
 const tops = new Map();
 addEventListener('hashchange', () => {

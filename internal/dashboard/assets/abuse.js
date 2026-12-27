@@ -108,6 +108,8 @@ const T = {
   testing: ['正在测试', 'Testing', '테스트 중', 'テスト中'],
   save: ['保存', 'Save', '저장', '保存'],
   testOK: ['测试通过，没有寄出任何信。', 'Check passed. Nothing was sent.', '확인 완료. 메일은 보내지 않았습니다.', '確認できました。メールは送信していません。'],
+  sendLetter: ['寄一封给自己', 'Send one to yourself', '내게 한 통 보내기', '自分に 1 通送る'],
+  letterSent: ['寄出了，去 {address} 看看', 'Sent. Look in {address}', '{address}로 보냈습니다. 받은편지함을 확인하세요', '{address}に送りました。受信トレイを確認してください'],
   port25Blocked: ['这台电脑的 25 端口被封锁，无法直接寄信。', 'Port 25 on this computer is blocked.', '이 컴퓨터의 25번 포트가 막혀 있습니다.', 'このコンピューターの 25 番ポートは遮断されています。'],
   useMailbox: ['改用我的邮箱', 'Use my mailbox instead', '내 메일함으로 전환', '自分のメールを使う'],
   dnsRecord: ['需要添加的 DNS TXT 记录 · {part}', 'DNS TXT record to add · {part}', '추가할 DNS TXT 레코드 · {part}', '追加する DNS TXT レコード · {part}'],
@@ -266,6 +268,8 @@ const dlgPicks = new Map();
 let mailForm = {};
 let testResult = null;
 let testing = false;
+let letterBusy = false;
+let letterSentTo = '';
 let pollTimer = null;
 
 function stopPoll() {
@@ -347,6 +351,8 @@ function initMailForm(d) {
   if (!mailForm.smtp && prov.smtp) mailForm.smtp = prov.smtp;
   testResult = null;
   testing = false;
+  letterBusy = false;
+  letterSentTo = '';
 }
 
 // The part of the mail form that depends on the provider of the address.
@@ -449,7 +455,7 @@ function drawDialog() {
           : passMode === 'old' ? html`<label><span>${say(t, 'oldPass')}</span><input name="passphrase" type="password" value="${mailForm.passphrase}" autocomplete="off" required></label>` : ''}
       </section>
       ${testResult?.port25_blocked ? html`<div class="note hint"><p class="bad">${say(t, 'port25Blocked')}</p><button type="button" class="btn small quiet hint" data-act="use-mailbox">${say(t, 'useMailbox')}</button></div>` : ''}
-      ${testResult?.ready ? html`<p class="ok-line hint">${icon('check', 17, 2.4)}${say(t, 'testOK')}</p>` : ''}
+      ${testResult?.ready ? html`${letterSentTo ? html`<p class="ok-line hint" data-letter-sent="">${icon('check', 17, 2.4)}${say(t, 'letterSent', { address: letterSentTo })}</p>` : html`<p class="ok-line hint">${icon('check', 17, 2.4)}${say(t, 'testOK')}</p>`}<div><button type="button" class="btn small quiet" data-act="letter"${letterBusy || unsupported ? ' disabled' : ''}>${say(t, letterBusy ? 'sending' : 'sendLetter')}</button></div>` : ''}
       ${checks.length ? html`<ul class="rows">${checks.map((c) => html`<li class="row"><i class="dot ${c.ok ? 'good' : 'now'}"></i><span class="grow"><b>${about(t, 'c', c.part) || c.part}</b>${c.ok ? '' : html`<span class="sub">${about(t, 'n', c.part) || c.detail}</span>`}</span></li>`)}</ul>` : ''}
       ${dnsMissing.map((c, i) => command(t, `dns ${i}`, `${c.record[0]}\n${c.record[1]}`, say(t, 'dnsRecord', { part: about(t, 'c', c.part) || c.part })))}
       ${trouble()}
@@ -557,8 +563,11 @@ export function bindAbuse(box, ops) {
       if (!part || JSON.stringify(now) === JSON.stringify(before)) return;
       if (!mailForm.smtp || mailForm.smtp === before.smtp) mailForm.smtp = now.smtp || '';
       testResult = null;
+      letterSentTo = '';
       put(part, mailboxPart()); // a new address field would lose the caret
       for (const b of box.querySelectorAll('[data-act="test-mail"], button.btn:not(.quiet)')) b.disabled = Boolean(now.unsupported);
+      const letterBtn = box.querySelector('[data-act="letter"]');
+      if (letterBtn) letterBtn.disabled = true;
     }
   });
 
@@ -648,6 +657,7 @@ export function bindAbuse(box, ops) {
       readMailInputs(b.closest('form'));
       mailForm.method = b.dataset.mailMethod;
       testResult = null;
+      letterSentTo = '';
       failed = '';
       drawDialog();
       return;
@@ -727,6 +737,25 @@ export function bindAbuse(box, ops) {
         return;
       }
       box.close();
+      return;
+    }
+    if (act === 'letter') {
+      if (letterBusy) return;
+      readMailInputs(b.closest('form'));
+      letterBusy = true;
+      letterSentTo = '';
+      failed = '';
+      drawDialog();
+      const address = mailForm.from.trim();
+      try {
+        await dlgOps.send('abuse/mail/letter', { ...mailPayload(), lang: dlgT.lang?.id || 'en' });
+        letterSentTo = address;
+      } catch (err) {
+        failed = dlgOps.words(err.code);
+      } finally {
+        letterBusy = false;
+      }
+      drawDialog();
       return;
     }
     if (act === 'test-mail') {

@@ -75,6 +75,14 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		// What the logs show
 		"live": {"KYUU 提醒", "KYUU notice", "KYUU 알림", "KYUU からのお知らせ"},
 
+		// KYUU itself: a new version or a time it did not run
+		"upkeepRelease":    {"KYUU {v} 已发布", "KYUU {v} is out", "KYUU {v} 버전이 출시되었습니다", "KYUU {v} が公開されました"},
+		"upkeepSecurity":   {"KYUU {v} 修复了安全问题", "KYUU {v} fixes a security problem", "KYUU {v} 버전이 보안 문제를 고칩니다", "KYUU {v} にセキュリティの修正があります"},
+		"upkeepPause":      {"KYUU 在 {from} 到 {to} 之间没有运行", "KYUU did not run from {from} to {to}", "KYUU가 {from}부터 {to}까지 실행되지 않았습니다", "KYUU は {from} から {to} まで動いていませんでした"},
+		"upkeepCrashed":    {"KYUU 意外停止了", "KYUU ended unexpectedly", "KYUU가 비정상 종료되었습니다", "KYUU が異常終了しました"},
+		"upkeepSlept":      {"电脑休眠了", "The computer slept", "컴퓨터가 절전 모드였습니다", "パソコンがスリープしていました"},
+		"upkeepNotWatched": {"那段时间里没有查看任何服务器", "Nothing was watched in that time", "그 시간 동안 서버를 확인하지 않았습니다", "その時間はサーバーを確認していませんでした"},
+
 		// Actions: to be decided, done and undone
 		"block_source?":          {"在 {host} 上封锁 {x}？", "Block {x}{where}?", "{host}에서 {x}을(를) 차단할까요?", "{host} で {x} をブロックしますか？"},
 		"block_source+":          {"已在 {host} 上封锁 {x}", "Blocked {x}{where}", "{host}에서 {x}을(를) 차단했습니다", "{host} で {x} をブロックしました"},

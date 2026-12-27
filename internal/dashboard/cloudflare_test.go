@@ -3,6 +3,7 @@ package dashboard_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,12 +19,16 @@ import (
 )
 
 type stubCloudflareDesk struct {
-	setup   dashboard.CloudflareSetup
-	checkFn func(dashboard.CloudflareCheckRequest) (dashboard.CloudflareCheckResult, error)
-	saveErr error
-	remErr  error
-	saved   *dashboard.CloudflareSaveRequest
-	removed bool
+	setup       dashboard.CloudflareSetup
+	checkFn     func(dashboard.CloudflareCheckRequest) (dashboard.CloudflareCheckResult, error)
+	saveErr     error
+	remErr      error
+	saved       *dashboard.CloudflareSaveRequest
+	removed     bool
+	tryRes      dashboard.CloudflareTryResult
+	tryErr      error
+	tryN        int
+	tryApprover string
 }
 
 func (s *stubCloudflareDesk) CloudflareSetup() dashboard.CloudflareSetup { return s.setup }
@@ -43,6 +48,11 @@ func (s *stubCloudflareDesk) SaveCloudflare(_ context.Context, req dashboard.Clo
 func (s *stubCloudflareDesk) RemoveCloudflare(_ context.Context, _ dashboard.CloudflareRemoveRequest) error {
 	s.removed = true
 	return s.remErr
+}
+func (s *stubCloudflareDesk) TryCloudflare(ctx context.Context) (dashboard.CloudflareTryResult, error) {
+	s.tryN++
+	s.tryApprover = dashboard.CloudflareApprover(ctx)
+	return s.tryRes, s.tryErr
 }
 
 func TestCloudflareRoutesEnforceGuardAndKeepSecretsOutOfLedgerAndHome(t *testing.T) {
@@ -136,6 +146,43 @@ func TestCloudflareRoutesEnforceGuardAndKeepSecretsOutOfLedgerAndHome(t *testing
 		t.Fatalf("POST /api/v1/cloudflare/remove = %d, removed=%v: %s", rec.Code, desk.removed, rec.Body)
 	}
 
+	// Try a block: same guards, page identity for approval, ledger first, no address from the body, sample refused.
+	remoteTry := postConsole("/api/v1/cloudflare/try", `{}`)
+	remoteTry.RemoteAddr = "203.0.113.5:12345"
+	remoteTryRec := httptest.NewRecorder()
+	srv.ServeHTTP(remoteTryRec, remoteTry)
+	if remoteTryRec.Code >= 200 && remoteTryRec.Code < 300 || desk.tryN != 0 {
+		t.Fatalf("remote /try = %d, tryN=%d", remoteTryRec.Code, desk.tryN)
+	}
+
+	sampleSrv, err := dashboard.NewServer(dashboard.Config{
+		Store: st, Ledger: ledger, Sample: true, EnableInteractive: true,
+		Console: &stubConsoleController{}, Chat: &stubChat{}, Cloudflare: desk, Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sampleRec := httptest.NewRecorder()
+	sampleSrv.ServeHTTP(sampleRec, postConsole("/api/v1/cloudflare/try", `{}`))
+	if sampleRec.Code >= 200 && sampleRec.Code < 300 || desk.tryN != 0 {
+		t.Fatalf("sample /try = %d, tryN=%d", sampleRec.Code, desk.tryN)
+	}
+
+	desk.tryRes = dashboard.CloudflareTryResult{Made: true, Found: true, Removed: true}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, postConsole("/api/v1/cloudflare/try", `{"ip":"198.51.100.66"}`))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"removed":true`) || desk.tryN != 1 || desk.tryApprover != "web:loopback" {
+		t.Fatalf("POST /try = %d tryN=%d approver=%q body=%s", rec.Code, desk.tryN, desk.tryApprover, rec.Body)
+	}
+	desk.tryRes = dashboard.CloudflareTryResult{Made: false, Found: false, Removed: true}
+	desk.tryErr = &dashboard.CodedError{Code: dashboard.CodeCFUnreachable, Err: errors.New("cf down")}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, postConsole("/api/v1/cloudflare/try", `{}`))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"cf_unreachable"`) || !strings.Contains(rec.Body.String(), `"made":false`) {
+		t.Fatalf("POST /try failure = %d body=%s", rec.Code, rec.Body)
+	}
+	desk.tryErr = nil
+
 	ledgerRaw, err := os.ReadFile(ledgerPath)
 	if err != nil {
 		t.Fatal(err)
@@ -192,5 +239,39 @@ await show(home, '#assets');
 await press({ menu: 'add' });
 assert.ok(page.top.innerHTML.includes('data-server=""'), 'Add menu missing Server');
 assert.ok(page.top.innerHTML.includes('data-cloudflare=""'), 'Add menu missing Cloudflare');
+
+// Try-a-block button in the connected dialog: disabled while running, check/cross lines stopping at the failure.
+const { createCloudflare } = await import('./cloudflare.js');
+const cfBox = {
+  open: false, innerHTML: '',
+  addEventListener(kind, fn) { this[kind] = fn; },
+  showModal() { this.open = true; },
+  close() { this.open = false; this.onclose?.(); },
+  querySelector() { return null; },
+};
+const cfDlg = createCloudflare(cfBox, { check: async () => ({}), send: async () => ({}), words: (c) => 'why:' + c });
+const setup = { passphrase: '', connected: true, zones: [{ id: 'z1', name: 'example.org' }], waf_enabled: true, waf_zone_id: 'z1' };
+cfDlg.open(makeT('en'), { cf_setup: setup });
+assert.ok(cfBox.innerHTML.includes('Try a block'), 'try button missing when blocking on');
+let releaseTry;
+globalThis.fetch = () => new Promise((yes) => { releaseTry = (body) => yes({ ok: true, json: async () => body }); });
+const tryBtn = { dataset: { act: 'tryBlock' }, closest: (s) => (s === 'button' ? tryBtn : null) };
+const running = cfBox.click({ target: tryBtn });
+assert.ok(cfBox.innerHTML.includes('disabled') && cfBox.innerHTML.includes('Trying a block'), 'button not disabled while trying: ' + cfBox.innerHTML);
+releaseTry({ made: true, found: true, removed: true });
+await running;
+for (const s of ['Rule added', 'Working on your site', 'Removed again']) assert.ok(cfBox.innerHTML.includes(s), 'missing ' + s);
+
+globalThis.fetch = async () => ({ ok: false, json: async () => ({ made: true, found: false, removed: false, code: 'cf_unreachable' }) });
+await cfBox.click({ target: tryBtn });
+assert.ok(cfBox.innerHTML.includes('Not removed yet') && !cfBox.innerHTML.includes('Removed again'), 'does not say that the rule is still there: ' + cfBox.innerHTML);
+assert.ok(cfBox.innerHTML.includes('why:cf_unreachable'), 'coded reason missing');
+
+globalThis.fetch = async () => ({ ok: false, json: async () => ({ made: false, found: false, removed: false }) });
+await cfBox.click({ target: tryBtn });
+assert.ok(!cfBox.innerHTML.includes('Working on your site'), 'second line after failed first: ' + cfBox.innerHTML);
+
+cfDlg.open(makeT('zh'), { cf_setup: { ...setup, waf_enabled: false } });
+assert.ok(!cfBox.innerHTML.includes('data-act="tryBlock"'), 'try button shown without blocking');
 `)
 }

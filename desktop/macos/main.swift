@@ -1,6 +1,8 @@
 // KYUU for the Mac: the console in a window of its own, for the servers of its user or with the sample data of kyuu demo.
 import Cocoa
 import Security
+import ServiceManagement
+import UserNotifications
 import WebKit
 
 let chinese = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") ?? false
@@ -98,12 +100,16 @@ final class Server {
     var connect: URL { folder.appendingPathComponent(".kyuu/connect.sh") }
     var log: URL { folder.appendingPathComponent("kyuu.log") }
     // The page keeps its language and the finished levels per address, so the port stays the same where it can.
-    let port = (47878...47887).first(where: isFree) ?? 47878
+    let port: Int
     var page: URL { URL(string: "http://127.0.0.1:\(port)/")! }
     private let shell = Process()
     private let input = Pipe()
 
-    init(_ shows: Shows) { self.shows = shows }
+    // A restart keeps its port; isFree allows binding one that is still in TIME_WAIT.
+    init(_ shows: Shows, port: Int? = nil) {
+        self.shows = shows
+        self.port = port ?? (47878...47887).first(where: Self.isFree) ?? 47878
+    }
 
     func start(ended: @escaping () -> Void) throws {
         // That of kyuu demo is public.
@@ -158,7 +164,7 @@ final class Handle: NSView {
     }
 }
 
-final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, NSMenuItemValidation {
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, NSMenuItemValidation, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private var server = Server(UserDefaults.standard.string(forKey: "shows").flatMap(Shows.init) ?? .mine)
     // Nothing else keeps a download alive.
     private var downloads = Set<WKDownload>()
@@ -167,18 +173,50 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         settings.userContentController.add(self, name: "kyuu")
         // The page leaves room for the buttons of the window.
         settings.userContentController.addUserScript(WKUserScript(
-            source: "document.documentElement.dataset.shell = 'mac'", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            source: shellScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         return WKWebView(frame: .zero, configuration: settings)
     }()
     private let note = NSTextField(labelWithString: say("正在启动…", "Starting…"))
     private var changing = false // from one server to the next
+    private var terminating = false
+    private var hides = false // once it has left full screen
+    // A newer value makes callbacks of an older server or a cancelled restart do nothing.
+    private var generation = 0
+    private var restartWork: DispatchWorkItem?
+    private var failures = 0
+    private var helperStartedAt = Date.distantPast
+    private var shownPage = false
+    private var helperRunning = false
+    private var starting = false
+    private var notifiedStopped = false
+    private var lastFlags: (String, String)?
     private var window: NSWindow!
+    private var statusItem: NSStatusItem?
+    private var awake: NSObjectProtocol? // without a window the system would slow KYUU down
+    private var statusLabel: NSMenuItem?
+    private var statusLoginItem: NSMenuItem?
     private var color: NSKeyValueObservation?
 
+    private var backgroundChoice: Bool? { UserDefaults.standard.object(forKey: "background") as? Bool }
+
+    private var loginOn: Bool {
+        let status = SMAppService.mainApp.status
+        return status == .enabled || status == .requiresApproval
+    }
+
+    private func flags() -> (String, String) {
+        let bg = backgroundChoice == true ? "on" : (backgroundChoice == false ? "off" : "ask")
+        return (bg, loginOn ? "on" : "off")
+    }
+
     func applicationDidFinishLaunching(_: Notification) {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        let atLogin = event?.eventID == kAEOpenApplication && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+        UNUserNotificationCenter.current().delegate = self
         NSApp.mainMenu = menu()
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1240, height: 820),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.delegate = self
         window.minSize = NSSize(width: 420, height: 480)
         window.center()
         window.setFrameAutosaveName("console")
@@ -205,21 +243,41 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         content.addSubview(handle)
         note.centerXAnchor.constraint(equalTo: content.centerXAnchor).isActive = true
         note.centerYAnchor.constraint(equalTo: content.centerYAnchor).isActive = true
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        lastFlags = flags()
+        if atLogin, backgroundChoice == true {
+            window.orderOut(nil)
+            NSApp.setActivationPolicy(.accessory)
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        updateStatusItem()
         start()
     }
 
     private func start() {
+        generation += 1
+        let gen = generation
+        starting = true
+        helperRunning = false
+        helperStartedAt = Date()
         window.title = server.shows == .sample ? say("KYUU（示例数据）", "KYUU (sample data)") : "KYUU"
-        DispatchQueue.global().async { [self] in
+        updateStatusItem()
+        DispatchQueue.global().async { [weak self] in
             _ = Server.path // asks the shell, which takes a moment
-            DispatchQueue.main.async { [self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, gen == self.generation, !self.terminating else { return }
                 do {
-                    try server.start { [weak self] in self?.fail() }
-                    open(until: Date() + 60)
+                    try self.server.start { [weak self] in
+                        guard let self, gen == self.generation, !self.terminating else { return }
+                        self.helperFailed()
+                    }
+                    self.helperRunning = true
+                    self.updateStatusItem()
+                    self.open(until: Date() + 60, gen: gen)
                 } catch {
-                    fail(error)
+                    self.helperFailed(error: error)
                 }
             }
         }
@@ -228,15 +286,27 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     private func show(_ shows: Shows) {
         guard shows != server.shows, !changing else { return }
         changing = true
+        generation += 1
+        restartWork?.cancel()
+        restartWork = nil
+        helperRunning = false
+        starting = true
+        failures = 0
+        notifiedStopped = false
         web.isHidden = true
+        note.stringValue = say("正在启动…", "Starting…")
         note.isHidden = false
+        updateStatusItem()
         UserDefaults.standard.set(shows.rawValue, forKey: "shows")
-        DispatchQueue.global().async { [self] in
-            server.stop()
-            DispatchQueue.main.async { [self] in
-                server = Server(shows)
-                start()
-                changing = false
+        let old = server
+        DispatchQueue.global().async { [weak self] in
+            old.stop()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.changing = false
+                guard !self.terminating else { return }
+                self.server = Server(shows)
+                self.start()
             }
         }
     }
@@ -245,6 +315,13 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
         let from = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, from.host == server.page.host, from.port == server.page.port, let text = message.body as? String else { return }
+        switch text {
+        case "background-on": setBackground(true); return
+        case "background-off": setBackground(false); return
+        case "login-on": setLogin(true); return
+        case "login-off": setLogin(false); return
+        default: break
+        }
         if let shows = Shows(rawValue: text) { return show(shows) }
         guard text == "terminal", FileManager.default.fileExists(atPath: server.connect.path),
               let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
@@ -252,21 +329,86 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     }
 
     // The first start makes the sample data, which takes a few seconds.
-    private func open(until end: Date) {
-        URLSession.shared.dataTask(with: URLRequest(url: server.page, timeoutInterval: 2)) { [self] _, answer, _ in
-            DispatchQueue.main.async { [self] in
+    private func open(until end: Date, gen: Int) {
+        guard gen == generation, !terminating else { return }
+        URLSession.shared.dataTask(with: URLRequest(url: server.page, timeoutInterval: 2)) { [weak self] _, answer, _ in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, gen == self.generation, !self.terminating else { return }
                 if (answer as? HTTPURLResponse)?.statusCode == 200 {
-                    web.load(URLRequest(url: server.page))
+                    self.helperRunning = true
+                    self.starting = false
+                    self.updateStatusItem()
+                    self.updateUserScript()
+                    self.web.load(URLRequest(url: self.server.page))
+                    if self.notifiedStopped {
+                        self.notifiedStopped = false
+                        self.postNotice(say("KYUU 又在防护了", "KYUU is protecting again"))
+                    }
                 } else if Date() < end {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in open(until: end) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                        self?.open(until: end, gen: gen)
+                    }
                 } else {
-                    fail()
+                    self.helperFailed()
                 }
             }
         }.resume()
     }
 
+    private func helperFailed(error: Error? = nil) {
+        // Only the very first start with a window still gets the alert and quits.
+        guard shownPage || !window.isVisible else { return fail(error) }
+        generation += 1
+        restartWork?.cancel()
+        restartWork = nil
+        helperRunning = false
+        starting = false
+        // A run of ten minutes or more proves the helper was healthy and starts the count over.
+        if Date().timeIntervalSince(helperStartedAt) >= 600 { failures = 0 }
+        failures += 1
+        let old = server
+        DispatchQueue.global().async { old.stop() }
+        note.stringValue = say("KYUU 停了，正在重新启动…", "KYUU stopped. Starting it again…")
+        web.isHidden = true
+        note.isHidden = false
+        updateStatusItem()
+        if !notifiedStopped, failures == 3 || (!shownPage && !window.isVisible) {
+            notifiedStopped = true
+            postNotice(say("KYUU 停了", "KYUU stopped"), say("服务器现在没有人看着。", "Nothing watches your servers now."))
+        }
+        let delays: [TimeInterval] = [2, 10, 60, 300]
+        let delay = delays[min(failures - 1, delays.count - 1)]
+        let gen = generation
+        let port = server.port
+        let shows = server.shows
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, gen == self.generation, !self.terminating else { return }
+            self.restartWork = nil
+            self.server = Server(shows, port: port)
+            self.start()
+        }
+        restartWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func postNotice(_ title: String, _ body: String = "") {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
+    func userNotificationCenter(_: UNUserNotificationCenter, willPresent _: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner])
+    }
+
     private func fail(_ error: Error? = nil) {
+        generation += 1
+        restartWork?.cancel()
+        restartWork = nil
+        helperRunning = false
+        starting = false
+        updateStatusItem()
         let alert = NSAlert()
         alert.messageText = say("KYUU 没有启动成功", "KYUU did not start")
         alert.informativeText = error?.localizedDescription ?? String((try? String(contentsOf: server.log, encoding: .utf8))?.suffix(600) ?? "")
@@ -275,10 +417,176 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         NSApp.terminate(nil)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_: Notification) { if !changing { server.stop() } }
+    private func setBackground(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: "background")
+        if on { UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in } }
+        updateStatusItem()
+        pushSettings()
+    }
+
+    private func setLogin(_ on: Bool) {
+        if on {
+            try? SMAppService.mainApp.register()
+            if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        } else {
+            try? SMAppService.mainApp.unregister()
+        }
+        updateStatusMenu()
+        pushSettings()
+    }
+
+    private func shellScript() -> String {
+        let (bg, login) = flags()
+        return "document.documentElement.dataset.shell = 'mac'; document.documentElement.dataset.background = '\(bg)'; document.documentElement.dataset.login = '\(login)'"
+    }
+
+    private func updateUserScript() {
+        let controller = web.configuration.userContentController
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: shellScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    // Values for the page come only from our own settings, never from a script message.
+    private func pushSettings() {
+        let (bg, login) = flags()
+        lastFlags = (bg, login)
+        updateUserScript()
+        web.evaluateJavaScript("document.documentElement.dataset.background = '\(bg)'; document.documentElement.dataset.login = '\(login)'; document.dispatchEvent(new Event('kyuushell'))", completionHandler: nil)
+    }
+
+    private func updateStatusItem() {
+        guard backgroundChoice == true else {
+            if let item = statusItem { NSStatusBar.system.removeStatusItem(item) }
+            statusItem = nil
+            statusLabel = nil
+            statusLoginItem = nil
+            if let awake { ProcessInfo.processInfo.endActivity(awake) }
+            awake = nil
+            return
+        }
+        if awake == nil { awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "KYUU protects servers") }
+        if statusItem == nil { makeStatusItem() }
+        updateStatusMenu()
+    }
+
+    private func makeStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.delegate = self
+        let label = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        label.isEnabled = false
+        let openItem = NSMenuItem(title: say("打开 KYUU", "Open KYUU"), action: #selector(openWindow), keyEquivalent: "")
+        openItem.target = self
+        let loginItem = NSMenuItem(title: say("登录时打开", "Open at Login"), action: #selector(toggleLogin), keyEquivalent: "")
+        loginItem.target = self
+        let quitItem = NSMenuItem(title: say("退出 KYUU", "Quit KYUU"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        quitItem.target = NSApp
+        menu.items = [label, openItem, loginItem, quitItem]
+        item.menu = menu
+        statusLabel = label
+        statusLoginItem = loginItem
+        statusItem = item
+    }
+
+    private func updateStatusMenu() {
+        guard let item = statusItem else { return }
+        let text: String
+        if helperRunning, !starting {
+            text = say("正在防护", "Protecting")
+        } else if starting {
+            text = say("正在启动…", "Starting…")
+        } else {
+            text = say("没有在防护", "Not protecting")
+        }
+        if let image = NSImage(systemSymbolName: helperRunning ? "heart" : "heart.slash", accessibilityDescription: text) {
+            image.isTemplate = true
+            item.button?.image = image
+        }
+        item.button?.setAccessibilityLabel(text)
+        item.button?.toolTip = text
+        statusLabel?.title = text
+        statusLoginItem?.state = loginOn ? .on : .off
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu == statusItem?.menu { updateStatusMenu() }
+    }
+
+    private func keepInBackground() {
+        // A window that disappears in full screen leaves an empty space behind.
+        if window.styleMask.contains(.fullScreen) {
+            hides = true
+            return window.toggleFullScreen(nil)
+        }
+        window.orderOut(nil)
+        NSApp.setActivationPolicy(.accessory)
+        updateStatusItem()
+    }
+
+    func windowDidExitFullScreen(_: Notification) {
+        guard hides else { return }
+        hides = false
+        keepInBackground()
+    }
+
+    @objc private func openWindow() {
+        NSApp.setActivationPolicy(.regular)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowShouldClose(_: NSWindow) -> Bool {
+        let bg = backgroundChoice
+        if bg == true {
+            keepInBackground()
+        } else if bg == nil, server.shows != .sample {
+            let alert = NSAlert()
+            alert.messageText = say("关掉窗口后，要继续在后台防护吗？", "Keep protecting in the background after the window closes?")
+            alert.addButton(withTitle: say("继续防护", "Keep Protecting"))
+            alert.addButton(withTitle: say("退出 KYUU", "Quit KYUU"))
+            let choice = alert.runModal()
+            guard !terminating else { return false }
+            if choice == .alertFirstButtonReturn {
+                setBackground(true)
+                keepInBackground()
+            } else {
+                UserDefaults.standard.set(false, forKey: "background")
+                NSApp.terminate(nil)
+            }
+        } else {
+            NSApp.terminate(nil)
+        }
+        return false
+    }
+
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        openWindow()
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { false }
+
+    func applicationDidBecomeActive(_: Notification) {
+        let now = flags()
+        if lastFlags?.0 != now.0 || lastFlags?.1 != now.1 { pushSettings() }
+        updateStatusMenu()
+    }
+
+    func applicationWillTerminate(_: Notification) {
+        terminating = true
+        generation += 1
+        restartWork?.cancel()
+        restartWork = nil
+        if !changing { server.stop() }
+    }
 
     func webView(_: WKWebView, didFinish _: WKNavigation!) {
+        shownPage = true
+        helperRunning = true
+        starting = false
+        updateStatusItem()
         note.isHidden = true
         web.isHidden = false
         web.underPageBackgroundColor = nil // back to that of the page, and tells the window
@@ -290,7 +598,10 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         guard let url = action.request.url else { return decisionHandler(.cancel) }
         let own = url.host == server.page.host && url.port == server.page.port
         if action.shouldPerformDownload, own || url.scheme == "blob" { return decisionHandler(.download) }
-        if own, action.targetFrame != nil { return decisionHandler(.allow) }
+        if own, action.targetFrame != nil {
+            updateUserScript()
+            return decisionHandler(.allow)
+        }
         if ["https", "http", "mailto"].contains(url.scheme) { NSWorkspace.shared.open(url) }
         decisionHandler(.cancel)
     }
@@ -316,13 +627,31 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
     func downloadDidFinish(_ download: WKDownload) { downloads.remove(download) }
 
+    func webView(_: WKWebView, runOpenPanelWith choice: WKOpenPanelParameters, initiatedByFrame _: WKFrameInfo, completionHandler done: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = choice.allowsMultipleSelection
+        panel.beginSheetModal(for: window) { done($0 == .OK ? panel.urls : nil) }
+    }
+
     func download(_ download: WKDownload, didFailWithError _: Error, resumeData _: Data?) { downloads.remove(download) }
 
-    @objc private func reload() { web.reload() }
+    @objc private func reload() {
+        updateUserScript()
+        web.reload()
+    }
     @objc private func showMine() { show(.mine) }
     @objc private func showSample() { show(.sample) }
+    @objc private func toggleBackground() { setBackground(backgroundChoice != true) }
+    @objc private func toggleLogin() { setLogin(!loginOn) }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.state = item.action == (server.shows == .mine ? #selector(showMine) : #selector(showSample)) ? .on : .off
+        guard item.action != nil else { return false }
+        switch item.action {
+        case #selector(showMine): item.state = server.shows == .mine ? .on : .off
+        case #selector(showSample): item.state = server.shows == .sample ? .on : .off
+        case #selector(toggleBackground): item.state = backgroundChoice == true ? .on : .off
+        case #selector(toggleLogin): item.state = loginOn ? .on : .off
+        default: break
+        }
         return true
     }
 
@@ -361,6 +690,9 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             item(say("示例数据", "Sample Data"), #selector(showSample), "2"),
             .separator(),
             item(say("刷新", "Reload"), #selector(reload), "r"),
+            .separator(),
+            item(say("关窗后继续防护", "Keep Protecting After Closing"), #selector(toggleBackground), ""),
+            item(say("登录时打开", "Open at Login"), #selector(toggleLogin), ""),
         ]
         for own in view { own.target = self }
         add(say("显示", "View"), view)

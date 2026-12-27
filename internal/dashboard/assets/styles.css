@@ -144,6 +144,7 @@ svg { display: block; flex: none; }
 .nav a[aria-current] { isolation: isolate; }
 .nav a[aria-current]::before { content: ""; position: absolute; z-index: -1; top: 0; left: 0; width: 100%; height: 100%; border-radius: inherit; background: var(--chosen); }
 .nav a[aria-current]::after { content: ""; position: absolute; left: 0; width: 3px; height: 18px; border-radius: 3px; background: var(--accent); }
+.top .to-settings { display: none; }
 .nav .count { margin-left: auto; min-width: 24px; padding: 2px 7px; border-radius: 99px; background: var(--inset); font-size: 12px; font-weight: 600; text-align: center; }
 .nav .count.ask { background: var(--warn-soft); color: var(--on-warn-soft); }
 .nav .count.intr { background: var(--intr); color: #fff; }
@@ -302,6 +303,18 @@ summary.row::-webkit-details-marker { display: none; }
 .cmd button:hover { background: var(--hover); }
 .facts { display: flex; flex-wrap: wrap; gap: 6px 26px; font-size: 13px; color: var(--muted); }
 .facts span b { font-weight: 400; color: var(--ink); }
+
+/* One thing about KYUU itself, with its button at the end */
+.setting { display: flex; align-items: center; gap: 18px; }
+.setting > div:not(.segs) { flex: 1; min-width: 0; display: grid; gap: 6px; justify-items: start; }
+.setting h2 { font-size: 18px; line-height: 1.35; font-weight: 600; }
+.setting p { font-size: 15px; }
+.setting pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.setting > :is(.segs, .btn, .pill) { flex: none; flex-wrap: nowrap; }
+.ask-once { display: grid; gap: 16px; }
+.ask-once h2 { font-size: 20px; font-weight: 700; }
+.ask-once .acts-line { margin-top: 10px; }
+.ask-once .ways .btn { margin-top: 0; }
 
 /* Segments */
 .segs { isolation: isolate; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -557,7 +570,7 @@ dialog details pre { max-height: 32vh; overflow: auto; padding: 14px 16px; borde
 dialog .cf-picks { display: grid; gap: 8px; max-height: 36vh; overflow-y: auto; }
 dialog .cf-pick { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--r-block); background: var(--block); font-weight: 400; cursor: pointer; }
 dialog .cf-pick input { width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; flex: none; accent-color: var(--accent); }
-dialog .cf-rem { margin-top: 10px; }
+dialog .cf-rem { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 /* Abuse report dialog */
 dialog:has(.abuse-dlg) { width: min(560px, calc(100vw - 32px)); }
 dialog .pair-eq { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -713,7 +726,10 @@ dialog .abuse-letter { max-height: 32vh; overflow: auto; padding: 14px 16px; bor
   [data-theme="dark"] .side { background: var(--block); }
   .brand { display: none; }
   .nav { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; }
-  .nav a[href="/levels"] { display: none; }
+  .nav a:is([href="/levels"], .to-settings) { display: none; }
+  .top .to-settings { display: inline-flex; }
+  .setting { flex-wrap: wrap; }
+  .setting > div:not(.segs) { flex-basis: calc(100% - 66px); }
   .more-link[href="/levels"] { display: flex; gap: 10px; min-height: 48px; }
   .round:is([data-audit], [data-server], [data-shell]) { padding: 0; }
   .round:is([data-audit], [data-server], [data-shell]) span { display: none; }
@@ -723,7 +739,7 @@ dialog .abuse-letter { max-height: 32vh; overflow: auto; padding: 14px 16px; bor
   .nav a[aria-current]::after { display: none; }
   .nav .count { position: absolute; top: 3px; left: 54%; min-width: 18px; padding: 0 5px; font-size: 11px; }
   .main { padding: 0 14px 110px; }
-  .top { padding: 18px 2px 14px; }
+  .top { gap: 6px; padding: 18px 2px 14px; }
   .grid, .spots, .facts-grid { gap: 12px; }
   .hero { padding: 22px; }
   .hero-foot { flex-wrap: wrap; }

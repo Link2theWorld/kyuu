@@ -9,6 +9,7 @@ import { html, put } from '../html.js';
 import { icon, mark } from '../icons.js';
 import { api, copyNear, inOrder, isNew, keepFocus, languages, menu, onNews, openIntrusion, saved, showTip, showTips, story, themes, unsure } from '../page.js';
 import { createServers, toShell } from '../servers.js';
+import { comparing } from '../settings.js';
 import { $, OWN, bird, cleared, fill, hearts, keep, newRun, parts, run, save, setLang, sky, still, t, town, tx, ui } from './stage.js';
 
 let d;
@@ -283,11 +284,11 @@ function enter() {
   go();
   $('#page').focus({ preventScroll: true });
 }
-async function audit(b) {
+async function change(b, path, body) {
   if (b.ariaDisabled === 'true') return;
   b.ariaDisabled = 'true';
   try {
-    await load('audits', {});
+    await load(path, body);
     keepFocus(DRAW.own, b);
   } catch (e) {
     b.ariaDisabled = 'false';
@@ -313,7 +314,8 @@ document.addEventListener('click', (e) => {
     enter();
   } else if ('again' in k) enter();
   else if (k.copy) copyNear(b, t);
-  else if ('audit' in k) audit(b);
+  else if ('audit' in k) change(b, 'audits', {});
+  else if (k.upkeep) change(b, ...comparing(k.upkeep));
   else if ('server' in k) servers.open(t, d, k.server);
   else if (k.shell) toShell(k.shell);
   else if ('fix' in k) {

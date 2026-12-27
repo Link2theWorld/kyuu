@@ -707,16 +707,28 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 	}
 	var works *core.Config // the last config that serve got to run with
 	var read fileVersion   // of the config that KYUU changed to last
+	var restored *restore  // the data comes from it, and serve did not get to run with that yet
 	run := &serveRun{ready: func(addr, consoleAddr string) {
-		works = cfg
+		if works = cfg; restored != nil {
+			restored.end(g, nil)
+			restored = nil
+		}
 		opts.ListenAddr, opts.DashboardAddr, opts.FlushRecon = addr, consoleAddr, false
 	}}
 	for {
 		run.watch, run.next = &configWatch{load: load, uses: auditsOf(cfg), read: read}, nil
 		err := serve(ctx, g, cfg, opts, run)
 		switch {
+		case restored != nil && err != nil:
+			restored.back(g, err)
+			cfg, restored = works, nil
 		case run.next != nil:
 			cfg, g.Passphrase, read = run.next.cfg, run.next.passphrase, run.next.read
+			if r := run.next.restore; r != nil {
+				if cfg = r.install(g, cfg, load); r.undo != nil {
+					restored = r
+				}
+			}
 		case err != nil && works != nil && cfg != works:
 			_, _ = fmt.Fprintln(g.stdout(), configNotUsed(g, err))
 			cfg = works
@@ -753,6 +765,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		return err
 	}
 
+	release, err := holdState(cfg, false)
+	if err != nil {
+		return errors.New("app: a backup is being restored into this data")
+	}
+	defer release()
 	st, err := store.Open(cfg.Storage.DBPath)
 	if err != nil {
 		return err
@@ -1187,7 +1204,19 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		cfRefresh.refresh(ctx, true)
 		return err
 	}}
-	var locked atomic.Bool             // the terminal asks for the passphrase of a vault
+	var locked atomic.Bool // the terminal asks for the passphrase of a vault
+	var keeper *upkeeper
+	if !opts.Once && !isSample(cfg) {
+		keeper = &upkeeper{g: g, cfg: cfg, st: st, audits: audits, choice: cfg.Upkeep, wake: make(chan struct{}, 1), say: writeOut, tell: func(ctx context.Context, n core.UpkeepNotice) error {
+			if len(reg.Notifiers()) == 0 {
+				return nil
+			}
+			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
+			return disp.Dispatch(ctx, core.NotificationEvent{Kind: core.NotifyUpkeep, MinimalDetail: cfg.Notifiers.MinimalDetail, Upkeep: &n})
+		}, changed: func() {
+			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "KYUU itself changed"})
+		}}
+	}
 	var consoleAudits dashboard.Audits // stays nil without sources: the console then offers no audit
 	if hasSources {
 		audits.state.First = true
@@ -1252,6 +1281,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			servers dashboard.ServerDesk
 			cfDesk  dashboard.CloudflareDesk
 			trust   dashboard.TrustDesk
+			upkeeps dashboard.UpkeepDesk
 		)
 		if dashboardInteractive && !isSample(cfg) {
 			shared := &setupDesk{key: abuseSvc.key, g: g, cfg: cfg, st: st, load: run.watch.load, say: writeOut, restart: func(c *serveConfig) {
@@ -1264,6 +1294,10 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			}}
 			cfDesk = &cloudflareDesk{setupDesk: shared}
 			trust = &trustDesk{shared}
+			if keeper != nil {
+				keeper.desk = shared
+				upkeeps = keeper
+			}
 			if runtime.GOOS != "windows" { // its ssh cannot share a login
 				desk := &serverDesk{setupDesk: shared}
 				go desk.watch(ctx)
@@ -1291,6 +1325,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Servers:           servers,
 			Cloudflare:        cfDesk,
 			Trust:             trust,
+			Upkeep:            upkeeps,
 			Sample:            isSample(cfg),
 			Locked:            locked.Load,
 			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),
@@ -1596,6 +1631,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		case audited <- struct{}{}:
 		default:
 		}
+		if keeper != nil {
+			keeper.audited(ctx)
+		}
 	}
 
 	shutdownAll := func() {
@@ -1616,6 +1654,13 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	run.ready(boundAddr, activeDashAddr)
 	audits.start()
+	if keeper != nil {
+		keeper.start(ctx, vault)
+		defer func() {
+			cancel()
+			keeper.stop()
+		}()
+	}
 	watch := run.watch // run gets another one when serve starts again
 	go func() {
 		c := watch.next(ctx, g, abuseSvc.key, writeOut, func(asks bool) {

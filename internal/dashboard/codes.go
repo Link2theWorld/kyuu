@@ -47,6 +47,15 @@ const (
 	CodeNoEvent         = "no_event"         // recorded event could not be found
 	CodeBadPeriod       = "bad_period"       // start or end of period is invalid
 	CodeMailBad         = "mail_bad"         // mail settings are missing or invalid
+	CodeTooShort        = "too_short"        // the password for a new backup is too short
+	CodeNotBackup       = "not_backup"       // the file is no backup of KYUU
+	CodeBackupKey       = "backup_key"       // the password does not open the backup
+	CodeBackupDamaged   = "backup_damaged"   // the backup is not whole
+	CodeBackupNewer     = "backup_newer"     // a newer KYUU made the backup
+	CodeActiveBlocks    = "active_blocks"    // KYUU still blocks something somewhere
+	CodePingAddress     = "ping_address"     // what was entered is no address of a monitoring service
+	CodePingFailed      = "ping_failed"      // the monitoring service did not answer
+	CodeNoRelease       = "no_release"       // GitHub did not answer
 )
 
 // CodedError is a failure that the page can explain. Err stays the text for API clients.

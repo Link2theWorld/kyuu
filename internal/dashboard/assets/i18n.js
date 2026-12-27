@@ -14,6 +14,7 @@ const T = {
   assets: ['资产', 'Assets', '자산', '資産'],
   protection: ['防护', 'Protection', '보호', '防御'],
   chat: ['对话', 'Chat', '대화', 'チャット'],
+  settings: ['设置', 'Settings', '설정', '設定'],
 
   // Chrome
   language: ['语言', 'Language', '언어', '言語'],
@@ -257,6 +258,15 @@ const T = {
   askedNo: ['没有同意，未运行', 'Not allowed, not run', '허용하지 않아 실행하지 않음', '許可されず、実行しませんでした'],
   askedOver: ['超时或已中断，未运行', 'Expired or stopped, not run', '시간 초과 또는 중단되어 실행하지 않음', '時間切れまたは中断のため実行しません'],
   switchTo: ['切换', 'Switch', '전환', '切り替える'],
+  tooShort: ['口令至少要 10 个字符', 'The password needs 10 characters or more', '암호는 10자 이상이어야 합니다', 'パスワードは 10 文字以上にします'],
+  notBackup: ['这不是 KYUU 的备份', 'This is not a backup of KYUU', 'KYUU 백업 파일이 아닙니다', 'KYUU のバックアップではありません'],
+  backupKey: ['备份的口令不对', 'Wrong password for this backup', '백업 암호가 맞지 않습니다', 'バックアップのパスワードが違います'],
+  backupDamaged: ['备份文件不完整', 'The backup file is damaged', '백업 파일이 손상됐습니다', 'バックアップファイルが壊れています'],
+  backupNewer: ['这份备份来自更新的 KYUU，先更新这台电脑上的', 'A newer KYUU made this backup. Update KYUU on this computer first', '더 새로운 KYUU에서 만든 백업입니다. 먼저 이 컴퓨터의 KYUU를 업데이트하세요', '新しい KYUU で作ったバックアップです。先にこのコンピューターの KYUU を更新します'],
+  activeBlocks: ['KYUU 还拦着一些地址，先在“防护”里解除', 'KYUU still blocks some addresses. Undo that under Protection first', 'KYUU가 아직 차단 중인 주소가 있습니다. 먼저 보호에서 해제하세요', 'KYUU がまだ遮断しているアドレスがあります。先に「防御」で解除します'],
+  pingAddress: ['这不是能用的网址', 'This address does not work here', '사용할 수 없는 주소입니다', '使えないアドレスです'],
+  pingFailed: ['那边没有回应', 'The service did not answer', '서비스가 응답하지 않았습니다', 'サービスから応答がありません'],
+  noRelease: ['没连上 GitHub', 'GitHub did not answer', 'GitHub에 연결하지 못했습니다', 'GitHub に接続できませんでした'],
   cancel: ['取消', 'Cancel', '취소', 'キャンセル'],
   acSource: ['封锁 {x}', 'Block {x}', '{x} 차단', '{x} をブロック'],
   acSources: ['在 {host} 上封锁 {n} 个地址', 'Block addresses on {host}: {n}', '{host}에서 주소 {n}개 차단', '{host} で {n} 個のアドレスをブロック'],
@@ -463,6 +473,8 @@ export const REASONS = {
   cf_refused: 'cfToken', cf_write_token: 'cfWriteToken', cf_same_token: 'cfSameToken', cf_no_zones: 'cfNoZones',
   cf_waf_perm: 'cfWafPerm', cf_has_blocks: 'cfHasBlocks', cf_unreachable: 'cfUnreachable',
   mail_unsupported: 'mailUnsupported', need_smtp: 'needSmtp', no_event: 'noEvent', bad_period: 'badPeriod', mail_bad: 'mailBad',
+  too_short: 'tooShort', not_backup: 'notBackup', backup_key: 'backupKey', backup_damaged: 'backupDamaged', backup_newer: 'backupNewer',
+  active_blocks: 'activeBlocks', ping_address: 'pingAddress', ping_failed: 'pingFailed', no_release: 'noRelease',
 };
 
 // {s} is the plural ending of English, by the value of {n}.

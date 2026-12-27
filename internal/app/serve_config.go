@@ -21,6 +21,7 @@ type serveConfig struct {
 	cfg        *core.Config
 	passphrase string
 	read       fileVersion // of kyuu.yaml, when configWatch found it
+	restore    *restore    // it takes the place of the data before serve starts again
 }
 
 // serveRun connects RunServe with one run of serve.
@@ -85,7 +86,7 @@ func (w *configWatch) next(ctx context.Context, g GlobalOptions, key *vaultKey, 
 			g.Passphrase = firstNonEmpty(key.known(), g.Passphrase)
 			var pass string
 			if pass, err = unlock(g, cfg, say, asks); err == nil {
-				return &serveConfig{cfg, pass, now}
+				return &serveConfig{cfg: cfg, passphrase: pass, read: now}
 			}
 		}
 		say(configNotUsed(g, err))
