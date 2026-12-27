@@ -2,6 +2,7 @@
 import { addresses, askCode, because, cost, ending, lines, requests, unsettled } from './blocking.js';
 import { html, putEach, renew } from './html.js';
 import { COPY_KEYS } from './i18n.js';
+import { inOrder } from './page.js';
 
 export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response', 'code', 'guard', 'report'];
 const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse', code: 'aCode', guard: 'aGuard', report: 'aReport' };
@@ -50,8 +51,11 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   c.bind = (nextT, nextD) => { t = nextT; d = nextD; };
 
   /* ---------- Data ---------- */
+  const beginList = inOrder();
   async function loadList() {
-    list = (await api('chats')).chats;
+    const newest = beginList();
+    const { chats } = await api('chats');
+    if (newest()) list = chats;
   }
   // Answers can arrive out of order. Only the newest request may change what is on screen.
   async function show(request) {

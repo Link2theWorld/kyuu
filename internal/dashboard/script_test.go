@@ -107,6 +107,47 @@ await new Promise((drawn) => {
 });
 `
 
+// A late chat list must not put an archived conversation back in the sidebar.
+func TestChatArchiveDuringListRefresh(t *testing.T) {
+	runScript(t, `
+import assert from 'node:assert/strict';
+import { createChat } from './chat.js';
+import { put } from './html.js';
+import { makeT } from './i18n.js';
+
+const a = { id: 'A', title: 'First', group: 'talk', agents: {}, messages: [] };
+const b = { ...a, id: 'B', title: 'Second' };
+let list = { chats: [a, b] };
+const chat = createChat({
+  api: async (path) => {
+    if (path === 'chats') return list;
+    if (path === 'chats/A') return a;
+    assert.equal(path, 'chats/A/archive');
+    return { ...a, archived: true };
+  },
+  icon: () => '', mark: () => '', menus: () => '', onChange() {},
+});
+chat.bind(makeT('en'), { incidents: [] });
+await chat.load();
+let finish;
+list = new Promise((yes) => { finish = yes; });
+const earlier = chat.changed({ chat_id: 'B' });
+list = { chats: [{ ...a, archived: true }, b] };
+await chat.click({ archive: '' }, (work) => work());
+const check = () => {
+  const el = {};
+  put(el, chat.view());
+  assert.ok(el.innerHTML.includes('data-shelf'));
+  assert.ok(!el.innerHTML.includes('data-conv="A"'));
+  assert.ok(el.innerHTML.includes('data-conv="B"'));
+};
+check();
+finish({ chats: [a, b] });
+await earlier;
+check();
+`)
+}
+
 // The reproduction from issue #77.
 func TestChatPageShowsALostConnection(t *testing.T) {
 	srv, _ := newChatServer(t, &stubChat{})
