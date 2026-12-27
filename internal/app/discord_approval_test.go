@@ -119,8 +119,11 @@ func TestDiscordApproval(t *testing.T) {
 	rules(3)
 	logged(containment.LedgerAttackApproved, "discord:100001")
 
-	// The other approver still sees the buttons, and changes nothing with them.
-	<-srv.Click(attack, "拒绝", "100002")
+	// The other approver still sees the buttons, and changes nothing with them. The first click ends a moment after its result
+	// is shown, and until then this one is told that somebody is at it.
+	for (<-srv.Click(attack, "拒绝", "100002")).Data.Content == "已经在处理了" {
+		time.Sleep(10 * time.Millisecond)
+	}
 	says(attack, 0, "已经处理过了", "已批准")
 	rules(3)
 	if a, err := rt.enforcer.Answer(ctx, core.AttackID("web-1", core.DeedPasswords)); err != nil || a == nil || !a.Block || a.Actor != "discord:100001" {
