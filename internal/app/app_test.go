@@ -185,6 +185,8 @@ func TestInit_InteractiveWizardPrompts(t *testing.T) {
 		"alice",                            // GitHub user
 		"https://ntfy.sh/kyuu-wizard-test", // ntfy URL
 		"",                                 // Discord webhook (skip)
+		"korean",                           // language of messages, asked again
+		"KO",                               // language of messages
 		"none",                             // LLM API key: none = no LLM
 		"",                                 // External view -> default none
 	}, "\n") + "\n"
@@ -211,6 +213,9 @@ func TestInit_InteractiveWizardPrompts(t *testing.T) {
 	}
 	if res.TargetsConfigured != 1 || res.NotifiersConfigured != 1 {
 		t.Fatalf("unexpected wizard result: %+v", res)
+	}
+	if cfg, err := core.LoadConfig(cfgPath); err != nil || cfg.Notifiers.Language != "ko" {
+		t.Fatalf("language of messages: %+v, %v", cfg, err)
 	}
 }
 

@@ -3,6 +3,7 @@ package cloud_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -415,25 +416,37 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 	})
 
 	// Google Workspace Directory
-	mux.HandleFunc("/gws/admin/directory/v1/users", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"users":[
-			{"id":"g1","primaryEmail":"bob@acme.example","suspended":true,"isAdmin":false,"isEnrolledIn2Sv":true,"sshPublicKeys":[{"key":"` + bobWorkspaceKey + `"}]},
-			{"id":"g2","primaryEmail":"superadmin@acme.example","suspended":false,"isAdmin":true,"isEnrolledIn2Sv":false}
-		]}`))
+	mux.HandleFunc("/gws/admin/directory/v1/users", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("pageToken") == "" {
+			_, _ = w.Write([]byte(`{"kind":"admin#directory#users","nextPageToken":"more==","users":[{"id":"g2","primaryEmail":"superadmin@acme.example","suspended":false,"archived":false,"isAdmin":true,"isDelegatedAdmin":false,"isEnrolledIn2Sv":false,"isEnforcedIn2Sv":false}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"kind":"admin#directory#users","users":[{"id":"g1","primaryEmail":"bob@acme.example","suspended":true,"suspensionReason":"ADMIN","isAdmin":false,"isEnrolledIn2Sv":true,"sshPublicKeys":[{"key":"` + bobWorkspaceKey + `"}]}]}`))
 	})
 
 	// Microsoft Entra ID
-	mux.HandleFunc("/entra/users", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"value":[
-			{"id":"e1","userPrincipalName":"erin@acme.example","mail":"erin@acme.example","mailNickname":"erin","accountEnabled":false},
-			{"id":"e2","userPrincipalName":"globaladmin@acme.example","mail":"globaladmin@acme.example","mailNickname":"globaladmin","accountEnabled":true}
-		]}`))
+	mux.HandleFunc("/entra/users", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("$skiptoken") != "" {
+			_, _ = w.Write([]byte(`{"value":[{"id":"e1","userPrincipalName":"erin@acme.example","mail":"erin@acme.example","mailNickname":"erin","accountEnabled":false}]}`))
+			return
+		}
+		// Graph leaves out what $select does not name.
+		if !strings.Contains(r.URL.Query().Get("$select"), "accountEnabled") {
+			t.Errorf("query %s", r.URL.RawQuery)
+		}
+		_, _ = fmt.Fprintf(w, `{"@odata.nextLink":"http://%s/entra/users?$skiptoken=x","value":[{"id":"e2","userPrincipalName":"globaladmin@acme.example","mail":"globaladmin@acme.example","mailNickname":"globaladmin","accountEnabled":true}]}`, r.Host)
+	})
+	mux.HandleFunc("/entra/directory/deletedItems/microsoft.graph.user", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"value":[{"id":"e9","userPrincipalName":"e9globaladmin@acme.example","mail":null,"mailNickname":"globaladmin"},{"id":"e8","userPrincipalName":"e8henry@acme.example","mail":null,"mailNickname":"henry"}]}`))
 	})
 	mux.HandleFunc("/entra/directoryRoles", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"value":[{"id":"r1","displayName":"Global Administrator","members":[{"id":"e2","userPrincipalName":"globaladmin@acme.example"}]}]}`))
+		_, _ = w.Write([]byte(`{"value":[{"id":"r1","displayName":"Global Administrator","roleTemplateId":"t1"},{"id":"r2","displayName":"Directory Readers","roleTemplateId":"t2"}]}`))
+	})
+	mux.HandleFunc("/entra/directoryRoles/r1/members", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"value":[{"@odata.type":"#microsoft.graph.user","id":"e2","userPrincipalName":"globaladmin@acme.example"}]}`))
 	})
 	mux.HandleFunc("/entra/reports/authenticationMethods/userRegistrationDetails", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"value":[{"id":"e2","userPrincipalName":"globaladmin@acme.example","isMfaRegistered":false,"isMfaCapable":false}]}`))
+		_, _ = w.Write([]byte(`{"value":[{"id":"e2","userPrincipalName":"globaladmin@acme.example","isAdmin":true,"isMfaRegistered":false,"isMfaCapable":false,"methodsRegistered":[],"userType":"member"}]}`))
 	})
 
 	// Okta
@@ -442,7 +455,17 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 			_, _ = w.Write([]byte(`[{"id":"o1","status":"DEPROVISIONED","profile":{"login":"frank@acme.example","email":"frank@acme.example"}}]`))
 			return
 		}
-		_, _ = w.Write([]byte(`[{"id":"o2","status":"ACTIVE","isAdmin":true,"profile":{"login":"okta-admin@acme.example","email":"okta-admin@acme.example"}}]`))
+		if r.URL.Query().Get("after") == "" {
+			w.Header().Add("Link", fmt.Sprintf(`<http://%s/okta/api/v1/users?limit=200>; rel="self"`, r.Host))
+			w.Header().Add("Link", fmt.Sprintf(`<http://%s/okta/api/v1/users?after=o3&limit=200>; rel="next"`, r.Host))
+			_, _ = w.Write([]byte(`[{"id":"o3","status":"ACTIVE","profile":{"login":"grace@acme.example","email":"grace@acme.example"}}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`[{"id":"o2","status":"ACTIVE","profile":{"login":"okta-admin@acme.example","email":"okta-admin@acme.example"}}]`))
+	})
+	mux.HandleFunc("/okta/api/v1/iam/assignees/users", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	mux.HandleFunc("/okta/api/v1/users/o2/roles", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"id":"ra1","label":"Super Administrator","type":"SUPER_ADMIN","status":"ACTIVE","assignmentType":"GROUP"}]`))
 	})
 	mux.HandleFunc("/okta/api/v1/users/o2/factors", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[]`)) // zero MFA factors enrolled!
@@ -468,6 +491,16 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 			t.Fatalf("%s.Collect failed: %v", c.ID(), err)
 		}
 		facts = append(facts, fs...)
+	}
+	// Somebody who works here has the name of a deleted account.
+	left := map[string]bool{}
+	for _, f := range facts {
+		if gone, _ := f.Data["offboarded"].(bool); gone && f.Data["provider"] == "entra_id" {
+			left[fmt.Sprint(f.Data["username"])] = true
+		}
+	}
+	if len(left) != 2 || !left["erin"] || !left["henry"] {
+		t.Fatalf("Entra ID accounts of people who left: %v", left)
 	}
 
 	// Host facts on host-prod-01:

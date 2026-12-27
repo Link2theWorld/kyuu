@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -309,6 +310,22 @@ func (r *Redactor) RedactPath(path string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.assignLocked("PATH", trimmed)
+}
+
+var jsonString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"(:?)`)
+
+// JSON encodes v with every text in it masked. In the encoded text itself a name such as DOMAIN\user looks different, and
+// RedactText would miss it. The names of the fields stay.
+func (r *Redactor) JSON(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	return jsonString.ReplaceAllStringFunc(string(raw), func(quoted string) string {
+		var text string
+		if strings.HasSuffix(quoted, ":") || json.Unmarshal([]byte(quoted), &text) != nil {
+			return quoted
+		}
+		masked, _ := json.Marshal(r.RedactText(text))
+		return string(masked)
+	}), err
 }
 
 // RedactText scans a semi-structured string (such as an AttackPath hop or reachability detail),

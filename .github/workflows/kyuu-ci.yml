@@ -66,6 +66,27 @@ jobs:
           sarif_file: kyuu-ci.sarif
           category: kyuu-ci-gate
 
+  mac-firewall:
+    name: Block Addresses in the Firewall of a Mac
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Block, let expire and undo with the real pf
+        run: |
+          go test -c -o containment.test ./internal/containment
+          sudo env KYUU_PF_TEST=1 ./containment.test -test.run '^TestRealPF$' -test.v
+
   auto-release:
     needs: kyuu-gate
     # Off unless the repository variable AUTO_RELEASE is "true".

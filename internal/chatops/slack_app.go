@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -14,17 +15,18 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/notifiers"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 const (
 	defaultSlackAPIBase = "https://slack.com/api"
 
 	// Canonical Slack Block Kit action IDs.
-	SlackActionCreateGitHubIssue = "kyuu_create_github_issue"
-	SlackActionCreateLinearIssue = "kyuu_create_linear_issue"
-	SlackActionCreateIssue       = "kyuu_create_issue"
-	SlackActionApproveCFBlock    = "kyuu_approve_cf_block"
-	SlackActionAllowlist         = "kyuu_allowlist"
+	SlackActionCreateGitHubIssue = notifiers.ActionCreateGitHubIssue
+	SlackActionCreateLinearIssue = notifiers.ActionCreateLinearIssue
+	SlackActionCreateIssue       = notifiers.ActionCreateIssue
+	SlackActionApproveCFBlock    = notifiers.ActionApproveCFBlock
+	SlackActionAllowlist         = notifiers.ActionAllowlist
 
 	// DefaultCloudflareBlockMode is the default non-destructive WAF action ("managed_challenge").
 	DefaultCloudflareBlockMode = "managed_challenge"
@@ -34,60 +36,6 @@ const (
 	DefaultAllowlistTTL = 30 * 24 * time.Hour
 )
 
-// IssueActionRequest describes an approved request to create a GitHub or Linear issue from Slack.
-type IssueActionRequest struct {
-	Provider   string // "github" or "linear"
-	FindingID  string
-	ApproverID string
-	ChannelID  string
-}
-
-// IssueActionResult holds the created issue metadata returned to Slack.
-type IssueActionResult struct {
-	Identifier string
-	URL        string
-}
-
-// CloudflareBlockRequest describes a human-approved 7-day Cloudflare Managed Challenge request.
-type CloudflareBlockRequest struct {
-	SourceIP   string
-	AlertID    string
-	Mode       string
-	TTL        time.Duration
-	ExpiresAt  time.Time
-	ApproverID string
-}
-
-// CloudflareBlockResult summarizes the applied Cloudflare WAF rule.
-type CloudflareBlockResult struct {
-	RuleID    string
-	Mode      string
-	ExpiresAt time.Time
-}
-
-// AllowlistActionRequest describes a human-approved temporary finding allowlist with mandatory expiry.
-type AllowlistActionRequest struct {
-	FindingID  string
-	ExpiresAt  time.Time
-	TTL        time.Duration
-	ApproverID string
-}
-
-// AllowlistActionResult summarizes the recorded allowlist suppression.
-type AllowlistActionResult struct {
-	FindingID string
-	ExpiresAt time.Time
-}
-
-// SlackActionCallbacks binds approved Slack Block Kit actions to domain handlers without holding write credentials directly in chatops.
-type SlackActionCallbacks struct {
-	CreateIssue            func(ctx context.Context, req IssueActionRequest) (IssueActionResult, error)
-	ApproveCloudflareBlock func(ctx context.Context, req CloudflareBlockRequest) (CloudflareBlockResult, error)
-	AllowlistFinding       func(ctx context.Context, req AllowlistActionRequest) (AllowlistActionResult, error)
-	ApproveEnforcement     func(ctx context.Context, req EnforcementDecisionRequest) (EnforcementDecisionResult, error)
-	RejectEnforcement      func(ctx context.Context, req EnforcementDecisionRequest) (EnforcementDecisionResult, error)
-}
-
 // SlackApp implements Slack Socket Mode (outbound WebSocket via apps.connections.open, zero public callback URL)
 // and verified HTTP Block Kit interaction routing with AllowedApprovers + security.Ledger enforcement.
 type SlackApp struct {
@@ -96,40 +44,57 @@ type SlackApp struct {
 	SigningSecretVaultRef string // Signing secret for HTTP X-Slack-Signature verification
 	Vault                 notifiers.SecretGetter
 	Authorizer            *Authorizer
-	Callbacks             SlackActionCallbacks
+	Callbacks             ActionCallbacks
 	MinimalDetail         bool
+	Language              string // see notifiers.language
 	AllowlistTTL          time.Duration
 	NowFunc               func() time.Time
 	HTTPClient            *http.Client
+	Lost                  func(error) // called when the connection is lost and does not come back at once
 }
+
+// ErrSlackRefused means that Slack does not let the app in, and that trying again changes nothing.
+var ErrSlackRefused = errors.New("chatops(slack): Slack refuses the app")
+
+// slackPassing are the errors of apps.connections.open that end by themselves.
+var slackPassing = map[string]bool{
+	"internal_error": true, "fatal_error": true, "service_unavailable": true, "request_timeout": true,
+	"ratelimited": true, "rate_limited": true, "team_added_to_org": true,
+}
+
+// Waits between two connections.
+var (
+	slackRetryFirst = time.Second
+	slackRetryMost  = 5 * time.Minute
+)
 
 // BuildInteractiveFindingCard renders a Slack Block Kit payload for a finding with interactive buttons:
 // "Create GitHub issue", "Sync to Linear", and "Allowlist".
-func BuildInteractiveFindingCard(f core.Finding, minimal bool) map[string]any {
+func BuildInteractiveFindingCard(f core.Finding, minimal bool, language string) map[string]any {
+	l := wording.Of(language)
 	fid := f.ShortID()
 	if minimal {
 		fid = safeMinimalToken(fid, "finding", f.Asset.Host, f.Asset.Location, f.Asset.Name)
 	}
-	title := notifiers.TruncateRunes(notifiers.CleanCopy(notifiers.DefangURLsInText(f.Title)), 72)
-	if title == "" {
-		title = notifiers.CleanCopy(f.RuleID)
+	ev := core.NotificationEvent{
+		Kind:          core.NotifyAuditSummary,
+		MinimalDetail: minimal,
+		Language:      language,
+		Report:        &core.AuditReport{Findings: []core.Finding{f}, PushFindings: []core.Finding{f}},
 	}
+	sev := l.Level(f.Severity)
 	var sectionText, fallbackText string
 	if minimal {
-		sev := notifiers.PlainRiskLabel(f.Severity)
-		sectionText = fmt.Sprintf("*%s*\nView details locally: `kyuu show %s`", sev, fid)
-		fallbackText = fmt.Sprintf("KYUU finding · %s · View details locally: kyuu show %s", sev, fid)
+		sectionText = fmt.Sprintf("*%s*\n%s", sev, l.Say("locally", wording.Vars{"cmd": "`kyuu show " + fid + "`"}))
+		fallbackText = fmt.Sprintf("KYUU · %s · %s", sev, l.Say("locally", wording.Vars{"cmd": "kyuu show " + fid}))
 	} else {
-		host := notifiers.CleanCopy(firstNonEmpty(f.Asset.Host, f.Asset.Name, f.Asset.ID, "Unknown"))
-		reach := string(f.Reachability.Level)
-		if reach == "" {
-			reach = "unknown"
+		item := notifiers.FormatNotification(ev, false, notifiers.PlainRiskLabel).Findings[0]
+		host := notifiers.CleanCopy(firstNonEmpty(f.Asset.Host, f.Asset.Name, f.Asset.ID, l.Say("unknown", nil)))
+		fallbackText = notifiers.TruncateRunes(item.Title, 72)
+		sectionText = fmt.Sprintf("*%s*  %s\n%s · %s · `%s`", sev, notifiers.EscapeSlack(fallbackText), notifiers.EscapeSlack(host), l.Reach(f.Reachability.Level), fid)
+		if next := item.Next(); next != "" {
+			sectionText += "\n" + l.Say("fix", nil) + " · " + notifiers.EscapeSlack(next)
 		}
-		sectionText = fmt.Sprintf("*%s*  %s\n`%s` · `%s` · `%s`", notifiers.PlainRiskLabel(f.Severity), title, host, reach, fid)
-		if f.Remediation.TemplateID != "" {
-			sectionText += "\nFix · `" + notifiers.CleanCopy(f.Remediation.TemplateID) + "`"
-		}
-		fallbackText = notifiers.CleanCopy(title)
 	}
 
 	actionTargetID := f.Fingerprint
@@ -144,19 +109,14 @@ func BuildInteractiveFindingCard(f core.Finding, minimal bool) map[string]any {
 		{
 			"type": "actions",
 			"elements": []map[string]any{
-				slackButton("Create GitHub issue", SlackActionCreateGitHubIssue, "github:"+actionTargetID),
-				slackButton("Sync to Linear", SlackActionCreateLinearIssue, "linear:"+actionTargetID),
-				slackButton("Allowlist", SlackActionAllowlist, actionTargetID+":30d"),
+				slackButton(l.Say("createIssue", nil), SlackActionCreateGitHubIssue, "github:"+actionTargetID),
+				slackButton(l.Say("syncLinear", nil), SlackActionCreateLinearIssue, "linear:"+actionTargetID),
+				slackButton(l.Say("allowlist", nil), SlackActionAllowlist, actionTargetID+":30d"),
 			},
 		},
 	}
 
-	ev := core.NotificationEvent{
-		Kind:          core.NotifyAuditSummary,
-		MinimalDetail: minimal,
-		Report:        &core.AuditReport{Findings: []core.Finding{f}, PushFindings: []core.Finding{f}},
-	}
-	payload := map[string]any{"text": fallbackText}
+	payload := map[string]any{"text": notifiers.EscapeSlack(fallbackText)}
 	if color := notifiers.SlackColor(ev); color != "" {
 		payload["attachments"] = []map[string]any{{"color": color, "blocks": blocks}}
 	} else {
@@ -167,10 +127,12 @@ func BuildInteractiveFindingCard(f core.Finding, minimal bool) map[string]any {
 
 // BuildInteractiveIntrusionCard renders a Slack Block Kit intrusion alert card with buttons:
 // "Approve Cloudflare block" (7-day managed_challenge) and "Create GitHub issue".
-func BuildInteractiveIntrusionCard(alert core.IntrusionAlert, minimal bool) map[string]any {
+func BuildInteractiveIntrusionCard(alert core.IntrusionAlert, minimal bool, language string) map[string]any {
+	l := wording.Of(language)
 	ev := core.NotificationEvent{
 		Kind:          core.NotifyIntrusionAlert,
 		MinimalDetail: minimal,
+		Language:      language,
 		Intrusion:     &alert,
 	}
 	rendered := notifiers.FormatNotification(ev, minimal, notifiers.PlainRiskLabel)
@@ -180,7 +142,7 @@ func BuildInteractiveIntrusionCard(alert core.IntrusionAlert, minimal bool) map[
 	for _, f := range rendered.Fields {
 		blocks = append(blocks, map[string]any{
 			"type": "section",
-			"text": map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*%s*\n%s", f.Name, f.Value)},
+			"text": map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*%s*\n%s", f.Name, notifiers.EscapeSlack(f.Value))},
 		})
 	}
 	alertID := firstNonEmpty(alert.ID, "intrusion")
@@ -189,15 +151,15 @@ func BuildInteractiveIntrusionCard(alert core.IntrusionAlert, minimal bool) map[
 	}
 	var btns []map[string]any
 	if !minimal && strings.TrimSpace(alert.Event.SourceIP) != "" {
-		btns = append(btns, slackButton("Approve Cloudflare block", SlackActionApproveCFBlock, alertID+"|"+strings.TrimSpace(alert.Event.SourceIP)))
+		btns = append(btns, slackButton(l.Say("blockEdge", nil), SlackActionApproveCFBlock, alertID+"|"+strings.TrimSpace(alert.Event.SourceIP)))
 	}
 	btns = append(btns,
-		slackButton("Create GitHub issue", SlackActionCreateGitHubIssue, "github:"+alertID),
-		slackButton("Sync to Linear", SlackActionCreateLinearIssue, "linear:"+alertID),
+		slackButton(l.Say("createIssue", nil), SlackActionCreateGitHubIssue, "github:"+alertID),
+		slackButton(l.Say("syncLinear", nil), SlackActionCreateLinearIssue, "linear:"+alertID),
 	)
 	blocks = append(blocks, map[string]any{"type": "actions", "elements": btns})
 	return map[string]any{
-		"text":        rendered.PlainText,
+		"text":        notifiers.EscapeSlack(rendered.PlainText),
 		"attachments": []map[string]any{{"color": notifiers.SlackColorIntrusion, "blocks": blocks}},
 	}
 }
@@ -258,7 +220,11 @@ func (s *SlackApp) OpenConnectionURL(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("chatops(slack): apps.connections.open status %d", resp.StatusCode)
+		err := fmt.Errorf("chatops(slack): apps.connections.open status %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return "", errors.Join(ErrSlackRefused, err)
+		}
+		return "", err
 	}
 	var parsed struct {
 		OK    bool   `json:"ok"`
@@ -269,7 +235,11 @@ func (s *SlackApp) OpenConnectionURL(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("chatops(slack): decode apps.connections.open: %w", err)
 	}
 	if !parsed.OK || strings.TrimSpace(parsed.URL) == "" {
-		return "", fmt.Errorf("chatops(slack): apps.connections.open error: %s", core.SanitizeUntrustedText(parsed.Error, 120))
+		err := fmt.Errorf("chatops(slack): apps.connections.open error: %s", core.SanitizeUntrustedText(parsed.Error, 120))
+		if parsed.Error != "" && !slackPassing[parsed.Error] {
+			return "", errors.Join(ErrSlackRefused, err)
+		}
+		return "", err
 	}
 	return strings.TrimSpace(parsed.URL), nil
 }
@@ -281,41 +251,55 @@ type slackSocketEnvelope struct {
 }
 
 // RunSocketMode opens an outbound WebSocket via apps.connections.open, acknowledges Socket Mode envelopes,
-// and dispatches interactive Block Kit actions until ctx is canceled (zero public callback URL required).
+// and dispatches interactive Block Kit actions (zero public callback URL required). It connects again after
+// a lost connection, and returns only when ctx ends or Slack refuses the app.
 func (s *SlackApp) RunSocketMode(ctx context.Context) error {
-	for {
+	if s == nil {
+		return errors.New("chatops(slack): nil app")
+	}
+	if _, err := notifiers.ResolveVaultSecret(s.Vault, s.AppTokenVaultRef); err != nil {
+		return fmt.Errorf("chatops(slack): %w", err)
+	}
+	told := false
+	for wait := slackRetryFirst; ; wait = min(2*wait, slackRetryMost) {
+		began := time.Now()
+		wsURL, err := s.OpenConnectionURL(ctx)
+		if err == nil {
+			err = s.serveSocketConn(ctx, wsURL)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		wsURL, err := s.OpenConnectionURL(ctx)
-		if err != nil {
+		if errors.Is(err, ErrSlackRefused) {
 			return err
 		}
-		reconnect, err := s.serveSocketConn(ctx, wsURL)
-		if ctx.Err() != nil {
+		if time.Since(began) > slackRetryMost {
+			wait, told = slackRetryFirst, false
+		}
+		if err != nil && wait > slackRetryFirst && !told && s.Lost != nil {
+			told = true
+			s.Lost(err)
+		}
+		select {
+		case <-ctx.Done():
 			return ctx.Err()
+		case <-time.After(wait/2 + rand.N(wait)):
 		}
-		if reconnect {
-			continue
-		}
-		return err
 	}
 }
 
-func (s *SlackApp) serveSocketConn(ctx context.Context, wsURL string) (reconnect bool, err error) {
+// serveSocketConn serves one connection until it ends. nil means that Slack asked for a new one.
+func (s *SlackApp) serveSocketConn(ctx context.Context, wsURL string) error {
 	ws, err := DialWebSocket(ctx, wsURL, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer ws.Close()
 
 	for {
 		msg, err := ws.ReadMessage(ctx)
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return false, nil
-			}
-			return false, err
+			return err
 		}
 		var env slackSocketEnvelope
 		if err := json.Unmarshal(msg, &env); err != nil {
@@ -328,7 +312,7 @@ func (s *SlackApp) serveSocketConn(ctx context.Context, wsURL string) (reconnect
 		case "hello":
 			continue
 		case "disconnect":
-			return true, nil
+			return nil
 		case "interactive", "block_actions":
 			reply, _ := s.HandleInteractionPayload(ctx, env.Payload)
 			s.postResponseURLIfPresent(ctx, env.Payload, reply)
@@ -372,7 +356,7 @@ func (s *SlackApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if errors.Is(actErr, ErrUnauthorizedApprover) {
 		w.WriteHeader(http.StatusForbidden)
-	} else if actErr != nil {
+	} else if actErr != nil && !errors.Is(actErr, ErrAlreadyHandled) {
 		w.WriteHeader(http.StatusBadRequest)
 	} else {
 		w.WriteHeader(http.StatusOK)
@@ -403,113 +387,16 @@ type slackInteractionPayload struct {
 // HandleInteractionPayload authorizes the acting Slack user against AllowedApprovers, logs to security.Ledger
 // BEFORE execution, and invokes the corresponding callback.
 func (s *SlackApp) HandleInteractionPayload(ctx context.Context, payloadJSON []byte) (string, error) {
+	l := wording.Of(s.Language)
 	var p slackInteractionPayload
 	if err := json.Unmarshal(payloadJSON, &p); err != nil {
-		return "Invalid interaction payload", err
+		return l.Say("badPayload", nil), err
 	}
 	if len(p.Actions) == 0 {
-		return "No action selected", errors.New("chatops(slack): empty actions")
+		return l.Say("noAction", nil), errors.New("chatops(slack): empty actions")
 	}
-	act := p.Actions[0]
-	userID := strings.TrimSpace(p.User.ID)
-
-	switch act.ActionID {
-	case SlackActionCreateGitHubIssue, SlackActionCreateLinearIssue, SlackActionCreateIssue:
-		provider, findingID := parseProviderValue(act.ActionID, act.Value)
-		if err := s.Authorizer.AuthorizeMutation("slack", userID, MutationCreateIssue, findingID, map[string]string{
-			"provider":  provider,
-			"action_id": act.ActionID,
-		}); err != nil {
-			return "Action rejected · user not in approver allowlist", err
-		}
-		if s.Callbacks.CreateIssue == nil {
-			return "Issue handler not configured", errors.New("chatops(slack): CreateIssue callback nil")
-		}
-		res, err := s.Callbacks.CreateIssue(ctx, IssueActionRequest{
-			Provider:   provider,
-			FindingID:  findingID,
-			ApproverID: userID,
-			ChannelID:  p.Channel.ID,
-		})
-		if err != nil {
-			return "Issue creation failed", err
-		}
-		label := firstNonEmpty(res.Identifier, provider+" issue")
-		if res.URL != "" {
-			return fmt.Sprintf("Issue created · %s · %s", label, res.URL), nil
-		}
-		return fmt.Sprintf("Issue created · %s", label), nil
-
-	case SlackActionApproveCFBlock:
-		alertID, srcIP := parsePipePair(act.Value)
-		if srcIP == "" {
-			return "Missing source IP", errors.New("chatops(slack): source IP required for Cloudflare block")
-		}
-		now := s.now()
-		expiresAt := now.Add(DefaultCloudflareBlockTTL)
-		if err := s.Authorizer.AuthorizeMutation("slack", userID, MutationApproveCloudflareBlock, srcIP, map[string]string{
-			"alert_id":   alertID,
-			"mode":       DefaultCloudflareBlockMode,
-			"expires_at": expiresAt.Format(time.RFC3339),
-		}); err != nil {
-			return "Action rejected · user not in approver allowlist", err
-		}
-		if s.Callbacks.ApproveCloudflareBlock == nil {
-			return "Cloudflare mitigation handler not configured", errors.New("chatops(slack): ApproveCloudflareBlock callback nil")
-		}
-		res, err := s.Callbacks.ApproveCloudflareBlock(ctx, CloudflareBlockRequest{
-			SourceIP:   srcIP,
-			AlertID:    alertID,
-			Mode:       DefaultCloudflareBlockMode,
-			TTL:        DefaultCloudflareBlockTTL,
-			ExpiresAt:  expiresAt,
-			ApproverID: userID,
-		})
-		if err != nil {
-			return "Cloudflare mitigation failed", err
-		}
-		mode := firstNonEmpty(res.Mode, DefaultCloudflareBlockMode)
-		exp := res.ExpiresAt
-		if exp.IsZero() {
-			exp = expiresAt
-		}
-		return fmt.Sprintf("Cloudflare %s active · %s · expires %s", mode, srcIP, exp.UTC().Format("2006-01-02")), nil
-
-	case SlackActionAllowlist:
-		findingID, ttl, err := s.parseAllowlistValue(act.Value)
-		if err != nil {
-			return "Invalid allowlist expiry", err
-		}
-		expiresAt := s.now().Add(ttl)
-		if err := s.Authorizer.AuthorizeMutation("slack", userID, MutationAllowlist, findingID, map[string]string{
-			"expires_at": expiresAt.Format(time.RFC3339),
-		}); err != nil {
-			return "Action rejected · user not in approver allowlist", err
-		}
-		if s.Callbacks.AllowlistFinding == nil {
-			return "Allowlist handler not configured", errors.New("chatops(slack): AllowlistFinding callback nil")
-		}
-		res, err := s.Callbacks.AllowlistFinding(ctx, AllowlistActionRequest{
-			FindingID:  findingID,
-			TTL:        ttl,
-			ExpiresAt:  expiresAt,
-			ApproverID: userID,
-		})
-		if err != nil {
-			return "Allowlist update failed", err
-		}
-		exp := res.ExpiresAt
-		if exp.IsZero() {
-			exp = expiresAt
-		}
-		return fmt.Sprintf("Allowlisted · %s · expires %s", findingID, exp.UTC().Format("2006-01-02")), nil
-
-	case notifiers.SlackActionEnforceApprove, notifiers.SlackActionEnforceDeny:
-		return s.handleEnforcementAction(ctx, act.ActionID, act.Value, userID, p.Channel.ID)
-
-	default:
-		return "Unsupported action", fmt.Errorf("chatops(slack): unsupported action_id %q", act.ActionID)
-	}
+	act := actions{platform: "slack", authorizer: s.Authorizer, callbacks: s.Callbacks, allowlistTTL: s.AllowlistTTL, now: s.now, lang: l}
+	return act.run(ctx, press{actionID: p.Actions[0].ActionID, value: p.Actions[0].Value, userID: strings.TrimSpace(p.User.ID), channelID: p.Channel.ID})
 }
 
 func (s *SlackApp) postResponseURLIfPresent(ctx context.Context, payloadJSON []byte, text string) {
@@ -537,54 +424,6 @@ func (s *SlackApp) postResponseURLIfPresent(ctx context.Context, payloadJSON []b
 	if err == nil && resp != nil {
 		_ = resp.Body.Close()
 	}
-}
-
-func parseProviderValue(actionID, val string) (provider, findingID string) {
-	v := strings.TrimSpace(val)
-	if p, id, ok := strings.Cut(v, ":"); ok && (p == "github" || p == "linear") {
-		return p, strings.TrimSpace(id)
-	}
-	if actionID == SlackActionCreateLinearIssue {
-		return "linear", v
-	}
-	return "github", v
-}
-
-func parsePipePair(val string) (first, second string) {
-	v := strings.TrimSpace(val)
-	if a, b, ok := strings.Cut(v, "|"); ok {
-		return strings.TrimSpace(a), strings.TrimSpace(b)
-	}
-	return "", v
-}
-
-func (s *SlackApp) parseAllowlistValue(val string) (string, time.Duration, error) {
-	v := strings.TrimSpace(val)
-	defaultTTL := s.AllowlistTTL
-	if defaultTTL <= 0 {
-		defaultTTL = DefaultAllowlistTTL
-	}
-	id, rawDur, hasDur := strings.Cut(v, ":")
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return "", 0, errors.New("chatops(slack): finding ID is required")
-	}
-	if !hasDur || strings.TrimSpace(rawDur) == "" {
-		return id, defaultTTL, nil
-	}
-	dStr := strings.ToLower(strings.TrimSpace(rawDur))
-	if strings.HasSuffix(dStr, "d") {
-		var days int
-		if _, err := fmt.Sscanf(strings.TrimSuffix(dStr, "d"), "%d", &days); err != nil || days <= 0 {
-			return "", 0, errors.New("chatops(slack): allowlist expiry days must be positive")
-		}
-		return id, time.Duration(days) * 24 * time.Hour, nil
-	}
-	dur, err := time.ParseDuration(dStr)
-	if err != nil || dur <= 0 {
-		return "", 0, errors.New("chatops(slack): allowlist expiry duration must be positive")
-	}
-	return id, dur, nil
 }
 
 func (s *SlackApp) apiBase() string {

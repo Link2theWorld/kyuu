@@ -39,7 +39,7 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
   <img src="docs/brand/dashboard-dark.png" width="900" alt="KYUU 网页控制台：入侵路径、安全分、按紧急程度分的告警、服务器列表">
 </picture>
 
-<sub>网页控制台内置在同一个二进制里（<code>kyuu serve --dashboard</code>），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。加上 <code>--dashboard-interactive</code> 可以用对话派出智能体团队，并在页面里批准或撤回拦截。</sub>
+<sub>网页控制台内置在同一个二进制里（<code>kyuu serve --dashboard</code>），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。加上 <code>--dashboard-interactive</code> 可以用对话派出智能体团队，并在页面里批准或撤回拦截。来源、诱饵或工具对得上的多次攻击会归成一次安全事件，标为疑似同一伙并列出依据；每次事件一段对话，处理完自动归档。</sub>
 
 </div>
 
@@ -53,14 +53,14 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
 
 ```sh
 # Linux (amd64) — 可按需替换为 linux_arm64、darwin_arm64 或 darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.10.0/kyuu_v0.10.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0/kyuu_v0.11.0_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # 离线运行内置 3 节点靶场 + 模拟金丝雀入侵（无需连接真实服务器或 Docker）
 ./kyuu demo --simulate-intrusion --no-llm
 ```
 
-没有安全基础，可以从闯关开始：运行 `./kyuu serve --dashboard`，在浏览器打开 <http://127.0.0.1:8787/levels>。五个小关卡，每关讲一件事；最后一关修好自己服务器上的第一个问题。
+没有安全基础，可以从闯关开始：运行 `./kyuu serve --dashboard`，在浏览器打开 <http://127.0.0.1:8787/levels>。五个小关卡，每关讲一件事；最后一关修好自己服务器上的第一个问题。地图下面是战绩：段位按真实服务器上做过的事算，可以存成图片，图片里没有服务器名和地址。排行榜点了才会从项目网站读取；登记要自己在 GitHub 上提交，内容公开。
 
 <details>
 <summary>用 <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> 校验下载的文件</summary>
@@ -68,16 +68,16 @@ chmod +x kyuu
 `SHA256SUMS` 由 KYUU 的发布流程签名。先验证签名，再用它核对二进制：
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v0.10.0"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.10.0" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.11.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # 平台名要和下载的一致；macOS 上改用 `shasum -a 256 -c -`
-grep ' kyuu_v0.10.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v0.11.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 两条命令应分别输出 `Verified OK` 和 `kyuu: OK`。
@@ -103,6 +103,10 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 
 所有告警与工单可直接推送至你日常使用的工具：**Telegram、ntfy、Email、Discord、Slack、Microsoft Teams、PagerDuty、Linear、GitHub Issues、GitLab Issues、Jira Cloud、SARIF v2.1.0、JSONL 与自包含 HTML 审计报告**。
 
+消息可以用中文、英文、韩文或日文（`notifiers.language: zh-CN | en | ko | ja`，默认 `en`；初始化时用 `kyuu init --message-language zh-CN` 设置）。邮件标题方括号里的标签也会跟着变。
+
+等待批准的封锁可以在 Slack 和 Discord 的消息下面直接点“批准”或“拒绝”，只有 `chatops.allowed_approvers` 名单里的人点了才算数。Discord 的频道 Webhook 不能带按钮，要用机器人发消息，配置步骤见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#buttons-in-discord)；只有 Webhook 时，消息里写着用来批准的命令。
+
 ---
 
 ## 从安装到第一次体检
@@ -112,7 +116,7 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 ### 1. 下载 KYUU
 
 ```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.10.0/kyuu_v0.10.0_linux_amd64" -o kyuu && chmod +x kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0/kyuu_v0.11.0_linux_amd64" -o kyuu && chmod +x kyuu
 ```
 
 把 KYUU 下载到当前目录并允许它运行，后面的命令也在这个目录里运行。苹果芯片的 Mac 把 `linux_amd64` 换成 `darwin_arm64`，英特尔芯片的 Mac 换成 `darwin_amd64`，ARM 芯片的 Linux 换成 `linux_arm64`。
@@ -379,7 +383,7 @@ kyuu ask "列出高危问题" --provider antigravity
 
 可用 `kyuu init --llm-provider antigravity` 初始化，或在现有配置中设置 `llm.provider` 和 `llm.no_llm: false`，移除 API 地址和密钥引用。CLI 默认使用客户端的模型，也可用 `--llm-model` 指定。原有 `claude` 仍代表 Anthropic API。
 
-每次推理都从标准输入传递脱敏内容。客户端的登录、网络、记录和计费规则照常生效，未返回用量时按文本估算。传入 `--no-llm` 可禁用推理。此功能无需先注册 MCP。
+每次推理都从标准输入传递脱敏内容。客户端的登录、网络、记录和计费规则照常生效，用量上限按 KYUU 发出的文本估算。控制台对话使用命令行客户端时，用量由客户端的订阅限制。同一段对话由客户端接着答，脱敏后的内容会留在它自己的历史记录里。答案边写边显示，Codex 只在写完时一次给出。传入 `--no-llm` 可禁用推理。此功能无需先注册 MCP。
 
 在 `kyuu ask` 后加 `--json`，查看 `llm_used`。值为 `true` 表示查询使用了模型返回的筛选条件。值为 `false` 表示查询使用了本地规则，例如模型不可用、超出预算或输出格式无效时。
 

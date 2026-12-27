@@ -64,11 +64,11 @@ func (n *PagerDutyNotifier) Notify(ctx context.Context, ev core.NotificationEven
 			details["Intel"] = strings.Join(rendered.SummaryLines, "\n")
 		}
 		if rendered.ActionsLine != "" {
-			details["Actions"] = rendered.ActionsLine
+			details[rendered.ActionsLabel] = rendered.ActionsLine
 		}
 	}
 	pdPayload := map[string]any{
-		"summary":        TruncateRunes("INTRUSION  "+rendered.Title, 1024),
+		"summary":        TruncateRunes(rendered.Lang.Level(core.RiskIntrusion)+"  "+rendered.Title, 1024),
 		"source":         source,
 		"severity":       "critical",
 		"custom_details": details,

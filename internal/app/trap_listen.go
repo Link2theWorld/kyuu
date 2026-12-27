@@ -91,7 +91,7 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 		if err != nil {
 			return err
 		}
-		explainer = llm.NewExplainer(llm.ExplainerConfig{LLM: cfg.LLM, Client: llmClient, Store: st, Vault: vault, Registry: reg})
+		explainer = llm.NewExplainer(llm.ExplainerConfig{LLM: cfg.LLM, Client: llmClient, Store: st, Vault: vault, Registry: reg, Language: cfg.Notifiers.Language})
 	}
 
 	var outMu sync.Mutex

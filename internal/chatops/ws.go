@@ -213,6 +213,25 @@ func (c *WSConn) Close() error {
 	return err
 }
 
+// CloseWith is Close with a close code, for the side that ends a session.
+func (c *WSConn) CloseWith(code uint16) error {
+	_ = c.writeFrame(wsOpClose, binary.BigEndian.AppendUint16(nil, code))
+	c.Drop()
+	return nil
+}
+
+// Drop closes the transport connection without a close frame, which ends a session for good.
+func (c *WSConn) Drop() {
+	c.closeOnce.Do(func() { _ = c.conn.Close() })
+}
+
+// wsClosed means that the other side closed the connection. It holds its close code, or 0, and is io.EOF to errors.Is.
+type wsClosed uint16
+
+func (c wsClosed) Error() string { return fmt.Sprintf("chatops(ws): closed with code %d", uint16(c)) }
+
+func (c wsClosed) Is(target error) bool { return target == io.EOF }
+
 // ReadMessage reads the next complete text/binary message from the WebSocket connection,
 // automatically replying to Ping frames with Pong and aborting when ctx is canceled.
 func (c *WSConn) ReadMessage(ctx context.Context) ([]byte, error) {
@@ -247,7 +266,11 @@ func (c *WSConn) ReadMessage(ctx context.Context) ([]byte, error) {
 			continue
 		case wsOpClose:
 			_ = c.Close()
-			return nil, io.EOF
+			closed := wsClosed(0)
+			if len(payload) >= 2 {
+				closed = wsClosed(binary.BigEndian.Uint16(payload))
+			}
+			return nil, closed
 		case wsOpText, wsOpBinary:
 			msgBuf.Reset()
 			if msgBuf.Len()+len(payload) > maxWSFrameBytes {

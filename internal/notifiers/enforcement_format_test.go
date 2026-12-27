@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 func TestEnforcementNotices(t *testing.T) {
@@ -78,7 +79,7 @@ List: kyuu enforce list`},
 		if waits := strings.HasPrefix(got.Title, "KYUU approval needed"); waits != (c.n.Event == core.NoticePending) {
 			t.Errorf("%s: %s", name, got.Title)
 		}
-		if buttons := len(enforcementButtons(&c.n)) > 0; buttons != (c.n.Event == core.NoticePending) {
+		if buttons := len(enforcementButtons(wording.English, &c.n)) > 0; buttons != (c.n.Event == core.NoticePending) {
 			t.Errorf("%s: buttons %t", name, buttons)
 		}
 	}

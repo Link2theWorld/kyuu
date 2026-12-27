@@ -547,6 +547,11 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 		}
 	}
 
+	if norm.Predicate.Crowd != nil && mode == ModeAuto {
+		mode = ModeApproveOnly // it turns visitors away
+		asks = firstNonEmpty(asks, string(core.AskAllVisitors))
+	}
+
 	var waiting *core.EnforcementRecord
 	if reusesOpenAction(mode, actor) {
 		open, ok, oerr := c.openAction(ctx, key, now, func(rec core.EnforcementRecord) bool {
@@ -733,7 +738,7 @@ func (c *HotDeployController) writeOwnWAFRule(
 	now, expires time.Time, waiting *core.EnforcementRecord,
 ) (cloudflare.WAFAppliedRule, error) {
 	if norm.Backend != cloudflare.WAFBackendCloudflare {
-		approver, norm.RuleID = actor, firstNonEmpty(norm.RuleID, localWAFRuleID(norm.Backend, id))
+		approver, norm.RuleID = actor, firstNonEmpty(norm.RuleID, localWAFRuleID(norm, id))
 	}
 	receipts := wafShownReceipts(norm, expr, c.wafZone(norm))
 	receipts["waf.request_id"], receipts["waf.rule_id"], receipts[receiptWAFWrite] = id, norm.RuleID, wafWriteSent
@@ -1206,6 +1211,33 @@ func (c *HotDeployController) resolveWAFBackend(raw string) (string, error) {
 	return cloudflare.WAFBackendCloudflare, nil
 }
 
+// PageRuleBackend returns where a rule for one page of a site goes: Cloudflare if that is in front of the site, else the
+// nginx or Caddy beside KYUU. It is empty when neither is set up.
+func (c *HotDeployController) PageRuleBackend(atCloudflare bool) string {
+	edge := c.cfg.CloudflareGate != nil && c.cfg.CloudflareGate.Enabled()
+	local := c.cfg.LocalWAF != nil && c.cfg.LocalWAF.Enabled()
+	switch {
+	case edge && (atCloudflare || !local):
+		return cloudflare.WAFBackendCloudflare
+	case local:
+		return c.cfg.LocalWAF.Backend()
+	}
+	return ""
+}
+
+// CheckPageRule reports what keeps the nginx or Caddy beside KYUU from a rule about a page. It changes nothing.
+func (c *HotDeployController) CheckPageRule(ctx context.Context, backend string) error {
+	if backend == cloudflare.WAFBackendCloudflare || c.cfg.LocalWAF == nil {
+		return nil
+	}
+	return c.cfg.LocalWAF.CheckCrowdRule(ctx)
+}
+
+// CanStopVisitors reports whether a rule of the website has somewhere to go: Cloudflare, or the nginx or Caddy beside KYUU.
+func (c *HotDeployController) CanStopVisitors() bool {
+	return c.cfg.CloudflareGate != nil && c.cfg.CloudflareGate.Enabled() || c.cfg.LocalWAF != nil && c.cfg.LocalWAF.Enabled()
+}
+
 // reusesOpenAction reports whether an action that is already open stands in for the same request. In auto mode this
 // holds for automatic defense only: a person who applies a rule again wants the new lifetime.
 func reusesOpenAction(mode Mode, actor string) bool {
@@ -1368,6 +1400,8 @@ func wafSubject(spec cloudflare.WAFRuleSpec) string {
 		return p.SourceCIDRs[0]
 	case len(p.PathPrefixes) > 0:
 		return p.PathPrefixes[0]
+	case p.Crowd != nil:
+		return strings.Join(append(slices.Clone(p.Methods), p.Crowd.Path), " ")
 	case len(p.UserAgentContains) > 0:
 		return "ua:" + p.UserAgentContains[0]
 	case len(p.HeaderExists) > 0:

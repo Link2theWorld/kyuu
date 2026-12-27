@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/netip"
 	"path"
 	"slices"
 	"sort"
@@ -14,15 +15,18 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/forensics"
+	"github.com/Link2theWorld/kyuu/internal/incident"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/topology"
 	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 const (
 	maxHomeEvents  = 12
 	maxHomeSources = 5
+	maxGrouped     = 300 // intrusions looked at for incidents
 )
 
 // Values of HomeResponse.Audit.
@@ -59,6 +63,7 @@ type HomeResponse struct {
 	Setup       *ServerSetup            `json:"setup"`    // null where this page cannot connect a server
 	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
+	Incidents   []HomeIncident          `json:"incidents"`
 	Alerts      []HomeAlert             `json:"alerts"`
 	Fixed       int                     `json:"fixed"` // problems that an audit found and a later one did not
 	Servers     []HomeServer            `json:"servers"`
@@ -76,8 +81,20 @@ type HomeResponse struct {
 	Blocking    HomeBlocking            `json:"blocking"`
 	Actions     []EnforcementActionView `json:"actions"`
 	Abuse       *HomeAbuse              `json:"abuse,omitempty"` // missing when this process prepares no reports
+	Record      *HomeRecord             `json:"record"`          // null for sample data and before the vault is open
 	Engine      string                  `json:"engine"`
 	Engines     []ChatEngine            `json:"engines"`
+	TakesKey    bool                    `json:"takes_key,omitempty"` // this page may enter an API key
+}
+
+// HomeRecord is what the person has done with KYUU so far. It names no server and no address.
+type HomeRecord struct {
+	Since    string `json:"since"`    // day of the first of these, "2006-01-02"
+	Fixed    int    `json:"fixed"`    // problems that an audit found and a later one did not
+	Decoys   int    `json:"decoys"`   // decoys that were put in place
+	Caught   int    `json:"caught"`   // different attackers that touched a decoy
+	Reported int    `json:"reported"` // of these, the ones whose provider got a report
+	Rank     int    `json:"rank"`     // 0 to 5
 }
 
 // HomeAudits is the state of the audits that this process runs.
@@ -99,15 +116,30 @@ type HomeCommands struct {
 // HomeIntrusion groups every use of internal decoys by one address on one host. At and File describe the latest use.
 // Steps marks which response steps are done.
 type HomeIntrusion struct {
-	ID      string `json:"id"`
-	Count   int    `json:"count"`
-	Host    string `json:"host"`
-	IP      string `json:"ip"`
-	Country string `json:"cc"`
-	At      string `json:"at"`
-	Decoy   string `json:"decoy"`
-	File    string `json:"file"`
-	Steps   []bool `json:"steps"`
+	ID       string `json:"id"`
+	Count    int    `json:"count"`
+	Host     string `json:"host"`
+	IP       string `json:"ip"`
+	Country  string `json:"cc"`
+	At       string `json:"at"`
+	Decoy    string `json:"decoy"`
+	File     string `json:"file"`
+	Steps    []bool `json:"steps"`
+	Incident string `json:"incident"`
+	Apart    bool   `json:"apart,omitempty"` // a person took it out of its incident
+}
+
+// HomeIncident is one or more intrusions that probably have the same people behind them. Its ID is that of its first one.
+type HomeIncident struct {
+	ID         string   `json:"id"`
+	Intrusions []string `json:"intrusions"` // newest first
+	Hosts      []string `json:"hosts"`
+	IPs        []string `json:"ips"`
+	Why        []string `json:"why"` // what connects them, see package incident
+	From       string   `json:"from"`
+	At         string   `json:"at"`     // the last use of a decoy
+	Probes     int      `json:"probes"` // that these addresses made at decoys on the outside
+	Handled    bool     `json:"handled"`
 }
 
 // HomeAlert is one active finding. Rule and Vars select and fill the plain-language title.
@@ -195,6 +227,7 @@ func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 		setup := s.cfg.Servers.ServerSetup()
 		home.Setup = &setup
 	}
+	home.TakesKey = s.takesAPIKey(r) && slices.ContainsFunc(home.Engines, func(e ChatEngine) bool { return e.ID == "api" })
 	s.writeJSON(w, status, home)
 }
 
@@ -323,11 +356,185 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		steps = s.cfg.Chat.IntrusionSteps()
 		out.Engine, out.Engines = s.cfg.Chat.Engines()
 	}
-	s.fillDecoyActivity(&out, decoys, events, steps, now)
+	verified, err := s.cfg.Store.VerifiedTrapEvents(ctx)
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	used := s.fillDecoyActivity(&out, decoys, events, verified, steps, now)
 	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
-	out.Abuse, err = s.homeAbuse(ctx)
-	return out, err
+
+	var reports []core.AbuseReport
+	switch {
+	case s.cfg.Abuse != nil:
+		reports, err = s.cfg.Store.ListAbuseReports(ctx)
+		if err != nil {
+			return HomeResponse{}, err
+		}
+		out.Abuse = s.homeAbuseFrom(reports)
+	case !out.Sample && !out.Locked:
+		reports, err = s.cfg.Store.ListAbuseReports(ctx, core.AbuseSent, core.AbuseByHand)
+		if err != nil {
+			return HomeResponse{}, err
+		}
+	}
+	if !out.Sample && !out.Locked {
+		out.Record, err = s.homeRecord(ctx, out.Checked, facts, findings, fixed, decoys, used, events, reports, defense.Blocking.Owners, now)
+		if err != nil {
+			return HomeResponse{}, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) homeRecord(
+	ctx context.Context,
+	checked int,
+	facts []core.Fact,
+	findings []core.Finding,
+	fixed int,
+	decoys []core.IssuedTrap,
+	used map[string]bool,
+	events []core.TrapTriggerEvent,
+	reports []core.AbuseReport,
+	liveOwners []HomeOwner,
+	now time.Time,
+) (*HomeRecord, error) {
+	hist, err := s.cfg.Store.RecordHistory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	own, err := s.recordOwnPrefixes(ctx, liveOwners)
+	if err != nil {
+		return nil, err
+	}
+
+	earliest := hist.Since
+	earlier := func(t time.Time) {
+		if !t.IsZero() && (earliest.IsZero() || t.Before(earliest)) {
+			earliest = t.UTC()
+		}
+	}
+
+	audited := checked > 0 || hist.Audited
+	if checked > 0 {
+		for _, f := range facts {
+			if f.Kind == "host.meta" {
+				earlier(f.CollectedAt)
+			}
+		}
+	}
+	for _, f := range findings {
+		if f.Status == core.StatusFixed && !f.Live() && f.RuleID != zerotrust.RuleUnconfirmedChange {
+			earlier(f.FirstSeenAt)
+		}
+	}
+
+	decoysCount := 0
+	for _, t := range decoys {
+		if !t.Active && !used[t.ID] {
+			continue
+		}
+		decoysCount++
+		earlier(t.CreatedAt)
+	}
+
+	caught := make(map[string]bool)
+	for _, ev := range events {
+		if ev.SelfTest || ev.PublicScanner || ev.TriggeredAt.After(now) {
+			continue
+		}
+		intrusion := ev.Tier == core.TrapTierInternal && ev.Kind == core.TrapEventIntrusion
+		probe := ev.Tier == core.TrapTierExternal && ev.Kind == core.TrapEventRecon
+		if !intrusion && !probe {
+			continue
+		}
+		src := strings.TrimSpace(ev.SourceIP)
+		if src == "" {
+			continue
+		}
+		if p, err := core.ParseAddrOrPrefix(src); err == nil && slices.ContainsFunc(own, p.Overlaps) {
+			continue
+		}
+		caught[core.ClientKey(src)] = true
+		earlier(ev.TriggeredAt)
+	}
+
+	reported := 0
+	for _, r := range reports {
+		if r.Status != core.AbuseSent && r.Status != core.AbuseByHand {
+			continue
+		}
+		reported++
+		if !r.SentAt.IsZero() {
+			earlier(r.SentAt)
+		} else {
+			earlier(r.CreatedAt)
+		}
+	}
+
+	rec := &HomeRecord{
+		Fixed:    fixed + hist.Fixed,
+		Decoys:   decoysCount,
+		Caught:   len(caught) + hist.Caught,
+		Reported: reported,
+	}
+	if !earliest.IsZero() {
+		rec.Since = earliest.UTC().Format("2006-01-02")
+	}
+	if audited {
+		rec.Rank = 1
+		if rec.Fixed > 0 {
+			rec.Rank = 2
+			if rec.Decoys > 0 {
+				rec.Rank = 3
+				if rec.Caught > 0 {
+					rec.Rank = 4
+					if rec.Reported > 0 {
+						rec.Rank = 5
+					}
+				}
+			}
+		}
+	}
+	return rec, nil
+}
+
+// recordOwnPrefixes lists the owner and allowlisted networks excluded from HomeRecord.Caught.
+func (s *Server) recordOwnPrefixes(ctx context.Context, liveOwners []HomeOwner) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	add := func(raw string) {
+		if p, err := core.ParseAddrOrPrefix(raw); err == nil {
+			out = append(out, p)
+		}
+	}
+	if s.cfg.AppConfig != nil {
+		for _, raw := range s.cfg.AppConfig.Enforcement.AllowCIDRs {
+			add(raw)
+		}
+		for _, raw := range s.cfg.AppConfig.AutoDefense.IgnoreCIDRs {
+			add(raw)
+		}
+		for _, t := range s.cfg.AppConfig.Targets {
+			add(t.Host)
+			add(t.PublicIP)
+		}
+	}
+	owners, err := s.cfg.Store.Owners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range owners {
+		if !o.Removed && o.How != core.SeenVisitors {
+			add(o.Address)
+		}
+	}
+	for _, o := range liveOwners {
+		if o.How != core.SeenVisitors {
+			add(o.Address)
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) command(args ...string) string {
@@ -380,7 +587,7 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			Urgency:  urgencyOf(v.Severity),
 			Host:     v.AssetLabel,
 			Rule:     v.RuleID,
-			Vars:     alertVars(f, v),
+			Vars:     wording.AlertVars(f),
 			Raw:      v.Title,
 			Before:   v.Before,
 			Commands: commands,
@@ -408,135 +615,6 @@ func urgencyRank(u string) int {
 	default:
 		return 2
 	}
-}
-
-// alertVars picks the names a plain-language alert title may mention.
-func alertVars(f core.Finding, v FindingView) map[string]string {
-	ev := v.Evidence
-	first := func(keys ...string) string {
-		for _, k := range keys {
-			switch val := ev[k].(type) {
-			case string:
-				if strings.TrimSpace(val) != "" {
-					return val
-				}
-			case float64:
-				return strconv.FormatInt(int64(val), 10)
-			case int:
-				return strconv.Itoa(val)
-			}
-		}
-		return ""
-	}
-	vars := make(map[string]string)
-	put := func(key, val string) {
-		if val = escapeUntrustedField(val, 60); val != "" {
-			vars[key] = val
-		}
-	}
-	if f.Live() {
-		put("ip", first("client"))
-		put("f", first("file"))
-		put("n", first("requests_per_minute", "clients", "count"))
-		return vars
-	}
-	put("u", firstNonEmpty(first("username", "principal", "user", "account"), f.Asset.Name))
-	if v.Vuln != nil && v.Vuln.Package != "" {
-		name := v.Vuln.Package
-		if svc, ok := core.ServiceNamed(name); ok {
-			name = svc.Display
-		}
-		put("p", name)
-		put("v", v.Vuln.FixedVersion)
-	} else {
-		put("p", firstNonEmpty(
-			serviceName(first("service"), first("process"), first("package"), portOf(first("port"))),
-			first("container", "workload", "package", "tool", "parent_comm", "process_name", "comm"), f.Asset.Name))
-	}
-	put("port", first("port"))
-	kind := exposureKind(ev)
-	if v.Vuln != nil && f.IsKEV() && (!f.Reachability.IsPublic() || f.Vuln.Local || ev["loaded_by"] != nil) {
-		kind = "used" // strangers are not known to reach it
-	}
-	put("kind", kind)
-	if file := first("location", "path", "compose_path", "manifest_path", "file"); file != "" {
-		put("f", path.Base(strings.ReplaceAll(file, `\`, "/")))
-	} else if f.Asset.Location != "" {
-		put("f", path.Base(strings.ReplaceAll(f.Asset.Location, `\`, "/")))
-	}
-	put("n", strconv.Itoa(max(1, listLen(ev["containers"]), listLen(ev["privileged_containers"]), listLen(ev["docker_sock_containers"]))))
-	return vars
-}
-
-func listLen(v any) int {
-	switch list := v.(type) {
-	case []any:
-		return len(list)
-	case []string:
-		return len(list)
-	default:
-		return 0
-	}
-}
-
-func portOf(raw string) int {
-	n, _ := strconv.Atoi(raw)
-	return n
-}
-
-// localNames are the copy keys of products whose Chinese name differs.
-var localNames = map[string]string{"bt-panel": "p:bt", "qinglong": "p:qinglong", "safeline": "p:safeline", "xunlei": "p:xunlei"}
-
-// serviceName names a port. A "p:" prefix is a copy key the browser translates; anything else is a product name.
-func serviceName(service, process, pkg string, port int) string {
-	for _, raw := range []string{service, process, pkg} {
-		switch svc, ok := core.ServiceNamed(raw); {
-		case !ok:
-		case svc.Kind == core.ServiceSSH:
-			return "p:ssh"
-		case svc.Kind == core.ServiceWeb:
-			return "p:web"
-		case localNames[svc.Slug] != "":
-			return localNames[svc.Slug]
-		default:
-			return svc.Display
-		}
-	}
-	id := strings.ToLower(strings.TrimSpace(service + " " + process))
-	switch {
-	case port == 22 || strings.Contains(id, "ssh"):
-		return "p:ssh"
-	case port == 80 || port == 443 || strings.Contains(id, "haproxy") || strings.Contains(id, "envoy"):
-		return "p:web"
-	case port == 3389:
-		return "p:rdp"
-	case port == 445 || port == 139:
-		return "p:share"
-	case port == 5985 || port == 5986:
-		return "p:winrm"
-	case port == 25 || port == 465 || port == 587:
-		return "p:mail"
-	case port == 53:
-		return "p:dns"
-	case process == "docker-proxy" || process == "rootlesskit":
-		return firstNonEmpty(service, "Docker")
-	case core.ContainerProcess(process):
-		return firstNonEmpty(service, "Podman")
-	}
-	return firstNonEmpty(service, process)
-}
-
-// exposureKind says what strangers reach, for the title of the alert: the kind of the service, "_open" added when it asks
-// for no login, or "guess" when only the number of the port speaks for the service.
-func exposureKind(ev map[string]any) string {
-	if guess, _ := ev["service_guess"].(bool); guess {
-		return "guess"
-	}
-	kind, _ := ev["service_kind"].(string)
-	if asks, known := ev["auth_enabled"].(bool); known && !asks && kind != "" {
-		kind += "_open"
-	}
-	return kind
 }
 
 func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, []string) {
@@ -594,7 +672,7 @@ func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, [
 			continue
 		}
 		p := HomePort{
-			Name:  escapeUntrustedField(serviceName(n.Metadata["service"], n.Metadata["process"], n.Metadata["ai_service"], n.Port), 40),
+			Name:  escapeUntrustedField(wording.ServiceName(n.Metadata["service"], n.Metadata["process"], n.Metadata["ai_service"], n.Port), 40),
 			Port:  n.Port,
 			Alert: worst(n.FindingIDs),
 		}
@@ -668,6 +746,7 @@ func osName(id string) string {
 type IntrusionProgress struct {
 	Done      [intrusionStepCount]bool `json:"done"`
 	UpdatedAt time.Time                `json:"updated_at"`
+	Apart     bool                     `json:"apart,omitempty"` // a person took it out of its incident
 }
 
 // Steps returns the marked steps. A decoy used again after every step was done starts over.
@@ -717,7 +796,51 @@ func countryCode(raw string) string {
 	return c
 }
 
-func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, events []core.TrapTriggerEvent, steps map[string]IntrusionProgress, now time.Time) {
+// addNew appends a value that is not in the list yet, up to a number that an attacker cannot raise.
+func addNew(list []string, v string) []string {
+	if v == "" || len(list) >= 32 || slices.Contains(list, v) {
+		return list
+	}
+	return append(list, v)
+}
+
+// incidentsOf groups the intrusions, which come newest first. Very old ones stay alone.
+func incidentsOf(intrusions []HomeIntrusion, attacks map[string]*incident.Attack, probes map[string]int) []HomeIncident {
+	list := make([]incident.Attack, min(len(intrusions), maxGrouped))
+	at := make(map[string]*HomeIntrusion, len(intrusions))
+	for i := range intrusions {
+		at[intrusions[i].ID] = &intrusions[i]
+		if i < len(list) {
+			list[i] = *attacks[intrusions[i].ID]
+		}
+	}
+	groups := incident.Group(list)
+	for _, x := range intrusions[len(list):] {
+		groups = append(groups, incident.Incident{ID: x.ID, Attacks: []string{x.ID}})
+	}
+	out := make([]HomeIncident, 0, len(groups))
+	for _, in := range groups {
+		view := HomeIncident{ID: in.ID, Intrusions: in.Attacks, Hosts: []string{}, IPs: []string{}, Why: append([]string{}, in.Why...), Handled: true}
+		first := attacks[in.ID].First
+		view.From, view.At = first.UTC().Format(time.RFC3339), at[in.Attacks[0]].At
+		for _, id := range in.Attacks {
+			x := at[id]
+			x.Incident, x.Apart = in.ID, attacks[id].Apart
+			view.Handled = view.Handled && !slices.Contains(x.Steps, false)
+			if !slices.Contains(view.Hosts, x.Host) {
+				view.Hosts = append(view.Hosts, x.Host)
+			}
+			if !slices.Contains(view.IPs, x.IP) {
+				view.IPs = append(view.IPs, x.IP)
+				view.Probes += probes[x.IP]
+			}
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
+func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, events []core.TrapTriggerEvent, verified map[string]bool, steps map[string]IntrusionProgress, now time.Time) map[string]bool {
 	byID := make(map[string]core.IssuedTrap, len(decoys))
 	byToken := make(map[string]core.IssuedTrap, len(decoys))
 	for _, t := range decoys {
@@ -733,6 +856,8 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 	used := make(map[string]bool)
 	countries := make(map[string]int)
 
+	attacks := make(map[string]*incident.Attack) // by intrusion ID
+	probes := make(map[string]int)               // by address
 	seen := make(map[string]int)
 	blocked := make(map[[2]string]bool) // target ID and address
 	for _, a := range out.Actions {
@@ -768,6 +893,16 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 			used[trap.ID] = true
 			view.Kind = "intrusion"
 			view.Path = escapeUntrustedField(core.DefangURL(trap.Location), 120)
+			attack := attacks[id]
+			if attack == nil {
+				attack = &incident.Attack{ID: id, Host: host, IP: ip, Last: ev.TriggeredAt, Apart: steps[id].Apart}
+				attacks[id] = attack
+			}
+			attack.First = ev.TriggeredAt // the events are newest first
+			attack.Verified = attack.Verified || verified[ev.ID]
+			attack.Decoys = addNew(attack.Decoys, firstNonEmpty(ev.TokenID, trap.TokenID))
+			attack.Tools = addNew(attack.Tools, ev.UserAgent)
+			attack.ReadBy = addNew(attack.ReadBy, traps.ReadNetwork(ev))
 			if i, ok := seen[id]; ok {
 				out.Intrusions[i].Count++
 			} else {
@@ -788,6 +923,7 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 				})
 			}
 		} else {
+			probes[view.IP]++
 			age := now.Sub(ev.TriggeredAt)
 			if h := int(age / time.Hour); h < 24 {
 				out.Hours[23-h]++
@@ -802,6 +938,8 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 			out.Events = append(out.Events, view)
 		}
 	}
+
+	out.Incidents = incidentsOf(out.Intrusions, attacks, probes)
 
 	out.Sources = make([]HomeSource, 0, len(countries))
 	for cc, n := range countries {
@@ -836,4 +974,5 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 		}
 		return a.Host < b.Host
 	})
+	return used
 }

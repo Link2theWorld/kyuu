@@ -573,6 +573,20 @@ Not tried: it is a change in the code of a program.
 1. its nginx.conf has server_tokens build, see nginx-line
 2. its nginx.conf has server_tokens off
 
+## Log the address of the visitor in place of the proxy's
+
+`PROXY-03/visitor-address`
+
+| Setup | Ubuntu 22.04 | Ubuntu 24.04 | Ubuntu 26.04 | Debian 12 | Debian 13 | Rocky Linux 8 | Rocky Linux 9 | Rocky Linux 10 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Apache package behind Cloudflare | ✓ apache_cloudflare | ✓ apache_cloudflare | ✓ apache_cloudflare | ✓ apache_cloudflare | ✓ apache_cloudflare | ✓ apache_cloudflare | ✓ apache_cloudflare | ✓ apache_cloudflare |
+| Apache package behind nginx on the same server | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache |
+| Apache package behind nginx on the same server, which does not say who the visitor is | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache | ✓ apache |
+| Caddy package behind Cloudflare | ✓ caddy_cloudflare | ✓ caddy_cloudflare | ✓ caddy_cloudflare | ✓ caddy_cloudflare | ✓ caddy_cloudflare | ✓ caddy_cloudflare | ✓ caddy_cloudflare | ✓ caddy_cloudflare |
+| Caddy package with an email address in its options, behind nginx on the same server | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy | ✓ caddy |
+| nginx package behind a proxy in the private network | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
+| nginx package behind Cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare |
+
 ## Hide the description of an API
 
 `RECON-01/hide-api-description`

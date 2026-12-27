@@ -47,11 +47,16 @@ A plan without commands has to give the reason that the setup expects. Once a pe
 | `lost-rules` | The owner loads his firewall again, runs `nft flush ruleset`, restarts the server. The rules come back with the same end |
 | `limit` | With a rate limit on port 80, a page with 70 files takes at most twice as long, and a flood does not get through |
 | `container-port` | Two containers have crossed ports. Closing one port closes the container behind it and no other |
+| `container-source` | With nftables and with iptables, an address, a /64 and a list are blocked. None of them reaches a port that Docker publishes, over IPv4 and IPv6, and open connections end. Others still reach it, and after the undo everybody does |
+| `ipv6` | An attacker comes over IPv6. KYUU blocks the /64, so another address of it is shut out too, and lets it in again. The administrator over IPv6 stays logged in and can log in anew |
+| `botnet` | KYUU blocks the sources of one attack as a list, over IPv4 and IPv6, on the server and on the ports of containers |
 | `stop` | `kyuu enforce off` leaves nothing and names the server that does not answer. Nothing comes back |
 
 After each case the rules of the owner are the ones from before, and the administrator can log in.
 
 `go test ./internal/containment` plays blocks, undos, restarts, lost answers and wrong clocks against simulated servers in random orders. `KYUU_ORDERS` sets how many, and `KYUU_ORDER` plays one and prints what happens in it. `KYUU_STEPS` sets how many requests compare the simulated servers with `kyuu-enforce.sh`.
+
+The firewall of a Mac is not in the lab. The job `mac-firewall` of the workflow for pull requests runs `TestRealPF` on a runner of GitHub: it blocks an address, a /64 and a list with the pf of that Mac, waits for the end and undoes everything. The test changes `/etc/pf.conf` and starts only as root with `KYUU_PF_TEST=1`. Do not run it on a computer that you use.
 
 ## Beyond Linux servers
 

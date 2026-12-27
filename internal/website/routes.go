@@ -25,6 +25,8 @@ type Route struct {
 	Match []string `json:"match,omitempty"`
 	// Sum is the checksum of File, which tells whether Line is still right.
 	Sum string `json:"sum,omitempty"`
+	// Silent is true when the header X-Forwarded-For does not end with the address of whoever connected here.
+	Silent bool `json:"silent,omitempty"`
 }
 
 // URL is the address of the route. host stands in for a website without a name.
@@ -110,7 +112,9 @@ func (f *Front) nginxRoutes() []Route {
 					}
 					if site.Path != "" {
 						site.File, site.Line, site.Fits = l.file, l.line, l.alone
-						out = append(out, routeOf(site, to))
+						r := routeOf(site, to)
+						r.Silent = !tellsVisitor(http.block, srv.block, l.block)
+						out = append(out, r)
 					}
 				}
 			}
@@ -118,6 +122,25 @@ func (f *Front) nginxRoutes() []Route {
 		}
 	}
 	return out
+}
+
+// tellsVisitor reports whether the header X-Forwarded-For that nginx sends on ends with the address of whoever connected.
+// A block with a header of its own takes over none of those outside.
+func tellsVisitor(blocks ...[]*directive) bool {
+	tells := false
+	for _, block := range blocks {
+		own := false
+		for _, d := range block {
+			if d.name() != "proxy_set_header" {
+				continue
+			}
+			if !own {
+				own, tells = true, false
+			}
+			tells = tells || d.arg(1) == "x-forwarded-for" && d.arg(2) == "visitor"
+		}
+	}
+	return tells
 }
 
 // values returns the variables that blocks set.
@@ -411,15 +434,20 @@ func (c *caddySite) alone(block []*directive, proxy *directive, to []string) (pa
 	})
 }
 
-// believes returns the networks from which nginx or Apache takes a request with the address of somebody else: whoever
+// believes returns the networks from which the web server takes a request with the address of somebody else: whoever
 // connects from there says himself which address he has.
 func (f *Front) believes() []string {
 	var out []string
 	var walk func(block []*directive)
 	walk = func(block []*directive) {
 		for _, d := range block {
-			if d.name() == "set_real_ip_from" || d.name() == "remoteipinternalproxy" {
-				for _, from := range d.words[1:] {
+			switch d.name() {
+			case "set_real_ip_from", "remoteipinternalproxy", "remoteiptrustedproxy", "trusted_proxies":
+				words := d.words[1:]
+				if slices.Contains(words, "private_ranges") { // what Caddy calls them
+					words = append(slices.Clone(words), "192.168.0.0/16", "172.16.0.0/12", "10.0.0.0/8", "127.0.0.1/8", "fd00::/8", "::1")
+				}
+				for _, from := range words {
 					p, err := netip.ParsePrefix(from)
 					if a, notOne := netip.ParseAddr(from); notOne == nil {
 						p, err = netip.PrefixFrom(a, a.BitLen()), nil

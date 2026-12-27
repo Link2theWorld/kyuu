@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
+	"github.com/Link2theWorld/kyuu/internal/chatops"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
@@ -775,6 +776,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Store:    st,
 			Vault:    vault,
 			Registry: reg,
+			Language: cfg.Notifiers.Language,
 		})
 	}
 
@@ -853,15 +855,19 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		enforceRT = checkRT
 	}
 	var (
-		dashMu  sync.RWMutex
-		dashSrv *dashboard.Server
+		dashMu    sync.RWMutex
+		dashSrv   *dashboard.Server
+		dashChats *dashboardChat
 	)
 	publishDashEvent := func(ev dashboard.StreamEvent) {
 		dashMu.RLock()
-		srv := dashSrv
+		srv, chats := dashSrv, dashChats
 		dashMu.RUnlock()
 		if srv != nil {
 			srv.PublishEvent(ev)
+		}
+		if chats != nil && ev.Kind == "intrusion" {
+			chats.noticed()
 		}
 	}
 
@@ -1259,6 +1265,10 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 		dashMu.Lock()
 		dashSrv = builtDash
+		if c, ok := chat.(*dashboardChat); ok {
+			dashChats = c
+			c.watch()
+		}
 		dashMu.Unlock()
 	}
 
@@ -1269,6 +1279,12 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			return err
 		}
 		attachEnforcementCallbacks(chatRuntime, g, cfg, vault, ledger, ownerRT)
+		chatRuntime.discord.Lost = func(err error) { writeOut(lostChat("Discord", err)) }
+		chatRuntime.slack.Lost = func(err error) { writeOut(lostChat("Slack", err)) }
+		defer func() {
+			cancel()
+			chatRuntime.discord.Close()
+		}()
 	}
 
 	if opts.Once {
@@ -1454,7 +1470,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		if cfg.ChatOps.Slack.Enabled {
 			writeOut(" KYUU chatops · Slack Socket Mode outbound session active")
 			go func() {
-				if sErr := chatRuntime.slack.RunSocketMode(ctx); sErr != nil && !errors.Is(sErr, context.Canceled) {
+				sErr := chatRuntime.slack.RunSocketMode(ctx)
+				switch {
+				case errors.Is(sErr, chatops.ErrSlackRefused): // a token that was reset does not end the rest
+					writeOut(" KYUU chatops · no connection to Slack · " + core.SanitizeUntrustedText(sErr.Error(), 200))
+				case sErr != nil && !errors.Is(sErr, context.Canceled):
 					errCh <- sErr
 				}
 			}()
@@ -1462,7 +1482,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		if cfg.ChatOps.Discord.Enabled {
 			writeOut(" KYUU chatops · Discord Gateway outbound session active")
 			go func() {
-				if dErr := chatRuntime.discord.RunGateway(ctx); dErr != nil && !errors.Is(dErr, context.Canceled) {
+				dErr := chatRuntime.discord.RunGateway(ctx)
+				switch {
+				case errors.Is(dErr, chatops.ErrDiscordRefused): // a token that was reset does not end the rest
+					writeOut(" KYUU chatops · no connection to Discord · " + core.SanitizeUntrustedText(dErr.Error(), 200))
+				case dErr != nil && !errors.Is(dErr, context.Canceled):
 					errCh <- dErr
 				}
 			}()

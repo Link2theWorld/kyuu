@@ -41,7 +41,7 @@ export const LEVELS = [
     name: ['收钥匙', 'Collect the keys', '키 회수', '鍵の回収'],
     goal: ['收回没人认领的登录钥匙', 'Take back the login keys that nobody owns', '주인 없는 로그인 키 회수하기', '持ち主のいないログイン鍵を回収する'],
     title: ['旧钥匙都收了', 'The old keys are gone', '오래된 키를 모두 회수했습니다', '古い鍵をすべて回収しました'],
-    learn: ['人走了，钥匙不会自己失效。', 'People leave, but their keys keep working.', '사람은 떠나도 키는 저절로 없어지지 않습니다.', '人が去っても、鍵は勝手に無効になりません。'],
+    learn: ['人走了，钥匙不会自己失效。', 'People leave, but their keys keep working.', '사람은 떠나도 키는 저절로 무효가 되지 않습니다.', '人が去っても、鍵は勝手に無効になりません。'],
     use: ['打开「{alerts}」，找没人认领的钥匙。', 'Open {alerts} and look for keys that nobody owns.', '“{alerts}”를 열고 주인 없는 키를 찾아보세요.', '「{alerts}」を開き、持ち主のいない鍵を探します。'],
     hook: ['他还会再来。给他留点东西。', 'He will be back. Leave something for him.', '공격자는 다시 옵니다. 선물을 하나 남겨 둡시다.', '攻撃者はまた来ます。何か置いておきましょう。'],
     next: ['去放诱饵', 'Set the decoys', '미끼 놓으러 가기', 'おとりを置きに行く'],
@@ -70,7 +70,7 @@ export const LEVELS = [
 // no: why it is not the first one to fix.
 const OUT_KEY = ['他碰得到，但得先有钥匙。还有更急的。', 'He can reach it, but he needs a key first. Something else is more urgent.', '손은 닿지만 먼저 키가 있어야 합니다. 더 급한 것이 있습니다.', '手は届きますが、先に鍵が要ります。もっと急ぐものがあります。'];
 const INSIDE = ['他在街上碰不到这个。先修他碰得到的。', 'He can’t reach this from the street. First fix what he can reach.', '거리에서는 손이 닿지 않습니다. 닿는 것부터 고치세요.', '通りからは手が届きません。届くものを先に直します。'];
-const part = (name) => [`${name} 组件有漏洞`, `The component ${name} has a flaw`, `구성 요소 ${name}에 취약점이 있습니다`, `部品の ${name} に脆弱性があります`];
+const part = (name) => [`${name} 组件有漏洞`, `The component ${name} has a flaw`, `구성 요소 ${name}에 취약점이 있습니다`, `コンポーネント ${name} に脆弱性があります`];
 export const PROBLEMS = [
   { id: 'bcff90f1', host: 'host-01', icon: 'key', out: true, no: OUT_KEY, t: ['deploy_old 的登录钥匙没人认领', 'Nobody owns the login key for deploy_old', 'deploy_old의 로그인 키에 주인이 없습니다', 'deploy_old のログイン鍵に持ち主がいません'] },
   { id: '5677d96d', host: 'host-01', icon: 'door', out: true, no: OUT_KEY, t: ['远程登录对全网开放', 'Remote login is open to the internet', '원격 로그인이 인터넷에 열려 있습니다', 'リモートログインが外部に公開されています'] },
@@ -176,7 +176,7 @@ export const RESPONSE = {
     ],
   },
   last: {
-    title: ['封住了。\n可他翻过 {h}。', 'Blocked.\nBut he searched {h}.', '차단했습니다.\n하지만 뒤진 곳이 있습니다: {h}', 'ブロックしました。\nでも {h} の中を見られています。'],
+    title: ['封住了。\n可他翻过 {h}。', 'Blocked.\nBut he searched {h}.', '차단했습니다.\n하지만 뒤진 곳이 있습니다: {h}', 'ブロックしました。\nでも {h} の中を調べられました。'],
     sub: ['接下来做什么？', 'What comes next?', '다음은 무엇을 할까요?', '次は何をしますか？'],
     options: [
       { id: 'change', icon: 'key', ok: true, t: ['换掉 {h} 的密码', 'Change the passwords on {h}', '{h}의 비밀번호 바꾸기', '{h} のパスワードを変更'] },

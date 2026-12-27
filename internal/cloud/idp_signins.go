@@ -54,6 +54,7 @@ const (
 	signInCollectionLimit = 10 * time.Minute
 	// Okta ends a System Log query after 30 seconds: https://developer.okta.com/docs/reference/system-log-query/
 	signInRequestTimeout = 60 * time.Second
+	oktaSlowWait         = 30 * time.Second
 
 	// Entra ID logs this user ID for names that are not in the directory.
 	zeroGUID = "00000000-0000-0000-0000-000000000000"
@@ -125,14 +126,18 @@ func NewSignInLogCollector(cfg SignInLogCollectorConfig) (*SignInLogCollector, e
 	if cfg.Sleep == nil {
 		cfg.Sleep = sleepContext
 	}
-	client := http.Client{Timeout: signInRequestTimeout}
-	if cfg.HTTPClient != nil {
-		client = *cfg.HTTPClient
+	if cfg.HTTPClient == nil {
+		cfg.HTTPClient = &http.Client{Timeout: signInRequestTimeout}
 	}
-	// A redirect is reported as an error, so the token is only ever sent to the configured host.
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	cfg.HTTPClient = &client
+	cfg.HTTPClient = withoutRedirects(cfg.HTTPClient)
 	return &SignInLogCollector{cfg: cfg}, nil
+}
+
+// withoutRedirects reports a redirect as an error, so the token is only ever sent to the configured host.
+func withoutRedirects(c *http.Client) *http.Client {
+	client := *c
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
 }
 
 // checkSignInBaseURL accepts https, and http on a loopback address only.
@@ -188,9 +193,11 @@ func (c *SignInLogCollector) Collect(ctx context.Context, target core.TargetConf
 		sleep:    c.cfg.Sleep,
 		max:      c.cfg.Settings.MaxEvents,
 		texts:    make(map[string]string),
+		needs:    permissionEntraAuditLog,
+		reports:  c.cfg.Provider == "entra_id",
 	}
 	if c.cfg.Provider == "okta" {
-		s.auth = strings.TrimSpace(c.cfg.AuthScheme) + " " + token
+		s.auth, s.needs = strings.TrimSpace(c.cfg.AuthScheme)+" "+token, permissionOktaLogs
 	}
 	now := c.cfg.Now().UTC().Truncate(time.Second)
 	s.since, s.until = now.Add(-c.cfg.Settings.Lookback), now.Add(signInClockSkew)
@@ -271,6 +278,8 @@ type signInSession struct {
 	auth         string
 	sleep        func(context.Context, time.Duration) error
 	max          int
+	needs        string // the permission that a refused request lacks
+	reports      bool   // the requests go to the reporting endpoints of Graph
 	since, until time.Time
 	recent       []time.Time       // start times of the last graphReportRequests requests
 	notBefore    time.Time         // earliest start of the next request
@@ -323,6 +332,33 @@ func (s *signInSession) read(ctx context.Context, log string, endpoint *url.URL,
 		}
 		if next, err = nextSignInPage(endpoint, p.next); err != nil {
 			return gap(err.Error())
+		}
+	}
+}
+
+// each reads a list to its last page. decode returns the link to the next one.
+func (s *signInSession) each(ctx context.Context, first, needs string, decode func([]byte, http.Header) (next string, err error)) error {
+	endpoint, err := url.Parse(first)
+	if err != nil {
+		return errors.New("base_url is not a valid URL")
+	}
+	s.needs = needs
+	seen := make(map[string]bool)
+	for next := endpoint; ; {
+		if seen[next.String()] || len(seen) == maxSignInPages {
+			return errors.New("the list has no end")
+		}
+		seen[next.String()] = true
+		body, header, err := s.get(ctx, next)
+		if err != nil {
+			return err
+		}
+		link, err := decode(body, header)
+		if err != nil || link == "" {
+			return err
+		}
+		if next, err = nextSignInPage(endpoint, link); err != nil {
+			return err
 		}
 	}
 }
@@ -388,14 +424,20 @@ func (s *signInSession) get(ctx context.Context, u *url.URL) ([]byte, http.Heade
 			s.oktaHeadroom(resp.Header)
 			return body, resp.Header, nil
 		}
-		switch resp.StatusCode {
-		case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		switch busy := s.oktaTooSlow(resp.StatusCode, body); {
+		case busy, resp.StatusCode == http.StatusTooManyRequests, resp.StatusCode == http.StatusServiceUnavailable, resp.StatusCode == http.StatusGatewayTimeout:
 			wait := retryDelay(resp.Header, attempt)
+			if busy {
+				wait = max(wait, oktaSlowWait<<attempt)
+			}
 			if attempt < maxSignInRetries && wait <= maxSignInRetryWait {
 				if err := s.sleep(ctx, wait); err != nil {
 					return nil, nil, err
 				}
 				continue
+			}
+			if busy {
+				return nil, nil, errors.New("Okta could not answer in time (HTTP 500)")
 			}
 			return nil, nil, fmt.Errorf("throttled (HTTP %d, retry after %s)", resp.StatusCode, wait)
 		}
@@ -403,10 +445,20 @@ func (s *signInSession) get(ctx context.Context, u *url.URL) ([]byte, http.Heade
 	}
 }
 
+// oktaTooSlow reports an answer with HTTP 500 after which Okta asks to try again: a log query that ran out of its 30
+// seconds, or an error of its own. https://developer.okta.com/docs/reference/system-log-query/
+func (s *signInSession) oktaTooSlow(status int, body []byte) bool {
+	var answer struct {
+		ErrorCode string `json:"errorCode"`
+	}
+	return s.provider == "okta" && status == http.StatusInternalServerError && json.Unmarshal(body, &answer) == nil &&
+		(answer.ErrorCode == "E0000009" || answer.ErrorCode == "E0000053")
+}
+
 // pace keeps Graph requests inside the documented reporting limit and applies oktaHeadroom.
 func (s *signInSession) pace(ctx context.Context) error {
 	wait := time.Until(s.notBefore)
-	if s.provider == "entra_id" && len(s.recent) == graphReportRequests {
+	if s.reports && len(s.recent) == graphReportRequests {
 		wait = graphReportWindow - time.Since(s.recent[0])
 		s.recent = s.recent[1:]
 	}
@@ -415,15 +467,15 @@ func (s *signInSession) pace(ctx context.Context) error {
 			return err
 		}
 	}
-	if s.provider == "entra_id" {
+	if s.reports {
 		s.recent = append(s.recent, time.Now())
 	}
 	return nil
 }
 
-// oktaHeadroom delays the next request to the next rate-limit window when less than a tenth of the
-// org-wide System Log allowance is left, so other log consumers keep working. The allowance is 20 to 120
-// requests per minute by plan: https://developer.okta.com/docs/reference/rl-global-mgmt/
+// oktaHeadroom delays the next request to the next rate-limit window when less than a tenth of an allowance of the
+// organization is left, so that other programs keep working. The System Log allows 20 to 120 requests per minute by plan,
+// and one token half of that: https://developer.okta.com/docs/reference/rl-global-mgmt/
 func (s *signInSession) oktaHeadroom(h http.Header) {
 	limit, err1 := strconv.Atoi(h.Get("X-Rate-Limit-Limit"))
 	remaining, err2 := strconv.Atoi(h.Get("X-Rate-Limit-Remaining"))
@@ -507,10 +559,8 @@ func (s *signInSession) statusError(status int, body []byte) error {
 	switch {
 	case status == http.StatusUnauthorized:
 		return fmt.Errorf("access token rejected %s", detail)
-	case status == http.StatusForbidden && s.provider == "okta":
-		return fmt.Errorf("permission %s missing %s", permissionOktaLogs, detail)
 	case status == http.StatusForbidden:
-		return fmt.Errorf("permission %s missing %s", permissionEntraAuditLog, detail)
+		return fmt.Errorf("permission %s missing %s", s.needs, detail)
 	case status >= 300 && status < 400:
 		return fmt.Errorf("redirect was not followed %s", detail)
 	}
@@ -631,6 +681,8 @@ func (s *signInSession) readEntra(ctx context.Context, servicePrincipals bool) (
 
 	// v1.0 returns interactive user sign-ins, most recent first, and has no service principal sign-ins,
 	// user agent, or ASN: https://learn.microsoft.com/en-us/graph/api/signin-list?view=graph-rest-1.0
+	// The sign-ins that apps make for users in the background are in beta only and are not read. There are many of them,
+	// and their failures alone would look like a spray: what tells one from old saved passwords is who signs in.
 	add(s.read(ctx, "user sign-ins", s.graphURL(s.base, "/auditLogs/signIns", bounds("createdDateTime"), ""),
 		s.graphSignIns(&data.users, false)))
 
@@ -694,6 +746,11 @@ func (s *signInSession) graphSignIns(dst *[]signInEvent, servicePrincipals bool)
 			}
 			seen[it.ID] = true
 			code := strconv.FormatInt(it.Status.ErrorCode, 10)
+			for _, id := range []*string{&it.UserID, &it.ServicePrincipalID} {
+				if *id == zeroGUID {
+					*id = "" // Graph has nobody for it
+				}
+			}
 			ev := signInEvent{at: at, code: code, asn: it.AutonomousSystemNumber}
 			ev.addr, ev.group = signInSource(it.IPAddress)
 			if servicePrincipals {
@@ -717,10 +774,7 @@ func (s *signInSession) graphSignIns(dst *[]signInEvent, servicePrincipals bool)
 				ev.name = cleanLogText(firstNonEmpty(it.UserPrincipalName, it.UserID), 128)
 				ev.client = s.intern(entraClient(it))
 			}
-			if ev.userID = identityKey(ev.userID); ev.userID == zeroGUID {
-				ev.userID = ""
-			}
-			if ev.user != "" {
+			if ev.userID = identityKey(ev.userID); ev.user != "" {
 				*dst = append(*dst, ev)
 			}
 		}
@@ -848,6 +902,9 @@ type oktaLogEvent struct {
 		Result string `json:"result"`
 		Reason string `json:"reason"`
 	} `json:"outcome"`
+	AuthenticationContext struct {
+		CredentialType string `json:"credentialType"`
+	} `json:"authenticationContext"`
 	SecurityContext struct {
 		ASNumber int64 `json:"asNumber"`
 	} `json:"securityContext"`
@@ -865,9 +922,9 @@ type oktaLogEvent struct {
 }
 
 // Event types: https://developer.okta.com/docs/reference/api/event-types/
-// Identity Engine orgs log primary and second-factor checks as user.authentication.auth_via_mfa; the
-// prefix also covers the AD and LDAP agents. The reference describes credentials.lifecycle.create and
-// .activate with each other's text, so both are read.
+// Identity Engine orgs log primary and second-factor checks as user.authentication.auth_via_mfa, Classic Engine orgs
+// second-factor checks only; the prefix also covers the AD and LDAP agents. The reference describes
+// credentials.lifecycle.create and .activate with each other's text, so both are read.
 const (
 	oktaAPIToken     = "API token"
 	oktaSignInFilter = `eventType eq "user.session.start" or eventType sw "user.authentication.auth"`
@@ -954,7 +1011,7 @@ func (s *signInSession) oktaSignIns(dst *[]signInEvent) func([]byte, http.Header
 			seen[it.UUID] = true
 			ev := signInEvent{at: at, outcome: oktaOutcome(it), asn: it.SecurityContext.ASNumber}
 			ev.user = identityKey(firstNonEmpty(it.Actor.AlternateID, it.Actor.ID))
-			if ev.outcome == 0 || ev.user == "" {
+			if ev.outcome == 0 || ev.user == "" || it.EventType != "user.session.start" && !strings.HasPrefix(it.EventType, "user.authentication.auth") {
 				continue
 			}
 			ev.code = cleanLogText(it.Outcome.Reason, 60)
@@ -992,7 +1049,8 @@ func (s *signInSession) oktaKeys(dst *[]addedKey) func([]byte, http.Header) (sig
 			if err != nil {
 				return p, err
 			}
-			if !ok || !strings.EqualFold(it.Outcome.Result, "SUCCESS") {
+			// A next-page link may leave the filter out.
+			if !ok || !strings.EqualFold(it.Outcome.Result, "SUCCESS") || !strings.Contains(oktaKeyFilter, `"`+it.EventType+`"`) {
 				continue
 			}
 			k := addedKey{
@@ -1007,12 +1065,18 @@ func (s *signInSession) oktaKeys(dst *[]addedKey) func([]byte, http.Header) (sig
 			if it.EventType == "system.api_token.create" {
 				k.keyTypes = []string{oktaAPIToken}
 			}
+			// What a target is follows from its type, not from its place in the list.
+			kind := "app"
+			if k.keyTypes[0] == oktaAPIToken {
+				kind = "token"
+			}
 			for n, t := range it.Target {
-				if n == 0 || strings.HasPrefix(strings.ToLower(t.Type), "app") {
+				named := strings.Contains(strings.ToLower(t.Type), kind)
+				if n == 0 || named {
 					k.targetID, k.targetName, k.targetType = identityKey(t.ID), cleanLogText(t.DisplayName, 128), cleanLogText(t.Type, 40)
-					if n > 0 {
-						break
-					}
+				}
+				if named {
+					break
 				}
 			}
 			*dst = append(*dst, k)

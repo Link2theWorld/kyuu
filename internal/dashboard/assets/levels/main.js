@@ -3,6 +3,7 @@ import { COMPANY, LEVELS } from './levels.js';
 import { TEXT } from './copy.js';
 import { play } from './play.js';
 import { choose, ending, settle, stateOf, VIEWS } from './own.js';
+import { boardSection, copyImage, recordSection, saveImage } from './record.js';
 import { REASONS } from '../i18n.js';
 import { html, put } from '../html.js';
 import { icon, mark } from '../icons.js';
@@ -85,9 +86,79 @@ const toOwn = () => tx(known() ? TEXT.mine : TEXT.connectMine);
 
 // Puts the page there. Data that changes nothing on it leaves a selection and the focus on a link alone.
 function show(view) {
-  if (view.text === shown) return;
+  if (view.text === shown) return false;
   shown = view.text;
   put($('#page'), view);
+  return true;
+}
+
+/* ---------- Record picture and leaderboard ---------- */
+let board;
+let boardShown;
+let boardBusy = false;
+let boardError = '';
+let boardUrl = '';
+let boardDraft = saved('kyuuBoardName') || '';
+
+function drawBoard() {
+  const slot = $('#board-slot');
+  if (!slot) return;
+  const before = $('#board-name');
+  if (before && typeof before.value === 'string') boardDraft = before.value;
+  const activeId = document.activeElement?.id;
+  const view = boardSection(board, { mine: saved('kyuuBoardName'), value: boardDraft, error: boardError, url: boardUrl, join: d.interactive });
+  if (view.text === boardShown) return;
+  boardShown = view.text;
+  put(slot, view);
+  if (activeId === 'board-name' || activeId === 'board-join') document.getElementById(activeId)?.focus({ preventScroll: true });
+}
+async function openBoard(b) {
+  b.disabled = true;
+  boardError = '';
+  try {
+    board = await api('board');
+  } catch (e) {
+    boardError = t(REASONS[e.code] || 'xFailed');
+    b.disabled = false;
+  }
+  drawBoard();
+}
+async function picture(b, save) {
+  if (b.disabled || !d?.record) return;
+  b.disabled = true;
+  try {
+    if (save) await saveImage(d.record);
+    else await copyImage(d.record);
+    const text = save ? TEXT.imageSaved[t.at] : t('copied');
+    if ($('.record-said')) $('.record-said').textContent = text;
+    $('#said').textContent = text;
+  } catch (e) {
+    const text = t(REASONS[e.code] || 'xFailed');
+    if ($('.record-said')) $('.record-said').textContent = text;
+  } finally {
+    b.disabled = false;
+  }
+}
+async function joinBoard() {
+  if (boardBusy || screen !== 'map') return;
+  const name = (boardDraft || '').trim();
+  if (!name) return $('#board-name')?.focus();
+  boardBusy = true;
+  boardError = '';
+  boardUrl = '';
+  drawBoard();
+  try {
+    const res = await api('board', { name });
+    boardUrl = res.url;
+    boardDraft = name;
+    saved('kyuuBoardName', name);
+    globalThis.open?.(boardUrl, '_blank', 'noopener');
+  } catch (e) {
+    boardError = t(REASONS[e.code] || 'xFailed');
+  } finally {
+    boardBusy = false;
+    drawBoard();
+  }
 }
 
 const DRAW = {
@@ -118,10 +189,12 @@ const DRAW = {
     const about = own === 'done' ? tx(TEXT.mineDone) : own ? t('noAlerts') : !known() ? t('connectSub')
       : now === 'locked' ? t('locked') : now === 'live' ? tx(TEXT.onlyLogs) : ['fix', 'report', 'done'].includes(now) ? tx(TEXT.mineGoal) : t(unsure(d));
     const end = html`<li class="end ${own ? 'done' : all ? 'open' : ''}"><i class="node">${icon('home', 30)}</i><div><h2>${known() ? tx(TEXT.mine) : t('connect')}</h2><p>${about}</p><div class="foot"><a class="${all && !own ? 'btn small' : 'g-link'}" href="#level-${OWN}">${tx(all && !own ? TEXT.begin : TEXT.look)}</a></div></div></li>`;
-    show(html`<section><div class="map-head">${bird()}<div><h1>${tx(all ? TEXT.defended : TEXT.yours)}</h1><p>${tx(COMPANY[done].news)}</p></div>
+    const fresh = show(html`<section><div class="map-head">${bird()}<div><h1>${tx(all ? TEXT.defended : TEXT.yours)}</h1><p>${tx(COMPANY[done].news)}</p></div>
       <dl><div><dt>${t('score')}</dt><dd class="num">${COMPANY[done].score}</dd></div><div><dt>${tx(TEXT.problems)}</dt><dd class="num">${COMPANY[done].problems}</dd></div></dl></div>
-      <ol class="path">${items}${end}</ol></section>
+      <ol class="path">${items}${end}</ol>${recordSection(d.record)}${d.record ? html`<div id="board-slot"></div>` : ''}</section>
       <div class="scene small">${town(true, LEVELS.slice(0, done).flatMap((l) => l.fixes || []))}<div class="ground"></div></div>`);
+    if (fresh) boardShown = null;
+    drawBoard();
     fill($('.bird'), parts());
   },
   own() {
@@ -246,7 +319,10 @@ document.addEventListener('click', (e) => {
   else if ('fix' in k) {
     choose(d.alerts.find((a) => a.id === k.fix));
     DRAW.own();
-  } else if (k.act) game?.act(k.act);
+  } else if ('recordSave' in k) picture(b, true);
+  else if ('recordCopy' in k) picture(b, false);
+  else if ('board' in k) openBoard(b);
+  else if (k.act) game?.act(k.act);
   else if (k.p) game?.pick(k.p);
   else if (k.door) game?.door(k.door);
   else if (k.room) game?.room(k.room);
@@ -257,6 +333,15 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || !ui.menu) return;
   ui.menu = null;
   keepFocus(top);
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'board-name') boardDraft = e.target.value;
+});
+document.addEventListener('submit', (e) => {
+  if (e.target.id !== 'board-form') return;
+  e.preventDefault();
+  boardDraft = $('#board-name')?.value || boardDraft;
+  joinBoard();
 });
 $('#clear').addEventListener('cancel', (e) => { e.preventDefault(); location.hash = 'map'; });
 addEventListener('hashchange', enter);

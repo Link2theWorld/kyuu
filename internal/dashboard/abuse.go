@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 const (
@@ -101,15 +102,11 @@ type HomeReport struct {
 	Answer    string   `json:"answer,omitempty"` // of the mail server, or why the letter did not leave
 }
 
-func (s *Server) homeAbuse(ctx context.Context) (*HomeAbuse, error) {
+func (s *Server) homeAbuseFrom(reports []core.AbuseReport) *HomeAbuse {
 	if s.cfg.Abuse == nil {
-		return nil, nil
+		return nil
 	}
 	state := s.cfg.Abuse.State()
-	reports, err := s.cfg.Store.ListAbuseReports(ctx)
-	if err != nil {
-		return nil, err
-	}
 	out := &HomeAbuse{
 		Working: state.Working, Failed: state.Failed, Logs: state.Logs, Missing: append([]string{}, state.Missing...),
 		Name: escapeUntrustedField(state.Name, 80), From: escapeUntrustedField(state.From, 254),
@@ -122,7 +119,7 @@ func (s *Server) homeAbuse(ctx context.Context) (*HomeAbuse, error) {
 		out.LeftOut = append(out.LeftOut, HomeLeftOut{escapeUntrustedField(l.Address, 64), cleanSafeProse(l.Why)})
 	}
 	for _, f := range state.Unread {
-		out.Unread = append(out.Unread, HomeMiss{Kind: f.Kind, ID: escapeUntrustedField(f.ID, 160), Why: missReason(f.Error)})
+		out.Unread = append(out.Unread, HomeMiss{Kind: f.Kind, ID: escapeUntrustedField(f.ID, 160), Why: wording.MissReason(f.Error)})
 	}
 	over := 0
 	for _, r := range reports {
@@ -137,7 +134,7 @@ func (s *Server) homeAbuse(ctx context.Context) (*HomeAbuse, error) {
 		}
 	}
 	out.Reported = over
-	return out, nil
+	return out
 }
 
 func (s *Server) homeReport(r core.AbuseReport) HomeReport {

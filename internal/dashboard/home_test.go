@@ -218,13 +218,20 @@ func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
-	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"]
+	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"] + scripts["ai.js"]
 	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
 	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
 	variable := regexp.MustCompile(`\{\w+\}`)
 	entries := entry.FindAllStringSubmatch(js, -1)
 	if len(entries) < 150 {
 		t.Fatalf("found only %d copy entries", len(entries))
+	}
+	seen := make(map[string]bool)
+	for _, e := range entry.FindAllStringSubmatch(scripts["i18n.js"], -1) {
+		if seen[e[1]] {
+			t.Errorf("%s is there twice, and the page shows only the last one", e[1])
+		}
+		seen[e[1]] = true
 	}
 	for _, e := range entries {
 		all := text.FindAllStringSubmatch(e[2], -1)
@@ -237,6 +244,7 @@ func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 			for _, v := range variable.FindAllString(all[i][1]+all[i][2], -1) {
 				out[v] = true
 			}
+			delete(out, "{s}") // the plural ending of English
 			return out
 		}
 		want := vars(0)
@@ -395,6 +403,12 @@ func (s *stubChat) log(parts ...string) {
 func (s *stubChat) Engines() (string, []dashboard.ChatEngine) {
 	return "claude-code", []dashboard.ChatEngine{{ID: "claude-code", State: "ready"}, {ID: "codex", State: "missing"}, {ID: "rules", State: "none"}}
 }
+
+func (s *stubChat) SetAPI(_ context.Context, api dashboard.ChatAPI) error {
+	s.log("api", api.Provider)
+	return nil
+}
+
 func (s *stubChat) SetEngine(_ context.Context, id, actor string) error {
 	s.log("engine", id, actor)
 	if id == "codex" {
@@ -413,6 +427,15 @@ func (s *stubChat) SetIntrusionStep(_ context.Context, id string, step int, done
 	p.Done[step] = done
 	s.steps = map[string]dashboard.IntrusionProgress{id: p}
 	return nil
+}
+func (s *stubChat) SetIntrusionApart(_ context.Context, id string, apart bool) error {
+	s.log("apart", id)
+	s.steps = map[string]dashboard.IntrusionProgress{id: {Apart: apart}}
+	return nil
+}
+func (s *stubChat) Archive(id string, _ bool) (dashboard.Chat, error) {
+	s.log("archive", id)
+	return s.Chat(id)
 }
 func (s *stubChat) Chats() []dashboard.ChatSummary {
 	out := []dashboard.ChatSummary{}

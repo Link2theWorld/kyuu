@@ -1,6 +1,7 @@
 package cloud
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -64,7 +65,9 @@ const (
 	signInSucceeded               // session issued
 )
 
-// Entra ID error codes: https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes
+// Entra ID error codes: https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes and
+// https://login.microsoftonline.com/error?code=500121. Conditional Access decides after the password was accepted:
+// https://learn.microsoft.com/en-us/entra/identity/conditional-access/overview
 var (
 	entraFailures = map[string]bool{
 		"50126": true, // invalid username or password
@@ -75,14 +78,22 @@ var (
 		"50064": true, // credential validation failed
 	}
 	entraAccepted = map[string]bool{
-		"50055": true, // password expired
-		"50144": true, // Active Directory password expired
-		"50072": true, // must enroll for a second factor
-		"50074": true, // did not pass the MFA challenge
-		"50076": true, // must use MFA
-		"50079": true, // must register for MFA
-		"50158": true, // external challenge not satisfied
-		"53003": true, // blocked by Conditional Access
+		"50055":  true, // password expired
+		"50144":  true, // Active Directory password expired
+		"50072":  true, // must enroll for a second factor
+		"50074":  true, // did not pass the MFA challenge
+		"50076":  true, // must use MFA
+		"50079":  true, // must register for MFA
+		"50105":  true, // user not assigned to the application
+		"50142":  true, // Conditional Access requires a new password
+		"50158":  true, // external challenge not satisfied
+		"53000":  true, // Conditional Access requires a compliant device
+		"53001":  true, // Conditional Access requires a joined device
+		"53002":  true, // Conditional Access requires an approved application
+		"53003":  true, // blocked by Conditional Access
+		"53004":  true, // must register for MFA, blocked due to risk
+		"500121": true, // did not answer the MFA prompt
+		"530032": true, // blocked by a security policy of the tenant
 	}
 	entraSecretFailures = map[string]bool{
 		"7000215": true, // invalid client secret
@@ -103,18 +114,23 @@ func entraOutcome(code string) signInOutcome {
 }
 
 // oktaOutcome maps an authentication event. Second-factor checks are left out: they say nothing about the
-// password. INVALID_CREDENTIALS and LOCKED_OUT are the reasons Elastic's published Okta spray rule counts:
+// password. The reference lists the values of credentialType, but not those of debugData.factor.
+// INVALID_CREDENTIALS and LOCKED_OUT are the reasons Elastic's published Okta spray rule counts:
 // https://www.elastic.co/guide/en/security/current/potential-okta-password-spray-single-source.html
 // VERIFICATION_ERROR is counted for unknown logins; Okta's reference does not list outcome reasons.
 func oktaOutcome(it *oktaLogEvent) signInOutcome {
 	factor, _ := it.DebugContext.DebugData["factor"].(string)
+	started := it.EventType == "user.session.start" && strings.EqualFold(it.Outcome.Result, "SUCCESS")
+	if !started { // a session that began without a password still shows who works from an address
+		factor = cmp.Or(factor, it.AuthenticationContext.CredentialType)
+	}
 	if factor != "" && !strings.Contains(strings.ToUpper(factor), "PASSWORD") {
 		return 0
 	}
 	switch strings.ToUpper(it.Outcome.Result) {
 	case "SUCCESS":
 		switch {
-		case it.EventType == "user.session.start":
+		case started:
 			return signInSucceeded
 		case factor != "", it.EventType == "user.authentication.auth_via_AD_agent", it.EventType == "user.authentication.auth_via_LDAP_agent":
 			return signInAccepted

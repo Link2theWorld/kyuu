@@ -17,6 +17,8 @@ type Notice struct {
 	LogHost  string // see MetaLogHost
 	Client   string // the client that it is about, see core.ClientKey. Empty for more than one
 	Evidence map[string]any
+	// Log is the access log. Method and Page are what the clients of a crowd ask for, if that is one thing.
+	Log, Method, Page string
 }
 
 // signUpsToTell is how many accounts one client registers within the long window of the detector before the owner hears
@@ -81,5 +83,6 @@ func crowdNotice(c tarpit.Crowd) Notice {
 		n = Notice{Rule: core.RuleLiveCrowdSignIns, Evidence: map[string]any{"clients": c.SignIns}}
 	}
 	n.Evidence["request"] = core.SanitizeUntrustedText(c.Method+" "+tarpit.RedactRecoveryToken(c.Route), 160)
+	n.Method, n.Page = c.Method, c.Route
 	return n
 }

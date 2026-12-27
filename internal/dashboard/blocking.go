@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 // maxListed is how many actions of one kind the console lists. The counts are of all.
@@ -39,6 +40,10 @@ type HomeBlocking struct {
 	Owners  []HomeOwner   `json:"owners"`
 	Attacks []HomeAttack  `json:"attacks"` // the worst first
 	Allowed []HomeAllowed `json:"allowed"`
+
+	// PFSetup and PFUndo are commands for the terminal. The page shows them where something failed with CodePF.
+	PFSetup []string `json:"pf_setup"`
+	PFUndo  []string `json:"pf_undo"`
 }
 
 // HomeAttack is an attack with requests that one answer decides.
@@ -129,7 +134,8 @@ func timeOrNone(t time.Time) string {
 
 // homeBlocking reads what the running KYUU knows. The mode and the counts of actions are not part of it.
 func homeBlocking(snap DefenseRuntimeSnapshot) HomeBlocking {
-	out := HomeBlocking{Auto: snap.Auto, Wrong: snap.AutoWrong, Rules: make([]HomeRules, 0, len(snap.Checks)), Owners: []HomeOwner{}, Attacks: []HomeAttack{}, Allowed: []HomeAllowed{}}
+	out := HomeBlocking{Auto: snap.Auto, Wrong: snap.AutoWrong, Rules: make([]HomeRules, 0, len(snap.Checks)), Owners: []HomeOwner{}, Attacks: []HomeAttack{}, Allowed: []HomeAllowed{},
+		PFSetup: append([]string{}, snap.PFSetup...), PFUndo: append([]string{}, snap.PFUndo...)}
 	for _, ck := range snap.Checks {
 		out.Rules = append(out.Rules, HomeRules{
 			ID: serverID(ck.Server), At: timeOrNone(ck.At), Tried: timeOrNone(ck.Tried), Read: !ck.At.IsZero() && !ck.At.Before(ck.Tried),
@@ -157,6 +163,8 @@ func failureCode(text string) string {
 		return ""
 	case strings.Contains(text, "kyuu-target-init.sh --enforce"):
 		return CodeOldScript
+	case strings.Contains(text, "pf does not read the rules of KYUU"):
+		return CodePF
 	case strings.Contains(text, "the journal of sshd"):
 		return "journal"
 	case strings.Contains(text, "ss shows no connections"):
@@ -166,7 +174,7 @@ func failureCode(text string) string {
 	case strings.Contains(text, "none of the sources can be blocked"):
 		return "sources"
 	}
-	return missReason(text)
+	return wording.MissReason(text)
 }
 
 // actionState says what is not settled about an action that is open.

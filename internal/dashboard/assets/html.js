@@ -15,3 +15,29 @@ export const html = (strings, ...values) => new Markup(strings.reduce((out, s, i
 // Constant markup from this codebase, such as icon paths. Never pass data here.
 export const constant = (text) => new Markup(text);
 export const put = (el, view) => { el.innerHTML = part(view); };
+
+const drawn = new WeakMap(); // what renew and putEach left in an element
+// Like put, but nothing happens when the same is there already. A click under way still finds its button.
+export function renew(el, view) {
+  const text = part(view);
+  if (drawn.get(el) === text) return;
+  drawn.set(el, text);
+  el.innerHTML = text;
+}
+// Puts one element for each view into a box, and leaves alone those that are there already. A screen reader then reads
+// only what is new.
+export function putEach(box, views) {
+  const texts = views.map(part).filter(Boolean);
+  const old = drawn.get(box) || [];
+  const gone = Math.max(0, old.indexOf(texts[0])); // a long conversation loses its first messages
+  drawn.set(box, texts);
+  for (const el of [...box.children].slice(0, gone)) el.remove();
+  texts.forEach((text, i) => {
+    if (text === old[gone + i]) return;
+    const made = document.createElement('template');
+    made.innerHTML = text;
+    if (box.children[i]) box.children[i].replaceWith(made.content);
+    else box.append(made.content);
+  });
+  for (const el of [...box.children].slice(texts.length)) el.remove();
+}

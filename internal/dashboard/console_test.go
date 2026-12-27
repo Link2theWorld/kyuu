@@ -688,6 +688,41 @@ func TestSSELiveStreamDeliveryRedactionAndSubscriberCap(t *testing.T) {
 		t.Fatalf("expected 0 subscribers after cleanup, got %d", bus.SubscriberCount())
 	}
 
+	// Live chat_text events must not evict queued events and must sanitize their text.
+	chatSubID, chatCh, ok := bus.Subscribe()
+	if !ok {
+		t.Fatal("subscribe chat_text")
+	}
+	bus.Publish(dashboard.StreamEvent{Kind: "intrusion", Target: "host-02", Summary: "Decoy triggered"})
+	bus.Publish(dashboard.StreamEvent{Kind: "chat", Summary: "Chat updated", Data: map[string]any{"chat_id": "c1", "running": false}})
+	for i := 0; i < dashboard.StreamClientBufferSize; i++ {
+		bus.Publish(dashboard.StreamEvent{
+			Kind: dashboard.StreamChatText,
+			Data: map[string]any{"chat_id": "c1", "text": "http://evil.example \u202e <script>"},
+		})
+	}
+	bus.Unsubscribe(chatSubID)
+	if got := len(chatCh); got != dashboard.StreamClientBufferSize/2 {
+		t.Fatalf("chat_text queued %d events, want %d", got, dashboard.StreamClientBufferSize/2)
+	}
+	first, second, third := <-chatCh, <-chatCh, <-chatCh
+	if first.Kind != "intrusion" || second.Kind != "chat" {
+		t.Fatalf("chat_text evicted queued events: got %q, %q", first.Kind, second.Kind)
+	}
+	if third.Kind != dashboard.StreamChatText {
+		t.Fatalf("expected chat_text event, got %q", third.Kind)
+	}
+	gotText, _ := third.Data["text"].(string)
+	if strings.Contains(gotText, "http://evil.example") || strings.Contains(gotText, "\u202e") || !strings.Contains(gotText, "hxxp[://]evil[.]example") {
+		t.Errorf("chat_text was not sanitized: %q", gotText)
+	}
+	if secretEv := bus.Publish(dashboard.StreamEvent{
+		Kind: dashboard.StreamChatText,
+		Data: map[string]any{"chat_id": "c1", "text": "AKIAIOSFODNN7EXAMPLE"},
+	}); strings.Contains(secretEv.Data["text"].(string), "AKIAIOSFODNN7EXAMPLE") {
+		t.Errorf("chat_text leaked secret: %q", secretEv.Data["text"])
+	}
+
 	// Verify slow subscriber never blocks Publish.
 	slowID, _, ok := bus.Subscribe()
 	if !ok {

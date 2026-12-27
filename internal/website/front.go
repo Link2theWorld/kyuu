@@ -18,7 +18,10 @@ type Front struct {
 	*Server
 	version string
 	rejects bool
+	strict  bool
 	others  []string
+	gateway netip.Addr
+	logs    []accessLog
 
 	certificates map[string]certificate // by the path in the settings
 	sums         map[string]string      // checksums of the files
@@ -68,6 +71,12 @@ func Fronts(servers []*Server, section string) []*Front {
 			cur.version = f[1]
 		case f[0] == "rejects":
 			cur.rejects = true
+		case f[0] == "strict":
+			cur.strict = true
+		case f[0] == "gateway" && len(f) == 2:
+			cur.gateway, _ = netip.ParseAddr(f[1])
+		case (f[0] == "log" || f[0] == "from") && len(f) > 3:
+			cur.sourceLines(f)
 		case f[0] == "others" && len(f) == 2:
 			cur.others = append(cur.others, f[1])
 		case f[0] == "cert" && len(f) >= 3 && f[2] != "":
@@ -99,10 +108,13 @@ func (f *Front) WebServer() (w WebServer, unread string) {
 				f.top = f.caddyFiles(f.Conf, 0)
 			}
 			w = WebServer{
-				Kind: f.Kind, Exe: f.Exe, Conf: f.Conf, Version: f.version, Rejects: f.rejects, Others: f.others,
+				Kind: f.Kind, Exe: f.Exe, Conf: f.Conf, Version: f.version, Rejects: f.rejects, Strict: f.strict, Others: f.others,
 				Include: f.include(OwnFile), TLS: f.tls(), Routes: f.routes(), Believes: f.believes(),
 			}
 			w.VersionShown, w.VersionLines = f.versionShown()
+			w.Hidden = f.hiding(w.Believes)
+			w.LogsPeer = f.logsPeer()
+			w.Options = f.Kind == "caddy" && slices.ContainsFunc(f.top, func(d *directive) bool { return d.name() == "servers" })
 		})
 	}
 	if f.unread != "" {
@@ -412,8 +424,11 @@ type WebServer struct {
 	Conf      string `json:"main_config_path"` // as the web server sees it
 	Container string `json:"container,omitempty"`
 	Engine    string `json:"engine,omitempty"`
-	Version   string `json:"version,omitempty"` // such as nginx/1.18.0, or "" when not read
-	Rejects   bool   `json:"rejects,omitempty"` // this nginx knows ssl_reject_handshake
+	Version   string `json:"version,omitempty"`   // such as nginx/1.18.0, or "" when not read
+	Rejects   bool   `json:"rejects,omitempty"`   // this nginx knows ssl_reject_handshake
+	Strict    bool   `json:"strict,omitempty"`    // this Caddy knows trusted_proxies_strict
+	Options   bool   `json:"options,omitempty"`   // the settings of this Caddy have options for its servers
+	LogsPeer  string `json:"logs_peer,omitempty"` // log formats of an old Apache show who connects: stock or own ones
 	// Others are files and directories of the web server that accounts other than root can change.
 	Others []string `json:"others,omitempty"`
 	// Include is the directory in which nginx finds more settings for all websites.
@@ -427,6 +442,8 @@ type WebServer struct {
 	// visitor from the request itself.
 	Routes   []Route  `json:"routes,omitempty"`
 	Believes []string `json:"believes,omitempty"`
+	// Hidden is who is in its access log in place of the visitors.
+	Hidden *Proxy `json:"visitors_hidden,omitempty"`
 }
 
 // Line is a line of the settings that gives something a value.

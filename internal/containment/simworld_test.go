@@ -50,6 +50,8 @@ type simServer struct {
 	// neither them nor rules that end by themselves.
 	logins               []simLogin
 	noJournal, oldScript bool
+	// wholeLists: the server only takes whole lists, like one with iptables and without ipset.
+	wholeLists bool
 }
 
 type simLogin struct {
@@ -271,7 +273,7 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, sent 
 		if req.Kind == ActionBlockSources {
 			var old map[string]time.Time
 			if r := s.rules[req.ID]; req.Op == EnforceChange {
-				if r == nil || r.have < r.total || !w.now.Before(r.ends) {
+				if s.wholeLists || r == nil || r.have < r.total || !w.now.Before(r.ends) {
 					rc.Status, rc.Error = "error", "not_there"
 					return rc, rc.failure(target, req.Op)
 				}

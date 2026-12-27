@@ -37,6 +37,15 @@ func ForNotice(rule string, evidence map[string]any) core.RemediationPlan {
 	case core.RuleLiveOwnServer:
 		server, _ := evidence["own_server"].(string)
 		steps = append(steps, note("live_not_blocked", "server", server), note("live_who_is_there", "server", server), note("live_passes_on", "server", server))
+	case core.RuleLiveBehindProxy:
+		switch evidence["through"] {
+		case "hidden":
+			steps = append(steps, note("live_proxy_not_blocked"), note("live_log_visitors"))
+		case "cloudflare":
+			steps = append(steps, note("live_past_firewall"), note("live_rule_at_cloudflare"))
+		default:
+			steps = append(steps, note("live_past_firewall"), note("live_rule_of_site"))
+		}
 	case core.RuleLiveSignUps:
 		steps = append(steps, note("live_shared_address"), note("live_stop_sign_ups"))
 	case core.RuleLiveRefused:
@@ -54,6 +63,14 @@ func ForNotice(rule string, evidence map[string]any) core.RemediationPlan {
 		default:
 			steps = append(steps, note("live_more_visitors"), note("live_protection"))
 		}
+	}
+	switch evidence["page_rule"] {
+	case "asked":
+		steps = append(steps, note("live_page_asked"))
+	case "include":
+		steps = append(steps, note("live_page_include"))
+	case "own_limit":
+		steps = append(steps, note("live_page_own_limit"))
 	}
 	return core.RemediationPlan{Before: steps}
 }

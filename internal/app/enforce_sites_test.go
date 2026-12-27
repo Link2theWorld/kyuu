@@ -90,7 +90,7 @@ func TestRequestSites(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	got := siteCheck{rt.store, cfg.Targets, &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(to)}}}.request(ctx, "web-1")
+	got := siteCheck{rt.store, cfg.Targets, &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(to)}}, nil}.request(ctx, "web-1")
 	for name, want := range map[string]int{"fine": 200, "moved": 301, "broken": 502, "slow": 0} {
 		if s, ok := got["http://"+name+".example.com:8080/"]; !ok || s != want {
 			t.Errorf("%s: %d, want %d", name, s, want)

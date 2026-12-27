@@ -7,7 +7,7 @@ const FALLBACK = {
   u: ['某个账号', 'an account', '한 계정', 'あるアカウント'],
   p: ['某个服务', 'a service', '한 서비스', 'あるサービス'],
   f: ['配置文件', 'a config file', '설정 파일', '設定ファイル'],
-  ip: ['多个地址', 'Several addresses', '여러 주소', '複数のアドレス'],
+  ip: ['多个地址', 'several addresses', '여러 주소', '複数のアドレス'],
 };
 
 const DO = {
@@ -45,11 +45,11 @@ const DO = {
 const FLAW = ['{p} 有已知漏洞', '{p} has a known flaw', '{p}에 알려진 취약점이 있습니다', '{p} に既知の脆弱性があります'];
 const SHARED_FILE = ['服务器上的每个账号都能读 {f} 里的密码', 'Every account on the server can read the passwords in {f}', '서버의 모든 계정이 {f}의 비밀번호를 읽을 수 있습니다', 'サーバーのどのアカウントでも {f} のパスワードを読めます'];
 const PLAINKEY = ['{f} 里写着明文密钥', '{f} holds a key in plain text', '{f}에 키가 그대로 적혀 있습니다', '{f} にキーがそのまま書かれています'];
-const OWNS = ['容器 {p} 能控制整台服务器', 'Container {p} can control the whole server', '컨테이너 {p}가 서버 전체를 제어할 수 있습니다', 'コンテナ {p} がサーバー全体を操作できます'];
-const ROOT = ['容器 {p} 以管理员身份运行', 'Container {p} runs as administrator', '컨테이너 {p}가 관리자 권한으로 실행됩니다', 'コンテナ {p} が管理者権限で動いています'];
-const FILES = ['容器 {p} 能读写服务器上的重要文件', 'Container {p} can change important server files', '컨테이너 {p}가 서버의 중요한 파일을 바꿀 수 있습니다', 'コンテナ {p} がサーバーの重要なファイルを変更できます'];
+const OWNS = ['容器 {p} 能控制整台服务器', 'Container {p} can control the whole server', '컨테이너 {p}이(가) 서버 전체를 제어할 수 있습니다', 'コンテナ {p} がサーバー全体を操作できます'];
+const ROOT = ['容器 {p} 以管理员身份运行', 'Container {p} runs as administrator', '컨테이너 {p}이(가) 관리자 권한으로 실행됩니다', 'コンテナ {p} が管理者権限で動いています'];
+const FILES = ['容器 {p} 能读写服务器上的重要文件', 'Container {p} can read and write important server files', '컨테이너 {p}이(가) 서버의 중요한 파일을 읽고 쓸 수 있습니다', 'コンテナ {p} がサーバーの重要なファイルを読み書きできます'];
 const POWER = ['容器 {p} 的权限过大', 'Container {p} has too much power', '컨테이너 {p}의 권한이 지나치게 큽니다', 'コンテナ {p} の権限が大きすぎます'];
-const SHARED = ['容器 {p} 没有和服务器隔开', 'Container {p} is not separated from the server', '컨테이너 {p}가 서버와 분리되어 있지 않습니다', 'コンテナ {p} がサーバーから分離されていません'];
+const SHARED = ['容器 {p} 没有和服务器隔开', 'Container {p} is not separated from the server', '컨테이너 {p}이(가) 서버와 분리되어 있지 않습니다', 'コンテナ {p} がサーバーから分離されていません'];
 const OPEN = ['{p} 对全网开放', '{p} is open to the internet', '{p}이(가) 인터넷에 열려 있습니다', '{p} が外部に公開されています'];
 
 const RULES = {
@@ -58,6 +58,7 @@ const RULES = {
   'live.gateway_change': [['{ip} 改动了 AI 网关', '{ip} changed the AI gateway', '{ip}에서 AI 게이트웨이를 변경했습니다', '{ip} が AI ゲートウェイを変更しました'], 'who'],
   'live.signed_in': [['{ip} 试错 {n} 次密码后登录成功', '{ip} signed in after {n} wrong passwords', '{ip}에서 비밀번호를 {n}번 틀린 뒤 로그인했습니다', '{ip} がパスワードを {n} 回間違えた後にログインしました'], 'who'],
   'live.own_server': [['你自己的服务器 {ip} 在攻击这个网站', 'A server of yours, {ip}, attacks this website', '내 서버 {ip}이(가) 이 웹사이트를 공격하고 있습니다', '自分のサーバー {ip} がこのサイトを攻撃しています'], 'who'],
+  'live.behind_proxy': [['有人经过代理攻击网站，KYUU 现在拦不住', 'An attack comes through a proxy, and KYUU cannot stop it now', '프록시를 거쳐 온 공격을 KYUU가 지금은 막지 못합니다', 'プロキシ経由の攻撃があり、KYUU は今は止められません'], 'edit'],
   'live.sign_ups': [['{ip} 接连注册了很多账号', '{ip} registered account after account', '{ip}에서 계정을 잇달아 만들었습니다', '{ip} からアカウントが次々に登録されました'], 'captcha'],
   'live.refused': [['{ip} 的密码或密钥接连被拒 {n} 次', 'The site turned down {ip} {n} times in a row', '{ip}의 비밀번호나 키가 {n}번 연달아 거부되었습니다', '{ip} のパスワードやキーが {n} 回続けて拒否されました'], 'who'],
   'live.crowd_claims': [['{n} 个地址各来一次，只为注册或领取', '{n} addresses came once each, only to register or claim', '주소 {n}곳이 한 번씩만 와서 가입하거나 혜택을 받아 갔습니다', '{n} 個のアドレスが 1 回ずつ来て、登録や受け取りだけをしました'], 'captcha'],
@@ -120,7 +121,7 @@ const RULES = {
   'secrets.static_env_token': [SHARED_FILE, 'drop'],
   'secrets.in_git': [['代码仓库收进了带密码的文件 {f}', 'The code repository holds {f}, a file with passwords', '코드 저장소에 비밀번호가 든 파일 {f}이(가) 들어 있습니다', 'コードのリポジトリに、パスワードの入ったファイル {f} が入っています'], 'move'],
   'secrets.on_website': [['网站访客能下载 {f}', 'Visitors of the website can download {f}', '웹사이트 방문자가 {f}을(를) 내려받을 수 있습니다', 'サイトの訪問者が {f} をダウンロードできます'], 'hide'],
-  'secrets.default_password': [['容器 {p} 用的是公开的默认密码', 'Container {p} uses a default password that everyone knows', '컨테이너 {p}가 누구나 아는 기본 비밀번호를 쓰고 있습니다', 'コンテナ {p} が誰でも知っている初期パスワードを使っています'], 'pass'],
+  'secrets.default_password': [['容器 {p} 用的是公开的默认密码', 'Container {p} uses a default password that everyone knows', '컨테이너 {p}이(가) 누구나 아는 기본 비밀번호를 쓰고 있습니다', 'コンテナ {p} が誰でも知っている初期パスワードを使っています'], 'pass'],
   'secrets.llm_gateway_key': [['别人能拿到 AI 网关的密钥', 'Others can get the key of the AI gateway', '다른 사람이 AI 게이트웨이의 키를 얻을 수 있습니다', '他の人が AI ゲートウェイのキーを手に入れられます'], 'secret'],
 
   // Containers
@@ -144,6 +145,7 @@ const RULES = {
   'zt05.token_missing_expiration': [['登录凭证或密钥很久都不过期', 'Sign-ins or keys last very long, or forever', '로그인이나 키의 유효 기간이 없거나 너무 깁니다', 'ログインや鍵の有効期限がないか、長すぎます'], 'expire'],
   'zt05.windows_rdp_without_nla': [['远程桌面少一道登录验证', 'Remote desktop skips a sign-in check', '원격 데스크톱에 로그인 확인 단계가 빠져 있습니다', 'リモートデスクトップのログイン確認が不足しています'], 'edit'],
   'zt05.windows_smb1_enabled': [['还在用不安全的旧版文件共享', 'An old, unsafe file sharing version is on', '안전하지 않은 옛 파일 공유가 켜져 있습니다', '安全でない古いファイル共有が有効です'], 'edit'],
+  'proxy.visitors_hidden': [['网站日志里只有代理的地址，看不出访客是谁', 'The website log has only the address of a proxy, not of its visitors', '웹사이트 로그에 방문자가 아니라 프록시 주소만 남습니다', 'サイトのログに残るのがプロキシのアドレスだけで、訪問者が分かりません'], 'edit'],
   'proxy.version_shown': [['网站告诉所有人它用的软件版本', 'The website tells everybody its software version', '웹사이트가 누구에게나 소프트웨어 버전을 알려 줍니다', 'サイトが使用中のソフトのバージョンを誰にでも伝えています'], 'edit'],
   'proxy.missing_ssl_reject_handshake': [['网站证书会暴露其他网址', 'The website certificate reveals other addresses', '웹사이트 인증서에 다른 주소가 드러납니다', 'サイトの証明書から別の URL が分かります'], 'edit'],
   'l0.tls_ip_cert_leak': [['网站证书会暴露其他网址', 'The website certificate reveals other addresses', '웹사이트 인증서에 다른 주소가 드러납니다', 'サイトの証明書から別の URL が分かります'], 'edit'],
@@ -198,8 +200,8 @@ const RULES = {
   'ad.des_only_kerberos': [['{u} 用的加密方式太旧', '{u} uses outdated encryption', '{u}이(가) 오래된 암호화를 쓰고 있습니다', '{u} の暗号方式が古すぎます'], 'edit'],
   'ad.disabled_account_ssh_key': [['{u} 已停用，登录钥匙还能用', '{u} is disabled but its login key still works', '{u}은(는) 비활성인데 로그인 키가 살아 있습니다', '{u} は無効なのにログイン鍵が使えます'], 'delKey'],
   'ad.krbtgt_password_age': [['域的主密钥很久没换了', 'The domain master key is very old', '도메인 마스터 키가 오래되었습니다', 'ドメインのマスターキーが長く更新されていません'], 'pass'],
-  'ad.laps_missing': [['电脑的管理员密码没有定期更换', 'Computer admin passwords never rotate', '컴퓨터 관리자 비밀번호가 교체되지 않습니다', 'PC の管理者パスワードが定期更新されていません'], 'edit'],
-  'ad.machine_account_quota': [['普通员工能把电脑加进域', 'Any user can add computers to the domain', '일반 사용자가 컴퓨터를 도메인에 추가할 수 있습니다', '一般ユーザーが PC をドメインに追加できます'], 'edit'],
+  'ad.laps_missing': [['电脑的管理员密码没有定期更换', 'Computer admin passwords are not changed regularly', '컴퓨터 관리자 비밀번호가 정기적으로 바뀌지 않습니다', 'PC の管理者パスワードが定期更新されていません'], 'edit'],
+  'ad.machine_account_quota': [['普通员工能把电脑加进域', 'Ordinary users can add computers to the domain', '일반 사용자가 컴퓨터를 도메인에 추가할 수 있습니다', '一般ユーザーが PC をドメインに追加できます'], 'edit'],
   'ad.privileged_group_members': [['高权限组 {u} 里有成员', 'The powerful group {u} has members', '권한이 높은 그룹 {u}에 구성원이 있습니다', '強い権限を持つグループ {u} にメンバーがいます'], 'review'],
   'ad.privileged_not_protected_users': [['有管理员没加上额外保护', 'Some admins have no extra protection', '추가 보호가 없는 관리자가 있습니다', '追加の保護がない管理者がいます'], 'edit'],
   'ad.privileged_password_never_expires': [['管理员 {u} 的密码很久没换了', 'The password of admin {u} is very old', '관리자 {u}의 비밀번호가 오래되었습니다', '管理者 {u} のパスワードが長く変更されていません'], 'pass'],
@@ -244,6 +246,6 @@ export function alertCopy(a, i, t) {
   const act = rule[1] === 'upTo' && !vars.v ? 'wait' : rule[1];
   const title = fill(rule[0][i]);
   // An account name at the start keeps its own case.
-  const named = rule[0][i].startsWith('{');
+  const named = vars[rule[0][i].match(/^\{(\w+)\}/)?.[1]];
   return { title: named ? title : title[0].toUpperCase() + title.slice(1), action: fill(DO[act][i]) };
 }

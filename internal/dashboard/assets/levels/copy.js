@@ -78,7 +78,7 @@ export const TEXT = {
   can: ['能做什么', 'Can do', '할 수 있는 일', 'できること'],
   pass: ['放行', 'Let in', '들여보내기', '通す'],
   take: ['收走', 'Take key', '키 회수', '回収する'],
-  lockedOut: ['你把自己人关在外面了。', 'You locked your own people out.', '우리 편을 문밖에 가뒀습니다.', '味方を締め出してしまいました。'],
+  lockedOut: ['你把自己人关在外面了。', 'You locked your own people out.', '우리 편이 들어오지 못하게 막았습니다.', '味方を締め出してしまいました。'],
   oldKey: ['他拿着旧钥匙进来了。', 'He came in with an old key.', '오래된 키로 들어왔습니다.', '古い鍵で入られました。'],
 
   // Level 4
@@ -95,7 +95,7 @@ export const TEXT = {
   // Level 5
   tooSlow: ['你慢了一步。', 'You were a step too slow.', '한발 늦었습니다.', '一歩遅れました。'],
   reached: ['他到了 {h}。', 'He reached {h}.', '{h}에 도착했습니다.', '{h} に着きました。'],
-  allLost: ['三台都被他走了一遍。', 'He has been through all three servers.', '서버 세 대를 모두 돌았습니다.', '3 台とも回られてしまいました。'],
+  allLost: ['三台都被他走了一遍。', 'He has been through all three servers.', '공격자가 서버 세 대를 모두 거쳐 갔습니다.', '3 台とも回られてしまいました。'],
   stopFirst: ['先拦住他，别的都往后放。', 'Stop him first. Everything else can wait.', '먼저 막으세요. 나머지는 그다음입니다.', 'まず止めます。ほかは後回しです。'],
   cutOff: ['路断了，他过不去了。', 'The road is cut. He can’t go on.', '길이 끊겨 더 갈 수 없습니다.', '道を断ちました。もう進めません。'],
   crowd: ['他逃回街上，\n混进人群了。', 'He fled to the street\nand hid in the crowd.', '거리로 달아나\n사람들 틈에 숨었습니다.', '通りに逃げ、\n人混みに紛れました。'],
@@ -138,6 +138,47 @@ export const TEXT = {
   listAgain: ['再看一遍这些命令', 'List these commands again', '이 명령 다시 보기', 'コマンドをもう一度表示する'],
   regular: ['想让 KYUU 定时体检，在它的终端里输入口令。', 'For regular checks, type the passphrase into the terminal of KYUU.', '정기 점검을 하려면 KYUU의 터미널에 암호를 입력하세요.', '定期的に点検するには、KYUU のターミナルにパスフレーズを入力します。'],
   openPage: ['打开「{page}」', 'Open {page}', '“{page}” 열기', '「{page}」を開く'],
+
+  // Rank, record picture and leaderboard
+  recordTitle: ['战绩', 'Record', '기록', '戦績'],
+  rankNow: ['当前段位', 'Current rank', '현재 단계', '現在のランク'],
+  rankNames: {
+    0: ['尚无段位', 'No rank yet', '단계 없음', 'ランクなし'],
+    1: ['看门人', 'Gatekeeper', '문지기', '門番'],
+    2: ['修理匠', 'Fixer', '수리공', '修理屋'],
+    3: ['布阵者', 'Setter', '배치자', '配置者'],
+    4: ['捕手', 'Catcher', '포획자', '捕獲者'],
+    5: ['守护者', 'Guardian', '수호자', '守護者'],
+  },
+  statFixed: ['修好', 'Fixed', '고침', '修正'],
+  statCaught: ['抓到', 'Caught', '포획', '捕獲'],
+  statReported: ['举报', 'Reported', '신고', '通報'],
+  next1: ['下一步：体检读一遍自己的服务器', 'Next: a check reads your server', '다음: 내 서버를 점검합니다', '次：自分のサーバーを点検します'],
+  next2: ['下一步：修好一个问题', 'Next: fix one problem', '다음: 문제 하나 고치기', '次：問題を1つ直す'],
+  next3: ['下一步：放一份诱饵', 'Next: put a decoy in place', '다음: 미끼 놓기', '次：おとりを置く'],
+  next4: ['下一步：诱饵抓到攻击者', 'Next: a decoy catches an attacker', '다음: 미끼로 공격자를 잡습니다', '次：おとりで攻撃者を捕らえます'],
+  next5: ['下一步：向攻击者的服务商举报', 'Next: report the attacker to their provider', '다음: 공격자의 제공업체에 신고하기', '次：攻撃者の事業者に通報する'],
+  allDone: ['已到最高段位', 'Highest rank reached', '최고 단계 도달', '最高ランク到達'],
+  saveImage: ['保存图片', 'Save image', '이미지 저장', '画像を保存'],
+  copyImage: ['复制图片', 'Copy image', '이미지 복사', '画像をコピー'],
+  imageSaved: ['图片已保存', 'Image saved', '이미지를 저장했습니다', '画像を保存しました'],
+  sinceLabel: ['开始日', 'Since', '시작일', '開始日'],
+
+  // Leaderboard
+  boardTitle: ['排行榜', 'Leaderboard', '순위표', 'ランキング'],
+  boardOpen: ['看看大家的', 'Show the board', '순위 보기', 'ランキングを見る'],
+  boardClosed: ['排行榜还没有开放', 'The leaderboard is not open yet', '순위표가 아직 열리지 않았습니다', 'ランキングはまだ公開されていません'],
+  placeCol: ['名次', 'Place', '순위', '順位'],
+  nicknameLabel: ['昵称', 'Nickname', '닉네임', 'ニックネーム'],
+  meBadge: ['你', 'You', '나', '自分'],
+  boardJoin: ['去登记', 'Join the board', '등록하기', '登録する'],
+  boardFacts: [
+    '登记公开可见，包含昵称、抓到和举报的数字，以及你的 GitHub 名字。',
+    'The entry is public. It shows the nickname, the two numbers and your GitHub name.',
+    '공개된 목록에 올라가며, 닉네임과 두 숫자, GitHub 이름이 표시됩니다.',
+    '登録は公開され、ニックネームと2つの数字、GitHub 名が表示されます。',
+  ],
+  openFormLink: ['打开 GitHub 表单', 'Open the GitHub form', 'GitHub 양식 열기', 'GitHub フォームを開く'],
 };
 
 // What to do about a server that the last check did not read, by reason. The reasons are in i18n.js under "w:".
@@ -145,7 +186,7 @@ const setup = ['按顺序做完 kyuu init 列出的命令，最后一条就是�
 const folder = ['检查 kyuu.yaml 里写的目录。', 'Check the folder named in kyuu.yaml.', 'kyuu.yaml에 적힌 폴더를 확인하세요.', 'kyuu.yaml に書いたフォルダーを確認します。'];
 export const NEXT = {
   host_key: setup, no_key: setup, login: setup, not_found: folder, empty: folder,
-  host_key_changed: ['重装或换过服务器：运行 ssh-keygen -R 加服务器的地址，再按顺序运行下面列出的命令。登录端口不是 22 时，地址写成 "[地址]:端口"，引号也要。都没有：先不要登录，问服务商。', 'If the server was installed again or replaced, run ssh-keygen -R with its address, then the commands listed below in order. If its SSH port is not 22, write "[address]:port", with the quotes. If it was not, do not log in, and ask the provider.', '서버를 다시 설치했거나 교체했다면 ssh-keygen -R 뒤에 서버 주소를 붙여 실행한 다음, 아래에서 표시되는 명령을 차례로 실행하세요. SSH 포트가 22가 아니면 따옴표까지 포함해 "[주소]:포트"로 적습니다. 그런 적이 없다면 로그인하지 말고 제공업체에 문의하세요.', 'サーバーを入れ直したか交換した場合は、ssh-keygen -R にサーバーのアドレスを付けて実行し、下で表示されるコマンドを順に実行します。SSH のポートが 22 でなければ、引用符も含めて "[アドレス]:ポート" と書きます。心当たりがなければ、ログインせずに事業者へ問い合わせます。'],
+  host_key_changed: ['重装或换过服务器：运行 ssh-keygen -R 加服务器的地址，再按顺序运行下面列出的命令。登录端口不是 22 时，地址写成 "[地址]:端口"，引号也要。都没有：先不要登录，问服务商。', 'If the server was installed again or replaced, run ssh-keygen -R with its address, then the commands listed below in order. If its SSH port is not 22, write "[address]:port", with the quotes. If neither happened, do not log in, and ask the provider.', '서버를 다시 설치했거나 교체했다면 ssh-keygen -R 뒤에 서버 주소를 붙여 실행한 다음, 아래에서 표시되는 명령을 차례로 실행하세요. SSH 포트가 22가 아니면 따옴표까지 포함해 "[주소]:포트"로 적습니다. 그런 적이 없다면 로그인하지 말고 제공업체에 문의하세요.', 'サーバーを入れ直したか交換した場合は、ssh-keygen -R にサーバーのアドレスを付けて実行し、下で表示されるコマンドを順に実行します。SSH のポートが 22 でなければ、引用符も含めて "[アドレス]:ポート" と書きます。心当たりがなければ、ログインせずに事業者へ問い合わせます。'],
   unreachable: ['看三件事：服务器开着没有，kyuu.yaml 里的地址和端口对不对，防火墙有没有放行这台电脑。', 'Check three things: the server is on, the address and port in kyuu.yaml are right, and the firewall of the server lets this computer in.', '세 가지를 확인하세요. 서버가 켜져 있는지, kyuu.yaml의 주소와 포트가 맞는지, 서버 방화벽이 이 컴퓨터를 허용하는지입니다.', '3 つ確認します。サーバーが動いているか、kyuu.yaml のアドレスとポートが正しいか、サーバーのファイアウォールがこのコンピューターを通すか。'],
   ports: ['在服务器上装好 ss 命令，软件包叫 iproute2 或 iproute。', 'Install the ss command on the server. The package is iproute2 or iproute.', '서버에 ss 명령을 설치하세요. 패키지 이름은 iproute2 또는 iproute입니다.', 'サーバーに ss コマンドを入れます。パッケージ名は iproute2 か iproute です。'],
 };

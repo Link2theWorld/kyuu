@@ -1,18 +1,15 @@
 package dashboard
 
 import (
-	"embed"
 	"fmt"
 	"io/fs"
 	"net/url"
 	"strings"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard/assets"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 )
-
-//go:embed assets/*.css assets/*.js assets/*.png assets/levels/*.css assets/levels/*.js
-var embeddedAssets embed.FS
 
 // EmbeddedStyles returns every embedded style sheet by its path below /assets/.
 func EmbeddedStyles() map[string]string { return embeddedFiles("*.css") }
@@ -22,11 +19,11 @@ func EmbeddedScripts() map[string]string { return embeddedFiles("*.js") }
 
 func embeddedFiles(pattern string) map[string]string {
 	out := make(map[string]string)
-	for _, dir := range []string{"assets/", "assets/levels/"} {
-		files, _ := fs.Glob(embeddedAssets, dir+pattern)
+	for _, dir := range []string{"", "levels/"} {
+		files, _ := fs.Glob(assets.FS, dir+pattern)
 		for _, name := range files {
-			if b, err := embeddedAssets.ReadFile(name); err == nil {
-				out[strings.TrimPrefix(name, "assets/")] = string(b)
+			if b, err := assets.FS.ReadFile(name); err == nil {
+				out[name] = string(b)
 			}
 		}
 	}

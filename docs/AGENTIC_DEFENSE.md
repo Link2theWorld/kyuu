@@ -142,8 +142,7 @@ About the logs and what they show:
 
 - For full coverage, log `$request_uri` rather than `$uri`. JSON logs can also include `http_x_artx_key` and `http_x_implant_token`.
 - Each line has to begin with the address of the visitor, as in the default formats of Nginx and Apache, or with the site and then the address, as in `other_vhosts_access.log`. KYUU says so if it finds no address.
-- Behind a proxy or a CDN, let the web server take the address from the proxy: `real_ip_header` in Nginx, `RemoteIPHeader` in Apache, `trusted_proxies` in Caddy. Otherwise all visitors count as one source.
-- The firewall of a server behind a proxy sees the address of the proxy only. A `block_source` there does not stop a visitor who comes through the proxy. A website rule does.
+- Behind a proxy or a CDN, the log can hold the address of the proxy in place of the visitor's. See [Sites behind a proxy](#sites-behind-a-proxy).
 - A visitor can write any address into a line that begins with `X-Forwarded-For`. KYUU asks before it blocks an address from such a line, in every mode.
 - Do not name the log of the tarpit here. It answers `/.env` with a made-up file, which would look like one of yours.
 - Not covered: sign-in pages other than WordPress that answer 200 to a failed attempt. For HTTP Basic, API keys and token endpoints see `live.refused` below.
@@ -163,9 +162,30 @@ go test -count=1 -v -run TestFieldReportCoverage ./internal/fieldreplay
 
 `TestVariantsAreRecognised` replays attacks that mix with ordinary requests, `TestNoticesReachTheOwner` what is told and not blocked. `TestOrdinaryDays` replays whole days of made-up visitors, offices, crawlers and monitors; `KYUU_DAYS` and `KYUU_DAY_PEOPLE` make it larger.
 
+### Sites behind a proxy
+
+The firewall of a server sees only who connects. For a visitor who comes through Cloudflare or a proxy on another machine, that is the proxy.
+
+| The log of the site has | What KYUU does |
+|---|---|
+| the address of a proxy: loopback, a private network or Cloudflare | It blocks nobody and tells the owner (`live.behind_proxy`) |
+| the visitor, who came through a proxy on the same server | It blocks him with the firewall or with a website rule, as for everybody else |
+| the visitor, who came through Cloudflare or another machine | It writes a website rule, at Cloudflare or with the Nginx or Caddy next to KYUU. Without either it tells the owner that only such a rule would do |
+
+- A machine of the private network that attacks a website looks like a proxy. KYUU tells the owner about it and does not block it for what the website logged.
+- KYUU knows that a visitor came through a proxy from the log line (`remote_ip` of Caddy, `realip_remote_addr` in a JSON log of Nginx), from its own hourly visit to the site, which shows whether Cloudflare answers, or from web server settings that trust a single private address.
+- Cloudflare is the only CDN whose addresses KYUU knows. Behind another one, KYUU asks before it blocks, once its own visit has shown the address of the CDN.
+
+`kyuu audit` reports a web server whose log has a proxy in place of the visitors (`proxy.visitors_hidden`), with commands for Nginx, Apache and Caddy 2.8 or later. The web server then takes the address from `CF-Connecting-IP` if Cloudflare connects, and from the end of `X-Forwarded-For` if the proxy does. What a visitor writes into these headers himself does not count.
+
+- The audit reads the last megabyte of each access log that the web server has open as a file. It takes at least 100 requests of 10 different browsers there, 95 of 100 from the proxy. Output to the journal or to `docker logs` is not read.
+- The collector counts on the server. Networks of visitors (`/24`, `/32` for IPv6), private addresses and numbers leave it, no lines of the log.
+- An office behind one public address, the router of the private network, a monitor and colleagues with an address each are no proxies.
+- For a web server in a container the finding holds the lines to add, and no commands.
+
 ### Told, not blocked
 
-Some lines need a person who knows the site. With `--access-log`, KYUU lists these as problems of the server and sends a message. Nobody is blocked for them.
+Some lines need a person who knows the site. With `--access-log`, KYUU lists these as problems of the server and sends a message. Nobody is blocked for them. For the last three KYUU can ask about [a rule for the page](#a-page-that-thousands-of-networks-attack).
 
 | In the access log | Rule |
 |---|---|
@@ -174,6 +194,7 @@ Some lines need a person who knows the site. With `--access-log`, KYUU lists the
 | One client signs in after ten or more wrong passwords. `--ssh-log` shows that for the server too | `live.signed_in` |
 | An attack comes from a server in `targets` of `kyuu.yaml`. Somebody uses it, or it passes on the requests of others | `live.own_server` |
 | One client registers five or more accounts within two hours | `live.sign_ups` |
+| An attack comes through a proxy, and KYUU has nothing that stops it. See [Sites behind a proxy](#sites-behind-a-proxy) | `live.behind_proxy` |
 | The site turns down the password or key of one client 100 times in a row within ten minutes. It can be a guess, or a program of yours whose key ran out | `live.refused` |
 | Forty or more addresses of different providers come once each within an hour, only to register or claim something | `live.crowd_claims` |
 | The same to try a password or two | `live.crowd_sign_ins` |
@@ -183,6 +204,33 @@ Some lines need a person who knows the site. With `--access-log`, KYUU lists the
 - Addresses in `auto_defense.ignore_cidrs` and `enforcement.allow_cidrs` cause no message. Whoever signed in over SSH with a key may change the gateway.
 - The first 15 minutes of a log only show how busy the site usually is.
 - `kyuu wake` prints them for a log that it reads.
+
+### A page that thousands of networks attack
+
+When `live.crowd_claims`, `live.crowd_sign_ins` or `live.traffic_surge` shows an attack on one page, KYUU asks for a rule about that page: its method, its path and its website. It takes `allow_waf_modify` and a place for the rule. The request names the cost.
+
+| Where | What the rule does | What it costs |
+|---|---|---|
+| Cloudflare, if it is in front of the site | Everybody who asks for the page passes a check first (`managed_challenge`) | Apps, programs and requests that a page sends in the background do not pass it |
+| Nginx next to KYUU | A number of requests a minute pass, of all visitors together. Nginx answers the others with 503 | A visitor gets through as seldom as the attacker does. Once the attack is over, everybody does |
+| Caddy 2.6 or later next to KYUU | One request of so many passes, drawn by lot, since Caddy comes without a counter. The others get 429 | The same, and it goes on after the attack until the rule ends |
+
+- The number is twice what the page gets in the busiest minute before the attack, and at least 2. KYUU reads it from the last 128 MB of the access log and from the log before it (`access.log.1`). The request shows it, next to the busiest minute of the attack.
+- With less than an hour of log before the attack KYUU does not know the number, and does not ask for a local rule. Neither does it when the attack is slower than twice the number: the limit would turn nobody away.
+- When 900 requests a minute come and 6 pass, about 1 of 150 does. Somebody who tries once most likely fails.
+- The rule ends after an hour. `kyuu enforce rollback <id>` and the console end it at once. When the attack goes on after that, KYUU asks again. After a refusal it does not ask for the same page until `auto_defense.max_ttl` has passed.
+- It never covers the start page, a page whose address has a variable part, or a path of KYUU. For a surge, at least half of the requests have to be for one page. When the log does not name the website, the rule holds for this path on each one there.
+- `enforcement.allow_cidrs` and the addresses of the owner are not limited, as far as the log and the web server see them.
+
+Nginx takes the limit from the `http` block, so it needs a second line there:
+
+```nginx
+http {
+    include /etc/nginx/kyuu-waf.d/*.limit;
+}
+```
+
+Nginx takes `limit_req` from the innermost block only. When the settings have one already, or do not read the directory, KYUU does not ask and says so in the finding.
 
 ### What a public site gives away
 
@@ -221,6 +269,23 @@ traps:
 To run it on its own host, run `kyuu trap inference export-keys --output keys.json` on the main host, then `kyuu trap inference listen --keys keys.json` on the other host with its own small `kyuu.yaml`. The file holds SHA-256 values, key kinds, tiers and trap IDs, no keys or host names. `capture: metadata` needs no vault there; `capture: full` needs a separate one. Do not copy the main vault or the canary HMAC secret. Export again after new decoys are planned. Alerts go to the notifiers of that host.
 
 **Sign-in logs.** `cloud.idps[].sign_in_logs.enabled: true` reads Entra ID or Okta sign-in and audit logs and reports password spraying, sign-ins after a spray, service principal misuse, and credentials added to applications. Entra ID needs `AuditLog.Read.All` and a Microsoft Entra ID P1 license. Okta needs `okta.logs.read`. `service_principals_beta` reads a Microsoft Graph beta endpoint that Microsoft does not support for production. Sign-in events are not stored. Detections are kept for 7 days and name only accounts that signed in, or whose password was accepted, after an attack, and accounts that added a credential.
+
+Of Entra ID users KYUU reads the interactive sign-ins only. Sign-ins that apps make for a user in the background (non-interactive) are not read, also not with `service_principals_beta`. An attack that is only there goes unseen.
+
+Okta writes that a session started before a second factor or a policy ends the sign-in. A sign-in after a spray in Okta can therefore be one that did not succeed.
+
+**Users of an identity service.** `cloud.idps[]` reads who has an account, who is an administrator and who has a second factor. It only reads.
+
+| Service | What the token needs | What is missing without it |
+|---|---|---|
+| Google Workspace | `admin.directory.user.readonly` | All of it |
+| Entra ID | `User.Read.All` | All of it |
+| | `RoleManagement.Read.Directory` | Who is an administrator |
+| | `AuditLog.Read.All` and a Microsoft Entra ID P1 license | Who has a second factor |
+| Okta | `okta.users.read` | All of it |
+| | `okta.roles.read` | Who is an administrator |
+
+KYUU asks Okta for the roles and the factors of the first 200 users one by one. Of the others it knows only the administrators whom Okta lists together. An administrator of Entra ID through a group is not recognised.
 
 ### 5-pillar Anti-ARTEX defense blueprint
 
@@ -292,11 +357,15 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 - `kyuu enforce owners` lists both, `add <ip-or-cidr>` and `remove <ip-or-cidr>` change the list. The console shows it under Protection.
 - When a person approves a block of a network that holds one of these addresses, connections that are open from there go on. New ones are refused.
 
-**A trial.** An action that KYUU takes by itself is sent with a life of 5 minutes. KYUU then logs in to the server again and requests the sites that its web server serves. When a login or a site that worked before does not work any more, KYUU undoes the action. Otherwise the action gets its full life. When KYUU is cut off in between, the kernel ends the rule after the 5 minutes. An action that a person takes or approves has no trial. PF cannot end a rule by itself: there KYUU asks before every action.
+**What a block covers.** A block of an address holds for every port of the server, also for one that Docker forwards into a container, and it ends the connections that are open. For IPv6, KYUU blocks the /64 of the address, which belongs to one connection to the internet. A person who types one IPv6 address blocks that address only.
 
-**Many sources at once.** An attack that keeps coming from new addresses gets one action, `block_sources`, with a list of up to 20,000 addresses. KYUU makes it when more than 12 sources of one attack come within an hour, and adds new ones every 10 seconds. Each address gets its own trial and its own end. Addresses of yours, shared ones and ones that a person let go stay off the list. PF has no such list.
+**A trial.** An action that KYUU takes by itself is sent with a life of 5 minutes. KYUU then logs in to the server again and requests the sites that its web server serves. When a login or a site that worked before does not work any more, KYUU undoes the action. Otherwise the action gets its full life. When KYUU is cut off in between, the kernel ends the rule after the 5 minutes. An action that a person takes or approves has no trial.
+
+**Many sources at once.** An attack that keeps coming from new addresses gets one action, `block_sources`, with a list of up to 20,000 addresses. KYUU makes it when more than 12 sources of one attack come within an hour, and adds new ones every 10 seconds. Each address gets its own trial and its own end. Addresses of yours, shared ones and ones that a person let go stay off the list.
 
 **A flood.** When a site suddenly gets far more requests than usual (`live.traffic_surge`), KYUU collects the clients that send 60 or more within two minutes, were not there before the flood and open no page with its files. It asks once in every mode, and after an approval blocks them for an hour each. A link that many people open at the same moment can look the same.
+
+**A page.** A rule for a page that many networks attack waits for a person in every mode, lasts an hour from the approval on, and is at most allowed for four. See [below](#a-page-that-thousands-of-networks-attack).
 
 **Whoever comes back.** A source whose block ran out in the last 30 days is blocked for 3 days the next time, then for 7. One request that no visitor sends is enough, such as a password file that the site does not have. Blocks that were a mistake do not count.
 
@@ -307,10 +376,34 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 | Where | What ends it |
 |---|---|
 | nftables, iptables | the kernel, also without KYUU |
+| pf on a Mac | a process for each action that looks at the clock every 10 seconds, also without KYUU. If it is stopped, `kyuu serve` |
 | Local nginx, local Caddy | the web server, also without KYUU |
-| Cloudflare, PF, Open WebUI, LiteLLM | `kyuu serve` |
+| Cloudflare, Open WebUI, LiteLLM | `kyuu serve` |
 
 `cloudflare.waf.enabled: false` stops new rules at Cloudflare. Those that are there still end, as long as the zone and the token stay in `kyuu.yaml`.
+
+**On a Mac.** pf reads the rules of KYUU only when it is on and `/etc/pf.conf` holds the line `anchor "com.kyuu/*"`. KYUU does not change that file. When something is missing, `kyuu enforce` and the console show these commands:
+
+```sh
+grep -qxF 'anchor "com.kyuu/*"' /etc/pf.conf || printf '\n%s\n' 'anchor "com.kyuu/*"' | sudo tee -a /etc/pf.conf
+sudo pfctl -nf /etc/pf.conf && sudo pfctl -f /etc/pf.conf
+sudo pfctl -E 2>&1 | sudo tee /var/run/kyuu-pf.token
+```
+
+To undo them:
+
+```sh
+sudo sed -i '' '/^anchor "com\.kyuu\/\*"$/d' /etc/pf.conf
+sudo pfctl -f /etc/pf.conf
+sudo pfctl -X "$(awk '/^Token/ { print $3 }' /var/run/kyuu-pf.token)"
+```
+
+- Loading `/etc/pf.conf` drops rules that other programs added since, until they add them again.
+- After a restart of the Mac pf is off: run the last of the three commands again. An update of macOS can replace the file.
+- KYUU cannot read who logs in to a Mac, so a person decides about every action there, also in mode `auto`.
+- A list does not grow while it is in effect. An address that attacks later waits for a decision of its own.
+- An address that is connected to the SSH server at that moment stays off a list, also one that is guessing passwords.
+- pf has no rate limit that KYUU could use.
 
 **Undo.** `kyuu enforce rollback <action-id>` ends an action now, `kyuu enforce rollback <ip>` lets one address go, and `--mistake` notes that it was wrong. `kyuu enforce status` counts what KYUU did without a person in the last 30 days, and how much of that was wrong. After an undo KYUU asks before it does the same again. After a denial it does not ask again until `max_ttl` has passed.
 

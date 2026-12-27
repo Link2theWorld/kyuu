@@ -309,7 +309,7 @@ func (e *Enforcer) legs(c Candidate) []string {
 	var legs []string
 	hostOK := e.cfg.Host != nil && c.TargetID != "" && e.cfg.Host.Available(c.TargetID)
 	switch c.Kind {
-	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress:
+	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress, ActionBlockSources:
 		if hostOK {
 			legs = append(legs, LegHost)
 		}
@@ -319,10 +319,6 @@ func (e *Enforcer) legs(c Candidate) []string {
 		}
 		if c.Block != nil && c.Block.Edge && e.edgeEnabled() {
 			legs = append(legs, LegEdge)
-		}
-	case ActionBlockSources:
-		if l := localFirewall(e.cfg.Host, c.TargetID); hostOK && (l == nil || !l.pf()) {
-			legs = append(legs, LegHost)
 		}
 	case ActionDisableChatUIItem:
 		if e.cfg.AIApps != nil && c.ChatItem != nil && c.ChatItem.App != "" {
@@ -1194,11 +1190,13 @@ func NoticeOf(event string, recs ...core.EnforcementRecord) core.EnforcementNoti
 			Subject:   r.About(),
 			Summary:   r.Summary,
 			Reason:    r.Reason,
+			Ended:     r.Ended,
 			Severity:  r.Severity,
 			ExpiresAt: r.ExpiresAt,
 			Owner:     r.Owner,
 			Deed:      r.Deed,
 			Auto:      r.Auto,
+			Page:      r.PageRule(),
 		}
 		if list := r.Listed(); r.Kind == string(ActionBlockSources) && len(list) > 0 {
 			ns[i].Subject, ns[i].Subjects, ns[i].Count = list[0], list[:min(len(list), core.MaxNoticeSubjects)], len(list)

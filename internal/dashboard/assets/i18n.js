@@ -27,7 +27,7 @@ const T = {
     '누군가 {host}에 심어 둔 가짜 비밀번호를 사용했습니다',
     '{host} に置いた偽パスワードが使われました',
   ],
-  heroRisk: ['{n} 个问题要先处理', '{n} problems need attention', '먼저 처리할 문제 {n}개', '先に対応する問題が {n} 件'],
+  heroRisk: ['{n} 个问题要先处理', '{n} problem{s} to fix first', '먼저 처리할 문제 {n}개', '先に対応する問題が {n} 件'],
   heroRiskSub: ['没有发现入侵', 'No intrusion found', '침입은 발견되지 않았습니다', '侵入は見つかっていません'],
   heroSafe: ['一切正常', 'All clear', '모두 정상', 'すべて正常'],
   heroSafeSub: [
@@ -112,7 +112,7 @@ const T = {
   insideOnly: ['仅内部可用', 'Internal only', '내부 전용', '内部のみ'],
   running: ['运行中', 'Running', '실행 중', '稼働中'],
   assetMap: ['外面能看到什么', 'What the internet can see', '외부에서 보이는 것', '外から見えるもの'],
-  hacked: ['被入侵', 'Intruded', '침입됨', '侵入された'],
+  hacked: ['被入侵', 'Breached', '침입됨', '侵入された'],
   ok: ['正常', 'Healthy', '정상', '正常'],
 
   // Protection
@@ -198,6 +198,18 @@ const T = {
 
   unknownPlace: ['未知地区', 'Unknown', '알 수 없는 지역', '地域不明'],
   more: ['还有 {n} 个', '{n} more', '{n}개 더 보기', 'ほか {n} 件'],
+  samePeople: ['疑似同一伙', 'Probably the same people', '같은 일당으로 추정', '同一グループの疑い'],
+  'y:handed': ['先偷看，再换地址来用', 'Read in one place, used from another', '한 곳에서 훔쳐보고 다른 곳에서 사용', '盗み見たあと別の場所から使用'],
+  'y:decoy': ['用了同一份诱饵', 'Used the same decoy', '같은 미끼를 사용', '同じおとりを使用'],
+  'y:address': ['同一个地址', 'Same address', '같은 주소', '同じアドレス'],
+  'y:network': ['同一网段', 'Neighbouring addresses', '같은 네트워크 대역', '同じネットワーク帯'],
+  'y:tool': ['同一种少见的工具', 'Same uncommon tool', '같은 드문 도구', '同じ珍しいツール'],
+  'y:time': ['前后不到一小时', 'Within an hour', '한 시간 이내', '1 時間以内'],
+  attacksN: ['{n} 次攻击', '{n} attack{s}', '공격 {n}건', '攻撃 {n} 件'],
+  apart: ['不是一伙', 'Not the same', '같은 일당 아님', '別グループ'],
+  isApart: ['单独算一件', 'Its own incident', '별도 사건', '別件'],
+  together: ['重新归到一起', 'Group it again', '다시 묶기', 'まとめ直す'],
+  waits: ['待处理', 'To do', '처리 필요', '未対応'],
   others: ['其他入侵', 'Other intrusions', '다른 침입', 'ほかの侵入'],
   readOnly: ['只读', 'Read only', '읽기 전용', '閲覧のみ'],
   chatOff: ['用这条命令启动后可以对话', 'Start KYUU with this command to chat', '이 명령으로 시작하면 대화할 수 있습니다', 'このコマンドで起動するとチャットできます'],
@@ -223,11 +235,11 @@ const T = {
 
   // Blocking
   modeLimit: ['在 kyuu.yaml 里开启', 'Enable in kyuu.yaml', 'kyuu.yaml에서 켜기', 'kyuu.yaml で有効化'],
-  askWatch: ['切到只观察，会撤掉 {n} 个拦截', 'Watch only drops {n} blocks', '관찰만으로 바꾸면 차단 {n}개가 취소됩니다', '監視のみにすると、ブロック {n} 件が取り消されます'],
+  askWatch: ['切到只观察，会撤掉 {n} 个拦截', 'Watch only drops {n} block{s}', '관찰만으로 바꾸면 차단 {n}개가 취소됩니다', '監視のみにすると、ブロック {n} 件が取り消されます'],
   switchTo: ['切换', 'Switch', '전환', '切り替える'],
   cancel: ['取消', 'Cancel', '취소', 'キャンセル'],
   acSource: ['封锁 {x}', 'Block {x}', '{x} 차단', '{x} をブロック'],
-  acSources: ['在 {host} 上封锁 {n} 个地址', 'Block {n} addresses on {host}', '{host}에서 주소 {n}개 차단', '{host} で {n} 個のアドレスをブロック'],
+  acSources: ['在 {host} 上封锁 {n} 个地址', 'Block addresses on {host}: {n}', '{host}에서 주소 {n}개 차단', '{host} で {n} 個のアドレスをブロック'],
   acPort: ['关上 {host} 的 {x} 端口', 'Close port {x} on {host}', '{host}의 {x} 포트 닫기', '{host} のポート {x} を閉じる'],
   acRate: ['限制 {host} 的 {x} 端口访问次数', 'Limit requests to port {x} on {host}', '{host}의 {x} 포트 요청 제한', '{host} のポート {x} のアクセス回数を制限'],
   acEgress: ['禁止 {host} 连接 {x}', 'Stop {host} from reaching {x}', '{host}의 {x} 연결 차단', '{host} から {x} への接続を禁止'],
@@ -242,6 +254,7 @@ const T = {
   xDry: ['只演练，没有执行', 'Dry run, not applied', '모의 실행만 함', '予行のみ、未実行'],
   xRefused: ['安全规则不允许', 'Stopped by safety rules', '안전 규칙이 막음', '安全規則により中止'],
   xFailed: ['没有成功', 'Failed', '실패', '失敗'],
+  badName: ['昵称要 2 到 20 个字，只用文字、数字、空格和短横', '2 to 20 letters, digits, spaces or hyphens', '글자, 숫자, 공백, 하이픈으로 2~20자', '文字、数字、空白、ハイフンで2～20文字'],
 
   // Why something is not possible
   noRuntime: ['拦截还没开启。在 kyuu.yaml 里把 enforcement.mode 设为 approve_only，再重启 KYUU。', 'Blocking is not set up. Set enforcement.mode to approve_only in kyuu.yaml, then restart KYUU.', '차단이 설정되지 않았습니다. kyuu.yaml에서 enforcement.mode를 approve_only로 설정하고 KYUU를 다시 시작하세요.', 'ブロックが未設定です。kyuu.yaml の enforcement.mode を approve_only にして、KYUU を再起動してください。'],
@@ -249,11 +262,12 @@ const T = {
   noEdge: ['还没接入 Cloudflare。在 kyuu.yaml 的 cloudflare.waf 里填写 enabled、zone_id、waf_token_vault_ref 和 allowed_approvers，再重启 KYUU。', 'Cloudflare is not connected. Set enabled, zone_id, waf_token_vault_ref and allowed_approvers under cloudflare.waf in kyuu.yaml, then restart KYUU.', 'Cloudflare가 연결되지 않았습니다. kyuu.yaml의 cloudflare.waf에 enabled, zone_id, waf_token_vault_ref, allowed_approvers를 설정하고 KYUU를 다시 시작하세요.', 'Cloudflare に接続していません。kyuu.yaml の cloudflare.waf に enabled、zone_id、waf_token_vault_ref、allowed_approvers を設定して、KYUU を再起動してください。'],
   noLocalWaf: ['本机的网站拦截没有开启。在 kyuu.yaml 里把 enforcement.local_waf.enabled 设为 true，再重启 KYUU。', 'Website blocking on this machine is off. Set enforcement.local_waf.enabled to true in kyuu.yaml, then restart KYUU.', '이 컴퓨터의 웹사이트 차단이 꺼져 있습니다. kyuu.yaml에서 enforcement.local_waf.enabled를 true로 설정하고 KYUU를 다시 시작하세요.', 'このマシンのサイトのブロックが無効です。kyuu.yaml の enforcement.local_waf.enabled を true にして、KYUU を再起動してください。'],
   noModify: ['还不能修改网站规则。在 kyuu.yaml 里把 auto_defense.allow_waf_modify 设为 true，再重启 KYUU。', 'Website rules cannot be changed yet. Set auto_defense.allow_waf_modify to true in kyuu.yaml, then restart KYUU.', '아직 웹사이트 규칙을 변경할 수 없습니다. kyuu.yaml에서 auto_defense.allow_waf_modify를 true로 설정하고 KYUU를 다시 시작하세요.', 'サイトの規則はまだ変更できません。kyuu.yaml の auto_defense.allow_waf_modify を true にして、KYUU を再起動してください。'],
-  noApprover: ['控制台没有批准网站规则的权限。在 kyuu.yaml 的 cloudflare.waf.allowed_approvers 里加上 {id}，再重启 KYUU。', 'The console may not approve website rules. Add {id} to cloudflare.waf.allowed_approvers in kyuu.yaml, then restart KYUU.', '콘솔에 웹사이트 규칙 승인 권한이 없습니다. kyuu.yaml의 cloudflare.waf.allowed_approvers에 {id}를 추가하고 KYUU를 다시 시작하세요.', 'コンソールにサイトの規則を承認する権限がありません。kyuu.yaml の cloudflare.waf.allowed_approvers に {id} を追加して、KYUU を再起動してください。'],
+  noApprover: ['控制台没有批准网站规则的权限。在 kyuu.yaml 的 cloudflare.waf.allowed_approvers 里加上 {id}，再重启 KYUU。', 'The console may not approve website rules. Add {id} to cloudflare.waf.allowed_approvers in kyuu.yaml, then restart KYUU.', '콘솔에 웹사이트 규칙 승인 권한이 없습니다. kyuu.yaml의 cloudflare.waf.allowed_approvers에 {id}을(를) 추가하고 KYUU를 다시 시작하세요.', 'コンソールにサイトの規則を承認する権限がありません。kyuu.yaml の cloudflare.waf.allowed_approvers に {id} を追加して、KYUU を再起動してください。'],
   notNow: ['现在不执行拦截。先把拦截方式切到“{mode}”。', 'Blocking is off right now. Switch it to “{mode}” first.', '지금은 차단을 실행하지 않습니다. 먼저 차단 방식을 “{mode}” 모드로 바꾸세요.', '現在、ブロックは実行されません。先にブロック方法を「{mode}」に切り替えてください。'],
   handled: ['这个动作已经处理过了。', 'This action was already handled.', '이미 처리된 조치입니다.', 'この操作は処理済みです。'],
   ruleChanged: ['规则按现在的设置变了，这一条没有执行。新的规则等你批准。', 'The rule changed under the current settings, so this one was not applied. The new rule needs your approval.', '현재 설정에 따라 규칙이 바뀌어 이 규칙은 적용하지 않았습니다. 새 규칙을 승인해 주세요.', '現在の設定で規則が変わったため、これは適用していません。新しい規則を承認してください。'],
   oldScript: ['{host} 上的 KYUU 脚本是旧版。在 {host} 上重新运行 kyuu-target-init.sh --enforce。', 'The KYUU script on {host} is of an earlier version. Run kyuu-target-init.sh --enforce on {host} again.', '{host}의 KYUU 스크립트가 이전 버전입니다. {host}에서 kyuu-target-init.sh --enforce를 다시 실행하세요.', '{host} の KYUU スクリプトが古い版です。{host} で kyuu-target-init.sh --enforce をもう一度実行してください。'],
+  pfUnread: ['这台 Mac 的防火墙没有读取 KYUU 的规则。要运行的命令在“防护”页。', 'The firewall of this Mac does not read the rules of KYUU. The commands to run are on the page “Protection”.', '이 Mac의 방화벽이 KYUU의 규칙을 읽지 않습니다. 실행할 명령은 “보호” 페이지에 있습니다.', 'この Mac のファイアウォールは KYUU のルールを読み込んでいません。実行するコマンドは「防御」ページにあります。'],
   notAddress: ['这不是一个地址。网段最大到 /16（IPv4）或 /32（IPv6）。', 'This is not an address. A network can be /16 (IPv4) or /32 (IPv6) at most.', '주소가 아닙니다. 네트워크는 /16(IPv4) 또는 /32(IPv6)까지 됩니다.', 'アドレスではありません。ネットワークは /16（IPv4）か /32（IPv6）までです。'],
   notServer: ['这不像服务器地址。填 IP 或域名，例如 203.0.113.10。', 'This is not the address of a server. Enter an IP address or a domain, such as 203.0.113.10.', '서버 주소가 아닙니다. 203.0.113.10 같은 IP 주소나 도메인을 입력하세요.', 'サーバーのアドレスではありません。203.0.113.10 のような IP アドレスかドメインを入力してください。'],
   noKeyFile: ['读不到这个密钥文件。', 'This key file cannot be read.', '이 키 파일을 읽을 수 없습니다.', 'この鍵ファイルを読み取れません。'],
@@ -281,13 +295,13 @@ const T = {
   gIdentity: ['正在看账号和钥匙', 'Checking accounts and keys', '계정과 키 확인 중', 'アカウントと鍵を確認中'],
   gDeception: ['正在看诱饵', 'Checking decoys', '미끼 확인 중', 'おとりを確認中'],
   gResponse: ['正在准备处置', 'Preparing the response', '조치 준비 중', '対処を準備中'],
-  gForensics: ['正在封存证据', 'Sealing evidence', '증거 봉인 중', '証拠を保全中'],
+  gForensics: ['正在查入侵痕迹', 'Looking for traces', '침입 흔적 확인 중', '侵入の痕跡を確認中'],
 
   // Chat: frame
   chats: ['对话记录', 'Chats', '대화 목록', 'チャット履歴'],
   newChat: ['新对话', 'New chat', '새 대화', '新しいチャット'],
   team: ['团队', 'Team', '팀', 'チーム'],
-  teamOut: ['派出 {n} 个智能体', '{n} agents started', '에이전트 {n}개 투입', 'エージェント {n} 体を起動'],
+  teamOut: ['派出 {n} 个智能体', '{n} agent{s} started', '에이전트 {n}개 투입', 'エージェント {n} 体を起動'],
   say: ['说说你想做什么', 'What do you need done?', '무엇을 할까요?', '何をしますか？'],
   send: ['发送', 'Send', '보내기', '送信'],
   stop: ['停止', 'Stop', '중지', '停止'],
@@ -307,7 +321,25 @@ const T = {
   aiKey: ['需要密钥', 'Needs a key', '키 필요', 'キーが必要'],
   aiApi: ['密钥接入', 'API key', 'API 키', 'API キー'],
   aiRules: ['固定规则', 'Built-in rules', '내장 규칙', '内蔵ルール'],
+  unknownKey: ['认不出这是哪家的密钥，请选服务商', 'Nothing about this key says whose it is. Choose the provider', '키로 제공업체를 알 수 없습니다. 제공업체를 선택하세요', 'キーからプロバイダーを判別できません。プロバイダーを選んでください'],
+  keyRefused: ['服务商不认这个密钥', 'The provider does not accept this key', '제공업체가 이 키를 거부했습니다', 'プロバイダーがこのキーを受け付けません'],
+  noAnswer: ['没有得到回答，请检查接口地址和模型', 'No answer. Check the address and the model', '응답이 없습니다. 주소와 모델을 확인하세요', '応答がありません。アドレスとモデルを確認してください'],
   aiNone: ['不用 AI', 'No AI', 'AI 미사용', 'AI なし'],
+
+  // Chat: the list
+  'gr:incident': ['安全事件', 'Incidents', '보안 사고', 'インシデント'],
+  'gr:fix': ['修复', 'Fixes', '수정', '修正'],
+  'gr:check': ['检查', 'Checks', '점검', '点検'],
+  'gr:talk': ['问答', 'Questions', '질문', '質問'],
+  archived: ['已归档', 'Archived', '보관됨', 'アーカイブ済み'],
+  archive: ['归档', 'Archive', '보관', 'アーカイブ'],
+  unarchive: ['移出归档', 'Move out of the archive', '보관 해제', 'アーカイブから戻す'],
+  iFirst: ['{ip} 进了 {host}。', '{ip} got into {host}.', '{ip}에서 {host}에 침입했습니다.', '{ip} が {host} に侵入しました。'],
+  iJoined: ['又来一次：{ip} 进了 {host}。疑似同一伙：{links}。', 'Again: {ip} got into {host}. Probably the same people: {links}.', '또 침입: {ip}에서 {host}에 들어왔습니다. 같은 일당으로 추정: {links}.', 'また侵入：{ip} が {host} に入りました。同一グループの疑い：{links}。'],
+  iJoinedMany: ['又来 {n} 次。疑似同一伙：{links}。', '{n} more attack{s}. Probably the same people: {links}.', '공격 {n}건이 더 있습니다. 같은 일당으로 추정: {links}.', 'さらに {n} 件の攻撃。同一グループの疑い：{links}。'],
+  iAgain: ['{ip} 又动了 {host}。', '{ip} is back on {host}.', '{ip}에서 {host}에 다시 들어왔습니다.', '{ip} が {host} に戻ってきました。'],
+  iMerged: ['疑似同一伙，已并入另一段对话。', 'Probably the same people. Merged into another conversation.', '같은 일당으로 추정되어 다른 대화에 합쳤습니다.', '同一グループの疑いがあり、別の会話にまとめました。'],
+  iHandled: ['这件事已经处理完了。', 'This has been dealt with.', '이미 처리한 건입니다.', 'この件は対応済みです。'],
 
   // Chat: suggestions
   q1: ['检查所有服务器', 'Check all servers', '모든 서버 점검', 'すべてのサーバーを点検'],
@@ -319,17 +351,20 @@ const T = {
   cIntrAsk: ['{host} 被入侵了，帮我处理', '{host} was broken into. Handle it.', '{host}에 침입이 있었어요. 처리해 주세요', '{host} に侵入されました。対応して'],
   uDecoy: ['{ip} 用了 {file} 里的假密码', '{ip} used the fake password in {file}', '{ip}에서 {file}의 가짜 비밀번호를 사용했습니다', '{ip} が {file} の偽パスワードを使いました'],
   uLure: ['{ip} 碰了诱饵', '{ip} touched a decoy', '{ip}에서 미끼를 건드렸습니다', '{ip} がおとりに触れました'],
-  uNet: ['检查了 {n} 个对外开放的端口', 'Checked {n} public ports', '외부에 열린 포트 {n}개를 점검했습니다', '公開ポート {n} 件を点検しました'],
-  uAcc: ['检查了 {n} 台服务器的账号', 'Checked accounts on {n} servers', '서버 {n}대의 계정을 점검했습니다', 'サーバー {n} 台のアカウントを点検しました'],
-  uTrap: ['布置了 {n} 个诱饵', '{n} decoys are in place', '미끼 {n}개가 설치되어 있습니다', 'おとりを {n} 個設置しています'],
+  uNet: ['检查了 {n} 个对外开放的端口', 'Checked {n} public port{s}', '외부에 열린 포트 {n}개를 점검했습니다', '公開ポート {n} 個を点検しました'],
+  uAcc: ['检查了 {n} 台服务器的账号', 'Checked accounts on {n} server{s}', '서버 {n}대의 계정을 점검했습니다', 'サーバー {n} 台のアカウントを点検しました'],
+  uTrap: ['布置了 {n} 个诱饵', '{n} decoy{s} in place', '미끼 {n}개가 설치되어 있습니다', 'おとりを {n} 個設置しています'],
   uNoTrap: ['还没有诱饵', 'No decoys yet', '아직 미끼가 없습니다', 'おとりはまだありません'],
   uSealed: ['证据已封存', 'Evidence is sealed', '증거를 봉인했습니다', '証拠を保全しました'],
   uNoSeal: ['没有取到证据', 'No evidence collected', '증거를 수집하지 못했습니다', '証拠を取得できませんでした'],
-  uPlan: ['整理了 {n} 条修复命令', '{n} fixes prepared', '수정 명령 {n}개를 정리했습니다', '修正を {n} 件用意しました'],
-  uActs: ['准备了 {n} 个拦截动作', '{n} blocking actions prepared', '차단 조치 {n}개를 준비했습니다', 'ブロックを {n} 件用意しました'],
+  uTraces: ['发现 {n} 处可疑痕迹', '{n} suspicious trace{s} found', '의심스러운 흔적 {n}개를 발견했습니다', '不審な痕跡が {n} 件見つかりました'],
+  uNoTraces: ['没有看到可疑痕迹', 'No suspicious traces', '의심스러운 흔적이 없습니다', '不審な痕跡はありません'],
+  uSomeTraces: ['读到的部分没有可疑痕迹，有些内容没读到', 'No suspicious traces in what could be read. Some parts could not be read', '읽은 부분에는 의심스러운 흔적이 없습니다. 읽지 못한 부분이 있습니다', '読めた範囲に不審な痕跡はありません。読めなかった部分があります'],
+  uPlan: ['整理了 {n} 条修复命令', 'Fixes prepared: {n}', '수정 명령 {n}개를 정리했습니다', '修正を {n} 件用意しました'],
+  uActs: ['准备了 {n} 个拦截动作', '{n} blocking action{s} prepared', '차단 조치 {n}개를 준비했습니다', 'ブロックを {n} 件用意しました'],
   uMissed: ['没查到：{hosts}', 'Not checked: {hosts}', '점검하지 못함: {hosts}', '確認できず: {hosts}'],
   lTop: ['最急的是这个。', 'This one is most urgent.', '가장 급한 문제입니다.', '一番急ぐのはこれです。'],
-  lIntrFound: ['{host} 被入侵，另有 {n} 个问题。', '{host} was broken into. {n} other problems found.', '{host}에 침입이 있었고, 다른 문제가 {n}개 있습니다.', '{host} に侵入の形跡があります。ほかに問題が {n} 件あります。'],
+  lIntrFound: ['{host} 被入侵，另有 {n} 个问题。', '{host} was broken into. {n} other problem{s} found.', '{host}에 침입이 있었고, 다른 문제가 {n}개 있습니다.', '{host} に侵入の形跡があります。ほかに問題が {n} 件あります。'],
   lNoIntr: ['没有发现入侵。', 'No intrusion found.', '침입은 발견되지 않았습니다.', '侵入は見つかっていません。'],
   lAsk: ['下面的动作需要你批准。', 'These actions need your approval.', '아래 조치는 승인이 필요합니다.', '次の操作には承認が必要です。'],
   lActed: ['已经拦截。接下来请更换 {host} 上的密码。', 'Blocked. Next, change the passwords on {host}.', '차단했습니다. 이제 {host}의 비밀번호를 교체해 주세요.', 'ブロックしました。次に {host} のパスワードを変更してください。'],
@@ -343,10 +378,12 @@ const T = {
   lNoBudget: ['AI 用量到上限了，这次用固定规则。', 'The AI token budget is used up. Using built-in rules.', 'AI 사용량 한도에 도달해 내장 규칙으로 진행합니다.', 'AI の利用上限に達したため、内蔵ルールで進めます。'],
   lError: ['没有完成：{why}', 'Not finished: {why}', '완료하지 못했습니다: {why}', '完了できませんでした: {why}'],
   lCut: ['KYUU 重启过，这次任务中断了。', 'KYUU restarted and this run was cut short.', 'KYUU가 재시작되어 작업이 중단되었습니다.', 'KYUU の再起動により中断しました。'],
-  lFound: ['有 {n} 个问题，其中 {m} 个要立即处理。', '{n} problems found, {m} to fix now.', '문제 {n}개 중 {m}개는 즉시 처리해야 합니다.', '問題は {n} 件、うち {m} 件は今すぐ対応が必要です。'],
+  lFound: ['有 {n} 个问题，其中 {m} 个要立即处理。', '{n} problem{s} found, {m} to fix now.', '문제 {n}개 중 {m}개는 즉시 처리해야 합니다.', '問題は {n} 件、うち {m} 件は今すぐ対応が必要です。'],
   lClean: ['没有发现问题。', 'No problems found.', '문제가 없습니다.', '問題はありません。'],
+  lCleanPart: ['这方面没有发现问题。', 'No problems found there.', '해당 부분에서는 문제가 없습니다.', 'その点に問題は見つかっていません。'],
+  lWhich: ['查入侵痕迹要指定一台：{hosts}', 'Name one server to look for traces on: {hosts}', '흔적을 확인할 서버를 하나 지정해 주세요: {hosts}', '痕跡を調べるサーバーを 1 台指定してください: {hosts}'],
   lRest: ['其余的没有发现问题。', 'No problems found on the rest.', '나머지에서는 문제가 없습니다.', 'ほかに問題は見つかっていません。'],
-  lNone: ['还没有体检过。', 'Nothing was checked yet.', '아직 점검한 적이 없습니다.', 'まだ点検していません。'],
+  lNone: ['还没有体检过。', 'Nothing has been checked yet.', '아직 점검한 적이 없습니다.', 'まだ点検していません。'],
   lFirst: ['正在做第一次体检，还没有结果。', 'The first check is still running. No results yet.', '첫 점검 중입니다. 아직 결과가 없습니다.', '最初の点検中です。結果はまだありません。'],
   lFailed: ['上次体检没有完成。', 'The last check did not finish.', '지난 점검을 완료하지 못했습니다.', '前回の点検が完了しませんでした。'],
   lFix: ['在 {host} 上运行这些命令。', 'Run these commands on {host}.', '{host}에서 다음 명령을 실행하세요.', '{host} で次のコマンドを実行してください。'],
@@ -358,12 +395,13 @@ export const COPY_KEYS = Object.keys(T);
 export const REASONS = {
   runtime: 'noRuntime', host: 'noHost', edge: 'noEdge', local_waf: 'noLocalWaf', no_channel: 'lByHand',
   waf_modify: 'noModify', approver: 'noApprover', paused: 'notNow', handled: 'handled', late: 'xLate',
-  refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', old_script: 'oldScript', address: 'notAddress',
+  refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', old_script: 'oldScript', pf: 'pfUnread', address: 'notAddress',
   server: 'notServer', no_key_file: 'noKeyFile', passphrase: 'wrongPassphrase', has_blocks: 'hasBlocks',
-  busy: 'chatBusy', sign_in: 'signIn', offline: 'offline',
+  unknown_key: 'unknownKey', key_refused: 'keyRefused', no_answer: 'noAnswer', busy: 'chatBusy', bad_name: 'badName', sign_in: 'signIn', offline: 'offline',
 };
 
-export const fill = (text, v) => text.replace(/\{(\w+)\}/g, (_, k) => v?.[k] ?? '');
+// {s} is the plural ending of English, by the value of {n}.
+export const fill = (text, v) => text.replace(/\{(\w+)\}/g, (_, k) => (k === 's' ? (+v?.n === 1 ? '' : 's') : v?.[k] ?? ''));
 export function makeT(lang) {
   const at = Math.max(0, LANGS.findIndex((l) => l.id === lang));
   const t = (key, v) => {

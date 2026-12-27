@@ -148,3 +148,49 @@ func TestVersionOfAWebServer(t *testing.T) {
 		})
 	}
 }
+
+// A web server takes the address of a visitor only from the proxy, and only when the proxy tells it.
+func TestAddressOfAVisitor(t *testing.T) {
+	behind := func(p website.Proxy, change func(w *website.WebServer)) func(w *website.WebServer) {
+		return func(w *website.WebServer) {
+			if w.Hidden = &p; change != nil {
+				change(w)
+			}
+		}
+	}
+	cloudflare, local, balancer := website.Proxy{Kind: website.ProxyCloudflare}, website.Proxy{Kind: website.ProxyLocal, From: []string{"127.0.0.1"}},
+		website.Proxy{Kind: website.ProxyNetwork, From: []string{"10.0.0.2"}}
+	caddy := func(strict, options bool) func(w *website.WebServer) {
+		return func(w *website.WebServer) {
+			w.Kind, w.Exe, w.Conf, w.Include, w.Strict, w.Options = "caddy", "/usr/bin/caddy", "/etc/caddy/Caddyfile", "", strict, options
+		}
+	}
+	for name, c := range map[string]struct {
+		change        func(w *website.WebServer)
+		variant, code string
+		want          []string
+	}{
+		"nginx behind Cloudflare": {behind(cloudflare, nil), "nginx_cloudflare", "visitors_rules", []string{"set_real_ip_from 173.245.48.0/20;", "real_ip_header CF-Connecting-IP;"}},
+		"nginx behind a balancer": {behind(balancer, nil), "nginx", "visitors_proxy_sends,visitors_rules", []string{"set_real_ip_from 10.0.0.2;\nreal_ip_header X-Forwarded-For;"}},
+		"nginx behind another program": {behind(local, nil), "nginx", "visitors_program_sends,visitors_rules",
+			[]string{"set_real_ip_from 127.0.0.1;\nset_real_ip_from ::1;\nreal_ip_header X-Forwarded-For;"}},
+		"Caddy": {behind(balancer, caddy(true, false)), "caddy", "visitors_proxy_sends,visitors_rules",
+			[]string{"trusted_proxies static 10.0.0.2\n", "trusted_proxies_strict\n", "client_ip_headers X-Forwarded-For\n"}},
+
+		"Caddy that takes the first address": {behind(balancer, caddy(false, false)), "", "visitors_caddy_old", nil},
+		"Caddy with options":                 {behind(cloudflare, caddy(true, true)), "", "visitors_by_hand", nil},
+		"another proxy is trusted":           {behind(cloudflare, func(w *website.WebServer) { w.Believes = []string{"10.0.0.2/32"} }), "", "visitors_by_hand", nil},
+		"in a container":                     {behind(cloudflare, func(w *website.WebServer) { w.Container, w.Engine = "web", "docker" }), "", "visitors_in_container", nil},
+		"others can change it":               {behind(cloudflare, func(w *website.WebServer) { w.Others = []string{"/etc/nginx/conf.d"} }), "", "web_others", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plan := webPlan(t, "proxy.visitors_hidden", webServer(c.change))
+			if plan.Variant != c.variant || noteCodes(plan) != c.code || (len(plan.Commands) == 1) != (c.variant != "") {
+				t.Fatalf("plan %+v", plan)
+			}
+			if c.variant != "" {
+				inOrder(t, plan.Commands[0], c.want)
+			}
+		})
+	}
+}

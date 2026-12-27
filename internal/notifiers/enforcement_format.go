@@ -2,9 +2,13 @@ package notifiers
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 func enforcementRisk(n *core.EnforcementNotice) core.RiskLevel {
@@ -14,67 +18,100 @@ func enforcementRisk(n *core.EnforcementNotice) core.RiskLevel {
 	return n.Severity
 }
 
-// enforcementVerbs begin the titles about each kind of action: to be decided, done, and undone.
-var enforcementVerbs = map[string][3]string{
-	"block_source":          {"Block", "Blocked", "Unblocked"},
-	"block_sources":         {"Block", "Blocked", "Unblocked"},
-	"restrict_service_port": {"Close", "Closed", "Reopened"},
-	"rate_limit_port":       {"Limit requests to", "Limited requests to", "Lifted the limit on"},
-	"block_oob_egress":      {"Stop connections to", "Stopped connections to", "Allowed connections to"},
-	"waf_rule":              {"Add a website rule for", "Added a website rule for", "Removed the website rule for"},
-	"disable_chat_ui_item":  {"Disable", "Disabled", "Enabled"},
-	"block_gateway_key":     {"Disable the gateway key", "Disabled the gateway key", "Enabled the gateway key"},
+// noticeMark tells the texts of a title apart: to be decided, done, and undone.
+func noticeMark(event string) string {
+	switch event {
+	case core.NoticeUndone:
+		return "-"
+	case core.NoticeExecuted:
+		return "+"
+	}
+	return "?"
 }
 
-func enforcementTitle(n *core.EnforcementNotice) string {
-	verbs, ok := enforcementVerbs[n.Kind]
-	if !ok {
-		verbs = [3]string{"Carry out " + n.Kind + " on", "Carried out " + n.Kind + " on", "Undid " + n.Kind + " on"}
+var portNumber = regexp.MustCompile(`[:/](\d+)`)
+
+func enforcementTitle(l wording.Lang, n *core.EnforcementNotice) string {
+	v := wording.Vars{"kind": n.Kind, "host": n.TargetID, "where": ""}
+	if n.TargetID != "" {
+		v["where"] = " on " + n.TargetID
+	} else {
+		v["host"] = "Cloudflare" // where there is no server to name
 	}
-	about, where := n.Subject, " on "+n.TargetID
-	switch {
+	kind := n.Kind
+	if kind == "block_sources" {
+		kind = "block_source"
+	}
+	switch count := (wording.Vars{"n": n.Count}); {
 	case n.Count < 2:
-	case n.Kind != "block_source" && n.Kind != "block_sources":
-		about = firstOf(n)
+		v["x"] = subjectOf(l, n.Kind, n.Subject)
+	case kind != "block_source":
+		v["x"] = firstOf(l, n)
 	case n.Reason == string(core.AskNetworkRange):
-		about = fmt.Sprintf("%d networks", n.Count)
+		v["x"] = l.Say("nNetworks", count)
 	default:
-		about = fmt.Sprintf("%d addresses", n.Count)
+		v["x"] = l.Say("nAddresses", count)
 	}
-	if n.TargetID == "" {
-		where = ""
+	if title := l.Say(kind+noticeMark(n.Event), v); title != "" {
+		return title
 	}
-	switch n.Event {
-	case core.NoticeUndone:
-		return verbs[2] + " " + about + where
-	case core.NoticeExecuted:
-		return verbs[1] + " " + about + where
+	return l.Say("other"+noticeMark(n.Event), v)
+}
+
+// subjectOf is what an action is about. The titles say that a port is one, except in English: "redis:6379", "tcp/22(30/s)".
+func subjectOf(l wording.Lang, kind, subject string) string {
+	if m := portNumber.FindStringSubmatch(subject); m != nil && l != wording.English && (kind == "restrict_service_port" || kind == "rate_limit_port") {
+		return m[1]
 	}
-	return verbs[0] + " " + about + where + "?"
+	return subject
 }
 
 // firstOf names the first of those that a notice is about, and how many more there are.
-func firstOf(n *core.EnforcementNotice) string {
-	s := strings.Join(n.Subjects, ", ")
-	if more := n.Count - len(n.Subjects); more > 0 {
-		s += fmt.Sprintf(" and %d more", more)
+func firstOf(l wording.Lang, n *core.EnforcementNotice) string {
+	names := make([]string, len(n.Subjects))
+	for i, s := range n.Subjects {
+		names[i] = subjectOf(l, n.Kind, s)
 	}
-	return s
+	list := l.List(names)
+	if more := n.Count - len(n.Subjects); more > 0 {
+		list = l.Say("andMore", wording.Vars{"list": list, "n": more})
+	}
+	return list
 }
 
 // enforcementStory says what the source did, and what is left to do when that worked.
-func enforcementStory(n *core.EnforcementNotice) []string {
+func enforcementStory(l wording.Lang, n *core.EnforcementNotice) []string {
+	if n.Event == core.NoticeUndone {
+		return []string{l.Say("why", wording.Vars{"reason": undoneWhy(l, n)})}
+	}
+	if l != wording.English {
+		what := l.Blocking("d:"+string(n.Deed), nil)
+		if what == "" && n.Event == core.NoticeExecuted {
+			what = l.Blocking("y:"+n.Reason, nil)
+		}
+		left := l.Blocking("l:"+string(n.Deed), nil)
+		if n.Deed == core.DeedFlood && n.Event != core.NoticePending {
+			left = ""
+		}
+		out := []string{what}
+		if n.Page != nil && n.Count < 2 {
+			out = append(out, pageCost(l, n.Page)...)
+		}
+		return slices.DeleteFunc(append(out, left), func(s string) bool { return s == "" })
+	}
+
 	who, lines := "It", []string(nil)
 	if n.Count > 1 {
 		who = "They"
 	}
 	switch {
-	case n.Event == core.NoticeUndone:
-		return []string{"Why: " + n.Reason}
 	case n.Deed != "":
 		lines = append(lines, who+" "+n.Deed.String()+".")
 	case n.Summary != "" && n.Count < 2:
 		lines = append(lines, n.Summary)
+	}
+	if n.Page != nil && n.Count < 2 {
+		lines = append(lines, n.Page.Cost()...)
 	}
 	switch n.Deed {
 	case core.DeedGotIn:
@@ -89,115 +126,177 @@ func enforcementStory(n *core.EnforcementNotice) []string {
 	return lines
 }
 
+// pageCost says what a rule about one page does to its visitors, in the words of the console.
+func pageCost(l wording.Lang, p *core.PageRule) []string {
+	v := wording.Vars{"limit": p.Limit, "one_in": p.OneIn, "usual": p.Usual, "seen": p.Seen, "minutes": p.Minutes}
+	out := []string{l.Blocking("p:"+p.Engine, v)}
+	if p.Seen > 0 {
+		out = append(out, l.Blocking("p:seen", v))
+	}
+	return append(out, l.Blocking("p:lasts", v))
+}
+
+// undoneWhy says why KYUU took an action back. The reason that KYUU stores is in English.
+func undoneWhy(l wording.Lang, n *core.EnforcementNotice) string {
+	why := l.Worse(n.Reason)
+	if l == wording.English {
+		return why
+	}
+	if why == n.Reason {
+		why = ""
+	}
+	if why = wording.Join(l.Blocking("e:"+n.Ended, nil), why); why == "" {
+		return n.Reason
+	}
+	return why
+}
+
+// ownerSign says whose address it is and how KYUU recognised it, or only how.
+func ownerSign(l wording.Lang, o *core.Owner, whose bool) string {
+	if l == wording.English {
+		if whose {
+			return o.Whose()
+		}
+		return o.Sign()
+	}
+	var of, seen string
+	if whose {
+		reason := core.AskOwnerAddress
+		if o.How == core.SeenVisitors {
+			reason = core.AskVisitorsAddress
+		} else if o.Guess() {
+			reason = core.AskMaybeOwner
+		}
+		of = l.Blocking("y:"+string(reason), nil)
+	}
+	if o.How == core.OwnerByKey || o.How == core.OwnerByConsole || o.How == core.SeenVisitors { // as in blocking.js
+		seen = l.Blocking("lastSeen", wording.Vars{"time": noticeTime(o.LastSeen)})
+	}
+	return wording.Join(of, l.Blocking("h:"+o.How, wording.Vars{"server": o.Server}), o.Account, seen)
+}
+
+func noticeTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+
 func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, minimal bool, labelFn RiskLabelFunc) {
 	if minimal || n == nil {
 		formatMinimalEnforcement(out, n)
 		return
 	}
+	l := out.Lang
 	clean := func(s string, most int) string {
 		return CleanCopy(DefangURLsInText(core.SanitizeUntrustedText(s, most)))
 	}
-	out.Title = TruncateRunes(clean(enforcementTitle(n), 200), 150)
-	for _, s := range enforcementStory(n) {
+	out.Title = TruncateRunes(clean(enforcementTitle(l, n), 200), 150)
+	for _, s := range enforcementStory(l, n) {
 		out.SummaryLines = append(out.SummaryLines, clean(s, 240))
 	}
 
-	field := func(name, value string) {
-		out.Fields = append(out.Fields, RenderedField{Name: name, Value: clean(value, 300)})
+	field := func(key, value string) {
+		out.Fields = append(out.Fields, RenderedField{Name: l.Say(key, nil), Value: clean(value, 300)})
 	}
 	if n.Count > 1 && (n.Kind == "block_source" || n.Kind == "block_sources") {
-		field("Addresses", firstOf(n))
+		field("addresses", firstOf(l, n))
 	}
 	if why := core.AskReason(n.Reason).String(); why != "" && n.Event == core.NoticePending {
-		if n.Owner != nil {
-			why += ": " + n.Owner.Sign()
+		joint := ": "
+		if l != wording.English {
+			why, joint = l.Blocking("y:"+n.Reason, nil), " · "
 		}
-		field("Why KYUU asks", why)
+		if n.Owner != nil {
+			why += joint + ownerSign(l, n.Owner, false)
+		}
+		field("whyAsk", why)
 	} else if n.Owner != nil {
-		field("Take care", n.Owner.Whose())
+		field("takeCare", ownerSign(l, n.Owner, true))
 	}
-	command := func(name, cmd string) {
+	command := func(key, cmd string) {
 		out.ShowCommands = append(out.ShowCommands, cmd)
-		out.PlainText += "\n" + name + ": " + cmd
+		out.PlainText += "\n" + l.Label(l.Say(key, nil), cmd)
 	}
-	until := "Until"
+	until := "until"
 	switch id := n.AnswerID(); {
 	case n.Event == core.NoticeUndone:
 		until = ""
-		command("List", "kyuu enforce list")
+		command("list", "kyuu enforce list")
 	case n.Event == core.NoticeExecuted:
 		if n.ActionID != "" {
-			command("Undo", "kyuu enforce rollback "+n.ActionID)
+			command("undo", "kyuu enforce rollback "+n.ActionID)
 		} else {
-			command("List", "kyuu enforce list --active")
+			command("list", "kyuu enforce list --active")
 		}
 		if n.Attack != "" {
-			until = "New ones that do the same are blocked until"
-			command("Stop that", "kyuu enforce deny "+n.Attack)
+			until = "newUntil"
+			command("stop", "kyuu enforce deny "+n.Attack)
 		}
 	case id == "":
-		until = "Waits until"
-		command("List", "kyuu enforce list --pending")
+		until = "waitsUntil"
+		command("list", "kyuu enforce list --pending")
 	default:
-		until = "Waits until"
-		command("Approve", "kyuu enforce approve "+id)
-		command("Deny", "kyuu enforce deny "+id)
+		until = "waitsUntil"
+		command("approve", "kyuu enforce approve "+id)
+		command("deny", "kyuu enforce deny "+id)
 		if n.Attack != "" && n.Attack != id {
-			command("Approve for all that do the same", "kyuu enforce approve "+n.Attack)
+			command("approveAlike", "kyuu enforce approve "+n.Attack)
 		} else if n.Attack != "" {
-			out.SummaryLines = append(out.SummaryLines, "The answer also holds for new addresses that do the same.")
+			out.SummaryLines = append(out.SummaryLines, l.Say("alsoNew", nil))
 		}
 	}
 	if until != "" && n.ExpiresAt != nil && !n.ExpiresAt.IsZero() {
-		field(until, n.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"))
+		field(until, noticeTime(*n.ExpiresAt))
 	}
 	out.ActionsLine = strings.Join(out.ShowCommands, " · ")
 
 	lines := []string{fmt.Sprintf("%s  %s", labelFn(enforcementRisk(n)), out.Title)}
 	lines = append(lines, out.SummaryLines...)
 	for _, f := range out.Fields {
-		lines = append(lines, f.Name+": "+f.Value)
+		lines = append(lines, l.Label(f.Name, f.Value))
 	}
 	out.PlainText = strings.Join(lines, "\n") + out.PlainText
 }
 
-// Slack action IDs of the buttons under a request.
+// Names of the buttons under a message, in Slack and Discord.
 const (
-	SlackActionEnforceApprove = "kyuu_enforce_approve"
-	SlackActionEnforceDeny    = "kyuu_enforce_deny"
+	ActionEnforceApprove    = "kyuu_enforce_approve"
+	ActionEnforceDeny       = "kyuu_enforce_deny"
+	ActionCreateGitHubIssue = "kyuu_create_github_issue"
+	ActionCreateLinearIssue = "kyuu_create_linear_issue"
+	ActionCreateIssue       = "kyuu_create_issue"
+	ActionApproveCFBlock    = "kyuu_approve_cf_block"
+	ActionAllowlist         = "kyuu_allowlist"
 )
 
-func enforcementButtons(n *core.EnforcementNotice) []map[string]any {
+func enforcementButtons(l wording.Lang, n *core.EnforcementNotice) []map[string]any {
 	if n == nil || n.Event != core.NoticePending || !core.IsEnforcementID(n.AnswerID()) {
 		return nil
 	}
 	button := func(label, action string) map[string]any {
-		return map[string]any{"type": "button", "text": map[string]any{"type": "plain_text", "text": label}, "action_id": action, "value": n.AnswerID()}
+		return map[string]any{"type": "button", "text": map[string]any{"type": "plain_text", "text": l.Say(label, nil)}, "action_id": action, "value": n.AnswerID()}
 	}
 	return []map[string]any{{"type": "actions", "elements": []map[string]any{
-		button("Approve", SlackActionEnforceApprove), button("Deny", SlackActionEnforceDeny),
+		button("approve", ActionEnforceApprove), button("deny", ActionEnforceDeny),
 	}}}
 }
 
 // formatMinimalEnforcement leaves out what the notice is about.
 func formatMinimalEnforcement(out *RenderedNotification, n *core.EnforcementNotice) {
-	title, show := "KYUU approval needed", "View details locally: kyuu enforce list --pending"
+	title, cmd := "needsYou", "kyuu enforce list --pending"
 	if n == nil {
 		n = &core.EnforcementNotice{}
 	}
 	switch n.Event {
 	case core.NoticeUndone:
-		title, show = "KYUU action undone", "View details locally: kyuu enforce list"
+		title, cmd = "undone", "kyuu enforce list"
 	case core.NoticeExecuted:
-		title, show = "KYUU action applied", "View details locally: kyuu enforce list --active"
+		title, cmd = "applied", "kyuu enforce list --active"
 	default:
 		if id := n.AnswerID(); id != "" {
-			show += " · " + safeOpaqueID(id, "enforcement", n.TargetID, n.Subject)
+			cmd += " · " + safeOpaqueID(id, "enforcement", n.TargetID, n.Subject)
 		}
 	}
-	out.Title = title
-	out.SummaryLines = []string{title}
+	out.Title = out.Lang.Say(title, nil)
+	show := viewLocally(out.Lang, cmd)
+	out.SummaryLines = []string{out.Title}
 	out.ShowCommands = []string{show}
-	out.Fields = []RenderedField{{Name: "Local inspection", Value: show}}
-	out.PlainText = strings.Join([]string{title, show}, "\n")
+	out.Fields = []RenderedField{{Name: out.Lang.Say("local", nil), Value: show}}
+	out.PlainText = strings.Join([]string{out.Title, show}, "\n")
 }

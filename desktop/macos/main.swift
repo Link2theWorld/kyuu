@@ -39,7 +39,7 @@ final class Server {
     else
         "$KYUU" init --config "$PWD/kyuu.yaml" --non-interactive --no-color </dev/null
     fi || exit 1
-    "$KYUU" serve --config "$PWD/kyuu.yaml" --listen "$ADDRESS" --dashboard --dashboard-interactive --no-llm --no-color </dev/null 3<&- &
+    "$KYUU" serve --config "$PWD/kyuu.yaml" --listen "$ADDRESS" --dashboard --dashboard-interactive --no-color </dev/null 3<&- &
     server=$!
     { read -r _; kill "$server"; } <&3 &
     watch=$!
@@ -48,6 +48,25 @@ final class Server {
     kill "$watch" 2>/dev/null
     exit "$status"
     """
+    // An app starts with a short PATH. The shell of its user knows where claude and codex are.
+    static let path: String = {
+        let system = "/usr/bin:/bin:/usr/sbin:/sbin"
+        let shell = Process(), out = Pipe(), done = DispatchSemaphore(value: 0)
+        shell.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh")
+        shell.arguments = ["-ilc", "/usr/bin/env"]
+        shell.standardInput = FileHandle.nullDevice
+        shell.standardOutput = out
+        shell.standardError = FileHandle.nullDevice
+        shell.terminationHandler = { _ in done.signal() }
+        guard (try? shell.run()) != nil else { return system }
+        guard done.wait(timeout: .now() + 5) == .success else {
+            shell.terminate()
+            return system
+        }
+        let lines = String(decoding: out.fileHandleForReading.availableData, as: UTF8.self).split(separator: "\n")
+        guard let own = lines.last(where: { $0.hasPrefix("PATH=") }) else { return system }
+        return system + ":" + own.dropFirst("PATH=".count)
+    }()
     let shows: Shows
     var folder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -73,11 +92,14 @@ final class Server {
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
         shell.arguments = ["-c", Self.script]
         shell.currentDirectoryURL = folder
-        shell.environment = [
-            "HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "ADDRESS": "127.0.0.1:\(port)",
+        // claude finds its login by the name of the user.
+        var environment = ProcessInfo.processInfo.environment.filter { ["USER", "LOGNAME", "SHELL", "TMPDIR", "LANG"].contains($0.key) }
+        environment.merge([
+            "HOME": NSHomeDirectory(), "PATH": Self.path, "ADDRESS": "127.0.0.1:\(port)",
             "KYUU": Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/kyuu").path,
             "KYUU_PASSPHRASE": passphrase, "SHOWS": shows.rawValue,
-        ]
+        ]) { $1 }
+        shell.environment = environment
         shell.standardInput = input
         shell.standardOutput = output
         shell.standardError = output
@@ -114,8 +136,10 @@ final class Handle: NSView {
     }
 }
 
-final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSMenuItemValidation {
+final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, NSMenuItemValidation {
     private var server = Server(UserDefaults.standard.string(forKey: "shows").flatMap(Shows.init) ?? .mine)
+    // Nothing else keeps a download alive.
+    private var downloads = Set<WKDownload>()
     private lazy var web: WKWebView = {
         let settings = WKWebViewConfiguration()
         settings.userContentController.add(self, name: "kyuu")
@@ -166,11 +190,16 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
 
     private func start() {
         window.title = server.shows == .sample ? say("KYUU（示例数据）", "KYUU (sample data)") : "KYUU"
-        do {
-            try server.start { [weak self] in self?.fail() }
-            open(until: Date() + 60)
-        } catch {
-            fail(error)
+        DispatchQueue.global().async { [self] in
+            _ = Server.path // asks the shell, which takes a moment
+            DispatchQueue.main.async { [self] in
+                do {
+                    try server.start { [weak self] in self?.fail() }
+                    open(until: Date() + 60)
+                } catch {
+                    fail(error)
+                }
+            }
         }
     }
 
@@ -237,10 +266,35 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
     // The window shows the console only. Everything else opens in the browser or the mail program.
     func webView(_: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { return decisionHandler(.cancel) }
-        if url.host == server.page.host, url.port == server.page.port, action.targetFrame != nil { return decisionHandler(.allow) }
+        let own = url.host == server.page.host && url.port == server.page.port
+        if action.shouldPerformDownload, own || url.scheme == "blob" { return decisionHandler(.download) }
+        if own, action.targetFrame != nil { return decisionHandler(.allow) }
         if ["https", "http", "mailto"].contains(url.scheme) { NSWorkspace.shared.open(url) }
         decisionHandler(.cancel)
     }
+
+    func webView(_: WKWebView, navigationAction _: WKNavigationAction, didBecome download: WKDownload) {
+        downloads.insert(download)
+        download.delegate = self
+    }
+
+    func webView(_: WKWebView, navigationResponse _: WKNavigationResponse, didBecome download: WKDownload) {
+        downloads.insert(download)
+        download.delegate = self
+    }
+
+    func download(_: WKDownload, decideDestinationUsing _: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggestedFilename
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let file = panel.url else { return completionHandler(nil) }
+        try? FileManager.default.removeItem(at: file) // the panel asked before it replaces one
+        completionHandler(file)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) { downloads.remove(download) }
+
+    func download(_ download: WKDownload, didFailWithError _: Error, resumeData _: Data?) { downloads.remove(download) }
 
     @objc private func reload() { web.reload() }
     @objc private func showMine() { show(.mine) }

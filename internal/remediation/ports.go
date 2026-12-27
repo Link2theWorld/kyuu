@@ -273,6 +273,13 @@ func (n HostNetwork) ofContainers() bool {
 	return slices.ContainsFunc(containerInterfaces, func(p string) bool { return strings.HasPrefix(n.Interface, p) })
 }
 
+// Has reports whether an address belongs to the host itself or to one of its containers.
+func (h *Host) Has(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.String() == h.Address ||
+		slices.ContainsFunc(h.Networks, func(n HostNetwork) bool { return n.ofContainers() && n.Prefix.Contains(addr) })
+}
+
 // maxRules is how many networks a front end gets a rule for. A longer list goes into a table of its own.
 const maxRules = 8
 

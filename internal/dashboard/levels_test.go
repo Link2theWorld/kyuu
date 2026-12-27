@@ -44,7 +44,7 @@ assert.ok(texts > 200, 'found only ' + texts + ' texts');
 `)
 	// Text in the scripts themselves would be missing from the tables above.
 	comment := regexp.MustCompile(`(?s)/\*.*?\*/|(?m)//.*$`)
-	for _, name := range []string{"levels/main.js", "levels/own.js", "levels/play.js", "levels/stage.js"} {
+	for _, name := range []string{"levels/main.js", "levels/own.js", "levels/play.js", "levels/stage.js", "levels/record.js"} {
 		js := dashboard.EmbeddedScripts()[name]
 		if js == "" {
 			t.Fatalf("%s is missing", name)
@@ -485,5 +485,61 @@ home = { ...seeded, intrusions: seeded.intrusions.map((x) => ({ ...x, steps: [tr
 news();
 await until(() => document.body.dataset.screen === 'own', 'the game after the last step');
 process.exit(0); // the page would go on
+`))
+}
+
+// The record section shows only with real data, marks a prefix of ranks, and names the next step.
+func TestLevelRecordSection(t *testing.T) {
+	runScript(t, levelsPage(t, `
+const { recordSection } = await import('./levels/record.js');
+const { TEXT } = await import('./levels/copy.js');
+const { setLang } = await import('./levels/stage.js');
+
+assert.equal(recordSection(null).text, '');
+const links = { 0: 'overview', 1: 'alerts', 2: 'assets', 3: 'intrusions', 4: 'protection' };
+for (const [at, lang] of ['zh', 'en', 'ko', 'ja'].entries()) {
+  setLang(lang);
+  for (let rank = 0; rank <= 5; rank++) {
+    const text = recordSection({ rank, fixed: 3, decoys: 2, caught: 1, reported: 1, since: '2026-12-01' }).text;
+    assert.doesNotMatch(text, /undefined|NaN|\{\w+\}/);
+    assert.equal((text.match(/<li /g) || []).length, 5);
+    assert.equal((text.match(/class="on"/g) || []).length, rank, lang + ' rank ' + rank);
+    assert.ok(text.includes(TEXT.rankNames[rank][at]), 'the rank name in ' + lang);
+    if (links[rank]) assert.ok(text.includes('href="/#' + links[rank] + '"'), 'link for rank ' + rank);
+    else assert.ok(!text.includes('href="/#'), 'no next page after the last rank');
+  }
+}
+
+process.exit(0);
+`))
+}
+
+// The leaderboard comes from the internet, so the page asks for it only after a click. An intrusion hides all of it.
+func TestLeaderboardWaitsForAClick(t *testing.T) {
+	runScript(t, levelsPage(t, `
+let home = { ...quiet, interactive: true, record: { rank: 3, since: '2026-12-01', fixed: 4, decoys: 2, caught: 3, reported: 1 } };
+let asked = 0;
+localStorage.kyuuBoardName = 'me';
+globalThis.fetch = async (path) => {
+  if (path === '/api/v1/board') asked++;
+  return { ok: true, json: async () => (path === '/api/v1/board' ? { open: true, rows: [{ name: 'someone', caught: 2, reported: 3 }, { name: 'me', caught: 1, reported: 2 }] } : home) };
+};
+let click;
+document.addEventListener = (kind, work) => { if (kind === 'click') click = work; };
+location.hash = '#map';
+await import('./levels/main.js');
+await until(() => page['#board-slot'].innerHTML.includes('data-board'), 'the button');
+assert.equal(asked, 0);
+const b = { disabled: false, dataset: { board: '' } };
+click({ target: { closest: (what) => (what === 'button' ? b : null) } });
+await until(() => page['#board-slot'].innerHTML.includes('<table>'), 'the rows');
+assert.match(page['#board-slot'].innerHTML, /class="me"[^]*>2<[^]*me/);
+assert.equal(asked, 1);
+
+home = seeded;
+news();
+await until(() => document.body.dataset.screen === 'stop', 'the intrusion');
+assert.doesNotMatch(page['#page'].innerHTML, /class="record|r-steps|board-/);
+process.exit(0);
 `))
 }

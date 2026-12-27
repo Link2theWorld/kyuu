@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -19,10 +20,13 @@ import (
 const (
 	defaultHTTPTimeout   = 30 * time.Second
 	maxLLMResponseBytes  = 1 << 20 // 1 MiB cap lightweight memory guardrail
+	maxStreamBytes       = 8 << 20 // every few characters of a stream come in an object of their own
+	streamTimeout        = 2 * time.Minute
 	defaultOllamaBaseURL = "http://127.0.0.1:11434"
 	defaultOpenAIBaseURL = "https://api.openai.com"
 	defaultOllamaModel   = "llama3.2"
 	defaultOpenAIModel   = "gpt-4o-mini"
+	reasoningTokens      = 4000
 )
 
 // CompletionRequest describes a single deterministic temperature=0 structured JSON completion call.
@@ -30,6 +34,17 @@ type CompletionRequest struct {
 	SystemPrompt string
 	UserPrompt   string
 	MaxTokens    int
+	// OnText gets the text so far while the model writes. A client that cannot stream does not call it.
+	OnText func(string)
+	// Session continues a conversation that a CLI client keeps. Other clients ignore it.
+	Session *Session
+}
+
+// Session is a conversation that a CLI client keeps under its own sign-in. An empty ID starts one.
+type Session struct {
+	ID       string
+	data     string    // what Chat sent last
+	redactor *Redactor // whose placeholders the session holds
 }
 
 // CompletionResponse returns raw model content and token usage metrics.
@@ -83,7 +98,24 @@ func NewClient(cfg core.LLMConfig, vault *security.Vault, httpClient *http.Clien
 		}
 		apiKey = strings.TrimSpace(secret)
 	}
+	return NewAPIClient(cfg, apiKey, httpClient)
+}
 
+// StatusError is an answer of a model API other than success.
+type StatusError struct {
+	Provider string
+	Code     int
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("llm: %s endpoint status %d", e.Provider, e.Code)
+}
+
+// NewAPIClient constructs a client for a model API with a key that is not in the vault yet.
+func NewAPIClient(cfg core.LLMConfig, apiKey string, httpClient *http.Client) (Client, error) {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+	}
 	provider := NormalizeProvider(cfg.Provider)
 	if provider == ProviderAuto {
 		detected, err := DetectProvider(apiKey)
@@ -221,23 +253,32 @@ type openAIResponseFormat struct {
 }
 
 type openAIChatRequest struct {
-	Model          string               `json:"model"`
-	Messages       []openAIChatMessage  `json:"messages"`
-	Temperature    float64              `json:"temperature"`
-	MaxTokens      int                  `json:"max_tokens,omitempty"`
-	ResponseFormat openAIResponseFormat `json:"response_format"`
+	Model               string               `json:"model"`
+	Messages            []openAIChatMessage  `json:"messages"`
+	Temperature         *float64             `json:"temperature,omitempty"`
+	MaxTokens           int                  `json:"max_tokens,omitempty"`
+	MaxCompletionTokens int                  `json:"max_completion_tokens,omitempty"`
+	ResponseFormat      openAIResponseFormat `json:"response_format"`
+	Stream              bool                 `json:"stream,omitempty"`
+	StreamOptions       *openAIStreamOptions `json:"stream_options,omitempty"`
+}
+
+type openAIStreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 type openAIChatResponse struct {
 	Model   string `json:"model"`
 	Choices []struct {
 		Message openAIChatMessage `json:"message"`
+		Delta   openAIChatMessage `json:"delta"` // of a stream
 	} `json:"choices"`
 	Usage struct {
 		PromptTokens     int `json:"prompt_tokens"`
 		CompletionTokens int `json:"completion_tokens"`
 		TotalTokens      int `json:"total_tokens"`
 	} `json:"usage"`
+	Error json.RawMessage `json:"error"` // can come after the first text of a stream
 }
 
 func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
@@ -245,16 +286,44 @@ func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (Com
 	if maxTok <= 0 {
 		maxTok = 512
 	}
+	zero := 0.0
 	payload := openAIChatRequest{
 		Model: c.model,
 		Messages: []openAIChatMessage{
 			{Role: "system", Content: req.SystemPrompt},
 			{Role: "user", Content: req.UserPrompt},
 		},
-		Temperature:    0,
+		Temperature:    &zero,
 		MaxTokens:      maxTok,
 		ResponseFormat: openAIResponseFormat{Type: "json_object"},
 	}
+	badRequest := func(err error) bool {
+		var status *StatusError
+		return errors.As(err, &status) && status.Code == http.StatusBadRequest
+	}
+	send := func(stream bool) (CompletionResponse, error) {
+		p := payload
+		if stream {
+			p.Stream, p.StreamOptions = true, &openAIStreamOptions{IncludeUsage: true}
+		}
+		out, err := c.post(ctx, req, p)
+		if c.Provider() == ProviderOpenAI && badRequest(err) {
+			// Reasoning models take no temperature and count their thinking against the limit, which has another name.
+			p.Temperature, p.MaxTokens, p.MaxCompletionTokens = nil, 0, maxTok+reasoningTokens
+			out, err = c.post(ctx, req, p)
+		}
+		return out, err
+	}
+	if req.OnText != nil {
+		out, err := send(true)
+		if !badRequest(err) {
+			return out, err
+		}
+	}
+	return send(false)
+}
+
+func (c *OpenAIClient) post(ctx context.Context, req CompletionRequest, payload openAIChatRequest) (CompletionResponse, error) {
 	bodyBytes, err := marshalJSONNoEscape(payload)
 	if err != nil {
 		return CompletionResponse{}, err
@@ -269,23 +338,28 @@ func (c *OpenAIClient) Complete(ctx context.Context, req CompletionRequest) (Com
 		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
 
-	resp, err := c.http.Do(httpReq)
+	resp, err := streaming(c.http, payload.Stream).Do(httpReq)
 	if err != nil {
 		return CompletionResponse{}, err
 	}
 	defer resp.Body.Close()
-
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxLLMResponseBytes))
-	if err != nil {
-		return CompletionResponse{}, err
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return CompletionResponse{}, fmt.Errorf("llm: openai endpoint status %d", resp.StatusCode)
+		return CompletionResponse{}, &StatusError{Provider: "openai", Code: resp.StatusCode}
 	}
 
 	var parsed openAIChatResponse
-	if err := json.Unmarshal(rawResp, &parsed); err != nil {
-		return CompletionResponse{}, fmt.Errorf("llm: decode openai response: %w", err)
+	if payload.Stream && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		if parsed, err = readOpenAIStream(resp.Body, req.OnText); err != nil {
+			return CompletionResponse{}, err
+		}
+	} else {
+		rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxLLMResponseBytes))
+		if err != nil {
+			return CompletionResponse{}, err
+		}
+		if err := json.Unmarshal(rawResp, &parsed); err != nil {
+			return CompletionResponse{}, fmt.Errorf("llm: decode openai response: %w", err)
+		}
 	}
 	if len(parsed.Choices) == 0 {
 		return CompletionResponse{}, errors.New("llm: openai response contained zero choices")
@@ -319,6 +393,77 @@ type OllamaClient struct {
 	model    string
 	apiKey   string
 	http     *http.Client
+}
+
+// streaming gives a model more time to write when somebody reads along.
+func streaming(client *http.Client, on bool) *http.Client {
+	if !on || client.Timeout == 0 || client.Timeout > streamTimeout {
+		return client
+	}
+	longer := *client
+	longer.Timeout = streamTimeout
+	return &longer
+}
+
+// streamLines calls line for each line of a stream.
+func streamLines(body io.Reader, line func([]byte) error) error {
+	scan := bufio.NewScanner(io.LimitReader(body, maxStreamBytes))
+	scan.Buffer(nil, maxLLMResponseBytes)
+	for scan.Scan() {
+		if text := bytes.TrimSpace(scan.Bytes()); len(text) > 0 {
+			if err := line(text); err != nil {
+				return err
+			}
+		}
+	}
+	return scan.Err()
+}
+
+// readOpenAIStream puts the parts of a stream together to one response.
+func readOpenAIStream(body io.Reader, onText func(string)) (openAIChatResponse, error) {
+	var out openAIChatResponse
+	var text strings.Builder
+	var done bool
+	err := streamLines(body, func(line []byte) error {
+		data, ok := bytes.CutPrefix(line, []byte("data:"))
+		if data = bytes.TrimSpace(data); !ok {
+			return nil
+		}
+		if done = done || string(data) == "[DONE]"; done {
+			return nil
+		}
+		var part openAIChatResponse
+		if err := json.Unmarshal(data, &part); err != nil {
+			return fmt.Errorf("llm: decode openai stream: %w", err)
+		}
+		if len(part.Error) > 0 && string(part.Error) != "null" {
+			return errors.New("llm: openai stream ended with an error")
+		}
+		if part.Model != "" {
+			out.Model = part.Model
+		}
+		if part.Usage.PromptTokens > 0 {
+			out.Usage.PromptTokens = part.Usage.PromptTokens
+		}
+		if part.Usage.CompletionTokens > 0 {
+			out.Usage.CompletionTokens = part.Usage.CompletionTokens
+		}
+		if len(part.Choices) > 0 && part.Choices[0].Delta.Content != "" {
+			text.WriteString(part.Choices[0].Delta.Content)
+			onText(text.String())
+		}
+		return nil
+	})
+	if err == nil && !done {
+		err = errors.New("llm: openai stream ended early")
+	}
+	if text.Len() > 0 {
+		out.Choices = append(out.Choices, struct {
+			Message openAIChatMessage `json:"message"`
+			Delta   openAIChatMessage `json:"delta"`
+		}{Message: openAIChatMessage{Content: text.String()}})
+	}
+	return out, err
 }
 
 // NewOllamaClient creates an Ollama /api/chat client directly.
@@ -355,6 +500,8 @@ type ollamaChatResponse struct {
 	Message         openAIChatMessage `json:"message"`
 	PromptEvalCount int               `json:"prompt_eval_count"`
 	EvalCount       int               `json:"eval_count"`
+	Done            bool              `json:"done"`
+	Error           string            `json:"error"`
 }
 
 func (c *OllamaClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
@@ -370,7 +517,7 @@ func (c *OllamaClient) Complete(ctx context.Context, req CompletionRequest) (Com
 			{Role: "system", Content: req.SystemPrompt},
 			{Role: "user", Content: req.UserPrompt},
 		},
-		Stream:  false,
+		Stream:  req.OnText != nil,
 		Format:  "json",
 		Options: opts,
 	}
@@ -388,24 +535,37 @@ func (c *OllamaClient) Complete(ctx context.Context, req CompletionRequest) (Com
 		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
 	}
 
-	resp, err := c.http.Do(httpReq)
+	resp, err := streaming(c.http, payload.Stream).Do(httpReq)
 	if err != nil {
 		return CompletionResponse{}, err
 	}
 	defer resp.Body.Close()
-
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, maxLLMResponseBytes))
-	if err != nil {
-		return CompletionResponse{}, err
-	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return CompletionResponse{}, fmt.Errorf("llm: ollama endpoint status %d", resp.StatusCode)
 	}
 
+	// One object, or one for each part of a stream. The last one counts the tokens.
 	var parsed ollamaChatResponse
-	if err := json.Unmarshal(rawResp, &parsed); err != nil {
-		return CompletionResponse{}, fmt.Errorf("llm: decode ollama response: %w", err)
+	var text strings.Builder
+	for parts := json.NewDecoder(io.LimitReader(resp.Body, maxStreamBytes)); ; {
+		var part ollamaChatResponse
+		if err := parts.Decode(&part); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return CompletionResponse{}, fmt.Errorf("llm: decode ollama response: %w", err)
+		}
+		if part.Error != "" {
+			return CompletionResponse{}, errors.New("llm: ollama answered with an error")
+		}
+		text.WriteString(part.Message.Content)
+		if parsed = part; req.OnText != nil && part.Message.Content != "" {
+			req.OnText(text.String())
+		}
 	}
+	if req.OnText != nil && !parsed.Done {
+		return CompletionResponse{}, errors.New("llm: ollama stream ended early")
+	}
+	parsed.Message.Content = text.String()
 
 	content := parsed.Message.Content
 	promptTok := parsed.PromptEvalCount

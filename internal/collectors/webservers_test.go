@@ -44,7 +44,7 @@ func TestWebServers(t *testing.T) {
 			TLS: []website.TLSAddress{{Listen: "443", Port: c.port, Public: true, Names: []string{"panel.example.com", "shop.example.com"}, File: c.file, Line: 3,
 				Certificate: []string{"shop.example.com"}}},
 			Routes: []website.Route{{Name: "panel.example.com", Port: c.port, TLS: true, Path: "/", Public: true, To: []string{"http://127.0.0.1:9000"},
-				File: c.file, Line: 12, Fits: true, Sum: "4038471504"}},
+				File: c.file, Line: 12, Fits: true, Sum: "4038471504", Silent: true}},
 			Believes:     []string{"10.0.0.0/8"},
 			VersionShown: true, VersionLines: []website.Line{{File: c.file, Line: 7, Value: "build", Alone: true}},
 		}

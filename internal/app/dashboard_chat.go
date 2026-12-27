@@ -7,10 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,13 +29,16 @@ import (
 
 const (
 	consoleStateFile      = "console.json"
-	maxChats              = 50
+	maxChats              = 100
 	maxChatMessages       = 200
 	maxChatTitleRunes     = 60
 	maxRunningChats       = 3
+	maxToldAttacks        = 5 // on one server, in words
 	maxIntrusionSteps     = 500
+	stepBlockAddress      = 1 // the others are about the server
 	defaultChatRunTimeout = 20 * time.Minute
 	chatFlushInterval     = 250 * time.Millisecond
+	chatWriteInterval     = 80 * time.Millisecond
 	chatStopWait          = 3 * time.Second
 )
 
@@ -40,6 +47,8 @@ const (
 	chatEngineAPI   = "api"
 	chatEngineRules = "rules"
 )
+
+const consoleAPIKeyRef = "llm/console_api_key"
 
 var (
 	errChatStopped = errors.New("stopped")
@@ -69,8 +78,17 @@ type dashboardChatConfig struct {
 // consoleState is what the Web Console keeps between restarts.
 type consoleState struct {
 	Engine string                                 `json:"engine,omitempty"`
+	API    *consoleAPI                            `json:"api,omitempty"`
 	Steps  map[string]dashboard.IntrusionProgress `json:"steps,omitempty"`
 	Chats  []*dashboard.Chat                      `json:"chats,omitempty"` // newest first
+}
+
+// consoleAPI is the model API somebody set up on the page. The vault holds its key.
+type consoleAPI struct {
+	Provider string `json:"provider"`
+	BaseURL  string `json:"base_url,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Daily    int    `json:"daily,omitempty"`
 }
 
 // dashboardChat implements dashboard.ChatController.
@@ -79,14 +97,22 @@ type dashboardChat struct {
 	path string
 	wg   sync.WaitGroup
 
-	mu      sync.Mutex
-	state   consoleState
-	runs    map[string]*chatRun
-	dirty   map[string]bool
-	flushes *time.Timer
-	saveErr error
-	saveMu  sync.Mutex
-	flushMu sync.Mutex
+	mu        sync.Mutex
+	state     consoleState
+	runs      map[string]*chatRun
+	names     map[string]*llm.Redactor // placeholders of each conversation, kept in memory only
+	knownFrom map[string]int           // first message index whose names have placeholders
+	// What a CLI remembers of a conversation holds these placeholders, so it is not used after a restart either.
+	sessions map[string]chatSession
+	vault    *security.Vault // with the key of state.API
+	dirty    map[string]bool
+	flushes  *time.Timer
+	closed   bool
+	saveErr  error
+	saveMu   sync.Mutex
+	flushMu  sync.Mutex
+	news     chan struct{} // see watch
+	unwatch  func()
 }
 
 func newDashboardChat(cfg dashboardChatConfig) (*dashboardChat, error) {
@@ -96,7 +122,7 @@ func newDashboardChat(cfg dashboardChatConfig) (*dashboardChat, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = defaultChatRunTimeout
 	}
-	c := &dashboardChat{cfg: cfg, runs: make(map[string]*chatRun), dirty: make(map[string]bool)}
+	c := &dashboardChat{cfg: cfg, runs: make(map[string]*chatRun), names: make(map[string]*llm.Redactor), knownFrom: make(map[string]int), sessions: make(map[string]chatSession), vault: cfg.Vault, dirty: make(map[string]bool), news: make(chan struct{}, 1)}
 	if cfg.Config != nil {
 		if db := strings.TrimSpace(cfg.Config.Storage.DBPath); db != "" && !strings.Contains(db, ":memory:") {
 			c.path = filepath.Join(filepath.Dir(db), consoleStateFile)
@@ -113,7 +139,11 @@ func (c *dashboardChat) Close() {
 	if c == nil {
 		return
 	}
+	if c.unwatch != nil {
+		c.unwatch()
+	}
 	c.mu.Lock()
+	c.closed = true
 	for _, r := range c.runs {
 		r.cancel(context.Canceled)
 	}
@@ -153,6 +183,15 @@ func (c *dashboardChat) load() error {
 		c.state.Steps = make(map[string]dashboard.IntrusionProgress)
 	}
 	for _, ch := range c.state.Chats {
+		if id, ok := strings.CutPrefix(ch.Topic, dashboard.ChatTopicIntrusion+":"); ok { // before there were incidents
+			ch.Topic, ch.Attacks = incidentTopic+id, []string{id}
+		}
+		if ch.Group == "" {
+			ch.Group = chatGroup(ch.Topic)
+			if ch.Group == dashboard.ChatGroupTalk && slices.ContainsFunc(ch.Messages, func(m dashboard.ChatMessage) bool { return m.Kind == dashboard.ChatKindTeam }) {
+				ch.Group = dashboard.ChatGroupCheck
+			}
+		}
 		if ch.Running {
 			c.endLocked(ch, &dashboard.ChatText{Key: "lCut"})
 		}
@@ -191,7 +230,7 @@ func (c *dashboardChat) save() error {
 // touchLocked schedules one save and one push for a burst of changes.
 func (c *dashboardChat) touchLocked(id string) {
 	c.dirty[id] = true
-	if c.flushes == nil {
+	if !c.closed && c.flushes == nil {
 		c.flushes = time.AfterFunc(chatFlushInterval, c.flush)
 	}
 }
@@ -202,7 +241,10 @@ func (c *dashboardChat) flush() {
 	c.flushMu.Lock()
 	defer c.flushMu.Unlock()
 	c.mu.Lock()
-	c.flushes = nil
+	if c.flushes != nil {
+		c.flushes.Stop()
+		c.flushes = nil
+	}
 	changed := c.dirty
 	c.dirty = make(map[string]bool)
 	running := make(map[string]bool, len(changed))
@@ -280,11 +322,22 @@ func (c *dashboardChat) engines() []dashboard.ChatEngine {
 	if configured == llm.ProviderOllama {
 		ollama = "local"
 	}
-	api := "key"
-	if configured == chatEngineAPI {
-		api = "set"
+	api := dashboard.ChatEngine{ID: chatEngineAPI, State: "key"}
+	if c.cfg.Config != nil {
+		api.Daily = c.cfg.Config.LLM.DailyTokenBudget
 	}
-	return append(out, dashboard.ChatEngine{ID: llm.ProviderOllama, State: ollama}, dashboard.ChatEngine{ID: chatEngineAPI, State: api}, rules)
+	if configured == chatEngineAPI {
+		api.State, api.Provider = "set", llm.NormalizeProvider(c.cfg.Config.LLM.Provider)
+	}
+	c.mu.Lock()
+	if own := c.state.API; own != nil {
+		api.State, api.Provider, api.Own = "set", own.Provider, true
+		if own.Daily > 0 {
+			api.Daily = own.Daily
+		}
+	}
+	c.mu.Unlock()
+	return append(out, dashboard.ChatEngine{ID: llm.ProviderOllama, State: ollama}, api, rules)
 }
 
 // SetEngine chooses the AI for new messages.
@@ -304,10 +357,93 @@ func (c *dashboardChat) SetEngine(_ context.Context, id, _ string) error {
 	return fmt.Errorf("%w: unknown AI %q", dashboard.ErrChatInvalid, id)
 }
 
+// SetAPI tries a key with one short question before it keeps it, so that a wrong one shows up here and not in the
+// middle of a conversation.
+func (c *dashboardChat) SetAPI(ctx context.Context, api dashboard.ChatAPI) error {
+	if c.cfg.Global.NoLLM || c.cfg.Config == nil {
+		return fmt.Errorf("%w: KYUU runs with --no-llm", dashboard.ErrChatInvalid)
+	}
+	own := consoleAPI{Provider: llm.NormalizeProvider(api.Provider), BaseURL: strings.TrimSpace(api.BaseURL), Model: strings.TrimSpace(api.Model), Daily: max(0, api.Daily)}
+	if own.BaseURL != "" && !strings.Contains(own.BaseURL, "://") {
+		own.BaseURL = "https://" + own.BaseURL
+	}
+	key := strings.TrimSpace(api.Key)
+	if !api.Remove {
+		if own.Provider == "" || own.Provider == llm.ProviderAuto {
+			detected, err := llm.DetectProvider(key)
+			if err != nil {
+				return &dashboard.CodedError{Code: dashboard.CodeUnknownKey, Err: fmt.Errorf("%w: %w", dashboard.ErrChatInvalid, err)}
+			}
+			own.Provider = detected
+		}
+		if err := tryAPI(ctx, own, key, c.cfg.Global.HTTPClient); err != nil {
+			code := dashboard.CodeNoAnswer
+			var status *llm.StatusError
+			if errors.As(err, &status) && (status.Code == http.StatusUnauthorized || status.Code == http.StatusForbidden) {
+				code = dashboard.CodeKeyRefused
+			}
+			return &dashboard.CodedError{Code: code, Err: fmt.Errorf("%w: %w", dashboard.ErrChatInvalid, err)}
+		}
+	}
+
+	g := c.cfg.Global
+	g.NonInteractive = true
+	vault, _, err := openVaultIfNeeded(g, c.cfg.Config, true)
+	if err != nil {
+		return &dashboard.CodedError{Code: dashboard.CodePassphrase, Err: fmt.Errorf("%w: %w", dashboard.ErrChatInvalid, err)}
+	}
+	if api.Remove {
+		if vault.Has(consoleAPIKeyRef) {
+			err = vault.Delete(consoleAPIKeyRef)
+		}
+	} else {
+		err = vault.Set(consoleAPIKeyRef, key)
+	}
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.vault = vault
+	if api.Remove {
+		c.state.API = nil
+		if c.state.Engine == chatEngineAPI {
+			c.state.Engine = ""
+		}
+	} else {
+		c.state.API, c.state.Engine = &own, chatEngineAPI
+	}
+	c.mu.Unlock()
+	return c.save()
+}
+
+func tryAPI(ctx context.Context, own consoleAPI, key string, client *http.Client) error {
+	switch own.Provider {
+	case llm.ProviderAnthropic, llm.ProviderOpenAI, llm.ProviderGemini, llm.ProviderDeepSeek, llm.ProviderOpenAICompatible:
+	default:
+		return fmt.Errorf("unknown provider %q", own.Provider)
+	}
+	if own.BaseURL != "" {
+		u, err := url.Parse(own.BaseURL)
+		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return errors.New("the address of the API is not a URL")
+		}
+		if ip := net.ParseIP(u.Hostname()); u.Scheme == "http" && u.Hostname() != "localhost" && (ip == nil || !ip.IsLoopback() && !ip.IsPrivate()) {
+			return errors.New("the key would cross the internet unencrypted, use https")
+		}
+	}
+	ai, err := llm.NewAPIClient(core.LLMConfig{Provider: own.Provider, BaseURL: own.BaseURL, Model: own.Model}, key, client)
+	if err != nil {
+		return err
+	}
+	_, err = ai.Complete(ctx, llm.CompletionRequest{SystemPrompt: "Reply with one JSON object and nothing else.", UserPrompt: `Reply with {"answer":"ok"}`, MaxTokens: 20})
+	return err
+}
+
 // lead builds the AI for one run. A nil Chat means the built-in rules.
-func (c *dashboardChat) lead() (*llm.Chat, core.LLMConfig, error) {
+func (c *dashboardChat) lead(chatID string) (*llm.Chat, core.LLMConfig, error) {
 	c.mu.Lock()
 	engine := c.engineLocked()
+	names, own, vault := c.names[chatID], c.state.API, c.vault
 	c.mu.Unlock()
 	off := core.LLMConfig{NoLLM: true}
 	if engine == chatEngineRules || c.cfg.Config == nil {
@@ -319,17 +455,48 @@ func (c *dashboardChat) lead() (*llm.Chat, core.LLMConfig, error) {
 		// Another provider's key, endpoint and model do not carry over.
 		cfg.Provider, cfg.BaseURL, cfg.APIKeyVaultRef, cfg.Model = engine, "", "", ""
 	}
+	if engine == chatEngineAPI && own != nil {
+		cfg.Provider, cfg.BaseURL, cfg.APIKeyVaultRef, cfg.Model = own.Provider, own.BaseURL, consoleAPIKeyRef, own.Model
+		if own.Daily > 0 {
+			cfg.DailyTokenBudget, cfg.MonthlyTokenBudget = own.Daily, 31*own.Daily
+		}
+	}
+	if llm.CLIExecutable(cfg.Provider) != "" { // the subscription of the person has its own limits
+		cfg.DailyTokenBudget, cfg.MonthlyTokenBudget = 0, 0
+	}
 	client := c.cfg.LLMClient
 	if client == nil {
 		var err error
-		if client, err = llm.NewClient(cfg, c.cfg.Vault, c.cfg.Global.HTTPClient); err != nil {
+		if client, err = llm.NewClient(cfg, vault, c.cfg.Global.HTTPClient); err != nil {
 			return nil, off, err
 		}
 	}
 	if client == nil {
 		return nil, off, nil
 	}
-	return &llm.Chat{Client: client, Config: cfg, Budget: c.cfg.Store, Now: c.now}, cfg, nil
+	return &llm.Chat{Client: client, Config: cfg, Budget: c.cfg.Store, Now: c.now, Redactor: names, Session: c.session(chatID, engine)}, cfg, nil
+}
+
+// dropSession makes the next question start a new conversation of the CLI, with all that was said here.
+func (c *dashboardChat) dropSession(chatID string) {
+	c.mu.Lock()
+	delete(c.sessions, chatID)
+	c.mu.Unlock()
+}
+
+type chatSession struct {
+	*llm.Session
+	engine string
+}
+
+// session is the conversation that the CLI of an engine keeps for a chat. It lasts as long as the placeholders in it do.
+func (c *dashboardChat) session(chatID, engine string) *llm.Session {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sessions[chatID].engine != engine {
+		c.sessions[chatID] = chatSession{engine: engine, Session: &llm.Session{}}
+	}
+	return c.sessions[chatID].Session
 }
 
 /* ---------- Blocking and response steps ---------- */
@@ -362,22 +529,49 @@ func (c *dashboardChat) IntrusionSteps() map[string]dashboard.IntrusionProgress 
 	return out
 }
 
-// SetIntrusionStep marks one response step.
+// SetIntrusionStep marks one response step. What was done to a server or against an address counts for every attack of
+// the incident on that server or from that address.
 func (c *dashboardChat) SetIntrusionStep(ctx context.Context, id string, step int, done bool, _ string) error {
+	if step < 0 || step >= len(dashboard.IntrusionProgress{}.Done) {
+		return fmt.Errorf("%w: unknown step", dashboard.ErrChatNotFound)
+	}
+	return c.setProgress(ctx, id, func(x, other dashboard.HomeIntrusion) bool {
+		if other.Incident != x.Incident {
+			return false
+		}
+		if step == stepBlockAddress {
+			return other.IP == x.IP
+		}
+		return other.Host == x.Host
+	}, func(p *dashboard.IntrusionProgress) { p.Done[step] = done })
+}
+
+// SetIntrusionApart takes an intrusion out of its incident, or puts it back.
+func (c *dashboardChat) SetIntrusionApart(ctx context.Context, id string, apart bool) error {
+	return c.setProgress(ctx, id, nil, func(p *dashboard.IntrusionProgress) { p.Apart = apart })
+}
+
+// setProgress changes what is known about an intrusion and about the others that too selects.
+func (c *dashboardChat) setProgress(ctx context.Context, id string, too func(x, other dashboard.HomeIntrusion) bool, change func(*dashboard.IntrusionProgress)) error {
 	home, err := c.cfg.Home(ctx)
 	if err != nil {
 		return err
 	}
 	x, ok := intrusionByID(home, id)
-	if !ok || step < 0 || step >= len(x.Steps) {
+	if !ok {
 		return fmt.Errorf("%w: unknown intrusion", dashboard.ErrChatNotFound)
 	}
 	c.mu.Lock()
-	p := c.state.Steps[id]
-	copy(p.Done[:], x.Steps)
-	p.Done[step] = done
-	p.UpdatedAt = c.now()
-	c.state.Steps[id] = p
+	for _, other := range home.Intrusions {
+		if other.ID != id && (too == nil || !too(x, other)) {
+			continue
+		}
+		p := c.state.Steps[other.ID]
+		copy(p.Done[:], other.Steps)
+		change(&p)
+		p.UpdatedAt = c.now()
+		c.state.Steps[other.ID] = p
+	}
 	for len(c.state.Steps) > maxIntrusionSteps {
 		oldest := id
 		for k, v := range c.state.Steps {
@@ -388,6 +582,7 @@ func (c *dashboardChat) SetIntrusionStep(ctx context.Context, id string, step in
 		delete(c.state.Steps, oldest)
 	}
 	c.mu.Unlock()
+	c.noticed()
 	return c.save()
 }
 
@@ -400,7 +595,11 @@ func intrusionByID(home dashboard.HomeResponse, id string) (dashboard.HomeIntrus
 	return dashboard.HomeIntrusion{}, false
 }
 
-func openIntrusion(home dashboard.HomeResponse) (dashboard.HomeIntrusion, bool) {
+// openIntrusion returns the newest attack that nobody has dealt with, of one incident when it has any.
+func openIntrusion(home dashboard.HomeResponse, incident string) (dashboard.HomeIntrusion, bool) {
+	if open := openAttacks(home, incident); incident != "" && len(open) > 0 {
+		return open[0], true
+	}
 	for _, x := range home.Intrusions {
 		for _, done := range x.Steps {
 			if !done {
@@ -425,6 +624,7 @@ func (c *dashboardChat) findLocked(id string) *dashboard.Chat {
 func copyChat(ch *dashboard.Chat) dashboard.Chat {
 	out := *ch
 	out.Actions = append([]string(nil), ch.Actions...)
+	out.Attacks = append([]string(nil), ch.Attacks...)
 	out.Messages = append([]dashboard.ChatMessage{}, ch.Messages...)
 	out.Agents = make(map[string]dashboard.ChatAgent, len(ch.Agents))
 	for role, a := range ch.Agents {
@@ -463,6 +663,8 @@ func validChatTopic(topic string) bool {
 		return !hasID
 	case dashboard.ChatTopicIntrusion:
 		return !hasID || intrusionIDRe.MatchString(id)
+	case dashboard.ChatTopicIncident:
+		return intrusionIDRe.MatchString(id)
 	case dashboard.ChatTopicAlert:
 		return findingIDRe.MatchString(id)
 	default:
@@ -478,19 +680,24 @@ func chatTitle(text string) string {
 	return line
 }
 
+func newChatID() string {
+	var suffix [6]byte
+	_, _ = rand.Read(suffix[:]) // never fails
+	return "c" + hex.EncodeToString(suffix[:])
+}
+
 // Send adds a message and starts the agents. The answer arrives through the chat event stream.
 func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor string) (dashboard.Chat, error) {
 	text := dashboard.CleanChatText(req.Text)
 	if text == "" || !validChatTopic(req.Topic) {
 		return dashboard.Chat{}, dashboard.ErrChatInvalid
 	}
-	var suffix [6]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return dashboard.Chat{}, err
-	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return dashboard.Chat{}, context.Canceled
+	}
 	if err := c.cfg.ParentCtx.Err(); err != nil {
 		return dashboard.Chat{}, err
 	}
@@ -500,20 +707,30 @@ func (c *dashboardChat) Send(_ context.Context, req dashboard.ChatRequest, actor
 			return dashboard.Chat{}, dashboard.ErrChatNotFound
 		}
 	}
+	if id, ok := strings.CutPrefix(req.Topic, incidentTopic); ok && ch == nil {
+		ch = c.incidentChatsLocked([]dashboard.HomeIncident{{ID: id, Intrusions: []string{id}}})[id]
+	}
 	if (ch != nil && ch.Running) || len(c.runs) >= maxRunningChats {
 		return dashboard.Chat{}, dashboard.ErrChatBusy
 	}
 	if ch == nil {
-		ch = &dashboard.Chat{ChatSummary: dashboard.ChatSummary{ID: "c" + hex.EncodeToString(suffix[:]), Title: chatTitle(text), Topic: req.Topic}}
+		ch = &dashboard.Chat{ChatSummary: dashboard.ChatSummary{ID: newChatID(), Title: chatTitle(text), Topic: req.Topic, Group: chatGroup(req.Topic)}}
+	}
+	if ch.Archived {
+		ch.Archived, ch.Kept = false, true
 	}
 	ch.Running, ch.Failed = true, false
 	ch.Agents = make(map[string]dashboard.ChatAgent)
 	c.promoteLocked(ch)
+	if c.names[ch.ID] == nil {
+		c.names[ch.ID] = llm.NewRedactor()
+		c.knownFrom[ch.ID] = len(ch.Messages)
+	}
 	c.addLocked(ch, dashboard.ChatMessage{Kind: dashboard.ChatKindMe, Text: &dashboard.ChatText{Raw: text}})
 
 	ctx, stopTimer := context.WithTimeout(c.cfg.ParentCtx, c.cfg.Timeout)
 	runCtx, cancel := context.WithCancelCause(ctx)
-	run := &chatRun{c: c, id: ch.ID, text: text, lang: req.Lang, actor: actor, cancel: cancel, done: make(chan struct{})}
+	run := &chatRun{c: c, id: ch.ID, asked: ch.UpdatedAt, text: text, lang: req.Lang, actor: actor, cancel: cancel, done: make(chan struct{})}
 	c.runs[ch.ID] = run
 	c.wg.Add(1)
 	go func() {
@@ -551,6 +768,10 @@ func (c *dashboardChat) promoteLocked(ch *dashboard.Chat) {
 	for _, other := range c.state.Chats {
 		if other != ch && (len(list) < maxChats || other.Running) {
 			list = append(list, other)
+		} else if other != ch {
+			delete(c.names, other.ID)
+			delete(c.knownFrom, other.ID)
+			delete(c.sessions, other.ID)
 		}
 	}
 	c.state.Chats = list
@@ -562,6 +783,9 @@ func (c *dashboardChat) addLocked(ch *dashboard.Chat, m dashboard.ChatMessage) {
 	ch.Messages = append(ch.Messages, m)
 	if extra := len(ch.Messages) - maxChatMessages; extra > 0 {
 		ch.Messages = append([]dashboard.ChatMessage(nil), ch.Messages[extra:]...)
+		if from := c.knownFrom[ch.ID]; from > 0 {
+			c.knownFrom[ch.ID] = max(0, from-extra)
+		}
 	}
 	c.touchLocked(ch.ID)
 }
@@ -601,4 +825,5 @@ func (c *dashboardChat) finish(run *chatRun, ctx context.Context, err error) {
 	}
 	c.mu.Unlock()
 	c.flush()
+	c.noticed()
 }

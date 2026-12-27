@@ -3,6 +3,7 @@ package containment
 import (
 	"context"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -317,7 +318,46 @@ func TestTrialOnThisMachine(t *testing.T) {
 	})
 }
 
-// pf does not end rules by itself, so nothing would end them when KYUU dies.
+// New sources of a list that make it worse are taken off again, also where the server only takes whole lists.
+func TestSourcesThatMadeItWorseAreTakenOff(t *testing.T) {
+	for _, whole := range []bool{false, true} {
+		h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+		s := h.servers["web-1"]
+		s.wholeLists, s.sites = whole, map[string]func([]EnforceRequest) int{shop: unless(blocksAddr("203.0.113.9"), 200, 0)}
+		attack := func(source string) AttackersBlocked {
+			t.Helper()
+			out, err := h.e.BlockAttackers(context.Background(), Attackers{Server: "web-1", Deed: core.DeedPasswords, Severity: core.RiskHigh, Sources: []netip.Prefix{netip.MustParsePrefix(source + "/32")}}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		first := attack("203.0.113.7")
+		out := attack("203.0.113.9")
+		if first.Added != 1 || out.Added != 0 || out.Record.Trial.Result != core.TrialWorse {
+			t.Fatalf("whole lists %t: %+v, then %+v", whole, first, out)
+		}
+		h.wait(time.Hour)
+		if left := s.rules[first.Record.ID].now(h.now).Sources; len(left) != 1 || left[0].Source != "203.0.113.7" {
+			t.Fatalf("whole lists %t: an hour later %v are blocked", whole, left)
+		}
+	}
+}
+
+// A person can block one address of a /64, which KYUU blocks as a whole by itself.
+func TestOneAddressOfAClientIsLetInAgain(t *testing.T) {
+	h, ctx := newEnforceHarness(t, ModeAuto, core.EnforcementRules{}), context.Background()
+	out, err := h.e.ProcessDirect(ctx, blockCand("web-1", "2001:db8::7", true, false), time.Hour, "cli:alice", "", false)
+	if err != nil || !out.Record.Open() || out.Record.Subject != "2001:db8::7" {
+		t.Fatalf("%v %+v", err, out)
+	}
+	recs, err := h.e.Release(ctx, "2001:db8::7", "cli:alice", "")
+	if err != nil || len(recs) != 1 || recs[0].Status != core.EnforcementRolledBack || h.blocks("web-1", "2001:db8::7") {
+		t.Fatalf("%v %+v", err, recs)
+	}
+}
+
+// KYUU cannot read who logs in to a Mac, so a person decides.
 func TestNoActionWithoutAPersonOnAFirewallThatEndsNoRules(t *testing.T) {
 	h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
 	h.e.cfg.Host = NewLocalHostChannel(LocalHostChannelConfig{TargetIDs: []string{"web-1"}, OS: "darwin", Clock: h.clock,

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -77,9 +78,12 @@ func renderAttackAnswer(a core.AttackAnswer, out containment.AttackOutcome) stri
 		why := firstNonEmpty(core.SanitizeUntrustedText(r.Error, 160), core.AskReason(r.Reason).String(), "not done")
 		left[why] = append(left[why], r)
 	}
+	help := ""
 	for _, why := range slices.Sorted(maps.Keys(left)) {
 		fmt.Fprintf(&b, " Still waiting · %s · %s\n", namesOf(core.SubjectsOf(left[why])), why)
+		help = cmp.Or(help, pfHelp(why))
 	}
+	b.WriteString(help)
 	next := "KYUU sends no message about new ones that do the same"
 	if a.Block {
 		next = "new ones that do the same are blocked too · stop that with kyuu enforce deny " + a.ID

@@ -39,7 +39,9 @@ func TestCloudflareSecurityEventsCorrelateTarpitSequenceAndCanary(t *testing.T) 
 			t.Error(err)
 		}
 		if req.Variables.ZoneTag == "bad-zone" {
-			http.Error(w, "analytics unavailable", http.StatusServiceUnavailable)
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"data":null,"errors":[{"message":"too many queries in progress, please try again later","path":null,"extensions":{"timestamp":"2026-01-02T03:04:05Z"}}]}`)
 			return
 		}
 		if req.Variables.ZoneTag != "zone-id" || req.Variables.Filter["datetime_geq"] != "2026-01-02T02:04:05Z" ||
@@ -49,7 +51,7 @@ func TestCloudflareSecurityEventsCorrelateTarpitSequenceAndCanary(t *testing.T) 
 		fmt.Fprint(w, `{"data":{"viewer":{"zones":[{"firewallEventsAdaptive":[
 			{"clientIP":"203.0.113.7","datetime":"2026-01-02T03:00:00Z","action":"block","source":"waf","rayName":"fixture-a"},
 			{"clientIP":"198.51.100.3","datetime":"2026-01-02T03:01:00Z","action":"challenge","source":"waf","rayName":"fixture-b"}
-		]}]}}}`)
+		]}]}},"errors":null}`)
 	}))
 	defer server.Close()
 	vault, err := security.OpenVault(filepath.Join(dir, "vault"), "test vault passphrase")

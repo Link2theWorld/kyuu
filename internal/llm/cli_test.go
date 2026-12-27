@@ -22,14 +22,16 @@ func TestCLIProviders(t *testing.T) {
 	t.Setenv("KYUU_PASSPHRASE", "private-kyuu-fixture")
 	for _, tc := range []struct {
 		name, exe, reply string
+		parts            string
 	}{
-		{"claude-code", "claude", `{"type":"result","is_error":false,"result":"answer","usage":{"input_tokens":5,"output_tokens":3}}`},
+		{"claude-code", "claude", `{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ans"}}}
+{"type":"result","is_error":false,"result":"answer","usage":{"input_tokens":5,"output_tokens":3}}`, "ans"},
 		{"codex", "codex", `{"type":"thread.started"}
 {"type":"item.completed","item":{"type":"reasoning","text":"ignore"}}
 {"type":"item.completed","item":{"type":"agent_message","text":"answer"}}
-{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}`},
-		{"antigravity", "agy", `{"event":"step_update"}
-{"event":"result","result":{"status":"SUCCESS","response":"answer","usage":{"input_tokens":5,"output_tokens":2,"thinking_tokens":1}}}`},
+{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}`, ""},
+		{"antigravity", "agy", `{"event":"step_update","step_update":{"state":"ACTIVE","step_type":"agent_response","text_delta":"ans"}}
+{"event":"result","result":{"status":"SUCCESS","response":"answer","usage":{"input_tokens":5,"output_tokens":2,"thinking_tokens":1}}}`, "ans"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !IsSupportedProvider(tc.name) || CLIExecutable(tc.name) != tc.exe {
@@ -58,8 +60,13 @@ cat <<'REPLY'
 					t.Fatal("expected a single agy user frame")
 				}
 			}
+			var parts string
+			req.OnText = func(s string) { parts = s }
 			res, err := client.Complete(context.Background(), req)
-			if err != nil || res.Content != "answer" || res.Model != "demo-model" || res.PromptTokens != 5 || res.CompletionTokens != 3 {
+			if parts != tc.parts {
+				t.Fatalf("the text on the way was %q", parts)
+			}
+			if err != nil || res.Content != "answer" || res.Model != "demo-model" || res.PromptTokens < 20 || res.CompletionTokens != 3 {
 				t.Fatalf("response %+v, error %v", res, err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
@@ -77,8 +84,12 @@ func TestCLIRejectsInvalidResponsesAndConflictingConfig(t *testing.T) {
 		ProviderCodex:       `{"type":"item.completed","item":{"type":"agent_message","text":"partial"}}`,
 		ProviderAntigravity: `{"event":"result","result":{"status":"ERROR","response":"secret-error"}}`,
 	} {
-		c := cliClient{provider: name}
-		if _, err := c.decode([]byte(raw), ""); !errors.Is(err, errCLIResponse) {
+		r := cliReply{provider: name}
+		err := r.read([]byte(raw))
+		if err == nil {
+			_, err = r.response("", "")
+		}
+		if !errors.Is(err, errCLIResponse) {
 			t.Errorf("%s accepted an incomplete response", name)
 		}
 	}

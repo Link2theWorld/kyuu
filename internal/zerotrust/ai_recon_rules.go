@@ -35,6 +35,7 @@ func aiReconRules() []core.Rule {
 		mk(RuleL0AIReconMetadataLeak, evaluateL0AIReconMetadataLeak),
 		mk(RuleProxyMissingSSLRejectHandshake, evaluateProxyMissingSSLRejectHandshake),
 		mk(RuleProxyVersionShown, evaluateProxyVersionShown),
+		mk(RuleProxyVisitorsHidden, evaluateProxyVisitorsHidden),
 		mk(RuleNetworkNonstandardOriginAPIExposed, evaluateNetworkNonstandardOriginAPIExposed),
 	}, webExposureRules(mk)...)
 }

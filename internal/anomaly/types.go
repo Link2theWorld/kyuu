@@ -83,7 +83,18 @@ type AnomalyEvent struct {
 	JA4                string            `json:"ja4,omitempty"` // TLS client fingerprint, when the source supplies it
 	ASN                uint32            `json:"asn,omitempty"` // AS number of the source network, when the source supplies it
 	AskFirst           core.AskReason    `json:"ask_first,omitempty"`
+	Through            Through           `json:"through,omitempty"`
+	Peer               string            `json:"peer,omitempty"` // the proxy that connected, when the line has it
 }
+
+// Through says which way a request to a site took when the firewall of the server cannot stop whoever sent it.
+type Through string
+
+const (
+	ThroughHidden     Through = "hidden"     // through a proxy, whose address the log has in place of the client's
+	ThroughCloudflare Through = "cloudflare" // through Cloudflare, and the log has the client
+	ThroughProxy      Through = "proxy"      // through a proxy on another machine, and the log has the client
+)
 
 // AnomalyEvidenceBundle aggregates one or more coalesced AnomalyEvents into a bounded
 // evidence package delivered to an auto-awakened Kyuu defense mission.

@@ -75,7 +75,7 @@ const visitSitesEvery = time.Hour
 // the one of KYUU, unless a proxy that the log does not look behind passes the request on. Nobody could visit the site any
 // more if that address were blocked.
 func (s *AutoDefenseService) visitSites(ctx context.Context) {
-	sites := siteCheck{s.st, s.cfg.Targets, s.g.HTTPClient}
+	sites := siteCheck{s.st, s.cfg.Targets, s.g.HTTPClient, s.noteCloudflare}
 	for wait := time.Minute; ; wait = visitSitesEvery {
 		select {
 		case <-ctx.Done():

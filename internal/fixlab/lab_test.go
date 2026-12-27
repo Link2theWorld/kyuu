@@ -29,7 +29,11 @@ const (
 
 	strangerV4 = "198.51.100.77"
 	strangerV6 = "2001:db8:77::77"
+	otherV6    = "2001:db8:77::abcd" // another address that he can take
 	adminV4    = "192.0.2.50"
+	// Somebody else on the internet, on the same machine.
+	shopV4 = "198.51.100.78"
+	shopV6 = "2001:db8:77:1::78"
 	// An address of Cloudflare, from core.CloudflareNetworks.
 	cloudflareV4 = "173.245.48.10"
 )
@@ -102,11 +106,11 @@ func newLab() (*lab, error) {
 		}
 	}
 	if _, err := docker(nil, "run", "-d", "--name", l.outer, "--hostname", "stranger", "--network", wanName, "--cap-add", "NET_ADMIN",
-		"--sysctl", "net.ipv4.ip_forward=1", l.client, "sleep", "infinity"); err != nil {
+		"--sysctl", "net.ipv4.ip_forward=1", "--sysctl", "net.ipv6.conf.all.forwarding=1", l.client, "sleep", "infinity"); err != nil {
 		return l, err
 	}
 	if _, err := docker(nil, "run", "-d", "--name", l.admin, "--hostname", "laptop", "--network", wanName, "--cap-add", "NET_ADMIN",
-		"-v", dir+":/lab", l.client, "sleep", "infinity"); err != nil {
+		"--sysctl", "net.ipv6.ip_nonlocal_bind=1", "-v", dir+":/lab", l.client, "sleep", "infinity"); err != nil {
 		return l, err
 	}
 	if _, err := docker(nil, "run", "-d", "--name", l.inner, "--hostname", "neighbour", "--network", lanName, l.client, "sleep", "infinity"); err != nil {
@@ -117,7 +121,8 @@ func newLab() (*lab, error) {
 	for name, script := range map[string]string{
 		l.outer: fmt.Sprintf(`ip addr add %[1]s/32 dev lo; ip -6 addr add %[2]s/128 dev lo; ip route add %[3]s via %[4]s
 			ip route change 203.0.113.0/24 dev eth0 src %[1]s
-			ip -6 route del 2001:db8:113::/64 dev eth0; ip -6 route add 2001:db8:113::/64 dev eth0 src %[2]s`, strangerV4, strangerV6, adminV4, adminIP),
+			ip -6 route del 2001:db8:113::/64 dev eth0; ip -6 route add 2001:db8:113::/64 dev eth0 src %[2]s
+			for a in %[5]s/32 %[6]s/128 %[7]s/128; do ip addr add $a dev lo; done`, strangerV4, strangerV6, adminV4, adminIP, shopV4, shopV6, otherV6),
 		l.admin: fmt.Sprintf(`ip addr add %s/32 dev lo; ip route change 203.0.113.0/24 dev eth0 src %s
 			cd /lab && for k in ops ro old; do ssh-keygen -q -t ed25519 -N '' -C "$k" -f "$k"; done
 			mkdir -p -m 700 /root/.ssh

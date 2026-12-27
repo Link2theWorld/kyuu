@@ -31,6 +31,7 @@ var anthropicFallbackModels = map[string]bool{
 // AnthropicClient calls the Claude Messages API through the official Anthropic Go SDK.
 type AnthropicClient struct {
 	client anthropic.Client
+	http   *http.Client
 	model  string
 }
 
@@ -53,11 +54,39 @@ func NewAnthropicClient(baseURL, model, apiKey string, httpClient *http.Client) 
 		base = defaultAnthropicBaseURL
 	}
 	opts = append(opts, option.WithBaseURL(base))
-	return &AnthropicClient{client: anthropic.NewClient(opts...), model: strings.TrimSpace(model)}
+	return &AnthropicClient{client: anthropic.NewClient(opts...), http: httpClient, model: strings.TrimSpace(model)}
 }
 
 func (c *AnthropicClient) Provider() string { return ProviderAnthropic }
 func (c *AnthropicClient) Model() string    { return c.model }
+
+// message sends the request. With onText it streams.
+func (c *AnthropicClient) message(ctx context.Context, params anthropic.BetaMessageNewParams, onText func(string)) (*anthropic.BetaMessage, error) {
+	if onText == nil {
+		return c.client.Beta.Messages.New(ctx, params)
+	}
+	stream := c.client.Beta.Messages.NewStreaming(ctx, params, option.WithHTTPClient(streaming(c.http, true)))
+	defer stream.Close()
+	msg := &anthropic.BetaMessage{}
+	var text strings.Builder
+	for stream.Next() {
+		event := stream.Current()
+		if err := msg.Accumulate(event); err != nil {
+			return nil, err
+		}
+		if part, ok := event.AsAny().(anthropic.BetaRawContentBlockDeltaEvent); ok && part.Delta.Text != "" {
+			text.WriteString(part.Delta.Text)
+			onText(text.String())
+		}
+	}
+	if err := stream.Err(); err != nil {
+		return nil, err
+	}
+	if msg.StopReason == "" {
+		return nil, errors.New("stream ended early")
+	}
+	return msg, nil
+}
 
 func (c *AnthropicClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
 	maxTok := req.MaxTokens
@@ -79,11 +108,11 @@ func (c *AnthropicClient) Complete(ctx context.Context, req CompletionRequest) (
 		params.Fallbacks = anthropic.BetaFallbacksParamOfDefault()
 	}
 
-	msg, err := c.client.Beta.Messages.New(ctx, params)
+	msg, err := c.message(ctx, params, req.OnText)
 	if err != nil {
 		var apiErr *anthropic.Error
 		if errors.As(err, &apiErr) {
-			return CompletionResponse{}, fmt.Errorf("llm: anthropic endpoint status %d", apiErr.StatusCode)
+			return CompletionResponse{}, &StatusError{Provider: "anthropic", Code: apiErr.StatusCode}
 		}
 		return CompletionResponse{}, fmt.Errorf("llm: anthropic request: %w", err)
 	}

@@ -1,6 +1,7 @@
 package security
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -236,9 +237,11 @@ func (v *Vault) loadFromBytes(raw []byte) error {
 		return fmt.Errorf("%w: invalid ciphertext", ErrCorruptedVault)
 	}
 
-	key, err := DeriveKeyArgon2id(v.passphrase, salt, env.KDFParams)
-	if err != nil {
-		return err
+	key := v.derivedKey
+	if key == nil || !bytes.Equal(salt, v.salt) || env.KDFParams != v.params {
+		if key, err = DeriveKeyArgon2id(v.passphrase, salt, env.KDFParams); err != nil {
+			return err
+		}
 	}
 	blob := make([]byte, 0, len(nonce)+len(ciphertext))
 	blob = append(blob, nonce...)
@@ -266,6 +269,19 @@ func (v *Vault) Save() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.saveLocked()
+}
+
+// refreshLocked takes over what others stored since this vault was opened. Several parts of kyuu serve, and commands
+// that run beside it, keep one file open.
+func (v *Vault) refreshLocked() error {
+	raw, err := os.ReadFile(v.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return v.loadFromBytes(raw)
 }
 
 func (v *Vault) saveLocked() error {
@@ -339,6 +355,9 @@ func (v *Vault) Set(key, value string) error {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if err := v.refreshLocked(); err != nil {
+		return err
+	}
 	v.secrets[trimmed] = value
 	return v.saveLocked()
 }
@@ -367,6 +386,9 @@ func (v *Vault) Delete(key string) error {
 	trimmed := strings.TrimSpace(key)
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if err := v.refreshLocked(); err != nil {
+		return err
+	}
 	if _, ok := v.secrets[trimmed]; !ok {
 		return fmt.Errorf("%w: %q", ErrSecretNotFound, key)
 	}

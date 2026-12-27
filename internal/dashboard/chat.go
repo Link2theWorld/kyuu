@@ -24,6 +24,15 @@ const (
 	ChatTopicIntrusion = "intrusion"
 	ChatTopicFix       = "fix"
 	ChatTopicAlert     = "alert"
+	ChatTopicIncident  = "incident" // every open intrusion of a HomeIncident
+)
+
+// Groups of the conversation list.
+const (
+	ChatGroupIncident = "incident"
+	ChatGroupFix      = "fix"
+	ChatGroupCheck    = "check"
+	ChatGroupTalk     = "talk"
 )
 
 // Agent states shown on the team panel.
@@ -69,14 +78,15 @@ type ChatAgent struct {
 
 // ChatMessage is one entry in a conversation.
 type ChatMessage struct {
-	Kind   string    `json:"k"`
-	Role   string    `json:"role,omitempty"`
-	Roles  []string  `json:"roles,omitempty"`
-	Text   *ChatText `json:"text,omitempty"`
-	Link   string    `json:"to,omitempty"`    // page to open
-	Alert  string    `json:"alert,omitempty"` // alert whose commands to show
-	Action string    `json:"action,omitempty"`
-	At     string    `json:"at"`
+	Kind   string            `json:"k"`
+	Role   string            `json:"role,omitempty"`
+	Roles  []string          `json:"roles,omitempty"`
+	Goals  map[string]string `json:"goals,omitempty"` // what each role has to find out, in the person's language
+	Text   *ChatText         `json:"text,omitempty"`
+	Link   string            `json:"to,omitempty"`    // page to open
+	Alert  string            `json:"alert,omitempty"` // alert whose commands to show
+	Action string            `json:"action,omitempty"`
+	At     string            `json:"at"`
 }
 
 // ChatSummary is one row in the conversation list.
@@ -88,6 +98,11 @@ type ChatSummary struct {
 	Failed    bool     `json:"failed,omitempty"` // the last run ended before its answer
 	Actions   []string `json:"actions,omitempty"`
 	UpdatedAt string   `json:"updated_at"`
+	Group     string   `json:"group"`
+	Archived  bool     `json:"archived,omitempty"`
+	Kept      bool     `json:"kept,omitempty"`    // a person took it out of the archive, so only a person puts it back
+	Over      bool     `json:"over,omitempty"`    // the incident was dealt with
+	Attacks   []string `json:"attacks,omitempty"` // intrusions of the incident that the conversation has told about
 }
 
 // Chat is one full conversation.
@@ -99,8 +114,21 @@ type Chat struct {
 
 // ChatEngine is one AI the lead agent can use. State is "ready", "set", "local", "missing", "key" or "none".
 type ChatEngine struct {
-	ID    string `json:"id"`
-	State string `json:"state"`
+	ID       string `json:"id"`
+	State    string `json:"state"`
+	Provider string `json:"provider,omitempty"` // whose API key is set
+	Own      bool   `json:"own,omitempty"`      // the key was entered on the page
+	Daily    int    `json:"daily,omitempty"`    // tokens a day, for an API
+}
+
+// ChatAPI is the API key a person enters on the page. An empty provider is detected from the key.
+type ChatAPI struct {
+	Provider string `json:"provider"`
+	Key      string `json:"key"`
+	BaseURL  string `json:"base_url"`
+	Model    string `json:"model"`
+	Daily    int    `json:"daily"` // tokens a day, 0 for the limit of kyuu.yaml
+	Remove   bool   `json:"remove"`
 }
 
 // ChatRequest is one message from the Web Console. ChatID is empty for a new conversation.
@@ -116,13 +144,18 @@ type ChatRequest struct {
 type ChatController interface {
 	Engines() (current string, engines []ChatEngine)
 	SetEngine(ctx context.Context, id, actor string) error
+	// SetAPI tries an API key, keeps it in the vault and uses it from then on.
+	SetAPI(ctx context.Context, api ChatAPI) error
 	SetBlockingMode(ctx context.Context, mode, actor string) error
 	IntrusionSteps() map[string]IntrusionProgress
 	SetIntrusionStep(ctx context.Context, id string, step int, done bool, actor string) error
+	// SetIntrusionApart takes an intrusion out of its incident, or puts it back.
+	SetIntrusionApart(ctx context.Context, id string, apart bool) error
 	Chats() []ChatSummary
 	Chat(id string) (Chat, error)
 	Send(ctx context.Context, req ChatRequest, actor string) (Chat, error)
 	Stop(id string) (Chat, error)
+	Archive(id string, on bool) (Chat, error)
 }
 
 func (s *Server) chatEnabled() bool {
@@ -159,7 +192,8 @@ func (s *Server) writeChatError(w http.ResponseWriter, err error) {
 	}
 }
 
-// handleAPIChats serves GET and POST /api/v1/chats, GET /api/v1/chats/{id} and POST /api/v1/chats/{id}/stop.
+// handleAPIChats serves GET and POST /api/v1/chats, GET /api/v1/chats/{id}, POST /api/v1/chats/{id}/stop
+// and POST /api/v1/chats/{id}/archive.
 func (s *Server) handleAPIChats(w http.ResponseWriter, r *http.Request) {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/chats"), "/")
 	id, verb, _ := strings.Cut(rest, "/")
@@ -221,14 +255,61 @@ func (s *Server) handleAPIChats(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.writeJSON(w, http.StatusOK, c)
+	case verb == "archive":
+		var req struct {
+			Done bool `json:"done"`
+		}
+		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		c, err := s.cfg.Chat.Archive(id, req.Done)
+		if err != nil {
+			s.writeChatError(w, err)
+			return
+		}
+		s.writeJSON(w, http.StatusOK, c)
 	default:
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 	}
 }
 
-// handleAPISettings serves POST /api/v1/settings/engine and /api/v1/settings/blocking.
+// takesAPIKey reports whether this page may enter an API key: it crosses no network. The vault of the sample data has
+// a public passphrase.
+func (s *Server) takesAPIKey(r *http.Request) bool {
+	return s.chatEnabled() && !s.cfg.Sample && onThisComputer(r)
+}
+
+func (s *Server) handleAPIKey(w http.ResponseWriter, r *http.Request) {
+	if !s.takesAPIKey(r) {
+		s.writeJSONError(w, http.StatusForbidden, "API keys are entered on the computer that runs KYUU")
+		return
+	}
+	var req ChatAPI
+	if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+		s.writeJSONError(w, http.StatusBadRequest, "Invalid request")
+		return
+	}
+	if err := s.recordConsoleLedger("dashboard.settings.api", "api", requestAuditActor(r), map[string]string{
+		"provider": escapeUntrustedField(req.Provider, 32), "remove": strconv.FormatBool(req.Remove),
+	}); err != nil {
+		s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+		return
+	}
+	if err := s.cfg.Chat.SetAPI(r.Context(), req); err != nil {
+		s.writeChatError(w, err)
+		return
+	}
+	s.writeHomeAfterChange(w, r)
+}
+
+// handleAPISettings serves POST /api/v1/settings/engine, /api/v1/settings/blocking and /api/v1/settings/api.
 func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
+		return
+	}
+	if r.URL.Path == "/api/v1/settings/api" {
+		s.handleAPIKey(w, r)
 		return
 	}
 	var req struct {
@@ -261,26 +342,42 @@ func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 	s.writeHomeAfterChange(w, r)
 }
 
-// handleAPIIntrusionStep serves POST /api/v1/intrusions/{id}/steps/{0-3}.
+// handleAPIIntrusionStep serves POST /api/v1/intrusions/{id}/steps/{0-3} and /api/v1/intrusions/{id}/apart.
 func (s *Server) handleAPIIntrusionStep(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
 	}
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/intrusions/"), "/"), "/")
-	if len(parts) != 3 || parts[1] != "steps" {
+	apart := len(parts) == 2 && parts[1] == "apart"
+	if !apart && (len(parts) != 3 || parts[1] != "steps") {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return
 	}
-	step, err := strconv.Atoi(parts[2])
-	if err != nil || step < 0 || step >= intrusionStepCount {
-		s.writeJSONError(w, http.StatusBadRequest, "Unknown step")
-		return
+	step := 0
+	if !apart {
+		var err error
+		if step, err = strconv.Atoi(parts[2]); err != nil || step < 0 || step >= intrusionStepCount {
+			s.writeJSONError(w, http.StatusBadRequest, "Unknown step")
+			return
+		}
 	}
 	var req struct {
 		Done bool `json:"done"`
 	}
 	if err := decodeOptionalJSONBody(w, r, &req); err != nil {
 		s.writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if apart {
+		if err := s.recordConsoleLedger("dashboard.intrusion.apart", parts[0], requestAuditActor(r), map[string]string{"apart": strconv.FormatBool(req.Done)}); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		if err := s.cfg.Chat.SetIntrusionApart(r.Context(), parts[0], req.Done); err != nil {
+			s.writeChatError(w, err)
+			return
+		}
+		s.writeHomeAfterChange(w, r)
 		return
 	}
 	actor := requestAuditActor(r)

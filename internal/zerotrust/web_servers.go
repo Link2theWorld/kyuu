@@ -16,11 +16,12 @@ import (
 const (
 	RuleProxyMissingSSLRejectHandshake = "proxy.missing_ssl_reject_handshake"
 	RuleProxyVersionShown              = "proxy.version_shown"
+	RuleProxyVisitorsHidden            = "proxy.visitors_hidden"
 )
 
 // IsWebServerRule reports whether ruleID is one of the rules about the web servers that run on a host.
 func IsWebServerRule(ruleID string) bool {
-	return ruleID == RuleProxyMissingSSLRejectHandshake || ruleID == RuleProxyVersionShown
+	return ruleID == RuleProxyMissingSSLRejectHandshake || ruleID == RuleProxyVersionShown || ruleID == RuleProxyVisitorsHidden
 }
 
 // publicWebServer is a web server that strangers reach.
@@ -31,6 +32,11 @@ type publicWebServer struct {
 }
 
 func publicWebServers(eval core.EvalContext) []publicWebServer {
+	return slices.DeleteFunc(webServers(eval), func(w publicWebServer) bool { return len(w.sockets) == 0 })
+}
+
+// webServers returns also those that no stranger reaches, without a socket.
+func webServers(eval core.EvalContext) []publicWebServer {
 	facts := eval.FactsOfKind(core.FactKindHostWebServer)
 	if len(facts) == 0 {
 		return nil
@@ -45,9 +51,7 @@ func publicWebServers(eval core.EvalContext) []publicWebServer {
 				w.sockets = append(w.sockets, s)
 			}
 		}
-		if len(w.sockets) > 0 {
-			out = append(out, w)
-		}
+		out = append(out, w)
 	}
 	return out
 }
@@ -175,6 +179,37 @@ func evaluateProxyVersionShown(eval core.EvalContext) ([]core.Finding, error) {
 			f.Evidence["version"] = w.Version
 		}
 		f.Remediation.TemplateID = remediation.TemplateProxyHideVersion
+		findings = append(findings, f)
+	}
+	sortFindingsByRuleAsset(findings)
+	return findings, nil
+}
+
+// evaluateProxyVisitorsHidden reports web servers whose log has the address of a proxy in place of the visitors'. Whatever
+// one of them does, it looks as if the proxy did it, and a block would turn everybody away.
+func evaluateProxyVisitorsHidden(eval core.EvalContext) ([]core.Finding, error) {
+	var findings []core.Finding
+	for _, w := range webServers(eval) {
+		p := w.Hidden
+		if p == nil {
+			continue
+		}
+		who := map[string]string{website.ProxyCloudflare: "Cloudflare", website.ProxyLocal: "a program on this server"}[p.Kind]
+		if who == "" {
+			who = strings.Join(p.From, ", ")
+		}
+		s := socketCandidate{reachability: core.Reachability{Level: core.ReachInternalOnly}}
+		if len(w.sockets) > 0 {
+			s = w.sockets[0]
+		}
+		f := w.finding(eval, RuleProxyVisitorsHidden, "The log has the address of a proxy in place of the visitors'",
+			fmt.Sprintf("%d of the last requests in %s come from %s, sent by %d different browsers. KYUU cannot tell the visitors apart, and blocks none of them.",
+				p.Requests, p.Log, who, p.Browsers),
+			s, map[string]any{"zt_law": string(core.LawZT05), "proxy": p.Kind, "log": p.Log, "requests": p.Requests, "browsers": p.Browsers})
+		if len(p.From) > 0 {
+			f.Evidence["from"] = p.From
+		}
+		f.Remediation.TemplateID = remediation.TemplateProxyVisitorAddress
 		findings = append(findings, f)
 	}
 	sortFindingsByRuleAsset(findings)

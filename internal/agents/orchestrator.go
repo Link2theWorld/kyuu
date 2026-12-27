@@ -33,6 +33,8 @@ type OrchestratorConfig struct {
 	Clock               func() time.Time
 	// OnTrace follows the mission live. See BlackboardConfig.OnTrace for its limits.
 	OnTrace func(TraceEvent)
+	// Redactor keeps names and placeholders the same as in the conversation that started the mission. Nil starts a new one.
+	Redactor *llm.Redactor
 }
 
 // Orchestrator decomposes a single-target blue-team mission across six specialized agents
@@ -50,6 +52,7 @@ type Orchestrator struct {
 	maxCompletionTokens int
 	clock               func() time.Time
 	onTrace             func(TraceEvent)
+	redactor            *llm.Redactor
 }
 
 // NewOrchestrator constructs an Orchestrator from opts.
@@ -78,6 +81,7 @@ func NewOrchestrator(opts OrchestratorConfig) *Orchestrator {
 		maxCompletionTokens: opts.MaxCompletionTokens,
 		clock:               clk,
 		onTrace:             opts.OnTrace,
+		redactor:            opts.Redactor,
 	}
 }
 
@@ -156,7 +160,10 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 	// Reset baseline L2 counter before Phase 1 planning so only Phase 1 specialist topology expansions trigger Phase 2 re-plan.
 	_ = bb.ConsumeNewL2NodeCount()
 
-	redactor := llm.NewRedactor()
+	redactor := o.redactor
+	if redactor == nil {
+		redactor = llm.NewRedactor()
+	}
 	PreRegisterTargetIdentifiers(redactor, targetSpec)
 
 	rt := NewAgentRuntime(RuntimeConfig{
@@ -168,6 +175,8 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		SessionID:         nextMissionRedactionSession(bb.MissionID()),
 		MaxCompletionToks: o.maxCompletionTokens,
 		Clock:             missionClock,
+		Language:          req.Language,
+		Known:             req.Known,
 	})
 
 	var ledgerMu sync.Mutex
@@ -182,112 +191,13 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		ledgerMu.Unlock()
 	}
 
-	// Phase 1: CommanderAgent builds initial ExecutionDAG.
-	cmdPhase1 := NewCommanderAgentSpec(1)
-	cmdPhase1.MaxSteps = o.commanderMaxSteps
-	if _, err := rt.RunAgent(ctx, cmdPhase1, "Decompose Phase 1 blue-team defense DAG from target spec and L0 recon", bb); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	run := o.runPlannedTeam
+	if len(req.Tasks) > 0 {
+		run = func(ctx context.Context, rt *AgentRuntime, bb *Blackboard, clock func() time.Time, ledgerHook func(security.LedgerEntry)) error {
+			return o.runTasks(ctx, rt, bb, req.Tasks, clock, ledgerHook)
 		}
 	}
-
-	phase1DAG, hasDAG := bb.LatestDAG()
-	if !hasDAG {
-		phase1DAG = buildDeterministicCommanderDAG(bb, 1)
-		bb.RecordDAG(phase1DAG, false)
-	}
-
-	// Execute all non-response specialist stages of Phase 1 first, holding ResponseAgent until after dynamic Phase 2 check.
-	var deferredResponseTask *SpecialistTask
-	for _, stage := range phase1DAG.Stages {
-		filteredTasks := make([]SpecialistTask, 0, len(stage.Tasks))
-		for _, task := range stage.Tasks {
-			if task.Agent == RoleResponse {
-				tc := task
-				deferredResponseTask = &tc
-				continue
-			}
-			filteredTasks = append(filteredTasks, task)
-		}
-		if len(filteredTasks) == 0 {
-			continue
-		}
-		runStage := DAGStage{
-			StageID:  stage.StageID,
-			Parallel: stage.Parallel && len(filteredTasks) > 1,
-			Tasks:    filteredTasks,
-		}
-		if err := o.executeDAGStage(ctx, rt, bb, runStage, missionClock, recordLedgerHook); err != nil {
-			return nil, err
-		}
-	}
-
-	// Check if Phase 1 uncovered active compromise / escalated mode requiring DFIR or discovered new L2 topology nodes.
-	// In FastTriage mode on non-L1 (external/edge-only) targets, skip Phase 2 host DFIR replanning so WAF/firewall defense runs immediately.
-	needsPhase2Forensics := (bb.HasActiveCompromise() || bb.Mode() != ModePostureDefense) && !bb.IsAgentCompleted(RoleForensics)
-	if bb.FastTriage() && !targetSpec.SupportsL1() {
-		needsPhase2Forensics = false
-	}
-	needsPhase2L2 := bb.NewL2NodeCount() > 0
-
-	if needsPhase2Forensics || needsPhase2L2 {
-		cmdPhase2 := NewCommanderAgentSpec(2)
-		cmdPhase2.MaxSteps = o.commanderMaxSteps
-		if _, err := rt.RunAgent(ctx, cmdPhase2, "Dynamically re-plan Phase 2 specialist assignments for compromise escalation and L2 topology expansion", bb); err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-		}
-
-		if phase2DAG, ok := bb.LatestDAG(); ok && phase2DAG.Phase >= 2 {
-			for _, stage := range phase2DAG.Stages {
-				filteredTasks := make([]SpecialistTask, 0, len(stage.Tasks))
-				for _, task := range stage.Tasks {
-					if task.Agent == RoleResponse {
-						tc := task
-						deferredResponseTask = &tc
-						continue
-					}
-					filteredTasks = append(filteredTasks, task)
-				}
-				if len(filteredTasks) == 0 {
-					continue
-				}
-				runStage := DAGStage{
-					StageID:  stage.StageID,
-					Parallel: stage.Parallel && len(filteredTasks) > 1,
-					Tasks:    filteredTasks,
-				}
-				if err := o.executeDAGStage(ctx, rt, bb, runStage, missionClock, recordLedgerHook); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
-
-	// Consolidated Zero Trust Evaluation: run a single pass over all accumulated facts and findings
-	// so multi-agent findings in the same Zero Trust law sum deductions and preserve all FindingIDs.
-	o.reconcileZeroTrust(ctx, bb, targetSpec, missionClock)
-
-	// Final Stage: Run ResponseAgent to synthesize conflict-checked hardening plan, execute autonomous WAF/firewall defense, invoke emergency containment, and anchor Ledger.
-	respObjective := "Synthesize conflict-checked Top-5 + KEV+Public hardening plan and evaluate emergency containment"
-	if bb.HasActiveAnomaly() {
-		respObjective = "Mitigate active anomaly evidence via policy-gated WAF rule modification and firewall hot-deployment, synthesize hardening plan, and evaluate containment"
-	}
-	if deferredResponseTask != nil && strings.TrimSpace(deferredResponseTask.Objective) != "" {
-		respObjective = deferredResponseTask.Objective
-	}
-	finalStage := DAGStage{
-		StageID:  "final-response",
-		Parallel: false,
-		Tasks: []SpecialistTask{
-			{
-				Agent:     RoleResponse,
-				Objective: respObjective,
-			},
-		},
-	}
-	if err := o.executeDAGStage(ctx, rt, bb, finalStage, missionClock, recordLedgerHook); err != nil {
+	if err := run(ctx, rt, bb, missionClock, recordLedgerHook); err != nil {
 		return nil, err
 	}
 
@@ -366,6 +276,150 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		StartedAt:         bb.StartedAt(),
 		CompletedAt:       completedAt,
 	}, nil
+}
+
+// runPlannedTeam lets the commander plan, plans again when the first phase found more, and ends with the response.
+func (o *Orchestrator) runPlannedTeam(ctx context.Context, rt *AgentRuntime, bb *Blackboard, clock func() time.Time, ledgerHook func(security.LedgerEntry)) error {
+	// Phase 1: CommanderAgent builds initial ExecutionDAG.
+	cmdPhase1 := NewCommanderAgentSpec(1)
+	cmdPhase1.MaxSteps = o.commanderMaxSteps
+	if _, err := rt.RunAgent(ctx, cmdPhase1, "Decompose Phase 1 blue-team defense DAG from target spec and L0 recon", bb); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+
+	phase1DAG, hasDAG := bb.LatestDAG()
+	if !hasDAG {
+		phase1DAG = buildDeterministicCommanderDAG(bb, 1)
+		bb.RecordDAG(phase1DAG, false)
+	}
+
+	// Execute all non-response specialist stages of Phase 1 first, holding ResponseAgent until after dynamic Phase 2 check.
+	var deferredResponseTask *SpecialistTask
+	for _, stage := range phase1DAG.Stages {
+		filteredTasks := make([]SpecialistTask, 0, len(stage.Tasks))
+		for _, task := range stage.Tasks {
+			if task.Agent == RoleResponse {
+				tc := task
+				deferredResponseTask = &tc
+				continue
+			}
+			filteredTasks = append(filteredTasks, task)
+		}
+		if len(filteredTasks) == 0 {
+			continue
+		}
+		runStage := DAGStage{
+			StageID:  stage.StageID,
+			Parallel: stage.Parallel && len(filteredTasks) > 1,
+			Tasks:    filteredTasks,
+		}
+		if err := o.executeDAGStage(ctx, rt, bb, runStage, clock, ledgerHook); err != nil {
+			return err
+		}
+	}
+
+	// Check if Phase 1 uncovered active compromise / escalated mode requiring DFIR or discovered new L2 topology nodes.
+	// In FastTriage mode on non-L1 (external/edge-only) targets, skip Phase 2 host DFIR replanning so WAF/firewall defense runs immediately.
+	needsPhase2Forensics := (bb.HasActiveCompromise() || bb.Mode() != ModePostureDefense) && !bb.IsAgentCompleted(RoleForensics)
+	if bb.FastTriage() && !bb.Target().SupportsL1() {
+		needsPhase2Forensics = false
+	}
+	needsPhase2L2 := bb.NewL2NodeCount() > 0
+
+	if needsPhase2Forensics || needsPhase2L2 {
+		cmdPhase2 := NewCommanderAgentSpec(2)
+		cmdPhase2.MaxSteps = o.commanderMaxSteps
+		if _, err := rt.RunAgent(ctx, cmdPhase2, "Dynamically re-plan Phase 2 specialist assignments for compromise escalation and L2 topology expansion", bb); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+
+		if phase2DAG, ok := bb.LatestDAG(); ok && phase2DAG.Phase >= 2 {
+			for _, stage := range phase2DAG.Stages {
+				filteredTasks := make([]SpecialistTask, 0, len(stage.Tasks))
+				for _, task := range stage.Tasks {
+					if task.Agent == RoleResponse {
+						tc := task
+						deferredResponseTask = &tc
+						continue
+					}
+					filteredTasks = append(filteredTasks, task)
+				}
+				if len(filteredTasks) == 0 {
+					continue
+				}
+				runStage := DAGStage{
+					StageID:  stage.StageID,
+					Parallel: stage.Parallel && len(filteredTasks) > 1,
+					Tasks:    filteredTasks,
+				}
+				if err := o.executeDAGStage(ctx, rt, bb, runStage, clock, ledgerHook); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	// Consolidated Zero Trust Evaluation: run a single pass over all accumulated facts and findings
+	// so multi-agent findings in the same Zero Trust law sum deductions and preserve all FindingIDs.
+	o.reconcileZeroTrust(ctx, bb, bb.Target(), clock)
+
+	// Final Stage: Run ResponseAgent to synthesize conflict-checked hardening plan, execute autonomous WAF/firewall defense, invoke emergency containment, and anchor Ledger.
+	respObjective := "Synthesize conflict-checked Top-5 + KEV+Public hardening plan and evaluate emergency containment"
+	if bb.HasActiveAnomaly() {
+		respObjective = "Mitigate active anomaly evidence via policy-gated WAF rule modification and firewall hot-deployment, synthesize hardening plan, and evaluate containment"
+	}
+	if deferredResponseTask != nil && strings.TrimSpace(deferredResponseTask.Objective) != "" {
+		respObjective = deferredResponseTask.Objective
+	}
+	finalStage := DAGStage{
+		StageID:  "final-response",
+		Parallel: false,
+		Tasks: []SpecialistTask{
+			{
+				Agent:     RoleResponse,
+				Objective: respObjective,
+			},
+		},
+	}
+	return o.executeDAGStage(ctx, rt, bb, finalStage, clock, ledgerHook)
+}
+
+// runTasks runs only the specialists that tasks names. Forensics and deception build on what surface and identity
+// find, so they go second. Response goes last.
+func (o *Orchestrator) runTasks(ctx context.Context, rt *AgentRuntime, bb *Blackboard, tasks []SpecialistTask, clock func() time.Time, ledgerHook func(security.LedgerEntry)) error {
+	byRole := make(map[AgentRole]SpecialistTask, len(tasks))
+	for _, t := range tasks {
+		if t.Agent.IsSpecialist() {
+			byRole[t.Agent] = t
+		}
+	}
+	stage := func(id string, roles ...AgentRole) []DAGStage {
+		st := DAGStage{StageID: id}
+		for _, role := range roles {
+			if t, ok := byRole[role]; ok {
+				st.Tasks = append(st.Tasks, t)
+			}
+		}
+		if len(st.Tasks) == 0 {
+			return nil
+		}
+		st.Parallel = len(st.Tasks) > 1
+		return []DAGStage{st}
+	}
+	stages := append(stage("look", RoleSurface, RoleIdentity), stage("dig", RoleForensics, RoleDeception)...)
+	stages = append(stages, stage("respond", RoleResponse)...)
+	bb.RecordDAG(ExecutionDAG{Phase: 1, RecommendedMode: bb.Mode(), Reason: "The specialists that the request needs", Stages: stages}, false)
+	for _, st := range stages {
+		if err := o.executeDAGStage(ctx, rt, bb, st, clock, ledgerHook); err != nil {
+			return err
+		}
+	}
+	o.reconcileZeroTrust(ctx, bb, bb.Target(), clock)
+	return ctx.Err()
 }
 
 func (o *Orchestrator) executeDAGStage(

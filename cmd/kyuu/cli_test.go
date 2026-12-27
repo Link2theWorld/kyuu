@@ -30,7 +30,7 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 	for _, argv := range [][]string{{"version"}, {"--version"}, {"-v"}} {
 		var out, errBuf bytes.Buffer
 		code := Execute(context.Background(), argv, strings.NewReader(""), &out, &errBuf)
-		if code != 0 || strings.TrimSpace(out.String()) != "kyuu 0.10.0" {
+		if code != 0 || strings.TrimSpace(out.String()) != "kyuu 0.11.0" {
 			t.Fatalf("Execute(%v) code=%d out=%q err=%q", argv, code, out.String(), errBuf.String())
 		}
 		assertCleanCopy(t, "version", out.String())
@@ -40,7 +40,7 @@ func TestCLI_HelpTopics_Version_AndInterspersedGlobalFlags(t *testing.T) {
 	helpExpectations := map[string][]string{
 		"":        {"--config", "--no-llm", "--no-color", "--passphrase", "demo", "init", "audit", "show", "trap plan", "trap test", "trap listen", "trap inference", "egress", "approve", "chatops", "ci", "serve", "mcp", "tarpit", "ask", "version", "help"},
 		"demo":    {"--work-dir", "--simulate-intrusion", "--team", "--docker"},
-		"init":    {"--non-interactive", "--host", "--ssh-key", "--ssh-key-only", "--known-hosts", "--fixture-dir", "--github-user", "--trusted-key", "--ntfy-url", "--discord-webhook", "--slack-webhook", "--telegram-token", "--telegram-chat", "--llm-provider", "--llm-url", "--llm-model", "--llm-api-key", "--external-view", "--probe-endpoint", "--write-target-script"},
+		"init":    {"--non-interactive", "--host", "--ssh-key", "--ssh-key-only", "--known-hosts", "--fixture-dir", "--github-user", "--trusted-key", "--ntfy-url", "--discord-webhook", "--slack-webhook", "--telegram-token", "--telegram-chat", "--message-language", "--llm-provider", "--llm-url", "--llm-model", "--llm-api-key", "--external-view", "--probe-endpoint", "--write-target-script"},
 		"audit":   {"--only-new", "--notify", "--no-notify", "--export-jsonl", "--export-sarif", "--export-html", "--create-github-issue", "--github-repo", "--sync-linear", "--create-gitlab-issue", "--gitlab-project", "--create-jira-issue", "--jira-project", "--mitigation-draft"},
 		"show":    {"--ai", "--json", "--accept", "--allowlist", "--expires"},
 		"trap":    {"trap plan", "trap test", "trap listen", "trap inference", "--output-dir", "--callback-mode", "--callback-url", "--trap-id", "--postgres", "--smtp", "--max-conns", "--daily-bytes"},

@@ -44,6 +44,8 @@ type Flooder struct {
 	Hostname string
 	LogHost  string // see MetaLogHost
 	Requests int    // within two minutes
+	Through  Through
+	Peer     string // see AnomalyEvent
 }
 
 // surgeWatch counts the requests of one access log by minute.

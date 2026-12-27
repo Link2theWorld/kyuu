@@ -1,6 +1,6 @@
 // Motion of the console, with the curves and times of Myntra. A page is drawn anew for every change, so what changed
 // starts from where the drawing before had it, and what did not change goes on moving. CSS holds how a page arrives.
-const still = matchMedia('(prefers-reduced-motion: reduce)');
+export const still = matchMedia('(prefers-reduced-motion: reduce)');
 const all = (sel, root = document) => [...root.querySelectorAll(sel)];
 const now = () => document.timeline.currentTime ?? 0;
 const curve = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();

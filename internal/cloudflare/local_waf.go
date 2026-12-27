@@ -274,11 +274,18 @@ func (d *LocalWAFDriver) UpsertRule(ctx context.Context, spec WAFRuleSpec, guard
 		seed := fmt.Sprintf("%s:%s:%s:%s", d.backend, norm.TargetID, expr, now.Format(time.RFC3339Nano))
 		ruleID = "lwaf_" + core.ComputeFingerprint("local.waf.rule", d.backend, seed)[:12]
 	}
+	if norm.Predicate.Crowd != nil && !isLocalCrowdRule(ruleID) {
+		ruleID = LocalCrowdRuleID(ruleID)
+	}
 	reqID := "wafreq_" + core.ComputeFingerprint("local.waf.req", ruleID, now.Format(time.RFC3339Nano))[:16]
 
 	var snippet string
 	if d.backend == WAFBackendLocalCaddy {
-		snippet = CompileCaddyWAFRule(ruleID, norm, expiresAt)
+		address := "remote_ip"
+		if config, err := d.run(ctx, "adapt"); err == nil && strings.Contains(config, `"trusted_proxies":{`) {
+			address = "client_ip"
+		}
+		snippet = compileCaddyWAFRule(ruleID, norm, expiresAt, address)
 	} else {
 		snippet = CompileNginxWAFRule(ruleID, norm, expiresAt)
 	}
@@ -313,6 +320,12 @@ func (d *LocalWAFDriver) UpsertRule(ctx context.Context, spec WAFRuleSpec, guard
 	defer d.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return WAFAppliedRule{}, err
+	}
+
+	if norm.Predicate.Crowd != nil {
+		if err := d.CheckCrowdRule(ctx); err != nil {
+			return WAFAppliedRule{}, err
+		}
 	}
 
 	if err := os.MkdirAll(d.cfg.SnippetDir, 0o755); err != nil {
@@ -621,6 +634,8 @@ func (d *LocalWAFDriver) snippetPath(ruleID string) string {
 	ext := ".conf"
 	if d.backend == WAFBackendLocalCaddy {
 		ext = ".caddy"
+	} else if isLocalCrowdRule(ruleID) {
+		ext = ".limit"
 	}
 	return filepath.Join(d.cfg.SnippetDir, "kyuu-waf-"+sanitizeCleanLabel(ruleID, "rule")+ext)
 }
@@ -666,6 +681,9 @@ func (d *LocalWAFDriver) testConfig(ctx context.Context, writtenID string) error
 			config, err = d.run(ctx, "adapt")
 		}
 	} else {
+		if isLocalCrowdRule(writtenID) {
+			include = d.limitInclude()
+		}
 		config, err = d.run(ctx, "-T") // checks like -t, and prints the configuration
 	}
 	printed := strings.Contains(config, "{") // a stand-in for the proxy prints none
@@ -689,7 +707,7 @@ func (d *LocalWAFDriver) reloadProxy(ctx context.Context) error {
 // with a rule that the directory does not show. A deadline counts.
 func (d *LocalWAFDriver) run(ctx context.Context, args ...string) (string, error) {
 	switch {
-	case d.cfg.ConfigPath == "":
+	case d.cfg.ConfigPath == "", args[0] == "version":
 	case d.backend == WAFBackendLocalCaddy:
 		args = append(args, "--config", d.cfg.ConfigPath)
 	default:

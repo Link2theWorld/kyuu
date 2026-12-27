@@ -497,6 +497,7 @@ type EnforcementNotice struct {
 	Subject   string     `json:"subject"`
 	Summary   string     `json:"summary"`
 	Reason    string     `json:"reason"`
+	Ended     string     `json:"ended,omitempty"` // of NoticeUndone, one of the Ended values
 	Severity  RiskLevel  `json:"severity,omitempty"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Owner     *Owner     `json:"owner,omitempty"` // whom the action would hit
@@ -507,6 +508,8 @@ type EnforcementNotice struct {
 	Subjects []string `json:"subjects,omitempty"`
 	Count    int      `json:"count,omitempty"`
 	Auto     bool     `json:"auto,omitempty"` // KYUU did it without a person
+	// Page is set for a rule about a page and all its visitors.
+	Page *PageRule `json:"page,omitempty"`
 }
 
 // MaxNoticeSubjects is how many a notice names.

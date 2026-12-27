@@ -26,7 +26,7 @@ const (
 type StreamEvent struct {
 	ID        string         `json:"id"`
 	Seq       uint64         `json:"seq"`
-	Kind      string         `json:"kind"` // "connected" | "intrusion" | "anomaly_wake" | "enforcement_update" | "mission_progress" | "audit_complete" | "chat" | "info"
+	Kind      string         `json:"kind"` // "connected" | "intrusion" | "anomaly_wake" | "enforcement_update" | "mission_progress" | "audit_complete" | "chat" | "chat_text" | "info"
 	Timestamp string         `json:"timestamp"`
 	Target    string         `json:"target,omitempty"`
 	Severity  string         `json:"severity,omitempty"`
@@ -66,6 +66,10 @@ func (b *EventBus) now() time.Time {
 	return time.Now().UTC()
 }
 
+// StreamChatText is the kind of an event with what the AI has written of an answer so far. Nobody needs it later: it is
+// not kept, and the finished answer comes with the conversation.
+const StreamChatText = "chat_text"
+
 // Publish sanitizes ev, stores it in the bounded ring buffer, and fans it out non-blockingly.
 func (b *EventBus) Publish(ev StreamEvent) StreamEvent {
 	if b == nil {
@@ -74,6 +78,11 @@ func (b *EventBus) Publish(ev StreamEvent) StreamEvent {
 	sanitized := sanitizeStreamEvent(ev, b.now())
 
 	b.mu.Lock()
+	if sanitized.Kind == StreamChatText {
+		b.sendLocked(sanitized)
+		b.mu.Unlock()
+		return sanitized
+	}
 	b.seq++
 	sanitized.Seq = b.seq
 	if sanitized.ID == "" {
@@ -85,9 +94,25 @@ func (b *EventBus) Publish(ev StreamEvent) StreamEvent {
 	} else {
 		b.history = append(b.history, sanitized)
 	}
+	b.sendLocked(sanitized)
+	b.mu.Unlock()
+	return sanitized
+}
+
+func (b *EventBus) sendLocked(ev StreamEvent) {
 	for _, ch := range b.subs {
+		if ev.Kind == StreamChatText {
+			// Live text is replaceable; leave half the buffer free for real events.
+			if len(ch) < cap(ch)/2 {
+				select {
+				case ch <- ev:
+				default:
+				}
+			}
+			continue
+		}
 		select {
-		case ch <- sanitized:
+		case ch <- ev:
 		default:
 			// Drop oldest queued event for slow subscriber, then enqueue latest non-blockingly.
 			select {
@@ -95,13 +120,11 @@ func (b *EventBus) Publish(ev StreamEvent) StreamEvent {
 			default:
 			}
 			select {
-			case ch <- sanitized:
+			case ch <- ev:
 			default:
 			}
 		}
 	}
-	b.mu.Unlock()
-	return sanitized
 }
 
 // Recent returns up to limit recent events in chronological order (oldest first).
@@ -210,7 +233,11 @@ func sanitizeStreamEvent(ev StreamEvent, now time.Time) StreamEvent {
 			}
 			switch tv := v.(type) {
 			case string:
-				cleaned[safeKey] = escapeUntrustedField(defangEmbeddedURLs(tv), 200)
+				if kind == StreamChatText && safeKey == "text" {
+					cleaned[safeKey] = CleanChatText(defangEmbeddedURLs(tv))
+				} else {
+					cleaned[safeKey] = escapeUntrustedField(defangEmbeddedURLs(tv), 200)
+				}
 			default:
 				cleaned[safeKey] = tv
 			}
@@ -224,7 +251,7 @@ func sanitizeStreamEvent(ev StreamEvent, now time.Time) StreamEvent {
 
 func sanitizeEventKind(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "connected", "intrusion", "anomaly_wake", "enforcement_update", "mission_progress", "audit_complete", "chat", "info":
+	case "connected", "intrusion", "anomaly_wake", "enforcement_update", "mission_progress", "audit_complete", "chat", StreamChatText, "info":
 		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return "info"

@@ -87,6 +87,9 @@ func wafShownReceipts(norm cloudflare.WAFRuleSpec, expr, zoneID string) map[stri
 	if norm.Backend == cloudflare.WAFBackendCloudflare {
 		limit = norm.EffectiveCloudflareRateLimit()
 	}
+	if norm.Predicate.Crowd != nil {
+		out["waf.action"] = string(norm.Action)
+	}
 	if limit != nil {
 		if raw, err := json.Marshal(limit); err == nil {
 			out["waf.rate_limit"] = string(raw)
@@ -324,7 +327,7 @@ func MatchWAFApprover(allowed []string, actor string) (string, bool) {
 		return "", false
 	}
 	user := ""
-	if channel, name, ok := strings.Cut(actor, ":"); ok && (channel == "cli" || channel == "tui" || channel == "slack") {
+	if channel, name, ok := strings.Cut(actor, ":"); ok && (channel == "cli" || channel == "tui" || channel == "slack" || channel == "discord") {
 		user = strings.TrimSpace(name)
 	}
 	for _, raw := range allowed {
@@ -463,7 +466,7 @@ func (c *HotDeployController) applyApprovedWAF(
 		sent.Candidate = string(raw)
 	}
 	if norm.RuleID == "" && norm.Backend != cloudflare.WAFBackendCloudflare {
-		norm.RuleID = localWAFRuleID(norm.Backend, claim.ID)
+		norm.RuleID = localWAFRuleID(norm, claim.ID)
 	}
 	if err := c.notePreviousRule(ctx, norm, sent.Receipts); errors.Is(err, ErrWAFRuleRefused) {
 		return c.closeWAFClaim(db, claim, core.EnforcementRefused, LedgerEnforcementRefused, actor, err)
@@ -496,8 +499,12 @@ func (c *HotDeployController) applyApprovedWAF(
 }
 
 // localWAFRuleID is the ID of the snippet of an action. A later lookup finds the snippet by it.
-func localWAFRuleID(backend, actionID string) string {
-	return "lwaf_" + core.ComputeFingerprint("local.waf.rule", backend, actionID)[:12]
+func localWAFRuleID(norm cloudflare.WAFRuleSpec, actionID string) string {
+	id := "lwaf_" + core.ComputeFingerprint("local.waf.rule", norm.Backend, actionID)[:12]
+	if norm.Predicate.Crowd != nil {
+		return cloudflare.LocalCrowdRuleID(id)
+	}
+	return id
 }
 
 // notePreviousRule adds the rule that norm changes to the receipts of the write. A rollback restores it.

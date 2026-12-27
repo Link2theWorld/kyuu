@@ -64,6 +64,7 @@ func TestLiveFindingMessage(t *testing.T) {
 		if len(got) != len(channels)-1 || got["pagerduty"] != "" { // which wakes people for an intrusion only
 			t.Errorf("minimal %v: %d channels heard about it, PagerDuty %q", minimal, len(got), got["pagerduty"])
 		}
+		got["discord"] = strings.ReplaceAll(got["discord"], `\\_`, "_") // as Discord shows it
 		for name, text := range got {
 			for _, want := range []string{"changed the AI gateway", "web-01", "gateway.example.test", "add 203.0.113.7 to auto_defense.ignore_cidrs", "replace its master key"} {
 				if strings.Contains(text, want) == minimal {

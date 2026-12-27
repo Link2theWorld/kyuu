@@ -824,7 +824,7 @@ func TestWAFRuleApprovalEntryPoints(t *testing.T) {
 			queued := lab.queue("198.51.100.77")
 			rt := &chatopsRuntime{slack: &chatops.SlackApp{}}
 			attachEnforcementCallbacks(rt, lab.options(), lab.cfg, lab.vault, nil, open(t, lab))
-			res, err := rt.slack.Callbacks.ApproveEnforcement(ctx, chatops.EnforcementDecisionRequest{ActionID: queued.ID, ApproverID: "U0123456789"})
+			res, err := rt.slack.Callbacks.ApproveEnforcement(ctx, chatops.EnforcementDecisionRequest{Platform: "slack", ActionID: queued.ID, ApproverID: "U0123456789"})
 			if err != nil || res.Status != string(core.EnforcementActive) {
 				t.Fatalf("approve: %+v %v", res, err)
 			}

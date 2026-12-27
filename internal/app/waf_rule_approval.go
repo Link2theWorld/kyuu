@@ -250,6 +250,11 @@ func renderQueuedWAFRules(recs []core.EnforcementRecord) string {
 		fmt.Fprintf(&b, " %s · %s on %s for %s\n   %s\n", r.ID, r.Receipts["waf.action"],
 			firstNonEmpty(r.Receipts["waf.zone_id"], r.Receipts["waf.backend"]), r.Receipts["waf.ttl"],
 			core.SanitizeUntrustedText(r.Receipts["waf.expression"], 4096))
+		if p := r.PageRule(); p != nil {
+			for _, line := range p.Cost() {
+				fmt.Fprintf(&b, "   %s\n", core.SanitizeUntrustedText(line, 300))
+			}
+		}
 	}
 	return b.String()
 }

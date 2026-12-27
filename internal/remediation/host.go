@@ -50,6 +50,17 @@ type Host struct {
 	sudo string // its path, when the shell of the administrator can call another program sudo
 }
 
+// BehindProxy reports whether a web server of the host takes the address of a visitor from one machine of the private
+// network. Whole networks say little: some panels list them all, with nobody there.
+func (h *Host) BehindProxy() bool {
+	return slices.ContainsFunc(h.WebServers, func(w website.WebServer) bool {
+		return slices.ContainsFunc(w.Believes, func(b string) bool {
+			p, err := netip.ParsePrefix(b)
+			return err == nil && p.IsSingleIP() && p.Addr().IsPrivate() && !h.Has(p.Addr())
+		})
+	})
+}
+
 // HostFirewall is the packet filter of the host.
 type HostFirewall struct {
 	Known   bool

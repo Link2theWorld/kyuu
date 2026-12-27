@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard/assets"
 	"github.com/Link2theWorld/kyuu/internal/i18n"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -55,6 +56,8 @@ type Config struct {
 	OnUse func(netip.Addr)
 	// Command returns a KYUU command for the config file of this process, ready to paste into a shell.
 	Command func(args ...string) string
+	// BoardURL overrides the public board.json URL in tests. Empty uses board.PublicURL.
+	BoardURL string
 }
 
 // Server serves the offline embedded Web Console UI, telemetry JSON/SSE API, and opt-in interactive controls.
@@ -68,6 +71,8 @@ type Server struct {
 	mux         *http.ServeMux
 	closing     chan struct{} // closed by CloseStreams
 	closeOnce   sync.Once
+	boardMu     sync.Mutex
+	boardCache  *cachedBoard
 }
 
 // NewServer validates configuration (including strict accent constraints) and constructs a Dashboard Server.
@@ -153,7 +158,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isWriteRoute(path string) bool {
-	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" {
+	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" || path == "/api/v1/board" {
 		return true
 	}
 	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/", "/api/v1/servers/"} {
@@ -168,6 +173,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/assets/", s.handleAsset)
 
 	s.mux.HandleFunc("/api/v1/home", s.handleAPIHome)
+	s.mux.HandleFunc("/api/v1/board", s.handleAPIBoard)
 	s.mux.HandleFunc("/api/v1/audits", s.handleAPIAudits)
 	s.mux.HandleFunc("/api/v1/chats", s.handleAPIChats)
 	s.mux.HandleFunc("/api/v1/chats/", s.handleAPIChats)
@@ -204,7 +210,7 @@ var assetTypes = map[string]string{
 
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	contentType, ok := assetTypes[path.Ext(r.URL.Path)]
-	data, err := embeddedAssets.ReadFile(strings.TrimPrefix(r.URL.Path, "/"))
+	data, err := assets.FS.ReadFile(strings.TrimPrefix(r.URL.Path, "/assets/"))
 	if !ok || err != nil {
 		http.NotFound(w, r)
 		return

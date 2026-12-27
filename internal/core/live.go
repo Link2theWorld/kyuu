@@ -15,6 +15,7 @@ const (
 	RuleLiveSecretServed  = liveRulePrefix + "secret_served"  // the site gave somebody a file with passwords or keys
 	RuleLiveSignedIn      = liveRulePrefix + "signed_in"      // one client tried password after password, and then one worked
 	RuleLiveOwnServer     = liveRulePrefix + "own_server"     // an attack on the site comes from a server of the user
+	RuleLiveBehindProxy   = liveRulePrefix + "behind_proxy"   // an attack came through a proxy, where KYUU has nothing that stops it
 )
 
 // Live reports whether the finding comes from the logs and not from an audit.

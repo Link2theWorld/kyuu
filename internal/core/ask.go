@@ -62,7 +62,7 @@ var askReasons = map[AskReason]string{
 	AskUndoneBefore:    "the last block was undone",
 	AskWorseBefore:     "after the last block the server or a site did not answer",
 	AskLoginsUnread:    "KYUU could not read who signs in to the server",
-	AskNoExpiry:        "the firewall of this machine cannot lift it by itself",
+	AskNoExpiry:        "on a Mac KYUU asks before every action",
 	AskByRule:          "a rule in kyuu.yaml asks for it",
 }
 

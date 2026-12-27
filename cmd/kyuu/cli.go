@@ -371,6 +371,7 @@ func runInitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	fs.StringVar(&opts.TelegramToken, "telegram-token", "", "Telegram Bot API token (stored in encrypted vault)")
 	fs.StringVar(&opts.TelegramChat, "telegram-chat", "", "Telegram destination chat ID")
 	fs.StringVar(&opts.TelegramAPIURL, "telegram-api-url", "", "Optional Telegram Bot API base URL override")
+	fs.StringVar(&opts.MessageLanguage, "message-language", "", "Language of messages: en, zh-CN, ko, or ja (default en)")
 	fs.StringVar(&opts.GitHubToken, "github-token", "", "Optional GitHub token for issue creation (stored in encrypted vault)")
 	fs.StringVar(&opts.LLMProvider, "llm-provider", "", "Optional LLM provider: auto (detect from --llm-api-key), anthropic, openai, gemini, deepseek, openai_compatible, vllm, ollama, claude-code, codex, antigravity, or none")
 	fs.StringVar(&opts.LLMURL, "llm-url", "", "LLM API base URL")
@@ -1127,7 +1128,8 @@ Flags:
             [--fixture-dir <dir>] [--local-root <dir>]
             [--github-user <user>] [--trusted-key <pubkey-or-fp>]
             [--ntfy-url <url>] [--ntfy-token <tok>] [--discord-webhook <url>] [--slack-webhook <url>]
-            [--telegram-token <tok>] [--telegram-chat <id>] [--github-token <tok>]
+            [--telegram-token <tok>] [--telegram-chat <id>] [--message-language <en|zh-CN|ko|ja>]
+            [--github-token <tok>]
             [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|claude-code|codex|antigravity|none>]
             [--llm-url <url>] [--llm-model <model>]
             [--external-view <none|shodan_internetdb|external_probe|both>]

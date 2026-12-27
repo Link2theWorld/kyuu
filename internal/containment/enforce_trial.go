@@ -200,8 +200,8 @@ func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c
 	if rec.Owner != nil {
 		return askAbout(rec.Owner), nil
 	}
-	if l := localFirewall(e.cfg.Host, rec.TargetID); l != nil && l.pf() && slices.Contains(legs, LegHost) {
-		return string(core.AskNoExpiry), nil // a rule would stay when KYUU dies
+	if e.onPF(rec.TargetID) && slices.Contains(legs, LegHost) {
+		return string(core.AskNoExpiry), nil
 	}
 	word, err := e.lastWord(ctx, c)
 	if err == nil && word == nil && c.Kind == ActionBlockSource { // the same address, on another server or on a list
@@ -228,6 +228,13 @@ func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c
 		}
 	}
 	return "", err
+}
+
+// onPF reports whether a server has pf. A person decides about every action there: a process of KYUU ends the rules and not
+// the kernel, and nobody can say who logs in.
+func (e *Enforcer) onPF(server string) bool {
+	l := localFirewall(e.cfg.Host, server)
+	return l != nil && l.pf()
 }
 
 // localFirewall returns the channel of a server when it is the machine KYUU runs on. KYUU does not log in there.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -56,9 +57,10 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 		Vault:                 secrets,
 		Authorizer:            authorizer,
 		MinimalDetail:         cfg.Notifiers.MinimalDetail,
+		Language:              cfg.Notifiers.Language,
 		NowFunc:               g.Now,
 		HTTPClient:            g.HTTPClient,
-		Callbacks: chatops.SlackActionCallbacks{
+		Callbacks: chatops.ActionCallbacks{
 			CreateIssue: func(ctx context.Context, req chatops.IssueActionRequest) (chatops.IssueActionResult, error) {
 				f, err := st.GetFinding(ctx, req.FindingID)
 				if err != nil {
@@ -71,6 +73,9 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 					} else {
 						provider = "github"
 					}
+				}
+				if name := ticketOf(f.TicketURL, provider); name != "" {
+					return chatops.IssueActionResult{Identifier: name, URL: f.TicketURL}, nil
 				}
 				switch provider {
 				case "linear":
@@ -94,7 +99,7 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 					if err != nil {
 						return chatops.IssueActionResult{}, err
 					}
-					if _, err := ledger.Append("finding.ticketed", "slack:"+req.ApproverID, f.ShortID(), map[string]string{
+					if _, err := ledger.Append("finding.ticketed", req.Platform+":"+req.ApproverID, f.ShortID(), map[string]string{
 						"fingerprint": f.Fingerprint,
 						"system":      "linear",
 						"identifier":  iss.Identifier,
@@ -122,7 +127,7 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 					if err != nil {
 						return chatops.IssueActionResult{}, err
 					}
-					if _, err := ledger.Append("finding.ticketed", "slack:"+req.ApproverID, f.ShortID(), map[string]string{
+					if _, err := ledger.Append("finding.ticketed", req.Platform+":"+req.ApproverID, f.ShortID(), map[string]string{
 						"fingerprint": f.Fingerprint,
 						"system":      "github",
 						"repo":        strings.TrimSpace(cfg.ChatOps.GitHubRepo),
@@ -141,7 +146,7 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 				if len(gateCfg.Cloudflare.WAF.AllowedApprovers) == 0 && len(approvers) > 0 {
 					gateCfg.Cloudflare.WAF.AllowedApprovers = approvers
 				}
-				approverID := resolveWAFApproverID(gateCfg.Cloudflare.WAF.AllowedApprovers, "slack", req.ApproverID)
+				approverID := resolveWAFApproverID(gateCfg.Cloudflare.WAF.AllowedApprovers, req.Platform, req.ApproverID)
 				gate, err := newWAFGate(g, &gateCfg, vault, ledger)
 				if err != nil {
 					return chatops.CloudflareBlockResult{}, err
@@ -158,7 +163,7 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 				wafReq, err := gate.CreateRequest(cloudflare.WAFMitigationRequest{
 					SourceIP:    req.SourceIP,
 					Action:      action,
-					Reason:      "slack-approved canary mitigation",
+					Reason:      req.Platform + "-approved canary mitigation",
 					TrapEventID: req.AlertID,
 					RequestedBy: approverID,
 					RequestedAt: now,
@@ -171,7 +176,7 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 					RequestID:  wafReq.RequestID,
 					ApproverID: approverID,
 					ApprovedAt: now,
-					Channel:    "slack",
+					Channel:    req.Platform,
 				})
 				if err != nil {
 					return chatops.CloudflareBlockResult{}, err
@@ -206,7 +211,10 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 		},
 	}
 
+	// The callbacks of the two are the same, and each request names its platform.
 	discordBot := &chatops.DiscordBot{
+		Callbacks:         slackApp.Callbacks,
+		NowFunc:           g.Now,
 		APIBaseURL:        cfg.ChatOps.Discord.APIBaseURL,
 		BotTokenVaultRef:  firstNonEmpty(cfg.ChatOps.Discord.BotTokenVaultRef, "discord_bot_token"),
 		PublicKeyHex:      cfg.ChatOps.Discord.PublicKeyHex,
@@ -214,6 +222,7 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 		Vault:             secrets,
 		Authorizer:        authorizer,
 		MinimalDetail:     cfg.Notifiers.MinimalDetail,
+		Language:          cfg.Notifiers.Language,
 		HTTPClient:        g.HTTPClient,
 		Status: chatops.StatusProviderFunc(func(ctx context.Context) (*core.AuditReport, error) {
 			return buildStoredStatusReport(ctx, st, cfg, g.nowUTC())
@@ -243,6 +252,23 @@ func buildChatOpsRuntime(g GlobalOptions, cfg *core.Config, st *store.Store, vau
 		discord: discordBot,
 		handler: mux,
 	}, nil
+}
+
+var ticketURLs = map[string]*regexp.Regexp{
+	"linear": regexp.MustCompile(`^https://linear\.app/[^/]+/issue/([A-Za-z0-9]+-[0-9]+)`),
+	"github": regexp.MustCompile(`^https?://[^/]+/[^/]+/[^/]+/issues/([0-9]+)$`),
+}
+
+// ticketOf names the issue that a finding has with the provider already, so that a second click opens no second one.
+func ticketOf(ticketURL, provider string) string {
+	m := ticketURLs[provider].FindStringSubmatch(ticketURL)
+	switch {
+	case m == nil:
+		return ""
+	case provider == "github":
+		return "#" + m[1]
+	}
+	return m[1]
 }
 
 // resolveWAFApproverID matches either bare userID or "<platform>:<userID>" when present in allowed.
@@ -325,6 +351,12 @@ func RunChatOps(ctx context.Context, g GlobalOptions, opts ChatOpsOptions) error
 		return err
 	}
 	attachEnforcementCallbacks(rt, g, cfg, vault, ledger, nil)
+	rt.discord.Lost = func(err error) {
+		_, _ = fmt.Fprintln(g.stdout(), lostChat("Discord", err))
+	}
+	rt.slack.Lost = func(err error) {
+		_, _ = fmt.Fprintln(g.stdout(), lostChat("Slack", err))
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -394,6 +426,11 @@ func RunChatOps(ctx context.Context, g GlobalOptions, opts ChatOpsOptions) error
 		_ = httpSrv.Shutdown(shutCtx)
 		shutCancel()
 	}
+	rt.discord.Close()
 	wg.Wait()
 	return retErr
+}
+
+func lostChat(service string, err error) string {
+	return " KYUU chatops · no connection to " + service + ", trying again · " + core.SanitizeUntrustedText(err.Error(), 200)
 }

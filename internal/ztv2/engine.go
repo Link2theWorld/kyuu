@@ -277,7 +277,8 @@ func classifyFindingLaw(f core.Finding) core.ZeroTrustLawID {
 		return core.LawZT04
 	case strings.HasPrefix(f.RuleID, "zt05.") ||
 		f.RuleID == zerotrust.RuleL0AIReconMetadataLeak ||
-		f.RuleID == zerotrust.RuleProxyVersionShown:
+		f.RuleID == zerotrust.RuleProxyVersionShown ||
+		f.RuleID == zerotrust.RuleProxyVisitorsHidden:
 		return core.LawZT05
 	case strings.HasPrefix(f.RuleID, "zt06.") ||
 		f.RuleID == k8s.RuleK8sPrivilegedPod ||

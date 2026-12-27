@@ -1,6 +1,9 @@
 package core
 
-import "net/netip"
+import (
+	"net/netip"
+	"slices"
+)
 
 // CloudflareNetworks are the addresses from which Cloudflare connects to origins (https://www.cloudflare.com/ips/).
 var CloudflareNetworks = prefixes(
@@ -9,6 +12,11 @@ var CloudflareNetworks = prefixes(
 	"104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
 	"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
 )
+
+// OfCloudflare reports whether Cloudflare connects to origins from addr.
+func OfCloudflare(addr netip.Addr) bool {
+	return slices.ContainsFunc(CloudflareNetworks, func(p netip.Prefix) bool { return p.Contains(addr.Unmap()) })
+}
 
 func prefixes(list ...string) []netip.Prefix {
 	out := make([]netip.Prefix, 0, len(list))

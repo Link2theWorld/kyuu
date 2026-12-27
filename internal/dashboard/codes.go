@@ -22,12 +22,17 @@ const (
 	CodeRuleChanged   = "changed"     // another rule now waits for approval
 	CodeUnconfirmed   = "unconfirmed" // the outcome of a write is not known yet
 	CodeOldScript     = "old_script"  // the server has the kyuu-enforce.sh of an earlier KYUU
+	CodePF            = "pf"          // pf on this Mac does not read the rules of KYUU
 	CodeNotAddress    = "address"     // what was entered is no address
 	CodeBusy          = "busy"        // the chat is still running
 	CodeNotServer     = "server"      // what was entered is not the address of a server
 	CodeNoKeyFile     = "no_key_file" // the key file of the person cannot be read
 	CodePassphrase    = "passphrase"  // the passphrase does not open the vault
 	CodeHasBlocks     = "has_blocks"  // KYUU still blocks something on this server
+	CodeUnknownKey    = "unknown_key" // nothing about the API key says whose it is
+	CodeKeyRefused    = "key_refused" // the AI provider does not accept the API key
+	CodeNoAnswer      = "no_answer"   // the AI provider did not answer the test question
+	CodeBadName       = "bad_name"    // a name that the leaderboard does not take
 	CodeSignIn        = "sign_in"
 )
 

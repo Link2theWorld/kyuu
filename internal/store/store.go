@@ -324,6 +324,10 @@ func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := preserveRecordHistoryTx(ctx, tx, cutoffStr); err != nil {
+		return stats, err
+	}
+
 	res, err := tx.ExecContext(ctx, `DELETE FROM trap_events WHERE triggered_at < ?`, cutoffStr)
 	if err != nil {
 		return stats, err

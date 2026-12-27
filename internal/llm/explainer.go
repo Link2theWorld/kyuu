@@ -38,6 +38,7 @@ type ExplainerConfig struct {
 	Vault              *security.Vault
 	Registry           *core.Registry
 	AllowedTemplateIDs []string
+	Language           string // of what goes into messages, see notifiers.language
 }
 
 // Explainer enriches already-ranked deterministic findings and intrusion alerts with human-readable prose
@@ -53,6 +54,7 @@ type Explainer struct {
 	vault      *security.Vault
 	registry   *core.Registry
 	allowedIDs []string
+	language   string
 
 	mu    sync.Mutex
 	cache map[string]cachedExplanation
@@ -79,6 +81,7 @@ func NewExplainer(opts ExplainerConfig) *Explainer {
 		vault:      opts.Vault,
 		registry:   opts.Registry,
 		allowedIDs: uniqueNonEmptySorted(allowed),
+		language:   opts.Language,
 		cache:      make(map[string]cachedExplanation),
 	}
 }
@@ -401,7 +404,7 @@ func (e *Explainer) ExplainIntrusion(ctx context.Context, alert core.IntrusionAl
 
 	redactor := NewRedactor()
 	redacted := redactor.RedactIntrusion(out)
-	sysPrompt := IntrusionSystemPrompt()
+	sysPrompt := IntrusionSystemPrompt(e.language)
 	userBlock, err := WrapUntrustedDataJSON(redacted)
 	if err != nil {
 		return out, false

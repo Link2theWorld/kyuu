@@ -140,6 +140,11 @@ func (p *liveProblem) title() string {
 		return fmt.Sprintf("%s signed in after %v wrong passwords", who, ev["count"])
 	case core.RuleLiveOwnServer:
 		return fmt.Sprintf("Your server %v attacks this website", ev["own_server"])
+	case core.RuleLiveBehindProxy:
+		if who == "" {
+			return "An attack came through a proxy, and the log does not say from whom"
+		}
+		return who + " attacks through a proxy, past the firewall of the server"
 	case core.RuleLiveSignUps:
 		if p.about == others {
 			return who + " registered account after account"
@@ -241,6 +246,25 @@ func fromOwnServer(targets []core.TargetConfig, ev anomaly.AnomalyEvent) (anomal
 		}
 	}
 	return anomaly.Notice{}, false
+}
+
+// tellBehindProxy tells the owner of an attack that KYUU cannot stop: the firewall of the server sees a proxy, and there is no
+// rule of the website that would do. Without a board, the one who started this reads it from untold.
+func (s *AutoDefenseService) tellBehindProxy(bundle anomaly.AnomalyEvidenceBundle, server string, way anomaly.Through) {
+	n := anomaly.Notice{Rule: core.RuleLiveBehindProxy, At: bundle.LastSeen, TargetID: server, Hostname: bundle.Hostname,
+		Evidence: map[string]any{"through": string(way)}}
+	if way != anomaly.ThroughHidden && len(bundle.SourceIPs) > 0 {
+		n.Client = core.ClientKey(bundle.SourceIPs[0])
+	}
+	if s.live != nil {
+		s.live.add(n)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.untold) < 64 {
+		s.untold = append(s.untold, n)
+	}
 }
 
 // ownAddresses are those that the config calls the owner's.

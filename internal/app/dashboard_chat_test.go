@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -175,6 +177,46 @@ func wantSaid(t *testing.T, ch dashboard.Chat, keys ...string) {
 	}
 }
 
+// wantSent checks which agents went, one entry for each time some were sent.
+func wantSent(t *testing.T, ch dashboard.Chat, want ...string) {
+	t.Helper()
+	var got []string
+	for _, m := range ch.Messages {
+		if m.Kind == dashboard.ChatKindTeam {
+			got = append(got, strings.Join(m.Roles, ","))
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("chat %q sent %q, want %q", ch.Title, got, want)
+	}
+	for role := range ch.Agents {
+		if role != chatRoleLead && !strings.Contains(strings.Join(want, ","), role) {
+			t.Errorf("chat %q shows %s, who was not sent", ch.Title, role)
+		}
+	}
+}
+
+func TestDashboardChatSendsOnlyWhoIsNeeded(t *testing.T) {
+	audits := 0
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		c.RunAuditFn = func(context.Context) error { audits++; return nil }
+	})
+	ch := e.ask(t, "有没有多余的账号？", "")
+	wantSent(t, ch, "identity")
+	wantSaid(t, ch, "uAcc", "lFound", "lTop")
+	ch = e.ask(t, "有哪些端口对外开着？", "")
+	wantSent(t, ch, "surface")
+	wantSaid(t, ch, "uNet", "lCleanPart")
+	wantSent(t, e.ask(t, "诱饵放好了吗", ""), "deception")
+	if audits != 0 {
+		t.Errorf("questions about the last result read the servers %d times", audits)
+	}
+	wantSent(t, e.ask(t, "重新扫描一下端口", ""), "surface")
+	if audits != 1 {
+		t.Errorf("a new scan was asked for, and the servers were read %d times", audits)
+	}
+}
+
 func TestDashboardChatCheckRunsTheTeam(t *testing.T) {
 	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
 		c.RunAuditFn = func(ctx context.Context) error {
@@ -183,12 +225,13 @@ func TestDashboardChatCheckRunsTheTeam(t *testing.T) {
 		}
 	})
 	ch := e.ask(t, "检查所有服务器", dashboard.ChatTopicCheck)
-	wantSaid(t, ch, "uNet", "uAcc", "uTrap", "uPlan", "uMissed", "lIntrFound")
-	for _, role := range []string{"lead", "surface", "identity", "deception", "response"} {
+	wantSaid(t, ch, "uNet", "uAcc", "uPlan", "uMissed", "lIntrFound")
+	for _, role := range []string{"lead", "surface", "identity"} {
 		if a := ch.Agents[role]; a.State != dashboard.ChatAgentDone || len(a.Tools) == 0 {
 			t.Errorf("agent %s = %+v, want done with tools", role, a)
 		}
 	}
+	wantSent(t, ch, "surface,identity", "response")
 	if len(ch.Actions) != 0 {
 		t.Errorf("a check must not propose actions, got %v", ch.Actions)
 	}
@@ -395,10 +438,11 @@ func TestGuessTopicInEveryLanguage(t *testing.T) {
 		dashboard.ChatTopicIntrusion:           {"有没有人入侵？", "Has anyone broken in?", "침입이 있었나요?", "侵入された形跡は？"},
 		dashboard.ChatTopicFix:                 {"能修的先修", "Fix what you can", "고칠 수 있는 것부터 수정", "直せるものから直して"},
 		dashboard.ChatTopicAlert + ":cdd284b2": {"处理 cdd284b2", "CDD284B2?"},
+		dashboard.ChatTopicCheck + " ":         {"有没有后门", "Any unused accounts?", "열린 포트", "おとりはある？"},
 		"help":                                 {"今天天气怎么样", "hello", "안녕", "こんにちは"},
 	} {
 		for _, text := range texts {
-			if got := guessTopic(text, home); got != topic {
+			if got := guessTopic(text, home, ""); got != strings.TrimSpace(topic) {
 				t.Errorf("guessTopic(%q) = %q, want %q", text, got, topic)
 			}
 		}
@@ -564,6 +608,106 @@ func TestDashboardChatAIAnswersWithoutSeeingNames(t *testing.T) {
 			t.Errorf("the prompt contains %q:\n%s", secret, ai.prompts[0])
 		}
 	}
+
+	// Non-identity alert accounts, decoy-only hosts, and JSON-escaped names are masked too.
+	ai2 := &chatTestAI{reply: func(llm.CompletionRequest) (string, error) {
+		return `{"topic":"answer","answer":"ok"}`, nil
+	}}
+	e2 := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		withChatAI(ai2)(c)
+		c.Home = func(context.Context) (dashboard.HomeResponse, error) {
+			return dashboard.HomeResponse{
+				Servers: []dashboard.HomeServer{{ID: "web&edge"}},
+				Decoys:  []dashboard.HomeDecoy{{Kind: "dDoc", Host: "payrollbox"}},
+				Alerts: []dashboard.HomeAlert{{
+					ID: "f1a2b3", Host: "web&edge", Rule: "ad.kerberoastable_user",
+					Raw:  `Kerberoastable account CORP\svc_billing on web&edge`,
+					Vars: map[string]string{"u": `CORP\svc_billing`},
+				}},
+			}, nil
+		}
+	})
+	e2.ask(t, `check CORP\svc_billing on web&edge and payrollbox`, "")
+	for _, secret := range []string{"web&edge", `web\u0026edge`, "payrollbox", "svc_billing"} {
+		if strings.Contains(ai2.prompts[0], secret) {
+			t.Errorf("the prompt contains %q:\n%s", secret, ai2.prompts[0])
+		}
+	}
+}
+
+func TestDashboardChatDropsPreRestartHistory(t *testing.T) {
+	home := dashboard.HomeResponse{
+		Servers: []dashboard.HomeServer{{ID: "payrollbox"}},
+		Alerts:  []dashboard.HomeAlert{{ID: "a1b2c3", Host: "payrollbox", Rule: "identity.stale_account", Raw: "account alice_ops", Vars: map[string]string{"u": "alice_ops"}}},
+	}
+	ai := &chatTestAI{reply: func(req llm.CompletionRequest) (string, error) {
+		if strings.Contains(req.UserPrompt, "HOST_01") && strings.Contains(req.UserPrompt, "USER_01") {
+			return `{"topic":"answer","answer":"HOST_01 had account USER_01."}`, nil
+		}
+		return `{"topic":"answer","answer":"follow-up reply"}`, nil
+	}}
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		withChatAI(ai)(c)
+		c.Home = func(context.Context) (dashboard.HomeResponse, error) { return home, nil }
+	})
+	ch := e.ask(t, "check payrollbox and alice_ops", "")
+	e.chat.flush()
+
+	// Restart with different servers so pre-restart names no longer have placeholders.
+	home = dashboard.HomeResponse{Servers: []dashboard.HomeServer{{ID: "web-new"}}}
+	ai.prompts = nil
+	next, err := newDashboardChat(e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	e.chat = next
+	for _, msg := range []string{"first after restart", "second after restart"} {
+		sent, err := next.Send(context.Background(), dashboard.ChatRequest{ChatID: ch.ID, Text: msg, Lang: "en"}, "tester")
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.wait(t, sent.ID)
+	}
+	for i, p := range ai.prompts {
+		for _, secret := range []string{"payrollbox", "alice_ops"} {
+			if strings.Contains(p, secret) {
+				t.Errorf("post-restart run %d leaked %q:\n%s", i+1, secret, p)
+			}
+		}
+	}
+	if !strings.Contains(ai.prompts[1], "first after restart") || !strings.Contains(ai.prompts[1], "follow-up reply") {
+		t.Errorf("post-restart run 2 dropped post-restart history:\n%s", ai.prompts[1])
+	}
+}
+
+func TestDashboardChatAISplitsTheRequest(t *testing.T) {
+	ai := &chatTestAI{reply: func(req llm.CompletionRequest) (string, error) {
+		switch {
+		case strings.Contains(req.SystemPrompt, "Choose the topic"):
+			return `{"topic":"check","server":"HOST_01","tasks":[{"agent":"identity","goal":"查 HOST_01 上没人用的账号"},{"agent":"root","goal":"x"}]}`, nil
+		case strings.Contains(req.SystemPrompt, "TASK line"):
+			return `{"thought":"done","done":true,"summary":"USER_01 很久没登录了。"}`, nil
+		case strings.Contains(req.SystemPrompt, "give that specialist a task"):
+			return `{"answer":"","tasks":[{"agent":"identity","goal":"再查一次"},{"agent":"surface","goal":"看它能不能从外网登录"}]}`, nil
+		default:
+			return `{"answer":"先停用这个账号。"}`, nil
+		}
+	}}
+	e := newChatTestEnv(t, core.EnforcementModeObserve, withChatAI(ai))
+	ch := e.ask(t, "host-01 有没有多余的账号", "")
+	wantSent(t, ch, "identity", "surface")
+	wantSaid(t, ch, chatTestAccount+" 很久没登录了。", "lIntrFound", "先停用这个账号。")
+	if got := ch.Messages[1].Goals["identity"]; got != "查 host-01 上没人用的账号" {
+		t.Errorf("goal = %q", got)
+	}
+	for _, p := range ai.prompts {
+		for _, secret := range []string{chatTestHost, chatTestAttacker, chatTestAccount} {
+			if strings.Contains(p, secret) {
+				t.Errorf("a prompt contains %q:\n%s", secret, p)
+			}
+		}
+	}
 }
 
 func TestDashboardChatAIKnowsWhatWasNotChecked(t *testing.T) {
@@ -682,6 +826,55 @@ func TestDashboardChatEngines(t *testing.T) {
 	}
 }
 
+// A key is tried first, kept in the vault only, and used from then on.
+func TestDashboardChatTakesAnAPIKey(t *testing.T) {
+	const key = "test-key-not-real"
+	var seen string
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if seen = r.Header.Get("Authorization"); seen != "Bearer "+key {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"topic\":\"answer\",\"answer\":\"在的。\"}"}}]}`))
+	}))
+	defer provider.Close()
+	e := newChatTestEnv(t, core.EnforcementModeObserve, func(c *dashboardChatConfig) {
+		c.Global.Passphrase = "correct horse"
+		c.Config.Storage.VaultPath = filepath.Join(filepath.Dir(c.Config.Storage.DBPath), "vault.enc")
+	})
+	ctx := context.Background()
+	set := func(k string) error {
+		return e.chat.SetAPI(ctx, dashboard.ChatAPI{Provider: "openai_compatible", Key: k, BaseURL: provider.URL, Model: "m"})
+	}
+	var coded *dashboard.CodedError
+	if err := set("wrong"); !errors.As(err, &coded) || coded.Code != dashboard.CodeKeyRefused {
+		t.Errorf("a refused key: %v", err)
+	}
+	if err := e.chat.SetAPI(ctx, dashboard.ChatAPI{Key: key}); !errors.As(err, &coded) || coded.Code != dashboard.CodeUnknownKey {
+		t.Errorf("an unknown key: %v", err)
+	}
+	if err := set(key); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.chat.Engines(); got != chatEngineAPI {
+		t.Errorf("engine = %q", got)
+	}
+	wantSaid(t, e.ask(t, "在吗", ""), "在的。")
+	e.chat.flush()
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(e.cfg.Config.Storage.DBPath), "*"))
+	for _, f := range files {
+		if raw, err := os.ReadFile(f); err == nil && strings.Contains(string(raw), key) {
+			t.Errorf("%s holds the key in plain text", f)
+		}
+	}
+	if err := e.chat.SetAPI(ctx, dashboard.ChatAPI{Remove: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.chat.Engines(); got != chatEngineRules {
+		t.Errorf("engine without the key = %q", got)
+	}
+}
+
 func TestDashboardChatIntrusionSteps(t *testing.T) {
 	ctx := context.Background()
 	e := newChatTestEnv(t, core.EnforcementModeObserve, nil)
@@ -732,7 +925,7 @@ func TestDashboardChatJSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := string(raw); got != `{"id":"","title":"","running":false,"updated_at":"","agents":{},"messages":[]}` {
+	if got := string(raw); got != `{"id":"","title":"","running":false,"updated_at":"","group":"","agents":{},"messages":[]}` {
 		t.Errorf("chat JSON = %s", got)
 	}
 }

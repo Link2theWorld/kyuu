@@ -234,3 +234,26 @@ func TestAuditLedgerHashChainAndTamperDetection(t *testing.T) {
 		t.Fatalf("expected ErrLedgerTampered on tail truncation vs checkpoint, got: %v", err)
 	}
 }
+
+// Two parts of KYUU hold the same vault open. Neither may drop what the other stored.
+func TestVaultKeepsWhatOthersStored(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vault.enc")
+	first, err := OpenVault(path, "correct horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := OpenVault(path, "correct horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(first.Set("a", "1"), second.Set("b", "2"), first.Set("c", "3")); err != nil {
+		t.Fatal(err)
+	}
+	last, err := OpenVault(path, "correct horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(last.ListKeys(), " "); got != "a b c" {
+		t.Errorf("keys = %q", got)
+	}
+}

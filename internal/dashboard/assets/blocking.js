@@ -21,6 +21,11 @@ const T = {
   'f:sources': ['名单里的地址都不能封', 'None of the addresses in the list can be blocked', '목록의 주소를 모두 차단할 수 없음', 'リストのアドレスはどれもブロックできません'],
   'f:other': ['运行 kyuu enforce status 看原因', 'Run kyuu enforce status for the reason', 'kyuu enforce status를 실행해 원인 확인', 'kyuu enforce status を実行して原因を確認'],
 
+  // The firewall of a Mac that does not read the rules
+  pf: ['让 Mac 的防火墙读取 KYUU 的规则', 'Make the firewall of the Mac read the rules of KYUU', 'Mac의 방화벽이 KYUU의 규칙을 읽게 하기', 'Mac のファイアウォールに KYUU のルールを読み込ませる'],
+  pfCost: ['第二条命令会重新载入 /etc/pf.conf，别的程序后来加进去的规则会丢失，要等它们再加一次。', 'The second command loads /etc/pf.conf again. Rules that other programs added since are lost until they add them again.', '두 번째 명령은 /etc/pf.conf를 다시 불러옵니다. 다른 프로그램이 그 뒤에 추가한 규칙은 다시 추가할 때까지 사라집니다.', '2 番目のコマンドは /etc/pf.conf を読み込み直します。ほかのプログラムが後から加えたルールは、もう一度加えられるまで失われます。'],
+  pfAgain: ['Mac 重启后，再运行一次最后一条。', 'After a restart of the Mac, run the last one again.', 'Mac을 다시 시작한 뒤에는 마지막 명령을 다시 실행하세요.', 'Mac を再起動したら、最後のコマンドをもう一度実行してください。'],
+
   // States of an open action
   undoing: ['还没撤掉，KYUU 每分钟再试一次', 'Not undone yet. KYUU tries again every minute', '아직 해제되지 않음. KYUU가 1분마다 다시 시도', 'まだ解除できていません。KYUU が 1 分ごとに再試行します'],
   trial: ['试用中，服务器和网站都正常才会留下', 'On trial. It stays if the server and its sites still answer', '시험 중. 서버와 사이트가 정상이면 유지', '試用中。サーバーとサイトが正常なら残します'],
@@ -77,13 +82,19 @@ const T = {
   'y:worse_before': ['上次拦截后，服务器或网站打不开', 'After the last block the server or a site did not answer', '지난번 차단 뒤 서버나 사이트가 응답하지 않음', '前回のブロック後、サーバーかサイトが応答しませんでした'],
   'y:logins_unread': ['读不到这台服务器的登录记录', 'KYUU could not read who signs in to the server', '이 서버의 로그인 기록을 읽을 수 없음', 'このサーバーのログイン記録を読み取れません'],
   'y:unsure_server': ['日志没写是哪台服务器', 'The log does not say which server it is about', '로그에 어느 서버인지 적혀 있지 않음', 'ログにどのサーバーか書かれていません'],
-  'y:no_expiry': ['这台机器的防火墙不能到时自动解除', 'The firewall of this machine cannot lift it by itself', '이 컴퓨터의 방화벽은 시간이 되어도 스스로 해제하지 못함', 'このマシンのファイアウォールは時間が来ても自動で解除できません'],
+  'y:no_expiry': ['在 Mac 上，KYUU 每次都先问你', 'On a Mac KYUU always asks you first', 'Mac에서는 KYUU가 항상 먼저 확인', 'Mac では KYUU が毎回先に確認します'],
   'y:maybe_owner': ['可能是管理这台服务器的人', 'It may be somebody who runs the server', '이 서버를 관리하는 사람일 수 있음', 'このサーバーを管理する人かもしれません'],
   'y:many_people': ['好几个人从这个地址登录过', 'Several people signed in from this address', '여러 사람이 이 주소에서 로그인함', '複数の人がこのアドレスからログインしました'],
   'y:known_account': ['可能是服务器上有账号的人', 'It may be somebody with an account on the server', '서버에 계정이 있는 사람일 수 있음', 'サーバーにアカウントを持つ人かもしれません'],
   'y:outside_decoy': ['它只碰了谁都能找到的诱饵', 'It only touched decoys that anybody can find', '누구나 찾을 수 있는 미끼만 건드림', '誰でも見つけられるおとりに触れただけです'],
   'y:unsure_source': ['日志里的地址可能是伪造的', 'The address in the log may be made up', '로그에 적힌 주소가 위조되었을 수 있음', 'ログのアドレスは偽装の可能性があります'],
-  'y:all_visitors': ['这条规则对所有访客生效', 'The rule is about every visitor', '모든 방문자에게 적용되는 규칙', 'すべての訪問者に適用される規則です'],
+  'y:all_visitors': ['这条规则对所有访客生效', 'The rule is about every visitor', '모든 방문자에게 적용되는 규칙', 'すべての訪問者に適用されるルールです'],
+  // What a rule about one page does to its visitors
+  'p:cloudflare': ['打开这个页面的每个人都要先过 Cloudflare 的验证。应用、程序和网页在后台发的请求过不去', 'Everybody who asks for this page has to pass a check of Cloudflare first. Apps, programs and requests that a page sends in the background do not pass it', '이 페이지를 요청하는 모든 사람은 먼저 Cloudflare의 확인을 통과해야 합니다. 앱, 프로그램, 페이지가 뒤에서 보내는 요청은 통과하지 못합니다', 'このページを開く人は全員、先に Cloudflare の確認を通る必要があります。アプリ、プログラム、ページが裏で送るリクエストは通れません'],
+  'p:nginx': ['每分钟只放行 {limit} 次，访客和攻击者一起算，其余的会被拒绝。按现在的攻击，大约 {one_in} 次里放行 1 次', '{limit} requests a minute pass, of visitors and attackers together. The others are turned away. At the rate of the attack about 1 of {one_in} passes', '방문자와 공격자를 합쳐 1분에 {limit}건만 통과하고 나머지는 거부됩니다. 지금 공격 속도라면 약 {one_in}건 중 1건이 통과합니다', '通すのは訪問者と攻撃者を合わせて 1 分に {limit} 件だけで、残りは拒否します。今の攻撃の勢いでは、およそ {one_in} 件に 1 件が通ります'],
+  'p:caddy': ['每 {one_in} 次请求放行 1 次，不分访客和攻击者，其余的会被拒绝。攻击提前停了也这样，直到规则结束', '1 of {one_in} requests passes, whoever sends it. The others are turned away, also when the attack is over before the rule ends', '누가 보냈든 요청 {one_in}건 중 1건만 통과하고 나머지는 거부됩니다. 공격이 먼저 끝나도 규칙이 끝날 때까지 그렇습니다', '誰が送ったかに関係なく、{one_in} 件に 1 件だけ通し、残りは拒否します。攻撃が先に止まっても、ルールが終わるまで続きます'],
+  'p:seen': ['日志里这个页面平时一分钟最多 {usual} 次，攻击时 {seen} 次', 'The log has at most {usual} requests a minute for this page before the attack, and {seen} in it', '로그에서 이 페이지는 평소 1분에 최대 {usual}건, 공격 중에는 {seen}건입니다', 'ログでは、このページは普段 1 分に最大 {usual} 件、攻撃中は {seen} 件です'],
+  'p:lasts': ['规则 {minutes} 分钟后自动结束，也可以随时撤回', 'The rule ends by itself after {minutes} minutes, and can be undone at any time', '규칙은 {minutes}분 뒤 스스로 끝나며, 언제든 되돌릴 수 있습니다', 'ルールは {minutes} 分後に自動で終わり、いつでも取り消せます'],
   'y:unknown_kind': ['KYUU 不认识这种操作', 'KYUU does not know this kind of action', 'KYUU가 모르는 종류의 작업', 'KYUU の知らない種類の操作です'],
   'y:unconfirmed': ['来源地址还没核实', 'The source address is not verified', '출처 주소가 확인되지 않음', '送信元アドレスは未確認です'],
   'y:network_range': ['这是一整段地址', 'This is a whole range of addresses', '주소 대역 전체', 'アドレス範囲全体です'],
@@ -121,7 +132,7 @@ const T = {
 const say = (t, key, v) => fill(T[key][t.at], v);
 // Copy for a name that the server sends, or nothing.
 const about = (t, kind, name, v) => (T[`${kind}:${name}`] ? say(t, `${kind}:${name}`, v) : '');
-const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
+const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : code === 'pf' ? t('pfUnread') : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
 const join = (list) => list.filter(Boolean).join(' · ').replace(/[。.] · /g, ' · ');
 
 /* ---------- Records and rules ---------- */
@@ -136,6 +147,14 @@ export function comparison(t, { rules }, when) {
   ])}</span></span></li>`);
   const oldest = read.map((r) => r.at).sort()[0];
   return html`${oldest ? html`<p class="hint">${say(t, 'same', { ledger: sum('ledger'), rules: sum('rules'), differ: sum('differ') })} <span class="muted">· ${say(t, 'comparedAt', { time: when(oldest) })}</span></p>` : ''}${rows.length ? html`<ul class="rows">${rows}</ul>` : ''}`;
+}
+// The commands for a Mac whose firewall does not read the rules, until something works there.
+export function firewall(t, d, command, undo) {
+  const tried = d.actions.filter((a) => a.failure || a.status !== 'pending');
+  const last = tried.filter((a, i) => tried.findIndex((b) => b.target_id === a.target_id) === i);
+  if (![...last.map((a) => a.failure), ...d.blocking.attacks.map((k) => k.failure), ...d.blocking.rules.map((r) => r.why)].includes('pf')) return '';
+  const notes = ['pfCost', 'pfAgain'].map((k) => html`<p>${say(t, k)}</p>`);
+  return html`<div class="hint">${command(t, 'pf', d.blocking.pf_setup.join('\n'), say(t, 'pf'), notes)}${undo(t, { id: 'pf', undo: d.blocking.pf_undo })}</div>`;
 }
 // What KYUU did by itself, and what of it was wrong.
 export function automatic(t, d, card) {
@@ -183,6 +202,9 @@ export function lines(t, a, when) {
   const skipped = (a.not_checked || []).map((n) => about(t, 'n', n)).join(t.at % 3 ? ', ' : '、');
   return [state, because(t, a), skipped && say(t, 'skipped', { list: skipped })].filter(Boolean).map((x) => html`<small>${x}</small>`);
 }
+
+// What a rule about one page costs its visitors.
+export const cost = (t, a) => (a.page_rule ? [about(t, 'p', a.page_rule.engine, a.page_rule), a.page_rule.seen && say(t, 'p:seen', a.page_rule), say(t, 'p:lasts', a.page_rule)].filter(Boolean) : []);
 
 // The addresses of a list.
 export const addresses = (t, a) => a.sources?.length > 1 && html`<details data-fold="${a.id} list"><summary>${say(t, 'showAll')}</summary><p>${a.sources.join(t.at % 3 ? ', ' : '、')}${a.count > a.sources.length ? html` ${t('more', { n: a.count - a.sources.length })}` : ''}</p></details>`;

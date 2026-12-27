@@ -130,6 +130,7 @@ const (
 type NotificationEvent struct {
 	Kind          NotificationKind `json:"kind"`
 	MinimalDetail bool             `json:"minimal_detail,omitempty"`
+	Language      string           `json:"language,omitempty"` // one of MessageLanguages, English when empty
 	Report        *AuditReport     `json:"report,omitempty"`
 	Intrusion     *IntrusionAlert  `json:"intrusion,omitempty"`
 	Recon         *ReconDigest     `json:"recon,omitempty"`
