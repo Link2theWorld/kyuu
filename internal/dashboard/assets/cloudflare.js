@@ -54,6 +54,12 @@ const T = {
   readAt: ['{time}读取', 'Read {time}', '{time} 읽음', '{time}に取得'],
   readFailed: ['没读到：{why}', 'Could not read: {why}', '읽지 못함: {why}', '取得できませんでした：{why}'],
   wafOn: ['可拦截', 'Blocking on', '차단 가능', 'ブロック有効'],
+  tryBlock: ['试一下封锁', 'Try a block', '차단 시험', '遮断を試す'],
+  trying: ['正在试封锁', 'Trying a block', '차단 시험 중', '遮断を試しています'],
+  tryMade: ['规则加上了', 'Rule added', '규칙을 추가했습니다', 'ルールを追加しました'],
+  tryFound: ['在你的网站上生效了', 'Working on your site', '사이트에 적용됐습니다', 'サイトで有効になりました'],
+  tryRemoved: ['又撤掉了', 'Removed again', '다시 제거했습니다', '元に戻しました'],
+  tryLeft: ['没撤掉，KYUU 几分钟内会再撤一次', 'Not removed yet. KYUU tries again within minutes', '아직 제거하지 못했습니다. KYUU가 몇 분 안에 다시 시도합니다', 'まだ元に戻せていません。KYUU が数分以内にもう一度試します'],
 };
 const say = (t, key, v) => fill(T[key][t.at], v);
 
@@ -102,6 +108,20 @@ export function createCloudflare(box, { check, send, words }) {
   let missing = [];
   let wafZoneID = '';
   let savedPass = '';
+  let trial = null;
+  let trying = false;
+
+  const cross = html`<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
+  const tryLines = () => {
+    if (!trial) return '';
+    const line = (ok, key) => html`<p class="${ok ? 'ok-line' : 'bad'}">${ok ? icon('check', 17, 2.4) : cross}${say(t, key)}</p>`;
+    const out = [line(trial.made, 'tryMade')];
+    if (trial.made) {
+      out.push(line(trial.found, 'tryFound'));
+      out.push(line(trial.removed, trial.removed ? 'tryRemoved' : 'tryLeft'));
+    }
+    return html`<div class="cf-try">${out}</div>`;
+  };
 
   const secret = (name, label, req = true, focus = false) =>
     html`<label><span>${say(t, label)}</span><input name="${name}" type="password" autocomplete="off"${req ? ' required' : ''}${focus ? ' autofocus' : ''}></label>`;
@@ -124,7 +144,7 @@ export function createCloudflare(box, { check, send, words }) {
         </section>
         ${trouble()}
         <div><button class="btn">${say(t, 'next')}</button>${quiet('close', t('cancel'))}</div>
-        ${s?.connected ? html`<details open><summary>${say(t, 'connected')} ${s.zones.length}</summary><ul class="rows">${s.zones.map((z) => html`<li class="row"><span class="grow"><b>${z.name}</b><span class="sub">${z.plan || z.id}${s.waf_enabled && s.waf_zone_id === z.id ? ` · ${say(t, 'wafOn')}` : ''}</span></span></li>`)}</ul><div class="cf-rem">${s.waf_enabled ? '' : html`<button type="button" class="btn small quiet" data-act="blockOnly">${say(t, 'setBlock')}</button>`}<button type="button" class="btn small quiet" data-act="askRemove">${say(t, 'remove')}</button></div></details>` : ''}</form>`;
+        ${s?.connected ? html`<details open><summary>${say(t, 'connected')} ${s.zones.length}</summary><ul class="rows">${s.zones.map((z) => html`<li class="row"><span class="grow"><b>${z.name}</b><span class="sub">${z.plan || z.id}${s.waf_enabled && s.waf_zone_id === z.id ? ` · ${say(t, 'wafOn')}` : ''}</span></span></li>`)}</ul><div class="cf-rem">${s.waf_enabled ? html`<button type="button" class="btn small quiet" data-act="tryBlock"${trying ? ' disabled' : ''}>${say(t, trying ? 'trying' : 'tryBlock')}</button>` : html`<button type="button" class="btn small quiet" data-act="blockOnly">${say(t, 'setBlock')}</button>`}<button type="button" class="btn small quiet" data-act="askRemove">${say(t, 'remove')}</button></div>${s.waf_enabled ? tryLines() : ''}</details>` : ''}</form>`;
     },
     zones() {
       const missText = missing.map((m) => say(t, PERM_KEY[m] || 'pZone')).join(', ');
@@ -163,7 +183,7 @@ export function createCloudflare(box, { check, send, words }) {
     put(box, DRAW[view]());
     if (!box.open) {
       box.showModal();
-      box.onclose = () => { view = ''; readToken = ''; savedPass = ''; };
+      box.onclose = () => { view = ''; readToken = ''; savedPass = ''; trial = null; trying = false; };
     }
     box.querySelector('[autofocus]')?.focus();
   }
@@ -263,6 +283,27 @@ export function createCloudflare(box, { check, send, words }) {
     if (!view || !b) return;
     const act = b.dataset.act;
     if (act === 'close') box.close();
+    else if (act === 'tryBlock') {
+      if (trying) return;
+      trying = true;
+      trial = null;
+      show('watch');
+      let out;
+      try {
+        const res = await fetch('/api/v1/cloudflare/try', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        out = await res.json();
+      } catch {
+        out = { code: 'offline' };
+      }
+      trying = false;
+      if (view !== 'watch' || !box.open) return;
+      if (out && typeof out.made === 'boolean') {
+        trial = { made: Boolean(out.made), found: Boolean(out.found), removed: Boolean(out.removed) };
+        show('watch', out.code ? words(out.code) : '');
+      } else {
+        show('watch', words(out?.code));
+      }
+    }
     else if (act === 'backWatch') show('watch');
     else if (act === 'backZones') show('zones');
     else if (act === 'askRemove') show('remove');
@@ -294,6 +335,8 @@ export function createCloudflare(box, { check, send, words }) {
       [t, d] = [nextT, nextD];
       readToken = '';
       savedPass = '';
+      trial = null;
+      trying = false;
       checkedZones = [];
       selectedIDs = [];
       missing = [];

@@ -29,10 +29,11 @@ type abuseService struct {
 
 	key *vaultKey
 
-	mu    sync.Mutex
-	cfg   *core.Config
-	read  fileVersion // of the file that cfg is from
-	state dashboard.AbuseState
+	mu       sync.Mutex
+	cfg      *core.Config
+	read     fileVersion // of the file that cfg is from
+	state    dashboard.AbuseState
+	letterAt time.Time // last test letter from the page, for the one-a-minute limit
 }
 
 func newAbuseService(ctx context.Context, g GlobalOptions, cfg *core.Config, st *store.Store, opts AbuseOptions, say func(string), news func()) *abuseService {
@@ -258,6 +259,27 @@ func (s *abuseService) Letter(r core.AbuseReport) (string, error) {
 func (s *abuseService) TestMail(ctx context.Context, req dashboard.AbuseMailRequest) (dashboard.AbuseMailTestResult, error) {
 	d, opts := s.desk()
 	return testAbuseMail(ctx, s.key, d.cfg, req, opts)
+}
+
+// SendTestLetter implements dashboard.AbuseDesk.
+func (s *abuseService) SendTestLetter(ctx context.Context, req dashboard.AbuseMailRequest) error {
+	s.mu.Lock()
+	now := s.g.nowUTC()
+	if !s.letterAt.IsZero() && now.Sub(s.letterAt) < time.Minute {
+		s.mu.Unlock()
+		return &dashboard.CodedError{Code: dashboard.CodeBusy, Err: errors.New("app: a test letter was sent less than a minute ago")}
+	}
+	s.letterAt = now
+	s.mu.Unlock()
+
+	d, opts := s.desk()
+	err := sendTestAbuseLetter(ctx, s.key, d.cfg, req, opts)
+	if err != nil { // nothing went out, so a corrected password may be tried at once
+		s.mu.Lock()
+		s.letterAt = time.Time{}
+		s.mu.Unlock()
+	}
+	return err
 }
 
 // SaveMail implements dashboard.AbuseDesk.

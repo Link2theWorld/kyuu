@@ -32,6 +32,17 @@ KYUU_NOTARY_PROFILE=kyuu-release \
 - With `KYUU_NOTARY_PROFILE` too, Apple checks the app and the dmg, and both carry the ticket.
 - `KYUU_SIGN_IDENTITY=-` runs the same order without a certificate.
 
+### The app of a release
+
+After the release is published, at its tag:
+
+```sh
+./desktop/macos/release.sh v0.13.0            # makes and checks dist/KYUU-0.13.0-mac.dmg
+./desktop/macos/release.sh v0.13.0 --upload   # and adds it to the release
+```
+
+The app then holds the `kyuu` programs of that release, checked against its `SHA256SUMS`. The certificate stays on the Mac of the maintainer; no build server has it.
+
 ### Entitlements
 
 The hardened runtime is used with no entitlements file:
@@ -43,3 +54,9 @@ The hardened runtime is used with no entitlements file:
 ## Downloads
 
 A link with `download` from the console or a `blob:` URL opens a save panel through `WKDownload`, with the suggested name filled in. Nothing is opened after saving. Other links on `http`, `https` or `mailto` still open in the browser or mail app.
+
+## Background protection
+
+On the first close of the own-servers window (not sample data) KYUU asks whether to keep protecting: then it stays in the menu bar without a Dock icon, and can also start at login. Cmd-Q, Quit or choosing not to keep protecting stops the helper and quits.
+If the helper stops after the page has run, KYUU restarts it on the same port after 2 s, 10 s, 60 s and then every 5 minutes (the count resets after 10 minutes of uptime), without an alert; the first start only alerts and quits when a window is open.
+A notification reports three failures in a row (or a failed first start with no window) and once when protection is back, and the open page gets `dataset.background`, `dataset.login` and a `kyuushell` event when these settings change.

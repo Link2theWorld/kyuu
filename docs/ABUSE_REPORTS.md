@@ -93,6 +93,8 @@ You can set up mail directly inside the report dialog on the Protection page (no
 - **Port 25 of this computer · 使用本机 25 端口**: uses port 25 of the computer KYUU runs on. **Test** generates a DKIM
   key in the vault if needed, checks port 25 and DNS records, and shows any missing DNS TXT records to copy one by one.
   If port 25 is blocked, the dialog says so and offers your mailbox instead.
+- **Send one to yourself · 寄一封给自己** appears after a passed test. It sends one short letter to your own address, never to anybody else.
+  测试通过后出现，只寄到你自己的邮箱。
 - **Save** writes only the `abuse` section of `kyuu.yaml` and stores secrets in the vault.
 
 You can also edit `kyuu.yaml` directly:

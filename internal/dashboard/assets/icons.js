@@ -53,6 +53,7 @@ const P = {
   gauge: '<path d="M5.200 18a8.500 8.500 0 1 1 13.600 0"/><path d="M12 13.500l3.600-4.600"/>',
   power: '<path d="M12 3.500v8M7.500 6.500a7.500 7.500 0 1 0 9 0"/>',
   bin: '<path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l1 13h9l1-13M10.500 11v5M13.500 11v5"/>',
+  settings: '<path d="M4 8h8.500M18 8h2M4 16h2M11.500 16H20"/><circle cx="15.250" cy="8" r="2.750"/><circle cx="8.750" cy="16" r="2.750"/>',
   prints: '<g fill="currentColor" stroke="none"><ellipse cx="8" cy="12" rx="2.700" ry="4"/><ellipse cx="8" cy="18.700" rx="2" ry="1.800"/><ellipse cx="16" cy="6.500" rx="2.700" ry="4"/><ellipse cx="16" cy="13.200" rx="2" ry="1.800"/></g>',
 };
 

@@ -419,6 +419,18 @@ func (k *KnownHosts) HostKeyCallback() ssh.HostKeyCallback {
 	}
 }
 
+// Keys returns the host keys that the file has for hostname (host:port) and that are not revoked.
+func (k *KnownHosts) Keys(hostname string) []ssh.PublicKey {
+	candidates := knownHostCandidates(hostname, nil)
+	var keys []ssh.PublicKey
+	for _, e := range k.entries {
+		if !e.revoked && e.matches(candidates) {
+			keys = append(keys, e.pubKey)
+		}
+	}
+	return keys
+}
+
 // HostKeyAlgorithms returns the host key algorithms to offer when connecting to hostname (the address
 // passed to ssh.NewClientConn) from remote: those of the non-revoked entries that match the host, in
 // file order, with SHA-1 ssh-rsa variants last. It returns nil when no entry matches, so the default

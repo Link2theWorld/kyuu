@@ -47,6 +47,15 @@ func eventsOfAllKinds() map[string]core.NotificationEvent {
 		Evidence: evidence, Remediation: remediation.ForNotice(core.RuleLiveGatewayChange, evidence),
 	}}
 
+	releaseURL := "https://github.com/Link2theWorld/kyuu/releases/tag/v0.13.0"
+	events["upkeep release"] = core.NotificationEvent{Kind: core.NotifyUpkeep, Upkeep: &core.UpkeepNotice{Release: "0.13.0", URL: releaseURL}}
+	events["upkeep security"] = core.NotificationEvent{Kind: core.NotifyUpkeep, Upkeep: &core.UpkeepNotice{Release: "0.13.0", Security: true, URL: releaseURL}}
+	for _, why := range []string{"crashed", "slept", "stopped"} {
+		events["upkeep "+why] = core.NotificationEvent{Kind: core.NotifyUpkeep, Upkeep: &core.UpkeepNotice{
+			From: at.Add(-2 * time.Hour), To: at, Why: why,
+		}}
+	}
+
 	notice := func(name string, n core.EnforcementNotice) {
 		n.Severity, n.ExpiresAt = core.RiskHigh, &at
 		if n.ActionID == "" && n.Attack == "" {

@@ -124,9 +124,10 @@ const (
 	NotifyReconDigest    NotificationKind = "recon_digest"
 	NotifyEnforcement    NotificationKind = "enforcement"
 	NotifyLiveFinding    NotificationKind = "live_finding" // what the logs show, see Finding.Live
+	NotifyUpkeep         NotificationKind = "upkeep"
 )
 
-// NotificationEvent wraps an audit summary, immediate intrusion alert, daily recon digest, enforcement notice or live finding.
+// NotificationEvent wraps an audit summary, immediate intrusion alert, daily recon digest, enforcement notice, live finding or upkeep notice.
 type NotificationEvent struct {
 	Kind          NotificationKind `json:"kind"`
 	MinimalDetail bool             `json:"minimal_detail,omitempty"`
@@ -137,6 +138,17 @@ type NotificationEvent struct {
 
 	Enforcement *EnforcementNotice `json:"enforcement,omitempty"`
 	Finding     *Finding           `json:"finding,omitempty"` // of NotifyLiveFinding
+	Upkeep      *UpkeepNotice      `json:"upkeep,omitempty"`  // of NotifyUpkeep
+}
+
+// UpkeepNotice is about KYUU itself: a new version is out, or KYUU did not run for a while.
+type UpkeepNotice struct {
+	Release  string    `json:"release,omitempty"` // the new version
+	Security bool      `json:"security,omitempty"`
+	URL      string    `json:"url,omitempty"`
+	From     time.Time `json:"from,omitzero"` // of the pause
+	To       time.Time `json:"to,omitzero"`
+	Why      string    `json:"why,omitempty"` // stopped, crashed or slept
 }
 
 // Notifier delivers findings or alerts to external notification/ticketing systems.

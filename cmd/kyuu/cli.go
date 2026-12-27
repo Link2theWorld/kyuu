@@ -183,6 +183,9 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "ad":
 		return runADCmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "backup":
+		return runBackupCmd(ctx, &g, cmdArgs, stdout, stderr)
+
 	case "vault":
 		return runVaultCmd(ctx, &g, cmdArgs, stdin, stdout, stderr)
 
@@ -1088,6 +1091,7 @@ Commands:
   ask "<query>"         Execute strictly read-only natural-language search over findings
   intel sync|status     Refresh OSV, CISA KEV, and FIRST EPSS intelligence or show its age
   ad check              Test connection and bind to configured Active Directory domains
+  backup                Write everything KYUU knows into one encrypted file, or restore it
   vault set|list|delete Store, list, or remove secrets referenced by *_vault_ref
   version               Print KYUU version
   help [command]        Show command usage reference
@@ -1307,6 +1311,8 @@ Flags:
 		_, _ = fmt.Fprint(w, enforceHelp)
 	case "abuse":
 		_, _ = fmt.Fprint(w, abuseHelp)
+	case "backup":
+		_, _ = fmt.Fprint(w, backupHelp)
 	case "waf":
 		printWAFTopicHelp(w)
 	case "capabilities":

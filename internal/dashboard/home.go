@@ -63,6 +63,7 @@ type HomeResponse struct {
 	Setup       *ServerSetup            `json:"setup"`                // null where this page cannot connect a server
 	CFSetup     *CloudflareSetup        `json:"cf_setup,omitempty"`   // null where this page cannot connect Cloudflare
 	Cloudflare  []HomeCloudflareZone    `json:"cloudflare,omitempty"` // connected Cloudflare zones
+	Upkeep      *HomeUpkeep             `json:"upkeep,omitempty"`     // about KYUU itself; missing on a read-only page
 	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Incidents   []HomeIncident          `json:"incidents"`
@@ -244,6 +245,11 @@ func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 			cfSetup.WAFURL = CloudflareWAFTokenURL()
 		}
 		home.CFSetup = &cfSetup
+	}
+	if s.chatEnabled() && s.cfg.Upkeep != nil {
+		upkeep := s.cfg.Upkeep.UpkeepState()
+		upkeep.Here = onThisComputer(r)
+		home.Upkeep = &upkeep
 	}
 	home.TakesKey = s.takesAPIKey(r) && slices.ContainsFunc(home.Engines, func(e ChatEngine) bool { return e.ID == "api" })
 	home.TakesCode = s.takesAPIKey(r) && (home.Engine == "claude-code" || home.Engine == "codex") // see llm.CanUseTools

@@ -47,6 +47,7 @@ type Config struct {
 	Servers                   ServerDesk     // nil when this process cannot change its servers
 	Cloudflare                CloudflareDesk // nil when this process cannot connect Cloudflare
 	Trust                     TrustDesk      // nil when this process cannot change its trusted keys
+	Upkeep                    UpkeepDesk     // nil when this process cannot keep itself in order
 	Sample                    bool           // the servers are those of kyuu demo
 	// Locked reports whether this process asks for the passphrase of the vault in its terminal, without which it cannot
 	// audit the servers in kyuu.yaml.
@@ -163,7 +164,7 @@ func isWriteRoute(path string) bool {
 	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" || path == "/api/v1/cloudflare" || path == "/api/v1/board" || path == "/api/v1/trust" {
 		return true
 	}
-	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/", "/api/v1/servers/", "/api/v1/cloudflare/"} {
+	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/", "/api/v1/servers/", "/api/v1/cloudflare/", "/api/v1/upkeep/"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
 		}
@@ -173,6 +174,7 @@ func isWriteRoute(path string) bool {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/assets/", s.handleAsset)
+	s.mux.HandleFunc("/api/v1/upkeep/", s.handleAPIUpkeep)
 
 	s.mux.HandleFunc("/api/v1/home", s.handleAPIHome)
 	s.mux.HandleFunc("/api/v1/board", s.handleAPIBoard)

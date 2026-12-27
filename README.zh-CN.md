@@ -53,7 +53,7 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
 
 ```sh
 # Linux (amd64) — 可按需替换为 linux_arm64、darwin_arm64 或 darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.12.0/kyuu_v0.12.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.13.0/kyuu_v0.13.0_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # 离线运行内置 3 节点靶场 + 模拟金丝雀入侵（无需连接真实服务器或 Docker）
@@ -68,16 +68,16 @@ chmod +x kyuu
 `SHA256SUMS` 由 KYUU 的发布流程签名。先验证签名，再用它核对二进制：
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v0.12.0"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.13.0"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.12.0" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.13.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # 平台名要和下载的一致；macOS 上改用 `shasum -a 256 -c -`
-grep ' kyuu_v0.12.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v0.13.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 两条命令应分别输出 `Verified OK` 和 `kyuu: OK`。
@@ -116,7 +116,7 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 ### 1. 下载 KYUU
 
 ```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.12.0/kyuu_v0.12.0_linux_amd64" -o kyuu && chmod +x kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.13.0/kyuu_v0.13.0_linux_amd64" -o kyuu && chmod +x kyuu
 ```
 
 把 KYUU 下载到当前目录并允许它运行，后面的命令也在这个目录里运行。苹果芯片的 Mac 把 `linux_amd64` 换成 `darwin_arm64`，英特尔芯片的 Mac 换成 `darwin_amd64`，ARM 芯片的 Linux 换成 `linux_arm64`。
@@ -135,7 +135,7 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.12.0/kyuu_v
 
 ### 在页面上接入 Cloudflare
 
-在「资产」页点「添加」→「Cloudflare」。第 1 步打开填好只读权限的 Cloudflare 令牌页面；KYUU 会验证令牌并列出站点。多数令牌能不能修改，Cloudflare 不会告诉 KYUU，所以请照填好的权限创建，不要多勾。第 2 步（可选）为单个站点填入独立的拦截令牌（勾选 `Firewall Services: Edit` 与 `Zone → Zone WAF → Edit`）。令牌只存在加密保险箱里，不写入 `kyuu.yaml` 或审计账本。接好后，每个站点会出现在「资产」页，显示 24 小时和 7 天拦下的攻击。在对话里可以问谁在攻击网站，也可以让它在 Cloudflare 上封地址；拦截只能用于一个站点。
+在「资产」页点「添加」→「Cloudflare」。第 1 步打开填好只读权限的 Cloudflare 令牌页面；KYUU 会验证令牌并列出站点。多数令牌能不能修改，Cloudflare 不会告诉 KYUU，所以请照填好的权限创建，不要多勾。第 2 步（可选）为单个站点填入独立的拦截令牌（勾选 `Firewall Services: Edit` 与 `Zone → Zone WAF → Edit`）。令牌只存在加密保险箱里，不写入 `kyuu.yaml` 或审计账本。接好后，每个站点会出现在「资产」页，显示 24 小时和 7 天拦下的攻击。在对话里可以问谁在攻击网站，也可以让它在 Cloudflare 上封地址；拦截只能用于一个站点。接好拦截后，再打开这个窗口点「试一下封锁」：KYUU 封一个没有人用的地址（`192.0.2.1`），确认规则生效，再撤掉。
 
 ### 2. 初始化
 
@@ -218,6 +218,17 @@ KYUU 装在另一台机器上时，先在自己的电脑上运行这条命令（
 ```sh
 ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 ```
+
+### 7. 照看 KYUU 自己
+
+加上 `--dashboard-interactive` 后，控制台左侧的「设置」可以每天查新版本、每天把服务器上的软件和已知漏洞比对一次，也可以做加密备份、从备份恢复。每天的两件事都要你先选，页面写明会发出什么。在终端里备份：
+
+```sh
+./kyuu backup create kyuu.backup
+./kyuu backup restore kyuu.backup   # 换电脑或数据丢了时用；先停下 kyuu serve
+```
+
+详见 [照看 KYUU 自己](docs/UPKEEP.md)。
 
 Windows 服务器、诱饵、告警推送和其他选项见英文版 [Production quick start & reference](README.md#production-quick-start--reference)。
 

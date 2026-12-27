@@ -7,6 +7,7 @@ import { html } from './html.js';
 import { icon } from './icons.js';
 import { lookUp, missed, missedTitle, named, unsure, whyMissed } from './page.js';
 import { SETUP, againButton } from './servers.js';
+import { compareHere } from './settings.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
@@ -108,7 +109,7 @@ const DRAW = {
   apps: (k, s) => things([...new Set(s.apps)].map((n) => html`<li class="thing">${badge('box', '', 22)}<div><b>${n}</b></div></li>`)),
   decoys: (k, s) => things(decoysOn(k.d, s).map((x) => (x.host ? k.decoy(x) : bait(k.t, x)))),
   alerts: (k, s) => html`<section class="card c12"><ul class="rows">${alertsOn(k, s).map(k.alertRow)}</ul></section>`,
-  unread: (k, s) => html`<section class="card c12"><div class="chips">${s.unread.map((p) => html`<span class="chip big">${icon('ask', 15)}${named(k.t, 'u:', p)}</span>`)}</div>${lookUp(k.t, k.d, [s])}</section>`,
+  unread: (k, s) => html`<section class="card c12"><div class="chips">${s.unread.map((p) => html`<span class="chip big">${icon('ask', 15)}${named(k.t, 'u:', p)}</span>`)}</div>${s.sync ? compareHere(k.t, k.d) || lookUp(k.t, k.d, [s]) : ''}</section>`,
 };
 const NAMES = { open: 'openDoors', inside: 'insideOnly', decoys: 'decoys', alerts: 'alerts', unread: 'unread' };
 

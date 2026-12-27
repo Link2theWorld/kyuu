@@ -29,7 +29,7 @@ import (
 const DefaultConfigPath = "kyuu.yaml"
 
 // DefaultVersion is the baseline release identifier when not overridden via ldflags.
-const DefaultVersion = "0.12.0"
+const DefaultVersion = "0.13.0"
 
 // GlobalOptions holds cross-command CLI flags and injectable runtime dependencies.
 type GlobalOptions struct {
@@ -186,9 +186,17 @@ func knownPassphrase(g GlobalOptions, vaultPath string) string {
 	return firstNonEmpty(g.Passphrase, os.Getenv("KYUU_PASSPHRASE"), string(raw))
 }
 
-// askPassphrase asks for the vault passphrase on the terminal, which does not show it. Nobody can recover
-// the passphrase, so a new vault asks for it twice.
+// askPassphrase asks for the vault passphrase on the terminal. Nobody can recover the passphrase, so a new vault asks for it
+// twice.
 func askPassphrase(g GlobalOptions, newVault bool) (string, error) {
+	if newVault {
+		return askHidden(g, "New vault passphrase: ", "The same passphrase again: ")
+	}
+	return askHidden(g, "Vault passphrase: ", "")
+}
+
+// askHidden asks for a secret on the terminal, which does not show it, and with again for the same one a second time.
+func askHidden(g GlobalOptions, first, again string) (string, error) {
 	lines := bufio.NewReader(g.stdin())
 	ask := func(prompt string) (string, error) {
 		for {
@@ -208,26 +216,23 @@ func askPassphrase(g GlobalOptions, newVault bool) (string, error) {
 				return "", security.ErrEmptyPassphrase
 			}
 			if err != nil {
-				return "", fmt.Errorf("app: read vault passphrase: %w", err)
+				return "", fmt.Errorf("app: read the terminal: %w", err)
 			}
 		}
 	}
-	if !newVault {
-		return ask("Vault passphrase: ")
-	}
 	for {
-		pass, err := ask("New vault passphrase: ")
+		pass, err := ask(first)
+		if err != nil || again == "" {
+			return pass, err
+		}
+		second, err := ask(again)
 		if err != nil {
 			return "", err
 		}
-		again, err := ask("The same passphrase again: ")
-		if err != nil {
-			return "", err
-		}
-		if again == pass {
+		if second == pass {
 			return pass, nil
 		}
-		_, _ = fmt.Fprintln(g.stderr(), "The two passphrases differ.")
+		_, _ = fmt.Fprintln(g.stderr(), "The two differ.")
 	}
 }
 
@@ -342,6 +347,7 @@ func hasV2VaultRefs(cfg *core.Config) bool {
 		cfg.Dashboard.AuthTokenVaultRef,
 		cfg.MCP.BearerTokenVaultRef,
 		cfg.AutoDefense.WebhookSecretVaultRef,
+		cfg.Upkeep.PingURLVaultRef,
 	} {
 		if strings.TrimSpace(ref) != "" {
 			return true
