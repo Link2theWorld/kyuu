@@ -34,17 +34,49 @@ const (
 	WhyTooMany  = "too_many"  // others did more
 )
 
+// weakRecords is how many weak records of an address it takes to report it, unless a person chose the address: a search
+// engine or a curious visitor asks for a strange page once or twice.
+const weakRecords = 3
+
+// Record is an attack event recorded by KYUU itself when logs are missing or do not hold it.
+type Record struct {
+	At        time.Time
+	Address   string
+	Attack    string // one of core.Attack*
+	Method    string // HTTP method, or empty for non-HTTP events
+	Target    string // request path or factual action
+	UserAgent string
+	Status    int
+	Host      string // server or site name to mask out
+	SSH       bool
+	Login     string
+	Account   string
+	Times     int
+	In        bool // it also logged in
+	Weak      bool // a request that says little by itself, see weakRecords
+	Generic   bool // fallback line when no concrete log or request line exists for this address
+}
+
 // Options says where to look for attackers and whom not to report.
 type Options struct {
 	AccessLogs, SSHLogs []string
 	Decoys              []string  // paths on the sites where KYUU answers itself
+	Records             []Record  // events recorded by KYUU besides the logs
+	Tokens              []string  // decoy tokens to mask out of every line
 	Since               time.Time // what happened before is too old
+	Until               time.Time // what happened after is outside the period; zero means no upper bound
 	Now                 time.Time
 	Zone                *time.Location // of log lines that name none
 
-	Own      []netip.Prefix       // addresses that belong to the owner
-	Names    []string             // of the servers, which the letters leave out
-	Reported map[string]time.Time // when a report about an address last went out
+	Addresses []string             // if non-empty, look only at these addresses or networks
+	Own       []netip.Prefix       // addresses that belong to the owner
+	Names     []string             // of the servers, which the letters leave out
+	Reported  map[string]time.Time // when a report about an address last went out
+
+	// OnLogStart receives the oldest line timestamp seen in the logs (clamped to Since when older rotated files exist).
+	OnLogStart func(time.Time)
+	// OnStep is called as collection advances ("read", "pick").
+	OnStep func(string)
 }
 
 // Attacker is an address that attacked, with lines that show it.
@@ -60,63 +92,123 @@ type LeftOut struct {
 	Why     string `json:"why"`
 }
 
-// Collect reads the logs, with what log rotation put aside, and returns who attacked, those who did most first. A log that it
-// cannot read comes back in anomaly.LogErrors, together with what the others show.
+// Collect reads the logs, with what log rotation put aside, together with KYUU's own records, and returns who attacked,
+// those who did most first. A log that it cannot read comes back in anomaly.LogErrors, together with what the others show.
 func Collect(ctx context.Context, opts Options) ([]Attacker, []LeftOut, error) {
-	did := make(map[string]map[string]bool) // address -> attacks
-	unread, err := opts.eachDay(ctx, func(access, ssh []string) error {
-		w, err := opts.watch(access, ssh, func(ev anomaly.AnomalyEvent) {
-			// KYUU has to be sure that it was an attack, and who it was.
-			if ev.Severity.Weight() < core.RiskHigh.Weight() || ev.AskFirst != "" || ev.SourceIP == "" || ev.SourceCIDR != "" {
-				return
-			}
-			who := core.ClientKey(ev.SourceIP)
-			if !ev.ObservedAt.After(opts.from(who)) {
-				return
-			}
-			if did[who] == nil {
-				did[who] = make(map[string]bool)
-			}
-			did[who][attackOf(ev)] = true
-		})
-		if err != nil {
-			return err
+	opts.step("read")
+	only, filterAddr := parsePrefixes(opts.Addresses)
+	matches := func(who string) bool {
+		if !filterAddr {
+			return true
 		}
-		// Drain stops after so many lines, and continues there.
-		for {
-			if _, err = w.Drain(ctx); !tooLong(err) {
-				return err
-			}
-		}
-	})
-	if err != nil {
-		return nil, nil, err
+		p, err := core.ParseAddrOrPrefix(who)
+		return err == nil && slices.ContainsFunc(only, p.Overlaps)
 	}
 
+	did := make(map[string]map[string]bool) // address -> attacks
+	var unread anomaly.LogErrors
+	var oldestLog time.Time
+	hasOlder := false
+	hasLogs := len(opts.AccessLogs)+len(opts.SSHLogs) > 0
+	if hasLogs {
+		var err error
+		unread, hasOlder, err = opts.eachDay(ctx, func(access, ssh []string) error {
+			w, err := opts.watch(access, ssh, func(ev anomaly.AnomalyEvent) {
+				// KYUU has to be sure that it was an attack, and who it was.
+				if ev.Severity.Weight() < core.RiskHigh.Weight() || ev.AskFirst != "" || ev.SourceIP == "" || ev.SourceCIDR != "" {
+					return
+				}
+				who := clientKey(ev.SourceIP)
+				if !matches(who) || !opts.inWindow(ev.ObservedAt, who) {
+					return
+				}
+				if did[who] == nil {
+					did[who] = make(map[string]bool)
+				}
+				did[who][attackOf(ev)] = true
+			})
+			if err != nil {
+				return err
+			}
+			for _, l := range w.FirstLines(ctx) {
+				at := opts.lineTime(l)
+				if !at.IsZero() && (oldestLog.IsZero() || at.Before(oldestLog)) {
+					oldestLog = at
+				}
+			}
+			// Drain stops after so many lines, and continues there.
+			for {
+				if _, err = w.Drain(ctx); !tooLong(err) {
+					return err
+				}
+			}
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if !oldestLog.IsZero() && opts.OnLogStart != nil {
+			if hasOlder && !opts.Since.IsZero() && oldestLog.After(opts.Since) {
+				oldestLog = opts.Since
+			}
+			opts.OnLogStart(oldestLog)
+		}
+	}
+
+	// Merge KYUU's own records (decoy uses and stored attack events) as a second source besides the logs.
 	found := make(map[string]*evidence)
-	if len(did) > 0 {
-		_, err = opts.eachDay(ctx, func(access, ssh []string) error {
+	generic := make(map[string][]anomaly.LogLine)
+	concrete := make(map[string][]anomaly.LogLine)
+	weak := make(map[string]int)
+	for _, rec := range opts.Records {
+		if who := clientKey(rec.Address); rec.Weak && who != "" && matches(who) && opts.inWindow(rec.At, who) {
+			weak[who]++
+		}
+	}
+	for _, rec := range opts.Records {
+		who := clientKey(rec.Address)
+		if who == "" || !matches(who) || !opts.inWindow(rec.At, who) {
+			continue
+		}
+		if rec.Weak && !filterAddr && did[who] == nil && weak[who] < weakRecords {
+			continue
+		}
+		if did[who] == nil {
+			did[who] = make(map[string]bool)
+		}
+		did[who][cmp.Or(rec.Attack, core.AttackTool)] = true
+		line := rec.logLine(who, opts.Tokens)
+		if rec.Generic {
+			generic[who] = append(generic[who], line)
+			continue
+		}
+		concrete[who] = append(concrete[who], line)
+	}
+
+	if len(did) > 0 && hasLogs {
+		_, _, err := opts.eachDay(ctx, func(access, ssh []string) error {
 			w, err := opts.watch(access, ssh, func(anomaly.AnomalyEvent) {})
 			if err != nil {
 				return err
 			}
 			return w.Lines(ctx, func(l anomaly.LogLine) {
-				who := core.ClientKey(l.IP)
+				who := clientKey(l.IP)
 				if did[who] == nil || l.Unsure {
 					return
 				}
-				if l.NoZone && opts.Zone != nil {
-					t := l.At.UTC()
-					l.At = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), opts.Zone).UTC()
-				}
+				l.At = opts.lineTime(l)
 				e := found[who]
 				if e == nil {
 					e = &evidence{}
 					found[who] = e
 				}
 				e.signedIn = e.signedIn || l.In
-				if l.At.After(opts.from(who)) {
+				if opts.inWindow(l.At, who) {
 					e.add(l)
+					if !l.SSH { // the web server and the decoy behind it note the same request
+						if i := slices.IndexFunc(concrete[who], func(r anomaly.LogLine) bool { return !r.SSH && l.At.Sub(r.At).Abs() <= 2*time.Second }); i >= 0 {
+							concrete[who] = slices.Delete(concrete[who], i, i+1)
+						}
+					}
 				}
 			})
 		})
@@ -125,7 +217,35 @@ func Collect(ctx context.Context, opts Options) ([]Attacker, []LeftOut, error) {
 		}
 	}
 
-	hide := newMask(opts.Names, opts.Own)
+	for who, lines := range concrete {
+		e := found[who]
+		if e == nil {
+			e = &evidence{}
+			found[who] = e
+		}
+		for _, l := range lines {
+			e.add(l)
+		}
+	}
+
+	// Add generic stored-event lines only when no concrete log or request lines exist for that address.
+	for who, lines := range generic {
+		e := found[who]
+		if e != nil && e.count > 0 {
+			continue
+		}
+		if e == nil {
+			e = &evidence{}
+			found[who] = e
+		}
+		for _, l := range lines {
+			e.signedIn = e.signedIn || l.In
+			e.add(l)
+		}
+	}
+
+	opts.step("pick")
+	hide := newMask(opts.Names, opts.Own, opts.Tokens)
 	var attackers []Attacker
 	var out []LeftOut
 	for who, attacks := range did {
@@ -159,6 +279,87 @@ func Collect(ctx context.Context, opts Options) ([]Attacker, []LeftOut, error) {
 	return attackers, out, nil
 }
 
+func (o Options) step(name string) {
+	if o.OnStep != nil {
+		o.OnStep(name)
+	}
+}
+
+func (o Options) lineTime(l anomaly.LogLine) time.Time {
+	if l.NoZone && o.Zone != nil {
+		t := l.At.UTC()
+		return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), o.Zone).UTC()
+	}
+	return l.At
+}
+
+// inWindow reports whether at falls inside the chosen period and after any prior report for who.
+func (o Options) inWindow(at time.Time, who string) bool {
+	if at.IsZero() {
+		return false
+	}
+	if reported := o.Reported[who]; !reported.IsZero() && !at.After(reported) {
+		return false
+	}
+	if !o.Since.IsZero() && at.Before(o.Since) {
+		return false
+	}
+	if !o.Until.IsZero() && at.After(o.Until) {
+		return false
+	}
+	return true
+}
+
+func (r Record) logLine(who string, tokens []string) anomaly.LogLine {
+	target := r.Target
+	if !r.SSH && r.Method != "" {
+		target = MaskDecoyPath(target, tokens)
+	}
+	ip := r.Address
+	if p, err := core.ParseAddrOrPrefix(ip); err == nil && p.IsSingleIP() {
+		ip = p.Addr().String()
+	} else if ip == "" {
+		ip = who
+	}
+	return anomaly.LogLine{
+		At:        r.At.UTC(),
+		IP:        ip,
+		Method:    r.Method,
+		Host:      r.Host,
+		Target:    target,
+		UserAgent: r.UserAgent,
+		Status:    r.Status,
+		SSH:       r.SSH,
+		Login:     r.Login,
+		Account:   r.Account,
+		Times:     r.Times,
+		In:        r.In,
+	}
+}
+
+func clientKey(raw string) string {
+	if p, err := core.ParseAddrOrPrefix(raw); err == nil {
+		if p.IsSingleIP() {
+			return core.ClientKey(p.Addr().String())
+		}
+		return core.ClientKey(p.String())
+	}
+	return core.ClientKey(raw)
+}
+
+func parsePrefixes(raw []string) ([]netip.Prefix, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	out := make([]netip.Prefix, 0, len(raw))
+	for _, s := range raw {
+		if p, err := core.ParseAddrOrPrefix(s); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out, true
+}
+
 func (o Options) watch(access, ssh []string, on func(anomaly.AnomalyEvent)) (*anomaly.LogTailWatcher, error) {
 	return anomaly.NewLogTailWatcher(anomaly.LogTailWatcherConfig{
 		AccessLogPaths: access,
@@ -168,9 +369,6 @@ func (o Options) watch(access, ssh []string, on func(anomaly.AnomalyEvent)) (*an
 		OnAnomaly:      func(_ context.Context, ev anomaly.AnomalyEvent) { on(ev) },
 	})
 }
-
-// from returns since when what an address does belongs into a report.
-func (o Options) from(who string) time.Time { return later(o.Since, o.Reported[who]) }
 
 func sortLeftOut(out []LeftOut) {
 	slices.SortFunc(out, func(a, b LeftOut) int {

@@ -39,7 +39,7 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
   <img src="docs/brand/dashboard-dark.png" width="900" alt="KYUU 网页控制台：入侵路径、安全分、按紧急程度分的告警、服务器列表">
 </picture>
 
-<sub>网页控制台内置在同一个二进制里（<code>kyuu serve --dashboard</code>），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。加上 <code>--dashboard-interactive</code> 可以用对话派出智能体团队，并在页面里批准或撤回拦截。来源、诱饵或工具对得上的多次攻击会归成一次安全事件，标为疑似同一伙并列出依据；每次事件一段对话，处理完自动归档。</sub>
+<sub>网页控制台内置在同一个二进制里（<code>kyuu serve --dashboard</code>），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。加上 <code>--dashboard-interactive</code> 可以用对话派出智能体团队：检查服务器、顺着可疑进程一步步追查、读你的程序源代码、封地址。三种模式：只读、先问我（默认）、自动；拦截随时能撤回。读代码会把代码发给你选的 AI。来源、诱饵或工具对得上的多次攻击会归成一次安全事件，标为疑似同一伙并列出依据；每次事件一段对话，处理完自动归档。</sub>
 
 </div>
 
@@ -133,6 +133,10 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0/kyuu_v
 
 页面会给出一条命令，在这台电脑的终端里运行。它用你的账号登录服务器，新建只读账号 `kyuu-ro`；第一次登录时终端会显示服务器的指纹，核对后输入 `yes`。密码只在终端里输入。运行完，第一次体检自动开始。
 
+### 在页面上接入 Cloudflare
+
+在「资产」页点「添加」→「Cloudflare」。第 1 步打开填好只读权限的 Cloudflare 令牌页面；KYUU 会验证令牌并列出站点。多数令牌能不能修改，Cloudflare 不会告诉 KYUU，所以请照填好的权限创建，不要多勾。第 2 步（可选）为单个站点填入独立的拦截令牌（勾选 `Firewall Services: Edit` 与 `Zone → Zone WAF → Edit`）。令牌只存在加密保险箱里，不写入 `kyuu.yaml` 或审计账本。接好后，每个站点会出现在「资产」页，显示 24 小时和 7 天拦下的攻击。在对话里可以问谁在攻击网站，也可以让它在 Cloudflare 上封地址；拦截只能用于一个站点。
+
 ### 2. 初始化
 
 ```sh
@@ -146,10 +150,10 @@ KYUU 会生成一对登录钥匙：私钥加密后存进保险箱，公钥写到
 ### 3. 在服务器上运行接入脚本
 
 ```sh
-scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh root@203.0.113.10:
+scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh .kyuu/scripts/kyuu-look.sh root@203.0.113.10:
 ```
 
-把接入脚本和采集脚本传到服务器。
+把接入脚本、采集脚本和单次查看脚本传到服务器。
 
 ```sh
 ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)'"
@@ -331,7 +335,7 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 - **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。加上 `--inventory`，再查体检时读到的软件包，系统版本、软件包的名字和版本会发给 OSV；不加时，软件包只和自带的少量公告比对。哪台服务器的哪些软件还没比对、哪些系统没有公告（如乌班图 20.04、CentOS 9），体检会列在「没读到」里。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
 - **带外出站**：在连接、DNS 与代理日志中识别 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；除非显式豁免，生成的出站白名单不放行这些服务。
 - **本机 nginx 或 Caddy 的规则**（默认关闭）：在 `enforcement.local_waf` 里启用，并让每个站点读取规则目录：nginx 在 `server` 块里写 `include /etc/nginx/kyuu-waf.d/*.conf;`，Caddy 在站点块里写 `import /etc/caddy/kyuu-waf.d/*.caddy`。代理读不到或无法匹配的规则，KYUU 不写。设置见 [Local nginx or Caddy](README.md#local-nginx-or-caddy)。
-- **举报攻击来源**：`kyuu abuse` 从日志里整理证据，查到对方机房的举报邮箱，给每家写好一封信。你看过、点头后才寄出，用自己的邮箱或服务器的 25 端口。控制台“防护”页上也能整理和寄出。设置见 [docs/ABUSE_REPORTS.md](docs/ABUSE_REPORTS.md)。
+- **举报攻击来源**：`kyuu abuse` 从日志里整理证据，查到对方机房的举报邮箱，给每家写好一封信。你看过、点头后才寄出，用自己的邮箱或服务器的 25 端口。在控制台“防护”页可以选某一天、某段时间或某条事件来整理和寄出，也可以在对话里说一声让 AI 整理，发信邮箱在页面上就能设置。设置见 [docs/ABUSE_REPORTS.md](docs/ABUSE_REPORTS.md)。
 - **诱饵与 Tarpit**：诱饵值可以是 LLM 网关主密钥、Postgres `DATABASE_URL` 或 SMTP 凭据；`kyuu serve --postgres <地址> --smtp <地址>` 应答 Postgres 与 SMTP 诱饵登录，不返回数据，也不转发邮件，诱饵登录会进入直接抵挡（单独运行的 `kyuu trap listen` 只告警）。诱饵指向 5432 与 587 端口；以非 root 用户监听 587 需要 `CAP_NET_BIND_SERVICE`（systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`），或把 587 转发到更高的端口。Tarpit 能识别同一来源轮换爬虫 User-Agent、同一路径或诱饵令牌在 5 分钟内被 10 个以上网络重放，以及对 LLM 网关与模型服务 API 的探测。
 - **Windows 与 Active Directory**：只读审计 Windows Server 2019+ 与 Windows 10/11（OpenSSH + Windows PowerShell 5.1）；用普通域用户以只读 LDAP 审计 Active Directory，包括已禁用但仍在主机上持有 SSH 密钥的 AD 账号。
 - **主机指纹**：`kyuu init` 把 SSH 目标的 `known_hosts_path` 设为 `~/.ssh/known_hosts`，也可用 `--known-hosts` 指定文件。第一次体检前要[记录并核对服务器的指纹](#4-记录并核对服务器的指纹)。
@@ -347,7 +351,7 @@ ssh-keygen -t ed25519 -f ~/.ssh/kyuu_enforce_ed25519 -N "" -C "kyuu-enforce"
 在每台目标机上带 `--enforce` 运行接入脚本，并在 `kyuu.yaml` 中为该目标设置 `enforce_key_vault_ref: web_01_enforce_key`：
 
 ```sh
-scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh .kyuu/scripts/kyuu-enforce.sh root@203.0.113.10:
+scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh .kyuu/scripts/kyuu-look.sh .kyuu/scripts/kyuu-enforce.sh root@203.0.113.10:
 ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)' --enforce --enforce-pubkey '$(cat ~/.ssh/kyuu_enforce_ed25519.pub)'"
 ```
 
@@ -419,6 +423,7 @@ kyuu ask "列出高危问题" --provider antigravity
 - 对抗 ARTEX 等自主渗透代理防御指南：[docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md)
 - v0.4 多智能体防御与加密取证规范：[docs/MULTI_AGENT_DFIR.md](docs/MULTI_AGENT_DFIR.md)
 - 系统架构文档：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 代码检查：[docs/CODE_CHECKS.md](docs/CODE_CHECKS.md)，在断网容器里跑 Gitleaks、Semgrep、Trivy，写明版本和查不到的东西
 - 修复对照表：[docs/FIXES.md](docs/FIXES.md)，每条修复在 Ubuntu、Debian、Rocky Linux 上的实测结果；[docs/FIXLAB.md](docs/FIXLAB.md) 说明怎么重跑
 - `<100 行 Go` 插件开发指南：[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md)
 - 贡献指南（无 CLA）：[CONTRIBUTING.md](CONTRIBUTING.md)

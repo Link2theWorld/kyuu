@@ -5,7 +5,8 @@
 # Security contract:
 #   - Strictly read-only: performs zero filesystem writes, zero service mutations,
 #     zero outbound network connections, and zero active probing (No Hack-Back).
-#   - Ignores SSH_ORIGINAL_COMMAND completely when invoked via SSH forced command.
+#   - Takes one thing from SSH_ORIGINAL_COMMAND when invoked via SSH forced command: "kyuu-look LOOK [ARGUMENT]",
+#     which goes to kyuu-look.sh. That has a fixed list of looks and checks its argument. Everything else is ignored.
 #   - Never emits a value that can be a password or a key: of the files it reads, only names,
 #     places and the settings that decide who can reach what are printed.
 #   - Looks for keys in a .env or Compose file only when every account of the host may read it,
@@ -22,7 +23,29 @@ export LC_ALL
 # lines for everything that could not be read. Version 3 adds the loaded and updates sections.
 COLLECTOR_VERSION=3
 
-# When invoked over SSH forced command, ignore any client-supplied arguments or
+# A single look, asked for over the SSH forced command. The words are plain, so splitting them runs nothing.
+case "${SSH_ORIGINAL_COMMAND:-}" in
+    "kyuu-look "*)
+        LOOK_WORDS="${SSH_ORIGINAL_COMMAND#kyuu-look }"
+        unset SSH_ORIGINAL_COMMAND
+        case "$LOOK_WORDS" in
+            *[!A-Za-z0-9_./@:+\ -]*)
+                echo "error: unsupported character in the look" >&2
+                exit 2
+                ;;
+        esac
+        if [ ! -x /usr/local/bin/kyuu-look.sh ]; then
+            echo "===KYUU_LOOK_MISSING==="
+            exit 3
+        fi
+        set -f
+        # shellcheck disable=SC2086 # one word for each argument
+        set -- $LOOK_WORDS
+        exec /usr/local/bin/kyuu-look.sh "$@"
+        ;;
+esac
+
+# When invoked over SSH forced command, ignore any other client-supplied arguments or
 # SSH_ORIGINAL_COMMAND to enforce a fixed, immutable read-only execution path.
 MODE="full"
 ROOT_PREFIX=""

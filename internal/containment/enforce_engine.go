@@ -106,7 +106,9 @@ type AuditLedger interface {
 
 // EnforcerConfig wires the classifier, persistence, ledger and execution channels.
 type EnforcerConfig struct {
-	Mode        Mode
+	Mode Mode
+	// Limit is the most permissive mode that a person can choose while KYUU runs. Empty is Mode.
+	Limit       Mode
 	Classifier  ClassifierConfig
 	AllowCIDRs  []string
 	DefaultTTL  time.Duration
@@ -193,6 +195,14 @@ func NewEnforcer(cfg EnforcerConfig) (*Enforcer, error) {
 	default:
 		return nil, fmt.Errorf("containment: enforcement mode %q must be auto, approve_only, dry_run, or observe", cfg.Mode)
 	}
+	if cfg.Limit == "" {
+		cfg.Limit = cfg.Mode
+	}
+	if limit, ok := modeRestrictiveness(cfg.Limit); !ok {
+		return nil, fmt.Errorf("containment: enforcement limit %q must be auto, approve_only, dry_run, or observe", cfg.Limit)
+	} else if mode, _ := modeRestrictiveness(cfg.Mode); limit > mode {
+		cfg.Limit = cfg.Mode
+	}
 	if cfg.MaxTTL <= 0 || cfg.MaxTTL > MaxBlockTTL {
 		cfg.MaxTTL = MaxBlockTTL
 	}
@@ -247,33 +257,40 @@ func (e *Enforcer) EffectiveMode(ctx context.Context) (Mode, error) {
 	if e.unstored.Load() != nil {
 		return ModeObserve, nil
 	}
-	return RuntimeMode(ctx, e.cfg.Store, e.cfg.Mode)
+	return runtimeMode(ctx, e.cfg.Store, e.cfg.Mode, e.cfg.Limit)
 }
 
 // RuntimeMode returns the runtime mode set by Off or SetMode when it is stricter than base, else base.
-func RuntimeMode(ctx context.Context, st interface {
+func RuntimeMode(ctx context.Context, st modeStore, base Mode) (Mode, error) {
+	return runtimeMode(ctx, st, base, base)
+}
+
+type modeStore interface {
 	EnforcementState(ctx context.Context, key string) (string, error)
-}, base Mode) (Mode, error) {
+}
+
+// runtimeMode returns the mode that a person chose, as long as limit allows it, else base.
+func runtimeMode(ctx context.Context, st modeStore, base, limit Mode) (Mode, error) {
 	v, err := st.EnforcementState(ctx, EnforcementStateModeOverride)
 	if err != nil {
 		return ModeObserve, err
 	}
 	override := Mode(strings.TrimSpace(v))
 	rank, ok := modeRestrictiveness(override)
-	baseRank, _ := modeRestrictiveness(base)
-	if ok && rank > baseRank {
+	limitRank, _ := modeRestrictiveness(limit)
+	if ok && rank >= limitRank {
 		return override, nil
 	}
 	return base, nil
 }
 
-// SetMode narrows the runtime mode to one at least as strict as the configured one. Actions already in effect stay,
+// SetMode sets the runtime mode to one at least as strict as the limit. Actions already in effect stay,
 // except with ModeObserve: that is what Off sets, and the next check ends them.
 func (e *Enforcer) SetMode(ctx context.Context, mode Mode, actor string) error {
 	rank, ok := modeRestrictiveness(mode)
-	base, _ := modeRestrictiveness(e.cfg.Mode)
-	if !ok || rank < base {
-		return fmt.Errorf("%w: mode %q is not allowed by enforcement.mode %q", ErrEnforcementInvalid, mode, e.cfg.Mode)
+	limit, _ := modeRestrictiveness(e.cfg.Limit)
+	if !ok || rank < limit {
+		return fmt.Errorf("%w: mode %q is not allowed by enforcement.mode %q", ErrEnforcementInvalid, mode, e.cfg.Limit)
 	}
 	override := string(mode)
 	if mode == e.cfg.Mode {
@@ -1003,6 +1020,7 @@ const autoCounted = 30 * 24 * time.Hour
 // EnforcementStatusReport summarizes enforcement state for `kyuu enforce status`.
 type EnforcementStatusReport struct {
 	ConfiguredMode Mode `json:"configured_mode"`
+	LimitMode      Mode `json:"limit_mode"` // the most permissive one that can be chosen now
 	EffectiveMode  Mode `json:"effective_mode"`
 	Stopped        bool `json:"stopped"`
 	Pending        int  `json:"pending"`
@@ -1030,6 +1048,7 @@ func (e *Enforcer) Status(ctx context.Context) (EnforcementStatusReport, error) 
 	}
 	rep := EnforcementStatusReport{
 		ConfiguredMode: e.cfg.Mode,
+		LimitMode:      e.cfg.Limit,
 		EffectiveMode:  mode,
 		Stopped:        e.stopped(mode),
 		Edge:           e.edgeEnabled(),

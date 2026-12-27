@@ -777,6 +777,20 @@ func TestEnforcerApproveOnlyAndSetMode(t *testing.T) {
 	if mode, _ := strict.EffectiveMode(ctx); mode != ModeApproveOnly {
 		t.Fatalf("stored override loosened the mode: %s", mode)
 	}
+	// Where kyuu.yaml names no mode, a person chooses any of them. Until then KYUU asks.
+	strict.cfg.Limit = ModeAuto
+	if err := strict.On(ctx, "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _ := strict.EffectiveMode(ctx); mode != ModeApproveOnly {
+		t.Fatalf("mode before a choice: %s", mode)
+	}
+	if err := strict.SetMode(ctx, ModeAuto, "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _ := strict.EffectiveMode(ctx); mode != ModeAuto {
+		t.Fatalf("mode after the choice: %s", mode)
+	}
 }
 
 func TestApprovalKeepsTheRequestedLifetime(t *testing.T) {

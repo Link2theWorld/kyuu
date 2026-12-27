@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/toolbridge"
 )
 
 // AgentRole identifies a specialized blue-team agent participating on the shared blackboard.
@@ -19,12 +21,16 @@ const (
 	RoleDeception AgentRole = "deception"
 	RoleForensics AgentRole = "forensics"
 	RoleResponse  AgentRole = "response"
+	// These work only with an AI and with the tools that Providers.Lent has for them.
+	RoleCode   AgentRole = "code"
+	RoleGuard  AgentRole = "guard"
+	RoleReport AgentRole = "report"
 )
 
-// Valid reports whether r is one of the six canonical blue-team agent roles.
+// Valid reports whether r is one of the blue-team agent roles.
 func (r AgentRole) Valid() bool {
 	switch r {
-	case RoleCommander, RoleSurface, RoleIdentity, RoleDeception, RoleForensics, RoleResponse:
+	case RoleCommander, RoleSurface, RoleIdentity, RoleDeception, RoleForensics, RoleResponse, RoleCode, RoleGuard, RoleReport:
 		return true
 	default:
 		return false
@@ -377,15 +383,15 @@ type DeceptionProvider interface {
 
 // HardeningStep represents one conflict-checked deterministic remediation action in priority order.
 type HardeningStep struct {
-	Order           int            `json:"order"`
-	FindingID       string         `json:"finding_id,omitempty"`
-	RuleID          string         `json:"rule_id,omitempty"`
-	Title           string         `json:"title"`
-	Severity        core.RiskLevel `json:"severity"`
-	PublicKEV       bool           `json:"public_kev,omitempty"`
+	Order     int            `json:"order"`
+	FindingID string         `json:"finding_id,omitempty"`
+	RuleID    string         `json:"rule_id,omitempty"`
+	Title     string         `json:"title"`
+	Severity  core.RiskLevel `json:"severity"`
+	PublicKEV bool           `json:"public_kev,omitempty"`
 	core.RemediationPlan
-	ConflictChecked bool           `json:"conflict_checked"`
-	ConflictNotes   string         `json:"conflict_notes,omitempty"`
+	ConflictChecked bool   `json:"conflict_checked"`
+	ConflictNotes   string `json:"conflict_notes,omitempty"`
 }
 
 // HardeningPlan packages Top-5 + uncapped KEV+Public remediation steps after cross-checking
@@ -726,6 +732,12 @@ type ExecutionDAG struct {
 	PlannedAt       time.Time   `json:"planned_at"`
 }
 
+// LookProvider asks a configured server one fresh read-only question by its exact ID.
+type LookProvider interface {
+	Servers() []string
+	Look(ctx context.Context, server, look, arg string) (any, error)
+}
+
 // Providers aggregates the decoupled capability providers wired into Orchestrator.
 type Providers struct {
 	Target      TargetReconProvider
@@ -735,6 +747,11 @@ type Providers struct {
 	Containment ContainmentProvider
 	WAF         WAFProvider
 	Firewall    FirewallHotDeployProvider
+	Look        LookProvider
+	// Lent returns further tools for a specialist, or nil. Permit is asked before each of them, and it may wait for a
+	// person. Without Permit none is lent.
+	Lent   func(AgentRole, *llm.Redactor) []toolbridge.Tool
+	Permit func(ctx context.Context, act core.AgentAct, tool, server string) (bool, error)
 }
 
 // MissionRequest specifies a single-target multi-agent defense or emergency DFIR mission.

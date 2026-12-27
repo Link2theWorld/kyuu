@@ -105,6 +105,7 @@ const T = {
   dQuiet: ['没人碰', 'Quiet', '조용함', '反応なし'],
 
   // Assets
+  add: ['添加', 'Add', '추가', '追加'],
   servers: ['服务器', 'Servers', '서버', 'サーバー'],
   sites: ['网址', 'Websites', '웹 주소', 'サイト'],
   openDoors: ['对外开放', 'Open to internet', '외부에 열림', '外部に公開'],
@@ -115,11 +116,14 @@ const T = {
   hacked: ['被入侵', 'Breached', '침입됨', '侵入された'],
   ok: ['正常', 'Healthy', '정상', '正常'],
 
-  // Protection
-  blocking: ['拦截方式', 'Blocking', '차단 방식', 'ブロック方法'],
-  mWatch: ['只观察', 'Watch only', '관찰만', '監視のみ'],
+  // Working mode
+  blocking: ['工作模式', 'Working mode', '작업 모드', '動作モード'],
+  mWatch: ['只读', 'Read only', '읽기 전용', '読み取りのみ'],
   mAsk: ['先问我', 'Ask me first', '먼저 확인', '確認してから'],
-  mAuto: ['自动拦截', 'Block automatically', '자동 차단', '自動ブロック'],
+  mAuto: ['自动', 'Automatic', '자동', '自動'],
+  mWatchSub: ['只查看，不改任何东西', 'Look only, change nothing', '보기만 하고 아무것도 바꾸지 않습니다', '見るだけで、何も変更しません'],
+  mAskSub: ['改动和有风险的工具，都等你同意', 'Changes and risky tools wait for your OK', '변경과 위험한 도구는 모두 동의를 기다립니다', '変更とリスクのあるツールは、すべてあなたの同意待ちです'],
+  mAutoSub: ['自己处理，留下记录，改动可以撤回', 'Acts by itself, keeps a record, changes can be undone', '스스로 처리하고 기록을 남기며 변경은 되돌릴 수 있습니다', '自分で処理して記録を残します。変更は元に戻せます'],
   waiting: ['等你确认', 'Waiting for you', '확인 대기', '確認待ち'],
   blocked: ['已拦截', 'Blocked', '차단됨', 'ブロック済み'],
   none: ['暂无', 'None', '없음', 'なし'],
@@ -235,7 +239,19 @@ const T = {
 
   // Blocking
   modeLimit: ['在 kyuu.yaml 里开启', 'Enable in kyuu.yaml', 'kyuu.yaml에서 켜기', 'kyuu.yaml で有効化'],
-  askWatch: ['切到只观察，会撤掉 {n} 个拦截', 'Watch only drops {n} block{s}', '관찰만으로 바꾸면 차단 {n}개가 취소됩니다', '監視のみにすると、ブロック {n} 件が取り消されます'],
+  askWatch: ['切到只读，会撤掉 {n} 个拦截', 'Switching to Read only drops {n} block{s}', '읽기 전용으로 바꾸면 차단 {n}개가 취소됩니다', '読み取りのみに切り替えると、ブロック {n} 件が取り消されます'],
+  'u:lift_block': ['解除拦截', 'Lift a block', '차단 해제', 'ブロックを解除'],
+  'uc:lift_block': ['之后它又能连上服务器', 'It can reach the server again', '다시 서버에 연결할 수 있게 됩니다', '再びサーバーに接続できるようになります'],
+  'u:cloudflare_under_attack': ['打开 Cloudflare 的“遭受攻击”模式', 'Turn on Under Attack mode at Cloudflare', 'Cloudflare 공격 대응 모드 켜기', 'Cloudflare の攻撃対応モードをオンにする'],
+  'uc:cloudflare_under_attack': ['每个访客都要先等几秒的检查', 'Every visitor waits a few seconds for a check', '모든 방문자가 몇 초간 확인을 기다립니다', 'すべての訪問者が数秒間の確認を待ちます'],
+  'u:get_checkers': ['下载代码检查工具', 'Download the code checkers', '코드 검사 도구 다운로드', 'コード検査ツールをダウンロード'],
+  'uc:get_checkers': ['约下载 700 MB，占 4 GB 空间，要有 Docker', 'About 700 MB to download, 4 GB on disk, needs Docker', '약 700MB 다운로드, 4GB 공간 사용, Docker 필요', '約 700 MB のダウンロード、4 GB の容量、Docker が必要です'],
+  costChange: ['会改动服务器的设置', 'Changes settings on the server', '서버 설정을 변경합니다', 'サーバーの設定を変更します'],
+  askAllow: ['同意', 'Allow', '허용', '許可'],
+  askSkip: ['不用', 'Skip', '하지 않음', 'やらない'],
+  askedYes: ['已同意运行', 'Allowed', '실행을 허용함', '実行を許可しました'],
+  askedNo: ['没有同意，未运行', 'Not allowed, not run', '허용하지 않아 실행하지 않음', '許可されず、実行しませんでした'],
+  askedOver: ['超时或已中断，未运行', 'Expired or stopped, not run', '시간 초과 또는 중단되어 실행하지 않음', '時間切れまたは中断のため実行しません'],
   switchTo: ['切换', 'Switch', '전환', '切り替える'],
   cancel: ['取消', 'Cancel', '취소', 'キャンセル'],
   acSource: ['封锁 {x}', 'Block {x}', '{x} 차단', '{x} をブロック'],
@@ -255,6 +271,11 @@ const T = {
   xRefused: ['安全规则不允许', 'Stopped by safety rules', '안전 규칙이 막음', '安全規則により中止'],
   xFailed: ['没有成功', 'Failed', '실패', '失敗'],
   badName: ['昵称要 2 到 20 个字，只用文字、数字、空格和短横', '2 to 20 letters, digits, spaces or hyphens', '글자, 숫자, 공백, 하이픈으로 2~20자', '文字、数字、空白、ハイフンで2～20文字'],
+  mailUnsupported: ['Outlook 和 Hotmail 不再支持用密码通过 SMTP 发信，请换用其他邮箱。', 'Outlook and Hotmail no longer take a password over SMTP. Use another mailbox.', 'Outlook과 Hotmail은 더 이상 SMTP 비밀번호 로그인을 지원하지 않습니다. 다른 메일함을 사용하세요.', 'Outlook と Hotmail は SMTP でのパスワード認証に対応しなくなりました。別のメールを使ってください。'],
+  needSmtp: ['没查到这家邮箱的发信服务器，请填写地址和端口。', 'Could not find the mail server for this address. Enter host:port.', '이 메일의 발신 서버를 찾지 못했습니다. 호스트:포트를 입력하세요.', 'このメールの送信サーバーが見つかりませんでした。ホスト:ポートを入力してください。'],
+  noEvent: ['找不到这条记录。', 'This event was not found.', '이 기록을 찾을 수 없습니다.', 'この記録が見つかりません。'],
+  badPeriod: ['时间范围不对。', 'This time period is not valid.', '기간이 올바르지 않습니다.', '期間が正しくありません。'],
+  mailBad: ['检查落款、邮箱和服务器设置。', 'Check the name, e-mail address and server settings.', '이름, 이메일 주소, 서버 설정을 확인하세요.', '名前、メールアドレス、サーバー設定を確認してください。'],
 
   // Why something is not possible
   noRuntime: ['拦截还没开启。在 kyuu.yaml 里把 enforcement.mode 设为 approve_only，再重启 KYUU。', 'Blocking is not set up. Set enforcement.mode to approve_only in kyuu.yaml, then restart KYUU.', '차단이 설정되지 않았습니다. kyuu.yaml에서 enforcement.mode를 approve_only로 설정하고 KYUU를 다시 시작하세요.', 'ブロックが未設定です。kyuu.yaml の enforcement.mode を approve_only にして、KYUU を再起動してください。'],
@@ -263,7 +284,7 @@ const T = {
   noLocalWaf: ['本机的网站拦截没有开启。在 kyuu.yaml 里把 enforcement.local_waf.enabled 设为 true，再重启 KYUU。', 'Website blocking on this machine is off. Set enforcement.local_waf.enabled to true in kyuu.yaml, then restart KYUU.', '이 컴퓨터의 웹사이트 차단이 꺼져 있습니다. kyuu.yaml에서 enforcement.local_waf.enabled를 true로 설정하고 KYUU를 다시 시작하세요.', 'このマシンのサイトのブロックが無効です。kyuu.yaml の enforcement.local_waf.enabled を true にして、KYUU を再起動してください。'],
   noModify: ['还不能修改网站规则。在 kyuu.yaml 里把 auto_defense.allow_waf_modify 设为 true，再重启 KYUU。', 'Website rules cannot be changed yet. Set auto_defense.allow_waf_modify to true in kyuu.yaml, then restart KYUU.', '아직 웹사이트 규칙을 변경할 수 없습니다. kyuu.yaml에서 auto_defense.allow_waf_modify를 true로 설정하고 KYUU를 다시 시작하세요.', 'サイトの規則はまだ変更できません。kyuu.yaml の auto_defense.allow_waf_modify を true にして、KYUU を再起動してください。'],
   noApprover: ['控制台没有批准网站规则的权限。在 kyuu.yaml 的 cloudflare.waf.allowed_approvers 里加上 {id}，再重启 KYUU。', 'The console may not approve website rules. Add {id} to cloudflare.waf.allowed_approvers in kyuu.yaml, then restart KYUU.', '콘솔에 웹사이트 규칙 승인 권한이 없습니다. kyuu.yaml의 cloudflare.waf.allowed_approvers에 {id}을(를) 추가하고 KYUU를 다시 시작하세요.', 'コンソールにサイトの規則を承認する権限がありません。kyuu.yaml の cloudflare.waf.allowed_approvers に {id} を追加して、KYUU を再起動してください。'],
-  notNow: ['现在不执行拦截。先把拦截方式切到“{mode}”。', 'Blocking is off right now. Switch it to “{mode}” first.', '지금은 차단을 실행하지 않습니다. 먼저 차단 방식을 “{mode}” 모드로 바꾸세요.', '現在、ブロックは実行されません。先にブロック方法を「{mode}」に切り替えてください。'],
+  notNow: ['现在不执行拦截。先把工作模式切到“{mode}”。', 'Blocking is off right now. Switch working mode to “{mode}” first.', '지금은 차단을 실행하지 않습니다. 먼저 작업 모드를 “{mode}”로 바꾸세요.', '現在、ブロックは実行されません。先に動作モードを「{mode}」に切り替えてください。'],
   handled: ['这个动作已经处理过了。', 'This action was already handled.', '이미 처리된 조치입니다.', 'この操作は処理済みです。'],
   ruleChanged: ['规则按现在的设置变了，这一条没有执行。新的规则等你批准。', 'The rule changed under the current settings, so this one was not applied. The new rule needs your approval.', '현재 설정에 따라 규칙이 바뀌어 이 규칙은 적용하지 않았습니다. 새 규칙을 승인해 주세요.', '現在の設定で規則が変わったため、これは適用していません。新しい規則を承認してください。'],
   oldScript: ['{host} 上的 KYUU 脚本是旧版。在 {host} 上重新运行 kyuu-target-init.sh --enforce。', 'The KYUU script on {host} is of an earlier version. Run kyuu-target-init.sh --enforce on {host} again.', '{host}의 KYUU 스크립트가 이전 버전입니다. {host}에서 kyuu-target-init.sh --enforce를 다시 실행하세요.', '{host} の KYUU スクリプトが古い版です。{host} で kyuu-target-init.sh --enforce をもう一度実行してください。'],
@@ -276,6 +297,13 @@ const T = {
   unconfirmed: ['结果还没确认，几分钟后再看。', 'Not confirmed yet. Check again in a few minutes.', '아직 결과가 확인되지 않았습니다. 몇 분 후 다시 확인하세요.', '結果はまだ確認できていません。数分後にもう一度確認してください。'],
   chatBusy: ['这次任务还在进行。', 'This task is still running.', '아직 작업이 진행 중입니다.', 'まだ作業中です。'],
   signIn: ['登录已过期，请重新登录。', 'Your session has expired. Sign in again.', '로그인이 만료되었습니다. 다시 로그인하세요.', 'ログインの有効期限が切れました。もう一度ログインしてください。'],
+  cfToken: ['Cloudflare 不认这个令牌。', 'Cloudflare did not accept this token.', 'Cloudflare가 이 토큰을 거부했습니다.', 'Cloudflare がこのトークンを受け付けませんでした。'],
+  cfWriteToken: ['这个只读令牌也能修改规则。请用只有读取权限的令牌。', 'This read token can also edit rules. Use a read-only token.', '이 읽기 토큰은 규칙도 수정할 수 있습니다. 읽기 전용 토큰을 사용하세요.', 'この読み取りトークンは規則の変更もできます。読み取り専用のトークンを使ってください。'],
+  cfSameToken: ['拦截令牌不能和只读令牌相同。', 'The blocking token must differ from the read token.', '차단 토큰은 읽기 토큰과 달라야 합니다.', 'ブロック用トークンは読み取りトークンと別にしてください。'],
+  cfNoZones: ['请至少选一个站点。', 'Select at least one site.', '사이트를 하나 이상 선택하세요.', 'サイトを 1 つ以上選んでください。'],
+  cfWafPerm: ['这个令牌没有管理防火墙规则的权限。', 'This token cannot manage firewall rules for that site.', '이 토큰에는 해당 사이트의 방화벽 규칙 권한이 없습니다.', 'このトークンにはそのサイトのファイアウォール規則を管理する権限がありません。'],
+  cfHasBlocks: ['KYUU 在 Cloudflare 上还有拦截规则。先撤掉，再移除。', 'KYUU still has an active rule on Cloudflare. Undo that first.', 'Cloudflare에 KYUU의 차단 규칙이 남아 있습니다. 먼저 해제하세요.', 'Cloudflare に KYUU のブロック規則が残っています。先に取り消してください。'],
+  cfUnreachable: ['连不上 Cloudflare，稍后再试。', 'Could not reach Cloudflare. Try again later.', 'Cloudflare에 연결할 수 없습니다. 나중에 다시 시도하세요.', 'Cloudflare に接続できません。しばらくしてからもう一度試してください。'],
 
   // Chat: agents
   aLead: ['指挥', 'Lead', '총괄', '指揮'],
@@ -283,6 +311,9 @@ const T = {
   aIdentity: ['账号检查', 'Accounts', '계정 점검', 'アカウント'],
   aDeception: ['诱饵', 'Decoys', '미끼', 'おとり'],
   aForensics: ['取证', 'Evidence', '증거 수집', '証拠保全'],
+  aCode: ['代码', 'Code', '코드', 'コード'],
+  aReport: ['举报', 'Reports', '신고', '通報'],
+  aGuard: ['拦截', 'Blocking', '차단', 'ブロック'],
   aResponse: ['处置', 'Response', '조치', '対処'],
   sIdle: ['待命', 'Standby', '대기', '待機中'],
   sWork: ['进行中', 'Working', '진행 중', '作業中'],
@@ -294,6 +325,11 @@ const T = {
   gSurface: ['正在看对外端口', 'Checking public ports', '외부 포트 확인 중', '公開ポートを確認中'],
   gIdentity: ['正在看账号和钥匙', 'Checking accounts and keys', '계정과 키 확인 중', 'アカウントと鍵を確認中'],
   gDeception: ['正在看诱饵', 'Checking decoys', '미끼 확인 중', 'おとりを確認中'],
+  gCode: ['正在读代码', 'Reading the code', '코드 읽는 중', 'コードを確認中'],
+  gReport: ['正在整理举报', 'Preparing the reports', '신고 자료 정리 중', '通報を準備中'],
+  gGuard: ['正在处理拦截', 'Working on the blocks', '차단 처리 중', 'ブロックを処理中'],
+  codeRead: ['读代码', 'Read code', '코드 읽기', 'コードを読む'],
+  notFolder: ['这不是一个代码文件夹', 'That is not a folder with code', '코드 폴더가 아닙니다', 'コードのフォルダーではありません'],
   gResponse: ['正在准备处置', 'Preparing the response', '조치 준비 중', '対処を準備中'],
   gForensics: ['正在查入侵痕迹', 'Looking for traces', '침입 흔적 확인 중', '侵入の痕跡を確認中'],
 
@@ -397,7 +433,10 @@ export const REASONS = {
   waf_modify: 'noModify', approver: 'noApprover', paused: 'notNow', handled: 'handled', late: 'xLate',
   refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', old_script: 'oldScript', pf: 'pfUnread', address: 'notAddress',
   server: 'notServer', no_key_file: 'noKeyFile', passphrase: 'wrongPassphrase', has_blocks: 'hasBlocks',
-  unknown_key: 'unknownKey', key_refused: 'keyRefused', no_answer: 'noAnswer', busy: 'chatBusy', bad_name: 'badName', sign_in: 'signIn', offline: 'offline',
+  unknown_key: 'unknownKey', key_refused: 'keyRefused', no_answer: 'noAnswer', busy: 'chatBusy', bad_name: 'badName', sign_in: 'signIn', folder: 'notFolder', offline: 'offline',
+  cf_refused: 'cfToken', cf_write_token: 'cfWriteToken', cf_same_token: 'cfSameToken', cf_no_zones: 'cfNoZones',
+  cf_waf_perm: 'cfWafPerm', cf_has_blocks: 'cfHasBlocks', cf_unreachable: 'cfUnreachable',
+  mail_unsupported: 'mailUnsupported', need_smtp: 'needSmtp', no_event: 'noEvent', bad_period: 'badPeriod', mail_bad: 'mailBad',
 };
 
 // {s} is the plural ending of English, by the value of {n}.

@@ -64,6 +64,9 @@ func NewOrchestrator(opts OrchestratorConfig) *Orchestrator {
 	specSteps := opts.SpecialistMaxSteps
 	if specSteps <= 0 {
 		specSteps = DefaultSpecialistMaxSteps
+		if opts.Providers.Look != nil {
+			specSteps = specialistLookMaxSteps
+		}
 	}
 	clk := opts.Clock
 	if clk == nil {
@@ -177,6 +180,9 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		Clock:             missionClock,
 		Language:          req.Language,
 		Known:             req.Known,
+		Look:              o.providers.Look,
+		Lent:              o.providers.Lent,
+		Permit:            o.providers.Permit,
 	})
 
 	var ledgerMu sync.Mutex
@@ -410,7 +416,7 @@ func (o *Orchestrator) runTasks(ctx context.Context, rt *AgentRuntime, bb *Black
 		st.Parallel = len(st.Tasks) > 1
 		return []DAGStage{st}
 	}
-	stages := append(stage("look", RoleSurface, RoleIdentity), stage("dig", RoleForensics, RoleDeception)...)
+	stages := append(stage("look", RoleSurface, RoleIdentity, RoleCode, RoleGuard, RoleReport), stage("dig", RoleForensics, RoleDeception)...)
 	stages = append(stages, stage("respond", RoleResponse)...)
 	bb.RecordDAG(ExecutionDAG{Phase: 1, RecommendedMode: bb.Mode(), Reason: "The specialists that the request needs", Stages: stages}, false)
 	for _, st := range stages {
@@ -520,6 +526,11 @@ func (o *Orchestrator) buildSpecialistSpec(
 		spec = NewForensicsAgentSpec(o.providers)
 	case RoleResponse:
 		spec = NewResponseAgentSpec(o.providers, o.ledger, ledgerHook)
+	case RoleCode, RoleGuard, RoleReport:
+		if o.providers.Lent == nil || o.providers.Permit == nil || len(o.providers.Lent(role, nil)) == 0 {
+			return AgentSpec{}, false
+		}
+		spec = lentAgentSpec(role)
 	default:
 		return AgentSpec{}, false
 	}

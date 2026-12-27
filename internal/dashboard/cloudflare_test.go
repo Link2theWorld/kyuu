@@ -1,0 +1,193 @@
+package dashboard_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
+)
+
+type stubCloudflareDesk struct {
+	setup   dashboard.CloudflareSetup
+	checkFn func(dashboard.CloudflareCheckRequest) (dashboard.CloudflareCheckResult, error)
+	saveErr error
+	remErr  error
+	saved   *dashboard.CloudflareSaveRequest
+	removed bool
+}
+
+func (s *stubCloudflareDesk) CloudflareSetup() dashboard.CloudflareSetup { return s.setup }
+func (s *stubCloudflareDesk) CheckCloudflare(_ context.Context, req dashboard.CloudflareCheckRequest) (dashboard.CloudflareCheckResult, error) {
+	if s.checkFn != nil {
+		return s.checkFn(req)
+	}
+	return dashboard.CloudflareCheckResult{
+		Zones:   []dashboard.CloudflareZoneChoice{{ID: "z1", Name: "example.org", Plan: "Free"}},
+		Missing: []string{"access"},
+	}, nil
+}
+func (s *stubCloudflareDesk) SaveCloudflare(_ context.Context, req dashboard.CloudflareSaveRequest) error {
+	s.saved = &req
+	return s.saveErr
+}
+func (s *stubCloudflareDesk) RemoveCloudflare(_ context.Context, _ dashboard.CloudflareRemoveRequest) error {
+	s.removed = true
+	return s.remErr
+}
+
+func TestCloudflareRoutesEnforceGuardAndKeepSecretsOutOfLedgerAndHome(t *testing.T) {
+	const (
+		readTok = "cf-read-secret-9999999999"
+		wafTok  = "cf-waf-secret-8888888888"
+		pass    = "vault-pass-secret-777777"
+		ip      = "203.0.113.77"
+	)
+	st := openEmptyStore(t)
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	if err := st.RecordCloudflareEdgeBatch(context.Background(),
+		store.CloudflareZoneStatus{ZoneID: "z1", ZoneName: "example.org", Plan: "Free"},
+		[]store.CloudflareEdgeEvent{{
+			RayID: "ray1", ClientIP: ip, Country: "DE", At: now.Add(-15 * time.Minute),
+			Action: "block", Bucket: "blocked", Source: "waf", Path: "/wp-login.php", RuleID: "r1",
+		}}, true, now); err != nil {
+		t.Fatal(err)
+	}
+
+	ledgerPath := filepath.Join(t.TempDir(), "audit_ledger.jsonl")
+	ledger, err := security.OpenLedger(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desk := &stubCloudflareDesk{setup: dashboard.CloudflareSetup{Passphrase: "new"}}
+	srv, err := dashboard.NewServer(dashboard.Config{
+		Store:             st,
+		Ledger:            ledger,
+		AppConfig:         &core.Config{Cloudflare: core.CloudflareConfig{Enabled: true, ZoneIDs: []string{"z1"}}},
+		Now:               func() time.Time { return now },
+		EnableInteractive: true,
+		Console:           &stubConsoleController{},
+		Chat:              &stubChat{},
+		Cloudflare:        desk,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-loopback or missing origin is rejected.
+	badReq := postConsole("/api/v1/cloudflare", `{"token":"`+readTok+`"}`)
+	badReq.RemoteAddr = "203.0.113.5:12345"
+	badRec := httptest.NewRecorder()
+	srv.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized && badRec.Code != http.StatusForbidden {
+		t.Fatalf("remote POST /api/v1/cloudflare = %d", badRec.Code)
+	}
+
+	// Check token returns zones and missing permissions, never echoes token.
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, postConsole("/api/v1/cloudflare", `{"token":"`+readTok+`"}`))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/cloudflare = %d: %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), readTok) {
+		t.Fatalf("check response leaked token: %s", rec.Body)
+	}
+
+	// Save writes audit ledger without tokens and returns HomeResponse without client IP or tokens.
+	saveBody := `{"read_token":"` + readTok + `","zone_ids":["z1"],"waf_token":"` + wafTok + `","waf_zone_id":"z1","passphrase":"` + pass + `"}`
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, postConsole("/api/v1/cloudflare/save", saveBody))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/cloudflare/save = %d: %s", rec.Code, rec.Body)
+	}
+	for _, secret := range []string{readTok, wafTok, pass, ip} {
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Fatalf("save home response leaked %q", secret)
+		}
+	}
+	var home dashboard.HomeResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &home); err != nil {
+		t.Fatal(err)
+	}
+	if len(home.Cloudflare) != 1 || home.Cloudflare[0].Stopped24h != 1 || !home.Cloudflare[0].Capped24h || len(home.Cloudflare[0].Countries) != 1 {
+		t.Fatalf("home.Cloudflare = %+v", home.Cloudflare)
+	}
+	if home.CFSetup == nil || home.CFSetup.ReadURL != dashboard.CloudflareReadTokenURL() || home.CFSetup.WAFURL != dashboard.CloudflareWAFTokenURL() {
+		t.Fatalf("home.CFSetup URLs = %+v", home.CFSetup)
+	}
+	const wantReadURL = "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22zone_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22access%22%2C%22type%22%3A%22read%22%7D%5D&accountId=*&zoneId=all&name=KYUU%20read"
+	if dashboard.CloudflareReadTokenURL() != wantReadURL {
+		t.Fatalf("CloudflareReadTokenURL() = %q, want %q", dashboard.CloudflareReadTokenURL(), wantReadURL)
+	}
+
+	// Remove is recorded in ledger and succeeds when desk allows.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, postConsole("/api/v1/cloudflare/remove", `{}`))
+	if rec.Code != http.StatusOK || !desk.removed {
+		t.Fatalf("POST /api/v1/cloudflare/remove = %d, removed=%v: %s", rec.Code, desk.removed, rec.Body)
+	}
+
+	ledgerRaw, err := os.ReadFile(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{readTok, wafTok, pass} {
+		if strings.Contains(string(ledgerRaw), secret) {
+			t.Fatalf("audit ledger leaked %q", secret)
+		}
+	}
+	if !strings.Contains(string(ledgerRaw), "dashboard.cloudflare.save") || !strings.Contains(string(ledgerRaw), "dashboard.cloudflare.remove") {
+		t.Fatalf("ledger missing cloudflare actions:\n%s", ledgerRaw)
+	}
+}
+
+func TestAssetsPageShowsCloudflareZonesAndAddMenu(t *testing.T) {
+	runScript(t, "const homes = "+missedHomes(t)+`;
+let home = {
+  ...homes.unread,
+  setup: { passphrase: '', pending: null, connected: [] },
+  cf_setup: { passphrase: '', connected: true, zones: [{ id: 'z1', name: 'example.org', plan: 'Free' }], waf_enabled: true, waf_zone_id: 'z1' },
+  cloudflare: [
+    {
+      id: 'z1', name: 'example.org', plan: 'Free', waf: true,
+      stopped_24h: 0, stopped_7d: 0, blocked: 0, challenged: 0, logged: 0,
+      hours: Array(24).fill(0), days: Array(7).fill(0), countries: [],
+      read_at: new Date().toISOString(),
+    },
+    {
+      id: 'z2', name: 'shop.example.org', plan: 'Pro',
+      stopped_24h: 10000, capped_24h: true, stopped_7d: 12000, capped_7d: true,
+      blocked: 9000, challenged: 3000, logged: 40,
+      hours: Array(24).fill(10), days: [100, 200, 300, 0, 0, 0, 10000],
+      countries: [{ cc: 'DE', n: 500 }],
+      why: 'permission',
+    },
+  ],
+};
+const hash = '#assets';
+`+openPage+showPage+`
+const text = await show(home, '#assets');
+assert.ok(text.includes('example.org'), 'zone 1 missing');
+assert.ok(text.includes('Free'), 'plan missing');
+assert.ok(text.includes('>0</b>'), 'zero state must display 0, not empty');
+assert.ok(text.includes('At least 10000'), 'capped count missing "At least"');
+assert.ok(text.includes('Could not read: No permission'), 'error reason missing');
+assert.ok(text.includes('Blocked <b class="num">9000</b>'), 'blocked count missing');
+assert.ok(text.includes('Challenged <b class="num">3000</b>'), 'challenged count missing');
+assert.ok(text.includes('Logged only <b class="num">40</b>'), 'logged count missing');
+
+// Top bar Add menu offers both Server and Cloudflare.
+await press({ menu: 'add' });
+assert.ok(page.top.innerHTML.includes('data-server=""'), 'Add menu missing Server');
+assert.ok(page.top.innerHTML.includes('data-cloudflare=""'), 'Add menu missing Cloudflare');
+`)
+}

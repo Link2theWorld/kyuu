@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,9 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/abuse"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/llm"
+	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
@@ -362,5 +366,470 @@ func TestAbuseReports(t *testing.T) {
 		if (err == nil) != sent || len(servers.letters) != 2 {
 			t.Errorf("try %d: %d letters, %v", try, len(servers.letters), err)
 		}
+	}
+}
+
+// A letter built from KYUU's own records (without log files) must never reveal a decoy token or hint at a decoy.
+func TestAbuseLetterFromRecordsHidesDecoy(t *testing.T) {
+	ctx := context.Background()
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-01", Host: "web-01.example.org", PublicIP: "203.0.113.10"})
+	cfg.AutoDefense.AccessLogPaths, cfg.AutoDefense.SSHLogPaths = nil, nil
+	savePartialAuditConfig(t, cfgPath, &cfg)
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	const decoyToken = "tok_0123456789abcdef"
+	if err := st.SaveTrap(ctx, core.IssuedTrap{
+		ID:          "trap-1",
+		TokenID:     decoyToken,
+		PluginID:    "trap.fake_env",
+		Tier:        core.TrapTierInternal,
+		TargetID:    "web-01",
+		Host:        "web-01.example.org",
+		Location:    "/srv/app/.env",
+		CallbackURL: "https://canary.example.org/canary/internal/" + decoyToken,
+		Active:      true,
+		CreatedAt:   abuseNow.Add(-24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTrapEvent(ctx, core.TrapTriggerEvent{
+		ID:             "ev-1",
+		TrapID:         "trap-1",
+		TokenID:        decoyToken,
+		Tier:           core.TrapTierInternal,
+		Kind:           core.TrapEventIntrusion,
+		Host:           "web-01.example.org",
+		SourceIP:       "198.51.100.7",
+		UserAgent:      "curl/8.4.0",
+		CredentialUsed: "ak_" + decoyToken,
+		RoutePath:      "/canary/internal/" + decoyToken + "/sync",
+		RequestSummary: "POST /canary/internal/" + decoyToken + "/sync",
+		TriggeredAt:    abuseNow.Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutEnforcementRecord(ctx, core.EnforcementRecord{
+		ID:        "enf_0123456789ab",
+		Key:       "block:198.51.100.8",
+		Kind:      "block_source",
+		TargetID:  "web-01",
+		Subject:   "198.51.100.8",
+		Summary:   "Triggered internal decoy on web-01",
+		Status:    core.EnforcementPending,
+		Verdict:   "execute",
+		Deed:      core.DeedDecoy,
+		CreatedAt: abuseNow.Add(-1 * time.Hour),
+		UpdatedAt: abuseNow.Add(-1 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	g := partialAuditGlobals(cfgPath, &out)
+	g.Now = func() time.Time { return abuseNow }
+	prepared, err := RunAbusePrepare(ctx, g, AbuseOptions{Registry: testRegistry(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared.Reports) != 1 || len(prepared.Reports[0].Sources) != 2 {
+		t.Fatalf("reports = %+v", prepared.Reports)
+	}
+	for _, path := range []string{prepared.Reports[0].Letter, prepared.Reports[0].Evidence} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.ToLower(string(raw))
+		for _, forbidden := range []string{decoyToken, "decoy", "canary", "honeypot", "web-01", "203.0.113.10"} {
+			if strings.Contains(text, strings.ToLower(forbidden)) {
+				t.Errorf("%s leaked %q:\n%s", filepath.Base(path), forbidden, raw)
+			}
+		}
+	}
+}
+
+// Preparing letters for one period must not throw away waiting letters from another period.
+func TestAbuseReplacePreservesOtherPeriods(t *testing.T) {
+	ctx := context.Background()
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-01", Host: "web-01.example.org", PublicIP: "203.0.113.10"})
+	cfg.AutoDefense.AccessLogPaths, cfg.AutoDefense.SSHLogPaths = nil, nil
+	savePartialAuditConfig(t, cfgPath, &cfg)
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	day1 := abuseNow.Add(-36 * time.Hour)
+	day2 := abuseNow.Add(-2 * time.Hour)
+	for i, at := range []time.Time{day1, day1.Add(time.Minute), day1.Add(2 * time.Minute), day2, day2.Add(time.Minute), day2.Add(2 * time.Minute)} {
+		if err := st.RecordTrapEvent(ctx, core.TrapTriggerEvent{
+			ID:          fmt.Sprintf("ev-day-%d", i),
+			TokenID:     "ext_token1234",
+			Tier:        core.TrapTierExternal,
+			Kind:        core.TrapEventRecon,
+			SourceIP:    "198.51.100.7",
+			RoutePath:   "/.env",
+			UserAgent:   "curl/8.4.0",
+			TriggeredAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	g.Now = func() time.Time { return abuseNow }
+	reg := testRegistry(t)
+	first, err := RunAbusePrepare(ctx, g, AbuseOptions{Registry: reg, From: day1.Add(-time.Hour), Until: day1.Add(time.Hour)})
+	if err != nil || len(first.Reports) != 1 {
+		t.Fatalf("day1 prepare = %+v, %v", first, err)
+	}
+	second, err := RunAbusePrepare(ctx, g, AbuseOptions{Registry: reg, From: day2.Add(-time.Hour), Until: day2.Add(time.Hour)})
+	if err != nil || len(second.Reports) != 1 {
+		t.Fatalf("day2 prepare = %+v, %v", second, err)
+	}
+	all, err := st.ListAbuseReports(ctx, core.AbuseReady)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("got %d waiting reports after preparing two separate periods, want 2: %+v", len(all), all)
+	}
+}
+
+// An event chosen by the browser resolves on the server and cannot make KYUU report any address not in that event.
+func TestAbuseEventCannotReportOtherAddress(t *testing.T) {
+	ctx := context.Background()
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-01", Host: "web-01.example.org", PublicIP: "203.0.113.10"})
+	cfg.AutoDefense.AccessLogPaths, cfg.AutoDefense.SSHLogPaths = nil, nil
+	savePartialAuditConfig(t, cfgPath, &cfg)
+
+	access, auth := abuseTestLogs(t) // contains both 198.51.100.7 and 198.51.100.8 at the same time
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SaveTrap(ctx, core.IssuedTrap{
+		ID: "t1", TokenID: "tok_evonly1234", PluginID: "trap.fake_env", Tier: core.TrapTierInternal,
+		TargetID: "web-01", Host: "web-01.example.org", Location: "/srv/.env", Active: true, CreatedAt: abuseNow.Add(-24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTrapEvent(ctx, core.TrapTriggerEvent{
+		ID: "e1", TrapID: "t1", TokenID: "tok_evonly1234", Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion,
+		Host: "web-01.example.org", SourceIP: "198.51.100.7", RoutePath: "/.env", TriggeredAt: abuseNow.Add(-5 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	g.Now = func() time.Time { return abuseNow }
+	var steps []string
+	intrID := dashboard.IntrusionID("web-01.example.org", "198.51.100.7")
+	prepared, err := RunAbusePrepare(ctx, g, AbuseOptions{
+		AccessLogs: []string{access},
+		SSHLogs:    []string{auth},
+		Event:      "intrusion:" + intrID,
+		Registry:   testRegistry(t),
+		OnStep:     func(s string) { steps = append(steps, s) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared.Reports) != 1 || len(prepared.Reports[0].Sources) != 1 || prepared.Reports[0].Sources[0].Address != "198.51.100.7" {
+		t.Fatalf("event prepare reported wrong addresses: %+v", prepared.Reports)
+	}
+	for _, wantStep := range []string{dashboard.AbuseStepRead, dashboard.AbuseStepPick, dashboard.AbuseStepLookup, dashboard.AbuseStepWrite} {
+		if !slices.Contains(steps, wantStep) {
+			t.Errorf("steps %v missing %q", steps, wantStep)
+		}
+	}
+	// Unknown event ID must fail closed instead of falling back to all addresses.
+	if _, err := RunAbusePrepare(ctx, g, AbuseOptions{AccessLogs: []string{access}, Event: "intrusion:deadbeef0000", Registry: testRegistry(t)}); err == nil {
+		t.Error("unknown event succeeded; want error")
+	}
+}
+
+type fakeAbuseLLM struct {
+	content string
+	err     error
+	wait    time.Duration
+}
+
+func (f fakeAbuseLLM) Provider() string { return "fake" }
+func (f fakeAbuseLLM) Model() string    { return "fake-1" }
+func (f fakeAbuseLLM) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.CompletionResponse, error) {
+	if f.wait > 0 {
+		select {
+		case <-ctx.Done():
+			return llm.CompletionResponse{}, ctx.Err()
+		case <-time.After(f.wait):
+		}
+	}
+	return llm.CompletionResponse{Content: f.content}, f.err
+}
+
+// The AI summary is used only when every address, number, and word passes validation; otherwise the letter stays as without AI.
+func TestAbuseAISummaryValidation(t *testing.T) {
+	brief := AbuseBrief{
+		Addresses: 1,
+		Lines:     10,
+		Kinds:     []string{core.AttackSecrets},
+		First:     time.Date(2026, 4, 20, 13, 0, 2, 0, time.UTC),
+		Last:      time.Date(2026, 4, 20, 13, 0, 20, 0, time.UTC),
+		Samples:   []string{`2026-04-20 13:00:02  198.51.100.7  "GET /.env"  404  "Mozilla/5.0"`},
+	}
+
+	good := validateAbuseSummary(brief, AbuseSummary{
+		Opening: "On 2026-04-20 between 13:00 and 13:00 UTC, 198.51.100.7 sent 10 requests looking for credential files such as /.env.",
+	}, []string{"tok_secret99"})
+	if good.Opening == "" {
+		t.Fatalf("valid summary dropped: %+v", good)
+	}
+
+	for name, bad := range map[string]AbuseSummary{
+		"unlisted IP":      {Opening: "Address 203.0.113.99 sent 10 requests."},
+		"unlisted number":  {Opening: "198.51.100.7 sent 99 requests for /.env."},
+		"link":             {Opening: "See https://example.org/report for 10 lines."},
+		"decoy mention":    {Opening: "198.51.100.7 hit a decoy 10 times."},
+		"honeypot mention": {Opening: "198.51.100.7 hit a honeypot 10 times."},
+		"decoy token":      {Opening: "198.51.100.7 requested tok_secret99 10 times."},
+		"non-ASCII":        {Opening: "198.51.100.7 sent 10 requests — blocked."},
+		"too many lines":   {Opening: "One. Two. Three. Four."},
+	} {
+		got := validateAbuseSummary(brief, bad, []string{"tok_secret99"})
+		if got.Opening != "" {
+			t.Errorf("%s: summary was kept: %q", name, got.Opening)
+		}
+	}
+
+	// Timeout drops the AI answer and falls back cleanly.
+	prev := abuseWriteTimeout
+	abuseWriteTimeout = 20 * time.Millisecond
+	defer func() { abuseWriteTimeout = prev }()
+	w := NewAbuseWriter(fakeAbuseLLM{
+		content: `{"opening":"198.51.100.7 sent 10 requests."}`,
+		wait:    200 * time.Millisecond,
+	})
+	if got := callAbuseWriter(context.Background(), w, brief, nil); got.Opening != "" {
+		t.Errorf("timed-out summary was kept: %+v", got)
+	}
+}
+
+// Mail setup stores the password only in the vault, never in kyuu.yaml, an API response, or the audit ledger.
+func TestAbuseMailSetupSecretsNeverLeak(t *testing.T) {
+	ctx := context.Background()
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-01", Host: "web-01.example.org", PublicIP: "203.0.113.10"})
+	savePartialAuditConfig(t, cfgPath, &cfg)
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ledger, err := security.OpenLedger(cfg.Storage.LedgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const mailSecret = "app-pass-never-leak-9876"
+	// Fake SMTP submission server that checks STARTTLS + AUTH PLAIN and rejects sending mail.
+	srvTLS := httptest.NewUnstartedServer(nil)
+	srvTLS.StartTLS()
+	cert := srvTLS.TLS.Certificates[0]
+	srvTLS.Close()
+
+	authSeen := false
+	mailSent := false
+	fakeSMTP := func(m *abuse.Mailer) {
+		m.TLS = &tls.Config{InsecureSkipVerify: true}
+		m.Dial = func(_ context.Context, _, _ string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer func() { _ = server.Close() }()
+				c := textproto.NewConn(server)
+				_ = c.PrintfLine("220 smtp.example.org ready")
+				for {
+					line, err := c.ReadLine()
+					if err != nil {
+						return
+					}
+					verb, _, _ := strings.Cut(line, " ")
+					switch verb {
+					case "EHLO":
+						_ = c.PrintfLine("250-smtp.example.org\r\n250-STARTTLS\r\n250 AUTH PLAIN")
+					case "STARTTLS":
+						_ = c.PrintfLine("220 go ahead")
+						secure := tls.Server(server, &tls.Config{Certificates: []tls.Certificate{cert}})
+						server, c = secure, textproto.NewConn(secure)
+					case "AUTH":
+						authSeen = true
+						_ = c.PrintfLine("235 authenticated")
+					case "MAIL", "DATA":
+						mailSent = true
+						_ = c.PrintfLine("550 test must not send")
+					case "QUIT":
+						_ = c.PrintfLine("221 bye")
+						return
+					default:
+						_ = c.PrintfLine("250 ok")
+					}
+				}
+			}()
+			return client, nil
+		}
+	}
+
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	g.Passphrase = "vault-pass-test"
+	svc := newAbuseService(ctx, g, &cfg, st, AbuseOptions{Mailer: fakeSMTP}, func(string) {}, func() {})
+	defer svc.Close()
+
+	// Outlook/Hotmail must be refused.
+	if _, err := svc.TestMail(ctx, dashboard.AbuseMailRequest{Name: "Ada", From: "ada@outlook.com", Method: "smtp", Password: mailSecret}); err == nil {
+		t.Fatal("outlook.com was accepted")
+	}
+
+	// Test signs in without sending anything, and never returns the password.
+	testRes, err := svc.TestMail(ctx, dashboard.AbuseMailRequest{
+		Name: "Ada Example", From: "ada@gmail.com", Method: "smtp", Password: mailSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !testRes.Ready || !authSeen || mailSent || testRes.SMTP != "smtp.gmail.com:587" {
+		t.Fatalf("testRes = %+v, authSeen=%t mailSent=%t", testRes, authSeen, mailSent)
+	}
+	if rawRes, _ := json.Marshal(testRes); strings.Contains(string(rawRes), mailSecret) {
+		t.Fatalf("test response leaked password: %s", rawRes)
+	}
+
+	// Save writes only the abuse section of kyuu.yaml and stores the password only in the vault.
+	if err := svc.SaveMail(ctx, dashboard.AbuseMailRequest{
+		Name: "Ada Example", From: "ada@gmail.com", Method: "smtp", Password: mailSecret,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rawYAML, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawYAML), mailSecret) {
+		t.Fatalf("kyuu.yaml contains the password:\n%s", rawYAML)
+	}
+	reloaded, err := core.LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Targets) != 1 || reloaded.Targets[0].ID != "web-01" {
+		t.Errorf("SaveMail altered other sections of kyuu.yaml: targets=%+v", reloaded.Targets)
+	}
+	if reloaded.Abuse.From != "ada@gmail.com" || reloaded.Abuse.SMTP != "smtp.gmail.com:587" || reloaded.Abuse.PasswordVaultRef != abuseVaultEntry {
+		t.Errorf("saved abuse config = %+v", reloaded.Abuse)
+	}
+	vault, err := security.OpenVault(cfg.Storage.VaultPath, g.Passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := vault.Get(abuseVaultEntry); err != nil || got != mailSecret {
+		t.Fatalf("vault password = %q, %v", got, err)
+	}
+
+	// Direct / port 25 test creates the DKIM key in the vault and reports blocked port 25 + missing DNS records.
+	directSvc := newAbuseService(ctx, g, &cfg, st, AbuseOptions{
+		Mailer: func(m *abuse.Mailer) {
+			m.Lookup = func(context.Context, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("198.51.100.25")}, nil
+			}
+			m.MX = func(context.Context, string) ([]*net.MX, error) {
+				return []*net.MX{{Host: "mx.example.org."}}, nil
+			}
+			m.PTR = func(context.Context, string) ([]string, error) { return []string{"mail.example.org."}, nil }
+			m.TXT = func(context.Context, string) ([]string, error) { return nil, nil }
+			m.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("connection refused") }
+		},
+	}, func(string) {}, func() {})
+	defer directSvc.Close()
+
+	directRes, err := directSvc.TestMail(ctx, dashboard.AbuseMailRequest{
+		Name: "Ada Example", From: "ada@example.org", Method: "direct", Helo: "mail.example.org",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !directRes.Port25Blocked {
+		t.Errorf("directRes.Port25Blocked = false, want true: %+v", directRes)
+	}
+	if !slices.ContainsFunc(directRes.Checks, func(c dashboard.AbuseMailCheck) bool {
+		return c.Part == abuse.PartDKIM && strings.Contains(c.Record[1], "v=DKIM1;")
+	}) {
+		t.Errorf("directRes missing DKIM TXT record: %+v", directRes.Checks)
+	}
+
+	// Verify ledger does not contain the secret either.
+	_ = ledger
+	if rawLedger, err := os.ReadFile(cfg.Storage.LedgerPath); err == nil && strings.Contains(string(rawLedger), mailSecret) {
+		t.Fatalf("audit ledger contains password")
+	}
+}
+
+// Agent tools prepare and list reports with redacted addresses and never expose a send tool.
+func TestAbuseToolsRedactAndNeverSend(t *testing.T) {
+	ctx := context.Background()
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-01", Host: "web-01.example.org", PublicIP: "203.0.113.10"})
+	cfg.AutoDefense.AccessLogPaths, cfg.AutoDefense.SSHLogPaths = nil, nil
+	savePartialAuditConfig(t, cfgPath, &cfg)
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.RecordTrapEvent(ctx, core.TrapTriggerEvent{
+		ID: "ev-tool-1", TokenID: "ext_tool1234", Tier: core.TrapTierExternal, Kind: core.TrapEventRecon,
+		SourceIP: "198.51.100.7", RoutePath: "/.env", UserAgent: "curl/8.4.0", TriggeredAt: abuseNow.Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	g.Now = func() time.Time { return abuseNow }
+	svc := newAbuseService(ctx, g, &cfg, st, AbuseOptions{Registry: testRegistry(t)}, func(string) {}, func() {})
+	defer svc.Close()
+	waiting := 0
+	tools := abuseTools(svc, llm.NewRedactor(), "zh-CN", func() { waiting++ })
+	if len(tools) != 2 {
+		t.Fatalf("got %d tools, want 2", len(tools))
+	}
+	if tools[0].Name != "prepare_reports" || tools[0].Act != core.ActCheck || tools[1].Name != "list_reports" || tools[1].Act != core.ActLook {
+		t.Fatalf("unexpected tools: %+v", tools)
+	}
+
+	// One request for a strange page is no attack by itself. A person may choose it all the same.
+	if _, err := tools[0].Run(ctx, map[string]any{}); err != nil || waiting != 0 {
+		t.Fatalf("a single request made a letter: %d, %v", waiting, err)
+	}
+	prepOut, err := tools[0].Run(ctx, map[string]any{"event": "trap:ev-tool-1"})
+	if err != nil || waiting != 1 {
+		t.Fatalf("letters = %d, %v", waiting, err)
+	}
+	prepJSON, _ := json.Marshal(prepOut)
+	if strings.Contains(string(prepJSON), "198.51.100.7") || !strings.Contains(string(prepJSON), "IP_PUB_01") {
+		t.Fatalf("prepare_reports output did not redact address: %s", prepJSON)
+	}
+
+	listOut, err := tools[1].Run(ctx, map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listJSON, _ := json.Marshal(listOut)
+	if strings.Contains(string(listJSON), "198.51.100.7") || !strings.Contains(string(listJSON), "IP_PUB_01") {
+		t.Fatalf("list_reports output did not redact address: %s", listJSON)
 	}
 }

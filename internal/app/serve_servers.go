@@ -31,10 +31,61 @@ import (
 // setupPoll is how often kyuu serve looks whether the command for a new server is done. The tests wait less.
 var setupPoll = 500 * time.Millisecond
 
-// serverDesk connects servers from the Web Console, see dashboard.ServerDesk. The person runs a script that logs in to
-// the server with their own rights. KYUU never sees their password, and tries no login before the script is done: a
-// server may shut out an address whose logins fail.
-type serverDesk struct {
+// vaultKey is the passphrase of the vault for the parts of kyuu serve that store a secret from the page: what one of them
+// got from the person, the others do not ask for again.
+type vaultKey struct {
+	g GlobalOptions
+
+	mu         sync.Mutex
+	passphrase string // when it is newer than the one in g
+}
+
+func (k *vaultKey) known() string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.passphrase
+}
+
+// asks returns what a form asks for: "new" for a new vault, "old" for a locked one, or "".
+// Without a terminal that can ask for it at the next start, a new vault gets a passphrase that KYUU makes, as with kyuu init.
+func (k *vaultKey) asks(vaultPath string) string {
+	if k.known() != "" || knownPassphrase(k.g, vaultPath) != "" {
+		return ""
+	}
+	if _, err := os.Stat(vaultPath); err == nil {
+		return "old"
+	}
+	if canAsk(k.g) {
+		return "new"
+	}
+	return ""
+}
+
+// open opens the vault, or creates it with create, using the passphrase that is known or the one typed on the page.
+func (k *vaultKey) open(cfg *core.Config, typed string, create bool) (*security.Vault, error) {
+	g := k.g
+	g.NonInteractive = true
+	g.Passphrase = firstNonEmpty(k.known(), g.Passphrase)
+	if k.asks(cfg.Storage.VaultPath) != "" {
+		if g.Passphrase = strings.TrimSpace(typed); g.Passphrase == "" {
+			return nil, &dashboard.CodedError{Code: dashboard.CodePassphrase, Err: security.ErrEmptyPassphrase}
+		}
+	}
+	vault, passphrase, err := openVaultIfNeeded(g, cfg, create)
+	if errors.Is(err, security.ErrVaultDecryptFailed) {
+		return nil, &dashboard.CodedError{Code: dashboard.CodePassphrase, Err: err}
+	}
+	if err == nil && passphrase != "" {
+		k.mu.Lock()
+		k.passphrase = passphrase
+		k.mu.Unlock()
+	}
+	return vault, err
+}
+
+// setupDesk is what the desks for servers and for Cloudflare share: both write kyuu.yaml and start serve again.
+type setupDesk struct {
+	key     *vaultKey
 	g       GlobalOptions
 	cfg     *core.Config // of the running serve
 	st      *store.Store
@@ -43,9 +94,36 @@ type serverDesk struct {
 	changed func()
 	say     func(string)
 
-	mu         sync.Mutex
-	passphrase string // of the vault, when it is newer than the one in g
-	pending    *pendingServer
+	mu sync.Mutex
+}
+
+func (d *setupDesk) restartWithConfig() error {
+	cfg, err := d.load(d.g)
+	if err != nil {
+		return err
+	}
+	d.restart(&serveConfig{cfg, firstNonEmpty(d.key.known(), d.g.Passphrase)})
+	return nil
+}
+
+func (d *setupDesk) clearUnusedAuditState(ctx context.Context, cfg *core.Config) error {
+	if hasAuditSources(cfg) {
+		return nil
+	}
+	// No audit follows that would leave out the results of the last removed source.
+	gone, err := d.st.FactTargets(ctx)
+	if err == nil {
+		err = errors.Join(d.st.SetUncovered(ctx, gone), d.st.ReplaceFailedSources(ctx, nil, nil))
+	}
+	return err
+}
+
+// serverDesk connects servers from the Web Console, see dashboard.ServerDesk. The person runs a script that logs in to
+// the server with their own rights. KYUU never sees their password, and tries no login before the script is done: a
+// server may shut out an address whose logins fail.
+type serverDesk struct {
+	*setupDesk
+	pending *pendingServer
 }
 
 type pendingServer struct {
@@ -66,7 +144,7 @@ var (
 func (d *serverDesk) ServerSetup() dashboard.ServerSetup {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := dashboard.ServerSetup{Passphrase: d.asksPassphrase(d.cfg.Storage.VaultPath), Connected: []dashboard.ConnectedServer{}}
+	out := dashboard.ServerSetup{Passphrase: d.key.asks(d.cfg.Storage.VaultPath), Connected: []dashboard.ConnectedServer{}}
 	for _, t := range d.cfg.Targets {
 		if t.Type != core.TargetTypeSSH || isWindowsTarget(t) {
 			continue
@@ -82,21 +160,6 @@ func (d *serverDesk) ServerSetup() dashboard.ServerSetup {
 		out.Pending = &p
 	}
 	return out
-}
-
-// asksPassphrase returns ServerSetup.Passphrase. Without a terminal that can ask for it at the next start, a new vault
-// gets a passphrase that KYUU makes, as with kyuu init.
-func (d *serverDesk) asksPassphrase(vaultPath string) string {
-	if d.passphrase != "" || knownPassphrase(d.g, vaultPath) != "" {
-		return ""
-	}
-	if _, err := os.Stat(vaultPath); err == nil {
-		return "old"
-	}
-	if canAsk(d.g) {
-		return "new"
-	}
-	return ""
 }
 
 func (d *serverDesk) ConnectServer(_ context.Context, req dashboard.ServerRequest) error {
@@ -115,22 +178,10 @@ func (d *serverDesk) ConnectServer(_ context.Context, req dashboard.ServerReques
 		target, p.known = cfg.Targets[i], true
 	}
 
-	g := d.g
-	g.NonInteractive = true
-	g.Passphrase = firstNonEmpty(d.passphrase, g.Passphrase)
-	if d.asksPassphrase(cfg.Storage.VaultPath) != "" {
-		if g.Passphrase = strings.TrimSpace(req.Passphrase); g.Passphrase == "" {
-			return &dashboard.CodedError{Code: dashboard.CodePassphrase, Err: security.ErrEmptyPassphrase}
-		}
-	}
-	vault, passphrase, err := openVaultIfNeeded(g, &cfg, true)
-	if errors.Is(err, security.ErrVaultDecryptFailed) {
-		return &dashboard.CodedError{Code: dashboard.CodePassphrase, Err: err}
-	}
+	vault, err := d.key.open(&cfg, req.Passphrase, true)
 	if err != nil {
 		return err
 	}
-	d.passphrase = passphrase
 	keys, err := planSSHKeys(vault, cfg.Targets, []core.TargetConfig{target}, "", nil)
 	if err != nil {
 		return err
@@ -250,8 +301,8 @@ printf '%%s\n' %[5]s
 
 # 1. Log in and read the identity of the server.
 ssh -p %[6]d %[7]s -o ControlMaster=yes -o ControlPersist=300 -o ConnectTimeout=20 %[3]s 'cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null || true' > "$done.new"
-# 2. Copy the two scripts to the server.
-scp -q -P %[6]d %[7]s %[8]s %[9]s %[10]s
+# 2. Copy the three scripts to the server.
+scp -q -P %[6]d %[7]s %[8]s %[9]s %[13]s %[10]s
 # 3. Run the first of them there. It adds the account.
 ssh -t -p %[6]d %[7]s %[3]s %[11]s
 
@@ -260,7 +311,7 @@ printf '\n%%s\n' %[12]s
 `,
 		collectors.DefaultSSHCollectorUser, shellArg(p.done), shellArg(login), shellArg(say[2]), shellArg(fmt.Sprintf(say[0], login)),
 		p.Port, with, shellArg(filepath.Join(scripts, targetInitScriptName)), shellArg(filepath.Join(scripts, collectScriptName)), shellArg(copyTo),
-		shellArg(sudo+"sh "+targetInitScriptName+" --pubkey "+shellArg(key.authorizedKey())), shellArg(say[1]))
+		shellArg(sudo+"sh "+targetInitScriptName+" --pubkey "+shellArg(key.authorizedKey())), shellArg(say[1]), shellArg(filepath.Join(scripts, lookScriptName)))
 }
 
 // watch adds the pending server once its script is done.
@@ -299,21 +350,12 @@ func (d *serverDesk) add(ctx context.Context, p *pendingServer, hostKeys []byte)
 		return d.restartWithConfig()
 	}
 	g := d.g
-	g.Passphrase, g.NonInteractive, g.Stdout = d.passphrase, true, io.Discard
+	g.Passphrase, g.NonInteractive, g.Stdout = d.key.known(), true, io.Discard
 	g.NoLLM = false // it is an option of this process, and kyuu.yaml keeps its own
 	if _, err := RunInit(ctx, g, InitOptions{NonInteractive: true, Hosts: []string{collectors.DefaultSSHCollectorUser + "@" + addr}}); err != nil {
 		return err
 	}
 	return d.restartWithConfig()
-}
-
-func (d *serverDesk) restartWithConfig() error {
-	cfg, err := d.load(d.g)
-	if err != nil {
-		return err
-	}
-	d.restart(&serveConfig{cfg, firstNonEmpty(d.passphrase, d.g.Passphrase)})
-	return nil
 }
 
 // recordHostKeys adds the host keys of addr to the known_hosts file at path, unless the file has one for it. A key that
@@ -373,15 +415,8 @@ func (d *serverDesk) RemoveServer(ctx context.Context, id string) error {
 	if err := core.SaveConfig(file, cfg); err != nil {
 		return err
 	}
-	if !hasAuditSources(cfg) {
-		// No audit follows that would leave out the results of the last server.
-		gone, err := d.st.FactTargets(ctx)
-		if err == nil {
-			err = errors.Join(d.st.SetUncovered(ctx, gone), d.st.ReplaceFailedSources(ctx, nil, nil))
-		}
-		if err != nil {
-			return err
-		}
+	if err := d.clearUnusedAuditState(ctx, cfg); err != nil {
+		return err
 	}
 	return d.restartWithConfig()
 }

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,14 +17,17 @@ import (
 // abuseService is what `kyuu serve` does about reports. It prepares them when a person asks on the page, and once a day with
 // abuse.daily. It sends only what a person chose on the page.
 type abuseService struct {
-	ctx   context.Context
-	stop  context.CancelFunc
-	g     GlobalOptions
-	store *store.Store
-	opts  AbuseOptions // with the logs of the command line
-	say   func(string)
-	news  func() // the page draws its data again
-	wg    sync.WaitGroup
+	ctx    context.Context
+	stop   context.CancelFunc
+	g      GlobalOptions
+	store  *store.Store
+	opts   AbuseOptions // with the logs of the command line
+	writer func() AbuseWriter
+	say    func(string)
+	news   func() // the page draws its data again
+	wg     sync.WaitGroup
+
+	key *vaultKey
 
 	mu    sync.Mutex
 	cfg   *core.Config
@@ -32,9 +36,10 @@ type abuseService struct {
 }
 
 func newAbuseService(ctx context.Context, g GlobalOptions, cfg *core.Config, st *store.Store, opts AbuseOptions, say func(string), news func()) *abuseService {
+	key := &vaultKey{g: g}
 	g.NonInteractive = true // nobody may look at the terminal
 	ctx, stop := context.WithCancel(ctx)
-	s := &abuseService{ctx: ctx, stop: stop, g: g, store: st, opts: opts, say: say, news: news, cfg: cfg, read: versionOf(g.configFile())}
+	s := &abuseService{ctx: ctx, stop: stop, g: g, key: key, store: st, opts: opts, say: say, news: news, cfg: cfg, read: versionOf(g.configFile())}
 	s.wg.Go(s.daily)
 	return s
 }
@@ -56,24 +61,30 @@ func (s *abuseService) desk() (*abuseDesk, AbuseOptions) {
 			s.cfg = cfg
 		}
 	}
+	g := s.g
+	g.Passphrase = firstNonEmpty(s.key.known(), g.Passphrase)
 	opts := s.opts
 	opts.AccessLogs = mergeNonEmptyPaths(opts.AccessLogs, s.cfg.AutoDefense.AccessLogPaths)
 	opts.SSHLogs = mergeNonEmptyPaths(opts.SSHLogs, s.cfg.AutoDefense.SSHLogPaths)
-	return &abuseDesk{s.g, s.cfg, s.store}, opts
+	return &abuseDesk{g, s.cfg, s.store}, opts
 }
 
 // start has work done, unless something is being done already. It returns at once.
-func (s *abuseService) start(what string, work func() error) error {
+func (s *abuseService) start(what, initialStep string, work func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Working != "" {
 		return &dashboard.CodedError{Code: dashboard.CodeBusy, Err: errors.New("app: KYUU is still working on the reports")}
 	}
-	s.state.Working, s.state.Failed = what, ""
+	s.state.Working, s.state.Step, s.state.Failed = what, initialStep, ""
+	if what == dashboard.AbusePreparing {
+		s.state.Prepared = nil
+		s.state.LogFrom = time.Time{}
+	}
 	s.wg.Go(func() {
 		err := work()
 		s.mu.Lock()
-		s.state.Working = ""
+		s.state.Working, s.state.Step = "", ""
 		if err != nil {
 			s.state.Failed = what
 		}
@@ -86,33 +97,103 @@ func (s *abuseService) start(what string, work func() error) error {
 	return nil
 }
 
+// prepareNow prepares reports for an agent, which waits for the result. The page shows them like those a person asked for.
+func (s *abuseService) prepareNow(ctx context.Context, req dashboard.AbusePrepareRequest) (*AbusePrepared, error) {
+	d, _ := s.desk()
+	opts, err := d.resolvePrepareRequest(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	type result struct {
+		out *AbusePrepared
+		err error
+	}
+	done := make(chan result, 1)
+	if err := s.start(dashboard.AbusePreparing, dashboard.AbuseStepRead, func() error {
+		out, err := s.prepare(ctx, opts)
+		done <- result{out, err}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	s.news()
+	select {
+	case r := <-done:
+		return r.out, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (s *abuseService) setStep(step string) {
+	s.mu.Lock()
+	changed := s.state.Step != step
+	s.state.Step = step
+	s.mu.Unlock()
+	if changed {
+		s.news()
+	}
+}
+
 // State implements dashboard.AbuseDesk.
 func (s *abuseService) State() dashboard.AbuseState {
 	d, opts := s.desk()
+	hasRecords := d.hasRecords(s.ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := s.state
 	out.Logs = len(opts.AccessLogs)+len(opts.SSHLogs) > 0
-	out.Missing, out.Name, out.From = d.cfg.Abuse.Missing(), d.cfg.Abuse.Name, d.cfg.Abuse.From
+	out.HasRecords = hasRecords
+	c := d.cfg.Abuse
+	out.Missing, out.Name, out.From = c.Missing(), c.Name, c.From
+	out.Method = c.EffectiveMethod()
+	out.SMTP, out.User = c.SMTP, c.User
+	out.Helo = cmp.Or(c.Helo, defaultAbuseHelo())
+	out.DKIMSelector = cmp.Or(c.DKIMSelector, abuseSelector)
+	out.HasPassword = c.PasswordVaultRef != ""
+	out.Passphrase = s.key.asks(d.cfg.Storage.VaultPath)
 	return out
 }
 
 // Prepare implements dashboard.AbuseDesk.
-func (s *abuseService) Prepare() error {
-	return s.start(dashboard.AbusePreparing, func() error {
-		_, err := s.prepare()
+func (s *abuseService) Prepare(ctx context.Context, req dashboard.AbusePrepareRequest) error {
+	d, _ := s.desk()
+	reqOpts, err := d.resolvePrepareRequest(ctx, req)
+	if err != nil {
+		return err
+	}
+	return s.start(dashboard.AbusePreparing, dashboard.AbuseStepRead, func() error {
+		_, err := s.prepare(s.ctx, reqOpts)
 		return err
 	})
 }
 
-func (s *abuseService) prepare() (*AbusePrepared, error) {
+func (s *abuseService) prepare(ctx context.Context, reqOpts AbuseOptions) (*AbusePrepared, error) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	defer context.AfterFunc(s.ctx, stop)()
 	d, opts := s.desk()
-	out, err := d.prepare(s.ctx, opts)
+	opts.From = reqOpts.From
+	opts.Until = reqOpts.Until
+	opts.Event = reqOpts.Event
+	opts.Addresses = reqOpts.Addresses
+	opts.OnStep = s.setStep
+	if opts.Writer == nil && s.writer != nil {
+		opts.Writer = s.writer()
+	}
+	out, err := d.prepare(ctx, opts)
 	if out == nil {
 		return nil, err
 	}
+	ids := make([]int64, 0, len(out.Reports))
+	for _, r := range out.Reports {
+		ids = append(ids, r.ID)
+	}
 	s.mu.Lock()
-	s.state.Looked, s.state.LeftOut, s.state.Unread = s.g.nowUTC(), nil, out.FailedSources
+	s.state.Looked = s.g.nowUTC()
+	s.state.PeriodFrom, s.state.PeriodTo, s.state.LogFrom = out.PeriodFrom, out.PeriodTo, out.LogFrom
+	s.state.Prepared = ids
+	s.state.LeftOut, s.state.Unread = nil, out.FailedSources
 	for _, l := range out.LeftOut {
 		s.state.LeftOut = append(s.state.LeftOut, dashboard.HomeLeftOut{Address: l.Address, Why: l.Why})
 	}
@@ -143,8 +224,8 @@ func (s *abuseService) Send(ctx context.Context, ids []int64, actor string) erro
 	if err != nil {
 		return err
 	}
-	return s.start(dashboard.AbuseSends, func() error {
-		vault, err := openExistingVault(s.g, d.cfg)
+	return s.start(dashboard.AbuseSends, "", func() error {
+		vault, err := openExistingVault(d.g, d.cfg)
 		if err != nil {
 			return err
 		}
@@ -172,6 +253,22 @@ func (s *abuseService) Letter(r core.AbuseReport) (string, error) {
 	return string(raw), err
 }
 
+// TestMail implements dashboard.AbuseDesk.
+func (s *abuseService) TestMail(ctx context.Context, req dashboard.AbuseMailRequest) (dashboard.AbuseMailTestResult, error) {
+	d, opts := s.desk()
+	return testAbuseMail(ctx, s.key, d.cfg, req, opts)
+}
+
+// SaveMail implements dashboard.AbuseDesk.
+func (s *abuseService) SaveMail(ctx context.Context, req dashboard.AbuseMailRequest) error {
+	d, opts := s.desk()
+	if err := saveAbuseMail(ctx, s.key, d.cfg, req, opts); err != nil {
+		return err
+	}
+	s.news() // desk reads the changed file
+	return nil
+}
+
 // daily prepares reports once a day while abuse.daily is on, the first time soon after serve starts unless there are new ones.
 func (s *abuseService) daily() {
 	var last time.Time
@@ -187,11 +284,12 @@ func (s *abuseService) daily() {
 		case <-tick.C:
 		}
 		d, opts := s.desk()
-		if now := s.g.nowUTC(); !d.cfg.Abuse.Daily || len(opts.AccessLogs)+len(opts.SSHLogs) == 0 || now.Sub(last) < 24*time.Hour {
+		hasSources := len(opts.AccessLogs)+len(opts.SSHLogs) > 0 || d.hasRecords(s.ctx)
+		if now := s.g.nowUTC(); !d.cfg.Abuse.Daily || !hasSources || now.Sub(last) < 24*time.Hour {
 			continue
 		}
-		err := s.start(dashboard.AbusePreparing, func() error {
-			out, err := s.prepare()
+		err := s.start(dashboard.AbusePreparing, dashboard.AbuseStepRead, func() error {
+			out, err := s.prepare(s.ctx, AbuseOptions{})
 			if out != nil && len(out.Reports) > 0 {
 				s.say(fmt.Sprintf(" KYUU abuse · %d reports wait for you · %s", len(out.Reports), s.g.commandLine("abuse", "list")))
 			}

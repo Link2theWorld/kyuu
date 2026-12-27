@@ -20,6 +20,7 @@ export PATH
 
 KYUU_USER="kyuu-ro"
 COLLECTOR_DEST="/usr/local/bin/kyuu-readonly-collect.sh"
+LOOK_DEST="/usr/local/bin/kyuu-look.sh"
 SUDOERS_DEST="/etc/sudoers.d/kyuu-ro"
 DOCKER_PROXY_NAME="kyuu-docker-socket-proxy"
 DOCKER_PROXY_IMAGE="tecnativa/docker-socket-proxy:0.2.0"
@@ -159,6 +160,8 @@ if [ ! -f "$COLLECTOR_SRC" ]; then
     echo "error: collector script not found at ${COLLECTOR_SRC}" >&2
     exit 1
 fi
+# Without this script KYUU still checks the host, and cannot look into one thing in between.
+LOOK_SRC="$(dirname -- "$COLLECTOR_SRC")/kyuu-look.sh"
 if [ "$ENFORCE" -eq 1 ]; then
     if [ -z "$ENFORCE_SRC" ]; then
         ENFORCE_SRC="${SCRIPT_DIR}/kyuu-enforce.sh"
@@ -208,6 +211,7 @@ install_sudoers() {
 if [ "$DRY_RUN" -eq 1 ]; then
     echo "[dry-run] Ensure restricted user '${KYUU_USER}' exists (no sudo/wheel/docker group)"
     echo "[dry-run] Install root-owned collector to ${COLLECTOR_DEST} (0755)"
+    if [ -f "$LOOK_SRC" ]; then echo "[dry-run] Install root-owned ${LOOK_DEST} (0755), which reads one thing at a time"; fi
     echo "[dry-run] Write forced-command authorized_keys entry:"
     echo "          ${AUTH_LINE}"
     command -v sudo >/dev/null 2>&1 || echo "[dry-run] Install the package sudo"
@@ -257,6 +261,14 @@ KYUU_GROUP=$(id -gn "$KYUU_USER")
 
 # 2. Install collector script owned by root:root (0755) so kyuu-ro cannot modify it
 install -o root -g root -m 0755 "$COLLECTOR_SRC" "$COLLECTOR_DEST"
+LOOK_RULE=""
+if [ -f "$LOOK_SRC" ]; then
+    install -o root -g root -m 0755 "$LOOK_SRC" "$LOOK_DEST"
+    # The script has a fixed list of looks and checks its argument itself.
+    LOOK_RULE="${KYUU_USER} ALL=(root) NOPASSWD: ${LOOK_DEST}"
+else
+    rm -f "$LOOK_DEST"
+fi
 
 # 3. Configure ~kyuu-ro/.ssh/authorized_keys idempotently with strict forced command
 SSH_DIR="${KYUU_HOME}/.ssh"
@@ -282,9 +294,10 @@ fi
 install -d -o root -g root -m 0750 /etc/sudoers.d
 TMP_SUDO=$(mktemp /etc/sudoers.d/.kyuu-ro.tmp.XXXXXX)
 cat > "$TMP_SUDO" <<EOF
-# Managed by kyuu-target-init.sh — only the read-only collector, with this argument
+# Managed by kyuu-target-init.sh — only the read-only collector, with this argument, and single looks
 Defaults:${KYUU_USER} !pam_session
 ${KYUU_USER} ALL=(root) NOPASSWD: ${COLLECTOR_DEST} --read-protected
+${LOOK_RULE}
 EOF
 install_sudoers "$TMP_SUDO" "$SUDOERS_DEST"
 

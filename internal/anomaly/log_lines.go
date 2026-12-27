@@ -32,6 +32,49 @@ type LogLine struct {
 	Times   int // how often, for a line about several
 }
 
+// FirstLines returns the first parseable line of each log file, so callers can tell how far back logs go.
+func (w *LogTailWatcher) FirstLines(ctx context.Context) []LogLine {
+	var out []LogLine
+	for _, known := range w.files {
+		if ctx.Err() != nil {
+			break
+		}
+		if l, ok := w.firstLine(known.path, known.isSSH); ok {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func (w *LogTailWatcher) firstLine(path string, ssh bool) (LogLine, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return LogLine{}, false
+	}
+	st := &tailFileState{path: path, isSSH: ssh}
+	if !ssh {
+		w.learnFormat(st, info, 0)
+	}
+	f, err := openLog(path, info)
+	if err != nil {
+		return LogLine{}, false
+	}
+	defer func() { _ = f.Close() }()
+	r := bufio.NewReaderSize(io.LimitReader(f, info.Size()), logBuffer)
+	for range 64 {
+		line, consumed, _, long, err := readBoundedLine(r, maxLogLineBytes, int(info.Size())+1)
+		if consumed > 0 && !long {
+			if l, ok := st.line(strings.TrimSpace(string(line)), w.clock().UTC()); ok && !l.At.IsZero() {
+				return l, true
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return LogLine{}, false
+}
+
 // Lines reads the logs again from their beginning and calls fn for each line that names a client.
 func (w *LogTailWatcher) Lines(ctx context.Context, fn func(LogLine)) error {
 	var unread LogErrors

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
@@ -118,11 +119,12 @@ type OOBEgressSpec struct {
 }
 
 // SourceBlockSpec blocks a source address or network on the target host firewall and, when Edge is set,
-// at the Cloudflare edge.
+// at the Cloudflare edge. EdgeAction selects "managed_challenge" or "block" (defaults to "block").
 type SourceBlockSpec struct {
-	TargetID string `json:"target_id,omitempty"`
-	Source   string `json:"source"`
-	Edge     bool   `json:"edge,omitempty"`
+	TargetID   string               `json:"target_id,omitempty"`
+	Source     string               `json:"source"`
+	Edge       bool                 `json:"edge,omitempty"`
+	EdgeAction cloudflare.WAFAction `json:"edge_action,omitempty"`
 }
 
 // ChatUIItemSpec names an Open WebUI tool or function to disable.
@@ -311,6 +313,9 @@ func (c Candidate) Validate() error {
 		}
 		if s.TargetID == "" && !s.Edge {
 			return invalidf("block_source needs a target or the edge")
+		}
+		if s.EdgeAction != "" && (!s.Edge || (s.EdgeAction != cloudflare.WAFActionManagedChallenge && s.EdgeAction != cloudflare.WAFActionBlock)) {
+			return invalidf("invalid edge action %q", s.EdgeAction)
 		}
 	case ActionBlockSources:
 		if c.List == nil || len(c.List.Sources) > MaxEnforceSources {

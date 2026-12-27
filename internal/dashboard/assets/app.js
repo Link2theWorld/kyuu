@@ -1,9 +1,10 @@
 import { REASONS, makeT } from './i18n.js';
-import { report, reports, waitingReports } from './abuse.js';
+import { bindAbuse, report, reportEvent, reportLabel, reports, updateAbuse, waitingReports } from './abuse.js';
 import { createKeyForm, keyItem, offers, providerName } from './ai.js';
 import { alertCopy } from './alerts.js';
 import { allowed, ask, askOwner, askUndo, attack, automatic, comparison, firewall, owners, requests } from './blocking.js';
 import { createChat } from './chat.js';
+import { createCloudflare, zoneCards } from './cloudflare.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
 import { morph, still, turnTheme, watchFocus } from './motion.js';
@@ -14,6 +15,7 @@ const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
 const URGENCY = ['now', 'soon', 'later'];
 const MODES = { observe: 'mWatch', approve_only: 'mAsk', auto: 'mAuto' };
+const MODE_SUB = { observe: 'mWatchSub', approve_only: 'mAskSub', auto: 'mAutoSub' };
 // Links saved from the previous console.
 const OLD_VIEWS = { topology: 'assets', defense: 'protection', findings: 'alerts', traps: 'intrusions', recon: 'intrusions' };
 const MAX_TILES = 6;
@@ -71,7 +73,10 @@ async function refresh() {
   const was = ui.offline;
   ui.offline = offline;
   if (d && (changed || was !== offline)) repaint();
-  if (changed) servers.update(t, d);
+  if (changed) {
+    servers.update(t, d);
+    updateAbuse(t, d);
+  }
 }
 // Runs a change the person asked for and shows the reason when the server refuses it.
 async function act(el, work) {
@@ -94,10 +99,36 @@ const servers = createServers($('ask'), {
   words: (code) => reason(code),
 });
 
+const cloudflare = createCloudflare($('ask'), {
+  check: (body) => api('cloudflare', body),
+  send: async (path, body) => {
+    setHome(await api(path, body));
+    repaint();
+    return d;
+  },
+  words: (code) => reason(code),
+});
+
 const keyForm = createKeyForm($('ask'), {
   send: async (path, body) => {
     setHome(await api(path, body));
     repaint();
+  },
+  words: (code) => reason(code),
+});
+
+bindAbuse($('ask'), {
+  send: async (path, body) => {
+    const res = await api(path, body);
+    if (res && 'generated_at' in res) {
+      setHome(res);
+      repaint();
+    }
+    return res;
+  },
+  reload: async () => {
+    await refresh();
+    return d;
   },
   words: (code) => reason(code),
 });
@@ -130,6 +161,7 @@ const chat = createChat({
   api, icon, mark, copy, alertById, when, reason, still,
   offers: () => offers(t, d, engineName),
   menus: () => html`${modeMenu()}${engineMenu()}`,
+  dialog: () => $('ask'),
   plan: (a, title) => html`${plan(t, a, title)}${undo(t, a)}`,
   again: () => auditButton(t, d, 'btn small') || command(t, 'audit', d.commands.audit),
   onChange: () => {
@@ -233,7 +265,7 @@ function alertRow(a) {
     <div class="facts"><span>${t('rawName')} <b>${a.raw}</b></span><span>${t('number')} <b class="mono">${a.id}</b></span>${a.ticket ? html`<a href="${a.ticket}" target="_blank" rel="noreferrer">${t('ticket')}</a>` : ''}</div>${handOff(a.id)}</div>` : ''}</li>`;
 }
 const eventRows = () => (d.events.length
-  ? html`<ul class="rows">${d.events.map((e) => html`<li class="row"><i class="dot ${e.kind === 'intrusion' ? 'intr' : 'probe'}"></i><span class="grow"><b>${e.kind === 'intrusion' ? t(e.n === 'dEnv' ? 'evUsed' : 'evDecoy') : t('evTried', { p: e.path })}</b><span class="sub">${country(e.cc)} · ${e.ip}</span></span><span class="sub">${when(e.at)}</span></li>`)}</ul>`
+  ? html`<ul class="rows">${d.events.map((e) => html`<li class="row"><i class="dot ${e.kind === 'intrusion' ? 'intr' : 'probe'}"></i><span class="grow"><b>${e.kind === 'intrusion' ? t(e.n === 'dEnv' ? 'evUsed' : 'evDecoy') : t('evTried', { p: e.path })}</b><span class="sub">${country(e.cc)} · ${e.ip}</span></span><span class="sub">${when(e.at)}</span>${d.interactive && d.abuse && e.id ? html`<button class="btn small quiet" data-report-event="trap:${e.id}">${reportLabel(t)}</button>` : ''}</li>`)}</ul>`
   : html`<p class="muted">${t('dQuiet')}</p>`);
 const sources = () => {
   if (!d.sources.length) return html`<p class="muted">${t('dQuiet')}</p>`;
@@ -340,7 +372,7 @@ const VIEWS = {
       : html`<span class="step"><i><span>${i + 1}</span></i>${s}</span>`);
     const others = x ? d.incidents.filter((i) => i.id !== x.incident) : [];
     const top = x
-      ? html`<section class="card hero intr c7"><div><div class="hero-line">${icon('heart', 36, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>${route(x)}<div class="facts"><span>${when(x.at)}</span><span><b>${x.ip}</b></span><span><b class="mono">${x.file}</b></span>${x.count > 1 ? html`<span><b>${t('times', { n: x.count })}</b></span>` : ''}</div></section>
+      ? html`<section class="card hero intr c7"><div><div class="hero-line">${icon('heart', 36, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>${route(x)}<div class="facts"><span>${when(x.at)}</span><span><b>${x.ip}</b></span><span><b class="mono">${x.file}</b></span>${x.count > 1 ? html`<span><b>${t('times', { n: x.count })}</b></span>` : ''}</div>${d.interactive && d.abuse ? html`<div class="acts-line"><button class="btn small quiet" data-report-event="intrusion:${x.id}">${icon('mail', 17)}${reportLabel(t)}</button></div>` : ''}</section>
          <section class="card c5">${head('list', t('steps'), '', d.interactive ? html`<span class="pill go-end${doneCount(x) === 4 ? ' good' : ''}">${doneCount(x)}/4</span>` : '')}<ol class="rows">${steps(x).map((s, i) => html`<li>${step(s, i)}</li>`)}</ol>${handOff(`incident:${x.incident}`)}</section>
          ${gang(x)}
          ${others.length ? html`<section class="card c12">${head('intrusions', t('others'))}<ul class="rows">${others.map((i) => html`<li>${i.intrusions.length > 1 ? gangRow(i) : attackRow(attackById(i.intrusions[0]))}</li>`)}</ul></section>` : ''}`
@@ -384,8 +416,9 @@ const VIEWS = {
         ${s.apps.length ? html`<h3>${t('running')}</h3><div class="chips">${s.apps.map((a) => html`<span class="chip">${icon('box', 15)}${a}</span>`)}</div>` : ''}
         ${decoys.length ? html`<h3>${t('decoys')}</h3><div class="chips">${decoys.map((k) => html`<span class="chip">${icon(DECOY_ICON[k.n], 15)}${t(k.n)}</span>`)}</div>` : ''}</div></article>`;
     });
+    const zones = zoneCards(t, d, { country, when, hourAt, dayAt });
     return html`<div class="grid"><div class="stats c12">${stat('assets', t('servers'), serverCount())}${stat('open', t('openDoors'), count(open))}${stat('globe', t('sites'), count(d.sites.length))}${stat('file', t('decoys'), d.decoys.length)}</div>
-      <section class="card c12">${head('globe', t('assetMap'))}<div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${country(d.intrusion.cc)}</span>` : ''}</div>${houses.length ? html`<div class="houses">${houses}</div>` : html`<div class="empty">${t(d.audit === 'running' || d.audit === 'failed' ? unsure(d) : 'noServers')}</div>`}</section>
+      <section class="card c12">${head('globe', t('assetMap'))}<div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${country(d.intrusion.cc)}</span>` : ''}</div>${houses.length || zones ? html`<div class="houses">${houses}${zones}</div>` : html`<div class="empty">${t(d.audit === 'running' || d.audit === 'failed' ? unsure(d) : 'noServers')}</div>`}</section>
       ${sourceGaps()}
       ${d.sites.length ? html`<section class="card c12">${head('web', t('sites'))}<div class="chips">${d.sites.map((x) => html`<span class="chip">${icon('web', 15)}${x}</span>`)}</div></section>` : ''}</div>`;
   },
@@ -400,7 +433,7 @@ const VIEWS = {
     return html`<div class="grid"><section class="card c4"><div class="score">${gauge()}<b>${t('score')}</b><span class="muted">${t('checked', { n })}</span></div></section>
       <section class="card c8">${head('protection', t('sixAreas'))}${meters()}</section>
       ${gapLine(true)}
-      <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div>${modeHint()}${comparison(t, d.blocking, when)}${firewall(t, d, command, undo)}</section>
+      <section class="card c12">${head('block', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs">${modes().map(seg)}</div><p class="muted hint">${t(MODE_SUB[d.blocking.mode] || 'mAskSub')}</p>${modeHint()}${comparison(t, d.blocking, when)}${firewall(t, d, command, undo)}</section>
       ${list('list', 'waiting', asked.alone, asked.count, attacks, others(asked.count - attacks.length - asked.alone.length))}${list('block', 'blocked', active, d.blocking.active, allowed(t, d, when), html`${others(d.blocking.active - active.length)}${automatic(t, d, chat.action)}`)}${owners(t, d, head, when)}${reports(t, d, head, when)}</div>`;
   },
   chat: () => (d.interactive ? chat.view() : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),
@@ -410,7 +443,7 @@ const VIEWS = {
 // kyuu.yaml sets the most permissive mode the console may choose.
 const modes = () => {
   const order = Object.keys(MODES);
-  const limit = d.blocking.enabled ? Math.max(0, order.indexOf(d.blocking.limit)) : 0;
+  const limit = Math.max(0, order.indexOf(d.blocking.limit));
   return order.map((mode, i) => ({ mode, key: MODES[mode], off: !d.interactive || i > limit }));
 };
 const modeHint = () => (d.interactive && modes().every((m) => m.off || m.mode === 'observe')
@@ -445,10 +478,19 @@ async function change(b, k) {
 }
 
 /* ---------- Render ---------- */
+function addControl() {
+  if (ui.page === 'assets') {
+    const items = [];
+    if (d.setup) items.push({ attr: html`data-server=""`, label: t('server') });
+    if (d.cf_setup) items.push({ attr: html`data-cloudflare=""`, label: 'Cloudflare' });
+    return items.length ? menu('add', html`${icon('plus', 19)}<span>${t('add')}</span>`, t('add'), items) : '';
+  }
+  return ui.page === 'overview' && d.servers.length ? addButton(t, d, 'round') : '';
+}
 function topBar() {
   put($('top'), html`<h1>${t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
     ${samplePill(t, d)}${toMine(t, d, 'round')}
-    ${(ui.page === 'overview' && d.servers.length) || ui.page === 'assets' ? addButton(t, d, 'round') : ''}
+    ${addControl()}
     ${ui.page === 'overview' || ui.page === 'alerts' ? auditButton(t, d, 'round') : ''}
     ${languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}`);
 }
@@ -466,6 +508,7 @@ function draw() {
   document.title = `${t(ui.page)} · KYUU`;
   document.body.dataset.page = ui.page;
   chat.bind(t, d);
+  updateAbuse(t, d);
   side();
   topBar();
   put($('page'), VIEWS[ui.page]());
@@ -543,7 +586,12 @@ document.addEventListener('click', async (e) => {
     ui.theme = saved('kyuuTheme', ui.theme === 'dark' ? 'light' : 'dark');
   }
   else if ('server' in k) {
+    if (wasOpen) repaint();
     servers.open(t, d, k.server);
+    return;
+  } else if ('cloudflare' in k) {
+    if (wasOpen) repaint();
+    cloudflare.open(t, d);
     return;
   } else if ('apikey' in k) {
     repaint();
@@ -551,6 +599,14 @@ document.addEventListener('click', async (e) => {
     return;
   } else if (k.shell) {
     toShell(k.shell);
+    return;
+  }
+  else if (k.reportEvent) {
+    reportEvent(t, d, $('ask'), k.reportEvent);
+    return;
+  }
+  else if (k.abuse === 'prepare' || k.abuse === 'mail') {
+    if (b.ariaDisabled !== 'true') report(t, d, $('ask'), k);
     return;
   }
   else if (k.open) { ui.open = ui.open === k.open ? null : k.open; ui.missing = ''; }

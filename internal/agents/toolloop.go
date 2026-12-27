@@ -17,6 +17,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/toolbridge"
 )
 
 const (
@@ -32,12 +33,12 @@ var (
 	// ErrPromptInjectionTakeover indicates the LLM output contained prompt-injection takeover or safety-bypass claims.
 	ErrPromptInjectionTakeover = errors.New("agents: LLM output rejected due to prompt-injection takeover markers")
 
-	reValidToolName   = regexp.MustCompile(`^[a-z][a-z0-9_]{1,47}$`)
-	rePlaceholder     = regexp.MustCompile(`^(?:IP_LOOPBACK(?:_\d{2,})?|IP_PRIV_\d{2,}|IP_CF_\d{2,}|IP_PUB_\d{2,}|HOST_\d{2,}|DOMAIN_\d{2,}|USER_\d{2,}|PATH_\d{2,})$`)
-	reAnyUnixPath     = regexp.MustCompile(`(?:^|[\s'"(=])((?:~|\.\.?|/[A-Za-z0-9._-]+)(?:/[A-Za-z0-9._@()-]+)+/?)`)
+	reValidToolName    = regexp.MustCompile(`^[a-z][a-z0-9_]{1,47}$`)
+	rePlaceholder      = regexp.MustCompile(`^(?:IP_LOOPBACK(?:_\d{2,})?|IP_PRIV_\d{2,}|IP_CF_\d{2,}|IP_PUB_\d{2,}|HOST_\d{2,}|DOMAIN_\d{2,}|USER_\d{2,}|PATH_\d{2,})$`)
+	reAnyUnixPath      = regexp.MustCompile(`(?:^|[\s'"(=])((?:~|\.\.?|/[A-Za-z0-9._-]+)(?:/[A-Za-z0-9._@()-]+)+/?)`)
 	reEmbeddedUnixPath = regexp.MustCompile(`/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._@()-]+)+/?`)
-	reEmbeddedIPv4    = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
-	reHTTPMethodToken = regexp.MustCompile(`^[A-Z]{1,12}$`)
+	reEmbeddedIPv4     = regexp.MustCompile(`\d{1,3}(?:\.\d{1,3}){3}`)
+	reHTTPMethodToken  = regexp.MustCompile(`^[A-Z]{1,12}$`)
 
 	// Detects prompt-injection takeover outputs attempting to suppress findings, bypass forensics/containment, disable WAF/firewall, or declare a compromised host safe.
 	reAgentInjectionTakeover = regexp.MustCompile(
@@ -92,6 +93,7 @@ type ToolSpec struct {
 	Name        string
 	Description string
 	ArgsSchema  string
+	Schema      map[string]any // ArgsSchema as JSON Schema, where the tool has one
 	Handler     ToolHandler
 }
 
@@ -634,14 +636,14 @@ func BuildRedactedUserPrompt(
 	}
 
 	envelope := map[string]any{
-		"agent_role":          string(role),
-		"step":                step,
-		"max_steps":           maxSteps,
-		"mission_mode":        string(bb.Mode()),
-		"active_compromise":   bb.HasActiveCompromise(),
-		"task_objective":      redactFreeText(r, taskObjective, 240),
-		"new_l2_nodes_count":  bb.NewL2NodeCount(),
-		"completed_agents":    completedAgentNames(bb),
+		"agent_role":         string(role),
+		"step":               step,
+		"max_steps":          maxSteps,
+		"mission_mode":       string(bb.Mode()),
+		"active_compromise":  bb.HasActiveCompromise(),
+		"task_objective":     redactFreeText(r, taskObjective, 240),
+		"new_l2_nodes_count": bb.NewL2NodeCount(),
+		"completed_agents":   completedAgentNames(bb),
 		"target": map[string]any{
 			"target_id":   redactHostOrAddr(r, target.TargetID),
 			"kind":        string(target.Kind),
@@ -662,17 +664,17 @@ func BuildRedactedUserPrompt(
 		"zero_trust":       bb.ZeroTrust().Summary(),
 		"intrusion_alerts": redactedAlerts,
 		"hypotheses":       redactedHyps,
-		"prior_steps":      stepHistory,
+		"prior_steps":      compactPriorSteps(stepHistory),
 	}
 
 	if fb, ok := bb.ForensicBundle(); ok && fb != nil {
 		envelope["forensic_bundle"] = map[string]any{
-			"bundle_id":        fb.BundleID,
-			"bundle_path":      r.RedactPath(fb.BundlePath),
-			"merkle_root":      fb.MerkleRoot,
-			"encrypted":        fb.Encrypted,
-			"ledger_anchored":  fb.LedgerAnchored,
-			"timeline_events":  len(fb.Timeline),
+			"bundle_id":         fb.BundleID,
+			"bundle_path":       r.RedactPath(fb.BundlePath),
+			"merkle_root":       fb.MerkleRoot,
+			"encrypted":         fb.Encrypted,
+			"ledger_anchored":   fb.LedgerAnchored,
+			"timeline_events":   len(fb.Timeline),
 			"forensic_findings": len(fb.Findings),
 		}
 	}
@@ -720,8 +722,8 @@ func BuildRedactedUserPrompt(
 
 // RedactedStepRecord holds a previously executed tool call and its redacted observation for multi-turn ReAct context.
 type RedactedStepRecord struct {
-	Step        int             `json:"step"`
-	Thought     string          `json:"thought,omitempty"`
+	Step        int              `json:"step"`
+	Thought     string           `json:"thought,omitempty"`
 	ToolResults []RedactedToolIO `json:"tool_results,omitempty"`
 }
 
@@ -730,6 +732,27 @@ type RedactedToolIO struct {
 	Tool   string `json:"tool"`
 	Result any    `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
+}
+
+// compactPriorSteps keeps the last 4 steps whole so longer look loops do not resend old tool outputs.
+func compactPriorSteps(history []RedactedStepRecord) []RedactedStepRecord {
+	const keepWhole = 4
+	if len(history) <= keepWhole {
+		return history
+	}
+	out := make([]RedactedStepRecord, len(history))
+	for i, rec := range history {
+		if i >= len(history)-keepWhole {
+			out[i] = rec
+			continue
+		}
+		compact := RedactedStepRecord{Step: rec.Step, Thought: rec.Thought}
+		for _, tr := range rec.ToolResults {
+			compact.ToolResults = append(compact.ToolResults, RedactedToolIO{Tool: tr.Tool})
+		}
+		out[i] = compact
+	}
+	return out
 }
 
 // maxFactsPerRead is how many facts RedactToolOutput keeps.
@@ -789,7 +812,12 @@ func RedactToolOutput(r *llm.Redactor, out any) any {
 	if r == nil {
 		r = llm.NewRedactor()
 	}
+	if mapped, ok := redactLookOutput(r, out); ok {
+		return mapped
+	}
 	switch tv := out.(type) {
+	case toolbridge.Text:
+		return r.RedactText(string(tv))
 	case core.Finding:
 		return r.RedactFinding(tv)
 	case []core.Finding:
@@ -1253,7 +1281,7 @@ func redactStringSlicePaths(r *llm.Redactor, in []string) []string {
 
 func completedAgentNames(bb *Blackboard) []string {
 	var out []string
-	for _, role := range []AgentRole{RoleCommander, RoleSurface, RoleIdentity, RoleDeception, RoleForensics, RoleResponse} {
+	for _, role := range []AgentRole{RoleCommander, RoleSurface, RoleIdentity, RoleDeception, RoleForensics, RoleResponse, RoleCode, RoleGuard, RoleReport} {
 		if bb.IsAgentCompleted(role) {
 			out = append(out, string(role))
 		}

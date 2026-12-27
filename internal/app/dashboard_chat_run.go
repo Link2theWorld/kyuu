@@ -14,12 +14,14 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/agents"
+	"github.com/Link2theWorld/kyuu/internal/codecopy"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/target"
+	"github.com/Link2theWorld/kyuu/internal/toolbridge"
 	"github.com/Link2theWorld/kyuu/internal/traps"
 )
 
@@ -28,6 +30,7 @@ const (
 	maxManualFixes     = 3
 	maxChatRounds      = 2 // how often the lead agent may send specialists for one message
 	maxChatReportRunes = 600
+	maxChatCodeRunes   = 1600
 	maxChatFactAlerts  = 30
 	maxChatHistory     = 8
 	chatFleetTarget    = "fleet"
@@ -46,13 +49,17 @@ type chatRun struct {
 	actor  string
 	cancel context.CancelCauseFunc
 	done   chan struct{}
+	folder string // source code that the agents may read, or empty
 
-	ai      *llm.Chat
-	llmCfg  core.LLMConfig
-	usedAI  bool // the CLI session saw this turn
-	reports []llm.ChatReport
-	seen    map[string]any // decoys and intrusions, for the specialists
-	wrote   time.Time
+	ai       *llm.Chat
+	llmCfg   core.LLMConfig
+	usedAI   bool // the CLI session saw this turn
+	reports  []llm.ChatReport
+	code     *codecopy.Copy    // of folder, while the agents read it
+	checkers []toolbridge.Tool // for code, where Docker runs
+	seen     map[string]any    // decoys and intrusions, for the specialists
+	letters  bool              // reports to networks wait for the person
+	wrote    time.Time
 }
 
 /* ---------- Writing to the conversation ---------- */
@@ -229,7 +236,7 @@ func (r *chatRun) route(ctx context.Context, home dashboard.HomeResponse) (topic
 	if d.Topic == "answer" && d.Answer != "" {
 		return "", work, d.Answer
 	}
-	work = plannedWork(d, home, nil)
+	work = r.planned(d, home, nil)
 	if d.Topic == dashboard.ChatTopicCheck && len(work.tasks) == 0 {
 		work = guessWork(r.text, home)
 	}
@@ -376,6 +383,7 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 		}
 	}
 	out.Reports = r.reports
+	out.Code, out.Guard, out.Report = r.takesCode(), r.guards(), r.c.cfg.Abuse != nil
 	return out
 }
 
@@ -501,11 +509,12 @@ func (r *chatRun) sayAlert(a dashboard.HomeAlert, link string) {
 
 // check sends the specialists that the work names, and once more when the result leaves the request open.
 func (r *chatRun) check(ctx context.Context, home dashboard.HomeResponse, work chatWork) error {
-	if r.c.cfg.RunAuditFn == nil && !hasAuditSources(r.c.cfg.Config) {
+	servers := !work.only(agents.RoleCode, agents.RoleGuard, agents.RoleReport) // the others need what an audit read
+	if servers && r.c.cfg.RunAuditFn == nil && !hasAuditSources(r.c.cfg.Config) {
 		r.say(copyText("noServers"), "assets")
 		return nil
 	}
-	if work.scan || home.Audit != "" {
+	if servers && (work.scan || home.Audit != "") {
 		r.agent(chatRoleLead, dashboard.ChatAgentWork, chatToolAudit)
 		if err := r.c.audit(ctx); err != nil {
 			return err
@@ -536,7 +545,7 @@ func (r *chatRun) check(ctx context.Context, home dashboard.HomeResponse, work c
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if work = plannedWork(d, home, all.tasks); len(work.tasks) > 0 {
+		if work = r.planned(d, home, all.tasks); len(work.tasks) > 0 {
 			all.tasks = append(all.tasks, work.tasks...)
 			if work.server != all.server {
 				all.server = ""
@@ -550,8 +559,12 @@ func (r *chatRun) check(ctx context.Context, home dashboard.HomeResponse, work c
 			}
 		}
 		r.sayFound(home, all)
+		link := ""
+		if r.letters {
+			link = "protection"
+		}
 		if d.Answer != "" {
-			r.say(&dashboard.ChatText{Raw: d.Answer}, "")
+			r.say(&dashboard.ChatText{Raw: d.Answer}, link)
 		}
 		return nil
 	}
@@ -687,7 +700,11 @@ func homeResults(home dashboard.HomeResponse) map[string]func() *dashboard.ChatT
 		open += len(s.Open)
 	}
 	decoys = len(home.Decoys)
+	noAI := func() *dashboard.ChatText { return copyText("lNoAI") }
 	return map[string]func() *dashboard.ChatText{
+		"code":     noAI,
+		"guard":    noAI,
+		"report":   noAI,
 		"surface":  func() *dashboard.ChatText { return copyText("uNet", "n", strconv.Itoa(open)) },
 		"identity": func() *dashboard.ChatText { return copyText("uAcc", "n", strconv.Itoa(home.Checked)) },
 		"deception": func() *dashboard.ChatText {
@@ -1100,12 +1117,26 @@ func (r *chatRun) mission(
 				result := text()
 				// An agent that worked with the AI answered its task in words.
 				if ev.Details["mode"] == "llm_react" && ev.Summary != "" {
-					result = &dashboard.ChatText{Raw: cutRunes(ev.Summary, maxChatReportRunes)}
+					limit := maxChatReportRunes
+					if ev.Agent == agents.RoleCode {
+						limit = maxChatCodeRunes
+					}
+					result = &dashboard.ChatText{Raw: cutRunes(ev.Summary, limit)}
 					r.reports = append(r.reports, llm.ChatReport{Agent: role, Text: result.Raw})
 				}
 				r.report(role, result)
 			}
 		}
+	}
+	if slices.ContainsFunc(req.Tasks, func(t agents.SpecialistTask) bool { return t.Agent == agents.RoleCode }) {
+		if err := r.copyCode(ctx); err != nil {
+			return nil, err
+		}
+		defer func() { _ = r.code.Close(); r.code = nil }()
+	}
+	var lookProv agents.LookProvider
+	if lp := newLookProvider(cfg.Config, cfg.Ledger, V4ProviderOptions{Vault: cfg.Vault, HTTPClient: cfg.Global.HTTPClient}, clock); lp != nil {
+		lookProv = lp
 	}
 	orchestra := agents.OrchestratorConfig{
 		LLM:    r.llmCfg,
@@ -1115,6 +1146,9 @@ func (r *chatRun) mission(
 			Rules:     rules,
 			Forensics: evidence,
 			Deception: decoyAdvice{callbackURL: cfg.Config.Serve.CanaryCallbackURL},
+			Look:      lookProv,
+			Lent:      r.lent,
+			Permit:    r.permit,
 		},
 		Store:   cfg.Store,
 		Vault:   cfg.Vault,

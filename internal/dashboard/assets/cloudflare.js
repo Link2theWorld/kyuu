@@ -1,0 +1,326 @@
+// Connecting Cloudflare and drawing zone cards on the Assets page.
+import { fill } from './i18n.js';
+import { html, put } from './html.js';
+import { icon } from './icons.js';
+import { named } from './page.js';
+
+// UI copy. Each entry is [zh, en, ko, ja].
+const T = {
+  title: ['连接 Cloudflare', 'Connect Cloudflare', 'Cloudflare 연결', 'Cloudflare を接続'],
+  step1: ['第 1 步：只读查看', 'Step 1: Watch', '1단계: 읽기 전용', 'ステップ 1：監視のみ'],
+  openRead: ['去 Cloudflare 创建只读令牌', 'Create read token on Cloudflare', 'Cloudflare에서 읽기 토큰 만들기', 'Cloudflare で読み取りトークンを作成'],
+  readToken: ['只读 API 令牌', 'Read-only API token', '읽기 전용 API 토큰', '読み取り専用 API トークン'],
+  checking: ['正在检查', 'Checking', '확인 중', '確認中'],
+  next: ['下一步', 'Next', '다음', '次へ'],
+  zones: ['选择站点', 'Choose sites', '사이트 선택', 'サイトを選択'],
+  noZones: ['这个令牌下没有启用的站点。', 'No active sites found for this token.', '이 토큰으로 볼 수 있는 활성 사이트가 없습니다.', 'このトークンで見つかる有効なサイトがありません。'],
+  missing: ['以下内容没权限读取：{list}', 'Cannot read: {list}', '읽기 권한 없음: {list}', '読み取り権限がありません：{list}'],
+  pZone: ['站点列表', 'Zones', '사이트 목록', 'ゾーン'],
+  pDns: ['DNS 记录', 'DNS', 'DNS 기록', 'DNS'],
+  pSettings: ['站点设置', 'Zone settings', '사이트 설정', 'ゾーン設定'],
+  pAnalytics: ['攻击记录', 'Analytics', '공격 기록', '攻撃記録'],
+  pAccess: ['访问登录', 'Access', '접근 제어', 'Access'],
+  pWaf: ['防火墙规则', 'Zone WAF', '방화벽 규칙', 'Zone WAF'],
+  saveWatch: ['只看攻击，保存', 'Save watch only', '관찰만 저장', '監視のみで保存'],
+  addBlock: ['下一步：设置拦截', 'Next: blocking', '다음: 차단 설정', '次へ：ブロック設定'],
+  setBlock: ['开启拦截', 'Set up blocking', '차단 설정', 'ブロックを設定'],
+  step2: ['第 2 步：拦截（可选）', 'Step 2: Block (optional)', '2단계: 차단 (선택)', 'ステップ 2：ブロック（任意）'],
+  openBlock: ['去 Cloudflare 创建拦截令牌', 'Create blocking token on Cloudflare', 'Cloudflare에서 차단 토큰 만들기', 'Cloudflare でブロック用トークンを作成'],
+  tickWaf: ['在 Cloudflare 页面里再勾选：Zone → Zone WAF → Edit。', 'Also tick Zone → Zone WAF → Edit on that page.', '해당 페이지에서 Zone → Zone WAF → Edit도 선택하세요.', 'そのページで Zone → Zone WAF → Edit もチェックしてください。'],
+  wafZone: ['要保护的站点', 'Site to protect', '보호할 사이트', '保護するサイト'],
+  wafToken: ['拦截用 API 令牌', 'Blocking API token', '차단용 API 토큰', 'ブロック用 API トークン'],
+  save: ['保存', 'Save', '저장', '保存'],
+  saving: ['正在保存', 'Saving', '저장 중', '保存中'],
+  skip: ['跳过，只保存查看', 'Skip, watch only', '건너뛰고 관찰만 저장', 'スキップして監視のみ保存'],
+  back: ['上一步', 'Back', '이전', '戻る'],
+  newPass: ['给 KYUU 设一个口令', 'Choose a passphrase for KYUU', 'KYUU 암호 정하기', 'KYUU のパスフレーズを決める'],
+  samePass: ['再输一遍', 'The same passphrase again', '암호 다시 입력', 'もう一度入力'],
+  passNote: ['它锁住 KYUU 的密钥，每次启动 KYUU 都要输入。忘了没法找回。', 'It locks the secrets of KYUU, which asks for it at every start. Nobody can recover it.', 'KYUU의 비밀을 잠그며, KYUU를 시작할 때마다 입력합니다. 잊으면 복구할 수 없습니다.', 'KYUU の秘密を守るもので、KYUU を起動するたびに入力します。忘れると復元できません。'],
+  oldPass: ['KYUU 的口令', 'Passphrase of KYUU', 'KYUU 암호', 'KYUU のパスフレーズ'],
+  differ: ['两次输入的口令不一样', 'The two passphrases differ', '두 암호가 서로 다릅니다', '2 つのパスフレーズが一致しません'],
+  connected: ['已接入的 Cloudflare', 'Connected Cloudflare', '연결된 Cloudflare', '接続済みの Cloudflare'],
+  manage: ['设置', 'Manage', '설정', '管理'],
+  remove: ['移除', 'Remove', '제거', '取り除く'],
+  removeAsk: ['移除 Cloudflare', 'Remove Cloudflare', 'Cloudflare 제거', 'Cloudflare を取り除く'],
+  removeSub: ['KYUU 不再读取 Cloudflare，并删除保存的令牌。', 'KYUU stops reading Cloudflare and deletes the saved tokens.', 'KYUU가 Cloudflare 읽기를 멈추고 저장된 토큰을 삭제합니다.', 'KYUU は Cloudflare の読み取りをやめ、保存したトークンを削除します。'],
+  stopped24: ['24 小时拦下', 'Stopped in 24h', '24시간 차단', '24 時間の阻止'],
+  stopped7: ['7 天拦下', 'Stopped in 7d', '7일 차단', '7 日間の阻止'],
+  atLeast: ['至少 {n}', 'At least {n}', '최소 {n}', '{n} 以上'],
+  blocked: ['拦截', 'Blocked', '차단', 'ブロック'],
+  challenged: ['验证', 'Challenged', '검증', 'チャレンジ'],
+  logged: ['仅记录', 'Logged only', '기록만', '記録のみ'],
+  topCountries: ['主要来源', 'Top countries', '주요 국가', '主な発信元'],
+  readAt: ['{time}读取', 'Read {time}', '{time} 읽음', '{time}に取得'],
+  readFailed: ['没读到：{why}', 'Could not read: {why}', '읽지 못함: {why}', '取得できませんでした：{why}'],
+  wafOn: ['可拦截', 'Blocking on', '차단 가능', 'ブロック有効'],
+};
+const say = (t, key, v) => fill(T[key][t.at], v);
+
+const PERM_KEY = {
+  zone: 'pZone',
+  dns: 'pDns',
+  zone_settings: 'pSettings',
+  analytics: 'pAnalytics',
+  access: 'pAccess',
+  waf: 'pWaf',
+};
+
+const fmtCount = (t, n, capped) => (capped ? say(t, 'atLeast', { n }) : String(n));
+
+// Zone cards shown on the Assets page right next to the servers.
+export function zoneCards(t, d, { country, when, hourAt, dayAt }) {
+  const list = d.cloudflare || [];
+  if (!list.length) return '';
+  return list.map((z) => {
+    const useDays = (z.days || []).slice(0, 6).some((n) => n > 0);
+    const values = useDays ? (z.days || Array(7).fill(0)) : (z.hours || Array(24).fill(0));
+    const max = Math.max(...values, 1);
+    const label = useDays ? dayAt : hourAt;
+    const cols = values.map((v, i) => html`<div class="col" data-tip="${`${label(i)}\n${t('times', { n: v })}`}"><i data-h="${(v / max) * 88}"></i></div>`);
+    const axis = useDays
+      ? html`<div class="axis days">${values.map((_, i) => html`<span>${dayAt(i)}</span>`)}</div>`
+      : html`<div class="axis"><span>${t('h24')}</span><span>${t('now24')}</span></div>`;
+
+    const statePill = z.why
+      ? html`<span class="pill soon">${t('missed')}</span>`
+      : z.read_at
+        ? html`<span class="pill good">${t('ok')}</span>`
+        : html`<span class="pill">${t('notChecked')}</span>`;
+
+    const stateLine = z.why
+      ? html`<p class="muted cf-state">${say(t, 'readFailed', { why: named(t, 'w:', z.why) })}</p>`
+      : z.read_at
+        ? html`<p class="muted cf-state">${say(t, 'readAt', { time: when(z.read_at) })}</p>`
+        : html`<p class="muted cf-state">${t('notChecked')}</p>`;
+
+    return html`<article class="house cf-zone ${z.why ? 'miss' : 'good'}"><div class="doors"><div class="door">${icon('protection', 18)}<span>Cloudflare</span><small>${z.plan || ''}</small></div></div>
+      <div class="room">
+        <div class="room-top">${icon('globe', 22)}<b>${z.name}</b><span class="pills">${z.waf ? html`<span class="pill work">${say(t, 'wafOn')}</span>` : ''}${statePill}</span></div>
+        <div class="cf-nums">
+          <div><b class="num">${fmtCount(t, z.stopped_24h || 0, z.capped_24h)}</b><span class="muted">${say(t, 'stopped24')}</span></div>
+          <div><b class="num">${fmtCount(t, z.stopped_7d || 0, z.capped_7d)}</b><span class="muted">${say(t, 'stopped7')}</span></div>
+        </div>
+        <div class="cols cf-cols">${cols}</div>${axis}
+        <div class="chips cf-acts">
+          <span class="chip">${say(t, 'blocked')} <b class="num">${z.blocked || 0}</b></span>
+          <span class="chip">${say(t, 'challenged')} <b class="num">${z.challenged || 0}</b></span>
+          <span class="chip">${say(t, 'logged')} <b class="num">${z.logged || 0}</b></span>
+        </div>
+        ${z.countries?.length ? html`<h3>${say(t, 'topCountries')}</h3><div class="chips">${z.countries.map((c) => html`<span class="chip">${country(c.cc)} <b class="num">${c.n}</b></span>`)}</div>` : ''}
+        <div class="cf-foot">${stateLine}${d.cf_setup ? html`<button class="btn small quiet" data-cloudflare="">${say(t, 'manage')}</button>` : ''}</div>
+      </div></article>`;
+  });
+}
+
+// Cloudflare setup dialog in the shared <dialog id="ask">.
+export function createCloudflare(box, { check, send, words }) {
+  let t;
+  let d;
+  let view = ''; // watch, zones, block, remove, or '' while closed / owned by another dialog
+  let failed = '';
+  let readToken = '';
+  let checkedZones = [];
+  let selectedIDs = [];
+  let missing = [];
+  let wafZoneID = '';
+  let savedPass = '';
+
+  const secret = (name, label, req = true, focus = false) =>
+    html`<label><span>${say(t, label)}</span><input name="${name}" type="password" autocomplete="off"${req ? ' required' : ''}${focus ? ' autofocus' : ''}></label>`;
+  const trouble = () => (failed ? html`<p class="bad" role="alert">${failed}</p>` : '');
+  const quiet = (what, label) => html`<button type="button" class="btn quiet" data-act="${what}">${label}</button>`;
+  const passFields = () => {
+    const mode = d.cf_setup?.passphrase;
+    if (!mode || savedPass) return '';
+    if (mode === 'new') return html`${secret('passphrase', 'newPass')}${secret('same', 'samePass')}<p class="muted">${say(t, 'passNote')}</p>`;
+    return secret('passphrase', 'oldPass');
+  };
+
+  const DRAW = {
+    watch() {
+      const s = d.cf_setup;
+      return html`<form><h2>${say(t, 'title')}</h2><p class="muted">${say(t, 'step1')}</p>
+        <section>
+          ${s?.read_url ? html`<a class="btn quiet small" href="${s.read_url}" target="_blank" rel="noreferrer">${say(t, 'openRead')}</a>` : ''}
+          ${secret('read_token', 'readToken', true, true)}
+        </section>
+        ${trouble()}
+        <div><button class="btn">${say(t, 'next')}</button>${quiet('close', t('cancel'))}</div>
+        ${s?.connected ? html`<details open><summary>${say(t, 'connected')} ${s.zones.length}</summary><ul class="rows">${s.zones.map((z) => html`<li class="row"><span class="grow"><b>${z.name}</b><span class="sub">${z.plan || z.id}${s.waf_enabled && s.waf_zone_id === z.id ? ` · ${say(t, 'wafOn')}` : ''}</span></span></li>`)}</ul><div class="cf-rem">${s.waf_enabled ? '' : html`<button type="button" class="btn small quiet" data-act="blockOnly">${say(t, 'setBlock')}</button>`}<button type="button" class="btn small quiet" data-act="askRemove">${say(t, 'remove')}</button></div></details>` : ''}</form>`;
+    },
+    zones() {
+      const missText = missing.map((m) => say(t, PERM_KEY[m] || 'pZone')).join(', ');
+      return html`<form><h2>${say(t, 'zones')}</h2>
+        ${missText ? html`<p class="bad" role="status">${say(t, 'missing', { list: missText })}</p>` : ''}
+        <section>
+          ${checkedZones.length ? html`<div class="cf-picks">${checkedZones.map((z) => html`<label class="cf-pick"><input type="checkbox" name="zone" value="${z.id}"${selectedIDs.includes(z.id) ? ' checked' : ''}><span><b>${z.name}</b>${z.plan ? html` <small class="muted">${z.plan}</small>` : ''}</span></label>`)}</div>${passFields()}` : html`<p class="muted">${say(t, 'noZones')}</p>`}
+        </section>
+        ${trouble()}
+        <div>${checkedZones.length ? html`<button class="btn">${say(t, 'saveWatch')}</button>${quiet('toBlock', say(t, 'addBlock'))}` : ''}${quiet('backWatch', say(t, 'back'))}${quiet('close', t('cancel'))}</div></form>`;
+    },
+    block() {
+      const choices = checkedZones.filter((z) => selectedIDs.includes(z.id));
+      const picked = wafZoneID || choices[0]?.id || '';
+      return html`<form><h2>${say(t, 'step2')}</h2><p class="muted">${say(t, 'tickWaf')}</p>
+        <section>
+          ${d.cf_setup?.waf_url ? html`<a class="btn quiet small" href="${d.cf_setup.waf_url}" target="_blank" rel="noreferrer">${say(t, 'openBlock')}</a>` : ''}
+          <label><span>${say(t, 'wafZone')}</span><select name="waf_zone_id">${choices.map((z) => html`<option value="${z.id}"${z.id === picked ? ' selected' : ''}>${z.name}</option>`)}</select></label>
+          ${secret('waf_token', 'wafToken', true, true)}
+          ${passFields()}
+        </section>
+        ${trouble()}
+        <div><button class="btn">${say(t, 'save')}</button>${readToken ? html`${quiet('saveWatch', say(t, 'skip'))}${quiet('backZones', say(t, 'back'))}` : quiet('backWatch', say(t, 'back'))}${quiet('close', t('cancel'))}</div></form>`;
+    },
+    remove() {
+      return html`<form><h2>${say(t, 'removeAsk')}</h2><p>${say(t, 'removeSub')}</p>
+        ${d.cf_setup?.passphrase === 'old' ? html`<section>${secret('passphrase', 'oldPass', true, true)}</section>` : ''}
+        ${trouble()}
+        <div><button class="btn">${say(t, 'remove')}</button>${quiet('backWatch', t('cancel'))}</div></form>`;
+    },
+  };
+
+  function show(next, why = '') {
+    view = next;
+    failed = why;
+    put(box, DRAW[view]());
+    if (!box.open) {
+      box.showModal();
+      box.onclose = () => { view = ''; readToken = ''; savedPass = ''; };
+    }
+    box.querySelector('[autofocus]')?.focus();
+  }
+
+  function readFormZones(form) {
+    return [...form.querySelectorAll('input[name="zone"]:checked')].map((el) => el.value);
+  }
+
+  function readPass(form) {
+    const fd = new FormData(form);
+    const passphrase = String(fd.get('passphrase') || savedPass || '');
+    const same = fd.get('same');
+    if (same !== null && String(same) !== passphrase) return { error: say(t, 'differ') };
+    return { passphrase };
+  }
+
+  async function savePayload(payload, was) {
+    const button = box.querySelector('.btn');
+    button.disabled = true;
+    put(button, say(t, 'saving'));
+    try {
+      d = await send('cloudflare/save', payload);
+    } catch (err) {
+      console.warn(err);
+      if (view === was) show(was, words(err.code));
+      return;
+    }
+    if (view === was) box.close();
+  }
+
+  box.addEventListener('submit', async (e) => {
+    if (!view) return;
+    e.preventDefault();
+    const form = e.target;
+    const was = view;
+
+    if (was === 'watch') {
+      const token = String(new FormData(form).get('read_token') || '').trim();
+      const button = box.querySelector('.btn');
+      button.disabled = true;
+      put(button, say(t, 'checking'));
+      try {
+        const res = await check({ token, role: 'read' });
+        readToken = token;
+        checkedZones = res.zones || [];
+        selectedIDs = checkedZones.map((z) => z.id);
+        missing = res.missing || [];
+        wafZoneID = selectedIDs[0] || '';
+      } catch (err) {
+        console.warn(err);
+        if (view === was) show(was, words(err.code));
+        return;
+      }
+      if (view === was) show('zones');
+      return;
+    }
+
+    if (was === 'zones') {
+      selectedIDs = readFormZones(form);
+      if (!selectedIDs.length) {
+        show('zones', words('cf_no_zones'));
+        return;
+      }
+      const p = readPass(form);
+      if (p.error) { show('zones', p.error); return; }
+      await savePayload({ read_token: readToken, zone_ids: selectedIDs, passphrase: p.passphrase }, was);
+      return;
+    }
+
+    if (was === 'block') {
+      const fd = new FormData(form);
+      wafZoneID = String(fd.get('waf_zone_id') || selectedIDs[0] || '');
+      const wafToken = String(fd.get('waf_token') || '').trim();
+      const p = readPass(form);
+      if (p.error) { show('block', p.error); return; }
+      await savePayload({ read_token: readToken, zone_ids: selectedIDs, waf_token: wafToken, waf_zone_id: wafZoneID, passphrase: p.passphrase }, was);
+      return;
+    }
+
+    if (was === 'remove') {
+      const passphrase = String(new FormData(form).get('passphrase') || '');
+      const button = box.querySelector('.btn');
+      button.disabled = true;
+      try {
+        d = await send('cloudflare/remove', { passphrase });
+      } catch (err) {
+        console.warn(err);
+        if (view === was) show(was, words(err.code));
+        return;
+      }
+      if (view === was) box.close();
+    }
+  });
+
+  box.addEventListener('click', async (e) => {
+    const b = e.target.closest('button');
+    if (!view || !b) return;
+    const act = b.dataset.act;
+    if (act === 'close') box.close();
+    else if (act === 'backWatch') show('watch');
+    else if (act === 'backZones') show('zones');
+    else if (act === 'askRemove') show('remove');
+    else if (act === 'blockOnly') { // the vault has the token for reading
+      checkedZones = d.cf_setup.zones;
+      selectedIDs = checkedZones.map((z) => z.id);
+      readToken = '';
+      show('block');
+    }
+    else if (act === 'toBlock') {
+      const form = box.querySelector('form');
+      selectedIDs = readFormZones(form);
+      if (!selectedIDs.length) { show('zones', words('cf_no_zones')); return; }
+      const p = readPass(form);
+      if (p.error) { show('zones', p.error); return; }
+      if (p.passphrase) savedPass = p.passphrase;
+      if (!selectedIDs.includes(wafZoneID)) wafZoneID = selectedIDs[0] || '';
+      show('block');
+    } else if (act === 'saveWatch') {
+      const form = box.querySelector('form');
+      const p = readPass(form);
+      if (p.error) { show('block', p.error); return; }
+      await savePayload({ read_token: readToken, zone_ids: selectedIDs, passphrase: p.passphrase }, 'block');
+    }
+  });
+
+  return {
+    open(nextT, nextD) {
+      [t, d] = [nextT, nextD];
+      readToken = '';
+      savedPass = '';
+      checkedZones = [];
+      selectedIDs = [];
+      missing = [];
+      wafZoneID = d.cf_setup?.waf_zone_id || '';
+      show('watch');
+    },
+  };
+}

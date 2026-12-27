@@ -119,7 +119,7 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 			}
 		}
 		snap.EnforcementEnabled = true
-		snap.ConfiguredMode = string(rep.ConfiguredMode)
+		snap.ConfiguredMode, snap.LimitMode = string(rep.ConfiguredMode), string(rep.LimitMode)
 		snap.EffectiveMode = string(rep.EffectiveMode)
 		snap.Stopped = rep.Stopped
 		if rep.EffectiveMode == containment.ModeApproveOnly { // no other mode needs an answer
@@ -130,6 +130,10 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 			Edge:   c.cfg.EnforceRT.edge,
 			AIApps: c.cfg.EnforceRT.aiApps,
 		}
+	} else if c.cfg.Enforcer != nil { // nothing can be blocked yet. The mode is about the agents
+		snap.ConfiguredMode, snap.LimitMode = string(rep.ConfiguredMode), string(rep.LimitMode)
+		snap.EffectiveMode, snap.Stopped = string(rep.EffectiveMode), rep.Stopped
+		snap.Channels.Edge = c.cfg.Config != nil && c.cfg.Config.Cloudflare.WAF.Enabled
 	} else if c.cfg.Config != nil {
 		snap.EnforcementEnabled = c.cfg.Config.EnforcementEnabled()
 		snap.ConfiguredMode = c.cfg.Config.EnforcementMode()

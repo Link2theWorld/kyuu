@@ -51,6 +51,15 @@ const (
 	ChatKindUpdate = "update" // one agent's result
 	ChatKindLead   = "lead"   // the lead agent's answer
 	ChatKindAction = "action" // an enforcement action; its status comes from HomeResponse.Actions
+	ChatKindAsk    = "ask"    // a tool that waits for a person's answer
+)
+
+// States of a ChatAsk.
+const (
+	ChatAskWaiting = "waiting"
+	ChatAskYes     = "yes"
+	ChatAskNo      = "no"
+	ChatAskOver    = "over" // timed out, or the run ended before an answer
 )
 
 var (
@@ -86,7 +95,18 @@ type ChatMessage struct {
 	Link   string            `json:"to,omitempty"`    // page to open
 	Alert  string            `json:"alert,omitempty"` // alert whose commands to show
 	Action string            `json:"action,omitempty"`
+	Ask    *ChatAsk          `json:"ask,omitempty"`
 	At     string            `json:"at"`
+}
+
+// ChatAsk is one question about a tool the team wants to run. Act is a core.AgentAct and Cost a copy key.
+type ChatAsk struct {
+	ID     string `json:"id"`
+	Tool   string `json:"tool"`
+	Server string `json:"server"`
+	Act    string `json:"act"`
+	Cost   string `json:"cost"`
+	State  string `json:"state"`
 }
 
 // ChatSummary is one row in the conversation list.
@@ -102,6 +122,7 @@ type ChatSummary struct {
 	Archived  bool     `json:"archived,omitempty"`
 	Kept      bool     `json:"kept,omitempty"`    // a person took it out of the archive, so only a person puts it back
 	Over      bool     `json:"over,omitempty"`    // the incident was dealt with
+	Ask       bool     `json:"ask,omitempty"`     // a question in the conversation waits for an answer
 	Attacks   []string `json:"attacks,omitempty"` // intrusions of the incident that the conversation has told about
 }
 
@@ -110,6 +131,7 @@ type Chat struct {
 	ChatSummary
 	Agents   map[string]ChatAgent `json:"agents"`
 	Messages []ChatMessage        `json:"messages"`
+	Code     string               `json:"code,omitempty"` // the folder with source code that the agents may read
 }
 
 // ChatEngine is one AI the lead agent can use. State is "ready", "set", "local", "missing", "key" or "none".
@@ -137,6 +159,9 @@ type ChatRequest struct {
 	Text   string `json:"text"`
 	Topic  string `json:"topic,omitempty"`
 	Lang   string `json:"lang,omitempty"`
+	// Code is a folder with source code that the agents may read from now on. Nil keeps what the chat has, and an empty
+	// one takes it away.
+	Code *string `json:"code,omitempty"`
 }
 
 // ChatController runs Web Console conversations. It is separate from ConsoleController so a
@@ -151,6 +176,7 @@ type ChatController interface {
 	SetIntrusionStep(ctx context.Context, id string, step int, done bool, actor string) error
 	// SetIntrusionApart takes an intrusion out of its incident, or puts it back.
 	SetIntrusionApart(ctx context.Context, id string, apart bool) error
+	AnswerAsk(ctx context.Context, chatID, askID string, yes bool, actor string) error
 	Chats() []ChatSummary
 	Chat(id string) (Chat, error)
 	Send(ctx context.Context, req ChatRequest, actor string) (Chat, error)
@@ -234,6 +260,10 @@ func (s *Server) handleAPIChats(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Topic = escapeUntrustedField(req.Topic, 120)
+		if req.Code != nil && *req.Code != "" && !s.takesAPIKey(r) {
+			s.writeJSONError(w, http.StatusForbidden, "A folder is chosen on the computer that runs KYUU")
+			return
+		}
 		if err := s.recordConsoleLedger("dashboard.chat.send", firstNonEmpty(req.ChatID, "new"), actor, map[string]string{"topic": req.Topic}); err != nil {
 			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
 			return
@@ -250,6 +280,33 @@ func (s *Server) handleAPIChats(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c, err := s.cfg.Chat.Stop(id)
+		if err != nil {
+			s.writeChatError(w, err)
+			return
+		}
+		s.writeJSON(w, http.StatusOK, c)
+	case strings.HasPrefix(verb, "asks/"):
+		askID := strings.TrimPrefix(verb, "asks/")
+		if askID == "" || strings.Contains(askID, "/") {
+			s.writeJSONError(w, http.StatusNotFound, "Not found")
+			return
+		}
+		var req struct {
+			Yes bool `json:"yes"`
+		}
+		if err := decodeJSONBody(w, r, &req, maxChatBodyBytes); err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.recordConsoleLedger("dashboard.chat.ask", id, actor, map[string]string{"ask": askID, "yes": strconv.FormatBool(req.Yes)}); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		if err := s.cfg.Chat.AnswerAsk(r.Context(), id, askID, req.Yes, actor); err != nil {
+			s.writeChatError(w, err)
+			return
+		}
+		c, err := s.cfg.Chat.Chat(id)
 		if err != nil {
 			s.writeChatError(w, err)
 			return

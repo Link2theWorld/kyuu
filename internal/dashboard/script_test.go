@@ -283,7 +283,7 @@ let home = homes.unread;
 const hash = '#protection';
 `+openPage+showPage+`
 for (const [interactive, enabled, limit, hint] of [
-  [true, false, 'auto', true], [true, true, 'observe', true], [true, true, 'approve_only', false], [true, true, 'auto', false], [false, true, 'observe', false],
+  [true, false, 'auto', false], [true, false, 'observe', true], [true, true, 'observe', true], [true, true, 'approve_only', false], [true, true, 'auto', false], [false, true, 'observe', false],
 ]) {
   const text = await show({ ...homes.unread, interactive, blocking: { ...homes.unread.blocking, enabled, limit, mode: 'observe' } }, '#protection');
   assert.equal(text.includes('enforcement:\n  mode: approve_only'), hint, limit + ' ' + interactive);

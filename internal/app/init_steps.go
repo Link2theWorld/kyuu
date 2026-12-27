@@ -120,7 +120,7 @@ func initNextSteps(g GlobalOptions, cfg *core.Config, keys map[string]sshKey, lo
 			recordedTitle += ". One of them must be the host key the onboarding script printed"
 		} else {
 			account := firstNonEmpty(t.SSHUser, collectors.DefaultSSHCollectorUser)
-			copyTitle, runTitle := "Copy the two scripts to the server", "Run the onboarding script on the server"
+			copyTitle, runTitle := "Copy the three scripts to the server", "Run the onboarding script on the server"
 			login, sudo := logins[t.ID], "sudo "
 			if login == "" && account != collectors.DefaultSSHCollectorUser {
 				login = account
@@ -133,7 +133,7 @@ func initNextSteps(g GlobalOptions, cfg *core.Config, keys map[string]sshKey, lo
 			if login == "root" {
 				sudo = ""
 			}
-			add(copyScripts, StepOnKYUU, copyTitle, scp(login, targetInitScriptName, collectScriptName))
+			add(copyScripts, StepOnKYUU, copyTitle, scp(login, targetInitScriptName, collectScriptName, lookScriptName))
 			add(runScript, StepOnKYUU, runTitle,
 				fmt.Sprintf(`ssh -t%s %s "%ssh %s --pubkey '%s'"`, sshPort, shellArg(login+"@"+host), sudo, targetInitScriptName, key.authorizedKey()))
 			if account != collectors.DefaultSSHCollectorUser {

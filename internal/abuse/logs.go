@@ -27,18 +27,19 @@ var (
 )
 
 // parts returns the files of a log that have lines from after since, the newest first: the log itself and what log rotation
-// put aside.
-func parts(path string, since time.Time) []string {
+// put aside. hasOlder reports whether log rotation kept a file from before since.
+func parts(path string, since time.Time) ([]string, bool) {
 	dir, base := filepath.Split(path)
 	entries, err := os.ReadDir(cmp.Or(dir, "."))
 	if err != nil {
-		return []string{path}
+		return []string{path}, false
 	}
 	type part struct {
 		path string
 		last time.Time
 	}
 	var older []part
+	hasOlder := false
 	ext := filepath.Ext(base)
 	for _, e := range entries {
 		name := e.Name()
@@ -49,8 +50,12 @@ func parts(path string, since time.Time) []string {
 				continue
 			}
 		}
-		if info, err := e.Info(); err == nil && info.Mode().IsRegular() && info.ModTime().After(since) {
-			older = append(older, part{filepath.Join(dir, name), info.ModTime()})
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+			if info.ModTime().After(since) {
+				older = append(older, part{filepath.Join(dir, name), info.ModTime()})
+			} else {
+				hasOlder = true
+			}
 		}
 	}
 	slices.SortFunc(older, func(a, b part) int { return b.last.Compare(a.last) })
@@ -58,14 +63,18 @@ func parts(path string, since time.Time) []string {
 	for _, p := range older {
 		out = append(out, p.path)
 	}
-	return out
+	return out, hasOlder
 }
 
-// eachDay calls fn with the logs of about a day, the oldest first. What it could not read comes back in the first result.
-func (o Options) eachDay(ctx context.Context, fn func(access, ssh []string) error) (anomaly.LogErrors, error) {
+// eachDay calls fn with the logs of about a day, the oldest first. What it could not read comes back in the first result,
+// and hasOlder reports whether rotation kept any file older than Since.
+func (o Options) eachDay(ctx context.Context, fn func(access, ssh []string) error) (anomaly.LogErrors, bool, error) {
+	hasOlder := false
 	split := func(paths []string) (days [][]string) {
 		for _, path := range paths {
-			for i, p := range parts(path, o.Since) {
+			list, older := parts(path, o.Since)
+			hasOlder = hasOlder || older
+			for i, p := range list {
 				if i == len(days) {
 					days = append(days, nil)
 				}
@@ -80,10 +89,10 @@ func (o Options) eachDay(ctx context.Context, fn func(access, ssh []string) erro
 		failed, err := readDay(ctx, day(access, i), day(ssh, i), fn)
 		unread = append(unread, failed...)
 		if err != nil {
-			return unread, err
+			return unread, hasOlder, err
 		}
 	}
-	return unread, nil
+	return unread, hasOlder, nil
 }
 
 func day(days [][]string, i int) []string {

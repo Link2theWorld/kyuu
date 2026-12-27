@@ -484,7 +484,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	return res, nil
 }
 
-// WriteTargetOnboardingScripts writes kyuu-target-init.sh, kyuu-readonly-collect.sh and kyuu-enforce.sh (0755),
+// WriteTargetOnboardingScripts writes kyuu-target-init.sh, kyuu-readonly-collect.sh, kyuu-look.sh and kyuu-enforce.sh (0755),
 // and kyuu-target-init.ps1 and kyuu-windows-collect.ps1 for Windows hosts (0644), to dir.
 func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorPath string, err error) {
 	initBytes, collectBytes, err := LoadOnboardingScripts()
@@ -501,6 +501,11 @@ func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorP
 	}
 	if err := os.WriteFile(collectorPath, collectBytes, 0o755); err != nil {
 		return "", "", err
+	}
+	if lookBytes, ok := loadScriptAsset(lookScriptName); ok {
+		if err := os.WriteFile(filepath.Join(dir, lookScriptName), lookBytes, 0o755); err != nil {
+			return "", "", err
+		}
 	}
 	if enforceBytes, ok := loadEnforceScript(); ok {
 		if err := os.WriteFile(filepath.Join(dir, "kyuu-enforce.sh"), enforceBytes, 0o755); err != nil {

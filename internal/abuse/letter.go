@@ -37,6 +37,7 @@ const (
 type Draft struct {
 	core.AbuseReport
 	Attackers []Attacker
+	Summary   string // optional short factual opening written and checked before use
 }
 
 // Group asks the registry about each attacker and makes one report for each network, at most limit of them. Attackers who did
@@ -143,6 +144,10 @@ func (d Draft) Letter(sender, from, attachment string) string {
 		line("Form: %s", d.Form)
 		line("")
 		line("This network takes reports only on its website, about one address at a time. Below is a text for each.")
+		if s := strings.TrimSpace(d.Summary); s != "" {
+			line("")
+			line("%s", s)
+		}
 		for _, a := range d.Attackers {
 			line("")
 			line("")
@@ -184,6 +189,10 @@ func (d Draft) Letter(sender, from, attachment string) string {
 	}
 	line("%s in your network attacked my server. All times are UTC.", who)
 	line("")
+	if s := strings.TrimSpace(d.Summary); s != "" {
+		line("%s", s)
+		line("")
+	}
 	for _, s := range src[:min(len(src), maxInLetter)] {
 		line("%s", s.Address)
 		d.about(line, s)
@@ -239,8 +248,8 @@ func (d Draft) about(line func(string, ...any), s core.AbuseSource) {
 func (d Draft) Evidence() string {
 	var b strings.Builder
 	b.WriteString("Lines of the logs of my server. All times are UTC. A line has the time, the address that connected, what it asked for,\n" +
-		"the answer of the server and how the client called itself. The names and addresses of my server and values that can be\n" +
-		"passwords are left out.\n")
+		"the answer of the server and how the client called itself, as far as they are known. The names and addresses of my\n" +
+		"server and values that can be passwords are left out.\n")
 	for _, a := range d.Attackers {
 		fmt.Fprintf(&b, "\n%s: %s %s", a.Address, count(a.Count, "line", "lines"), span(a.AbuseSource))
 		if a.Count > len(a.Lines) {

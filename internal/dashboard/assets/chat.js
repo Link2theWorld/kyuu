@@ -1,12 +1,12 @@
 // Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
-import { addresses, because, cost, ending, lines, requests, unsettled } from './blocking.js';
+import { addresses, askCode, because, cost, ending, lines, requests, unsettled } from './blocking.js';
 import { html, putEach, renew } from './html.js';
 import { COPY_KEYS } from './i18n.js';
 
-export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response'];
-const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse' };
-const DOING = { lead: 'gLead', surface: 'gSurface', identity: 'gIdentity', deception: 'gDeception', forensics: 'gForensics', response: 'gResponse' };
-const ICON = { surface: 'globe', identity: 'person', deception: 'file', forensics: 'box', response: 'wrench' };
+export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response', 'code', 'guard', 'report'];
+const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse', code: 'aCode', guard: 'aGuard', report: 'aReport' };
+const DOING = { lead: 'gLead', surface: 'gSurface', identity: 'gIdentity', deception: 'gDeception', forensics: 'gForensics', response: 'gResponse', code: 'gCode', guard: 'gGuard', report: 'gReport' };
+const ICON = { surface: 'globe', identity: 'person', deception: 'file', forensics: 'box', response: 'wrench', code: 'code', guard: 'block', report: 'mail' };
 const STATUS = { idle: ['sIdle', ''], work: ['sWork', 'work'], done: ['sDone', 'good'], ask: ['sAsk', 'soon'], fail: ['sFail', 'soon'], todo: ['waits', 'intr'] };
 const GROUPS = ['incident', 'fix', 'check', 'talk'];
 // What the server adds to the conversation of an incident by itself.
@@ -23,7 +23,7 @@ const ENDED = {
   drafted: 'xDraft', simulated: 'xDry', refused: 'xRefused', failed: 'xFailed',
 };
 
-export function createChat({ api, icon, mark, copy, alertById, plan, again, when, reason, offers, menus, onChange, still }) {
+export function createChat({ api, icon, mark, copy, alertById, plan, again, when, reason, offers, menus, dialog, onChange, still }) {
   let t;
   let d;
   let list = [];
@@ -37,6 +37,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   let writing = ''; // the answer that the AI is at
   let typed = 0; // characters of it on the page
   let typing;
+  let folder; // source code for the next message, where the person changed it
   const c = { draft: '' };
 
   function blank() {
@@ -63,6 +64,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   }
   async function open(id) {
     if (!await show(api(`chats/${id}`))) return;
+    folder = undefined;
     openAgent = null;
     history = false;
   }
@@ -115,7 +117,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     if (sending) return;
     sending = true;
     try {
-      await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID }));
+      await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID, code: folder }));
+      folder = undefined;
     } finally {
       sending = false;
     }
@@ -159,12 +162,21 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   // when the click was for another page.
   c.click = async (k, guard) => {
     if (k.conv) return guard(() => open(k.conv));
+    if (k.askId) return guard(async () => {
+      await api(`chats/${current.id}/asks/${encodeURIComponent(k.askId)}`, { yes: k.answer === 'yes' });
+      await Promise.all([loadList(), show(api(`chats/${current.id}`))]);
+    });
     if (k.ask) return guard(() => send(t(k.ask), QUESTIONS[k.ask], current.id));
     if ('send' in k) return guard(c.send);
     if ('stop' in k) return guard(async () => { await show(api(`chats/${current.id}/stop`, {})); await loadList(); });
+    if ('code' in k) {
+      const next = await askCode(t, dialog(), codeNow());
+      if (next !== undefined) folder = next;
+      return true;
+    }
     if ('respond' in k) return guard(respond);
     if ('archive' in k) return guard(async () => { await show(api(`chats/${current.id}/archive`, { done: !current.archived })); await loadList(); });
-    if ('new' in k) { latest++; stopWriting(); current = blank(); history = false; openAgent = null; }
+    if ('new' in k) { latest++; stopWriting(); current = blank(); folder = undefined; history = false; openAgent = null; }
     else if ('history' in k) history = !history;
     else if ('shelf' in k) shelf = !shelf;
     else if (k.agent) openAgent = openAgent === k.agent ? null : k.agent;
@@ -199,7 +211,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
 
   /* ---------- Views ---------- */
   const pill = (s) => html`<span class="pill ${STATUS[s][1]}">${t(STATUS[s][0])}</span>`;
-  const asking = (v) => (v.actions || []).some((id) => actionById(id)?.status === 'pending');
+  const asking = (v) => v.ask || (v.actions || []).some((id) => actionById(id)?.status === 'pending');
   const stateOf = (v) => (v.running ? 'work' : asking(v) ? 'ask' : v.failed ? 'fail' : incidentIn(v)?.handled === false ? 'todo' : 'done');
   const dot = { work: 'work', ask: 'soon', fail: 'soon', done: 'good', todo: 'intr' };
   const fix = (id) => {
@@ -207,8 +219,23 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     return a ? plan(a, a.host) : '';
   };
 
+  // A tool the team wants to run, or the one quiet line it leaves after the answer.
+  const askCard = (a) => {
+    if (!a) return '';
+    const say = (prefix, other) => (COPY_KEYS.includes(prefix + a.tool) ? t(prefix + a.tool) : other);
+    const what = [say('u:', a.tool), a.server].filter(Boolean).join(' · ');
+    if (a.state === 'waiting') {
+      const cost = say('uc:', COPY_KEYS.includes(a.cost) ? t(a.cost) : '');
+      const buttons = d.interactive ? html`<div><button class="btn" data-ask-id="${a.id}" data-answer="yes">${t('askAllow')}</button><button class="btn quiet" data-ask-id="${a.id}" data-answer="no">${t('askSkip')}</button></div>` : '';
+      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${what}</b>${cost ? html`<p>${cost}</p>` : ''}${buttons}</div>`;
+    }
+    const word = a.state === 'yes' ? t('askedYes') : a.state === 'no' ? t('askedNo') : t('askedOver');
+    return html`<div class="did off">${icon(a.state === 'yes' ? 'check' : 'block', 18)}<span>${what} · ${word}</span></div>`;
+  };
+
   function message(m) {
     const face = html`<i class="face">${mark(24)}</i>`;
+    if (m.k === 'ask') return askCard(m.ask);
     if (m.k === 'me') return html`<div class="me">${line(m.text)}</div>`;
     if (m.k === 'team') return html`<div class="out"><span>${t('teamOut', { n: m.roles.length })}</span>${m.roles.map((r) => html`<span class="chip">${icon(ICON[r], 15)}${t(NAME[r])}${m.goals?.[r] ? html`<span>${m.goals[r]}</span>` : ''}</span>`)}</div>`;
     if (m.k === 'update') return html`<div class="upd"><i>${icon(ICON[m.role], 17)}</i><span><small>${t(NAME[m.role])}</small>${line(m.text)}</span>${icon('check', 17, 2.2)}</div>`;
@@ -250,7 +277,9 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     ? html`<button type="button" class="send stop" data-stop aria-label="${t('stop')}">${icon('stop', 18)}</button>`
     : html`<button type="button" class="send" data-send aria-label="${t('send')}">${icon('up', 20, 2.2)}</button>`);
 
-  const bar = () => html`${menus()}<span>${sendButton()}</span>`;
+  const codeNow = () => folder ?? current.code ?? '';
+  const codeButton = () => (d.takes_code ? html`<button type="button" class="chip-code" data-code aria-label="${t('codeRead')}">${icon('code', 17)}<span>${codeNow().split(/[\\/]/).findLast(Boolean) || t('codeRead')}</span></button>` : '');
+  const bar = () => html`<div>${menus()}${codeButton()}</div><span>${sendButton()}</span>`;
 
   // The log is empty until toEnd.
   c.view = () => html`<div class="chat${history ? ' show-history' : ''}"><aside class="card convs" id="convs" aria-label="${t('chats')}">${convs()}</aside>

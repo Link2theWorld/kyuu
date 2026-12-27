@@ -11,6 +11,8 @@ const (
 	// next to it.
 	targetInitScriptName = "kyuu-target-init.sh"
 	collectScriptName    = "kyuu-readonly-collect.sh"
+	// lookScriptName is installed next to the collector and runs one look on its own.
+	lookScriptName = "kyuu-look.sh"
 	// enforceScriptName is the enforcement helper installed by `kyuu-target-init.sh --enforce`.
 	enforceScriptName = "kyuu-enforce.sh"
 	// windowsInitScriptName sets up the read-only account on Windows hosts.

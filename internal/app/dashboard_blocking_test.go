@@ -149,7 +149,7 @@ func TestConsoleChangesTheListOfTheOwner(t *testing.T) {
 	}
 }
 
-// "Watch only" is in effect as soon as it is stored. A server that does not answer is no reason to refuse it: the page
+// "Read only" is in effect as soon as it is stored. A server that does not answer is no reason to refuse it: the page
 // goes on to show what is left there.
 func TestWatchOnlyDoesNotNeedEveryServer(t *testing.T) {
 	ctx := context.Background()

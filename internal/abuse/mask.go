@@ -28,17 +28,72 @@ var (
 	// reUserInfo finds the name and password in front of a host.
 	reUserInfo = regexp.MustCompile(`(://)[^/\s@]+@`)
 	reAddress  = regexp.MustCompile(`(?:\d{1,3}\.){3}\d{1,3}|[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?:(?:\d{1,3}\.){3}\d{1,3})?`)
+	// reDecoySegment matches path segments that would tell an attacker a page was a decoy.
+	reDecoySegment = regexp.MustCompile(`(?i)^(?:kyuu[-_]?)?(?:canary|decoy|honeypot|trap|tarpit)s?$`)
 )
 
 // mask takes out of a log line what neither the network nor the attacker should learn from a report, which some networks
-// pass on: the addresses and names of the servers, and secrets.
+// pass on: the addresses and names of the servers, decoy tokens, and secrets.
 type mask struct {
-	names *regexp.Regexp
-	own   []netip.Prefix
+	names  *regexp.Regexp
+	tokens *regexp.Regexp
+	own    []netip.Prefix
 }
 
-func newMask(names []string, own []netip.Prefix) mask {
-	return mask{names: anyOf(names), own: own}
+func newMask(names []string, own []netip.Prefix, tokens []string) mask {
+	return mask{names: anyOf(names), tokens: anyToken(tokens), own: own}
+}
+
+// anyToken matches decoy tokens anywhere in a line. It is nil without one.
+func anyToken(tokens []string) *regexp.Regexp {
+	var parts []string
+	seen := make(map[string]bool)
+	for _, tok := range tokens {
+		tok = strings.TrimSpace(tok)
+		if len(tok) < 4 || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		parts = append(parts, regexp.QuoteMeta(tok))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	slices.SortFunc(parts, func(a, b string) int { return len(b) - len(a) })
+	return regexp.MustCompile(strings.Join(parts, "|"))
+}
+
+// MaskDecoyPath replaces any path segment that holds a decoy token or names a decoy/canary endpoint.
+// Paths like "/.env" that hold neither stay intact.
+func MaskDecoyPath(raw string, tokens []string) string {
+	path, query, hasQuery := strings.Cut(strings.TrimSpace(raw), "?")
+	if path == "" {
+		return ""
+	}
+	tokRe := anyToken(tokens)
+	segs := strings.Split(path, "/")
+	for i, seg := range segs {
+		if seg == "" {
+			continue
+		}
+		if reDecoySegment.MatchString(seg) {
+			// A path under /canary/... or /decoy/... reveals internal structure after that segment too.
+			segs = append(segs[:i], removed)
+			hasQuery = false
+			break
+		}
+		if tokRe != nil && tokRe.MatchString(seg) {
+			segs[i] = tokRe.ReplaceAllString(seg, removed)
+		}
+	}
+	out := strings.Join(segs, "/")
+	if hasQuery {
+		if tokRe != nil {
+			query = tokRe.ReplaceAllString(query, removed)
+		}
+		out += "?" + query
+	}
+	return out
 }
 
 // anyOf matches the names of servers as whole words. It is nil without one.
@@ -60,6 +115,9 @@ func anyOf(names []string) *regexp.Regexp {
 func (m mask) text(s, host string, limit int) string {
 	if len(s) > 4*limit {
 		s = s[:4*limit]
+	}
+	if m.tokens != nil {
+		s = m.tokens.ReplaceAllString(s, removed)
 	}
 	s = reUserInfo.ReplaceAllString(s, "${1}"+removed+"@")
 	s = reSecretParam.ReplaceAllString(s, "${1}"+removed)
@@ -91,7 +149,13 @@ func (m mask) text(s, host string, limit int) string {
 func (m mask) line(l anomaly.LogLine) string {
 	at := l.At.UTC().Format(time.DateTime)
 	if !l.SSH {
-		return fmt.Sprintf(`%s  %s  "%s %s"  %d  "%s"`, at, l.IP, m.text(l.Method, "", 16), m.text(l.Target, l.Host, maxTargetText), l.Status, m.text(l.UserAgent, l.Host, maxAgentText))
+		if l.Method == "" {
+			return fmt.Sprintf(`%s  %s  %s`, at, l.IP, m.text(l.Target, l.Host, maxTargetText))
+		}
+		if l.Status > 0 {
+			return fmt.Sprintf(`%s  %s  "%s %s"  %d  "%s"`, at, l.IP, m.text(l.Method, "", 16), m.text(l.Target, l.Host, maxTargetText), l.Status, m.text(l.UserAgent, l.Host, maxAgentText))
+		}
+		return fmt.Sprintf(`%s  %s  "%s %s"  "%s"`, at, l.IP, m.text(l.Method, "", 16), m.text(l.Target, l.Host, maxTargetText), m.text(l.UserAgent, l.Host, maxAgentText))
 	}
 	// Nothing says which of the accounts exist: a line about one that does not looks the same.
 	what := "closed the connection before it logged in"
