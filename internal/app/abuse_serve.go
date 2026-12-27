@@ -69,8 +69,9 @@ func (s *abuseService) desk() (*abuseDesk, AbuseOptions) {
 	return &abuseDesk{g, s.cfg, s.store}, opts
 }
 
-// start has work done, unless something is being done already. It returns at once.
-func (s *abuseService) start(what, initialStep string, work func() error) error {
+// start has work done, unless something is being done already. It returns at once, and calls each of then when it can
+// take more work.
+func (s *abuseService) start(what, initialStep string, work func() error, then ...func()) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Working != "" {
@@ -89,6 +90,9 @@ func (s *abuseService) start(what, initialStep string, work func() error) error 
 			s.state.Failed = what
 		}
 		s.mu.Unlock()
+		for _, f := range then {
+			f()
+		}
 		if err != nil && s.ctx.Err() == nil {
 			s.say(" KYUU abuse · error · " + core.SanitizeUntrustedText(err.Error(), 240))
 		}
@@ -104,22 +108,19 @@ func (s *abuseService) prepareNow(ctx context.Context, req dashboard.AbusePrepar
 	if err != nil {
 		return nil, err
 	}
-	type result struct {
-		out *AbusePrepared
-		err error
-	}
-	done := make(chan result, 1)
+	var out *AbusePrepared
+	var failed error
+	done := make(chan struct{})
 	if err := s.start(dashboard.AbusePreparing, dashboard.AbuseStepRead, func() error {
-		out, err := s.prepare(ctx, opts)
-		done <- result{out, err}
-		return err
-	}); err != nil {
+		out, failed = s.prepare(ctx, opts)
+		return failed
+	}, func() { close(done) }); err != nil {
 		return nil, err
 	}
 	s.news()
 	select {
-	case r := <-done:
-		return r.out, r.err
+	case <-done:
+		return out, failed
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

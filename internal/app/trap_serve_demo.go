@@ -1616,8 +1616,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	run.ready(boundAddr, activeDashAddr)
 	audits.start()
+	watch := run.watch // run gets another one when serve starts again
 	go func() {
-		c := run.watch.next(ctx, g, abuseSvc.key, writeOut, func(asks bool) {
+		c := watch.next(ctx, g, abuseSvc.key, writeOut, func(asks bool) {
 			locked.Store(asks)
 			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Passphrase prompt in the terminal"})
 		})
