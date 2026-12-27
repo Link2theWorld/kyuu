@@ -352,7 +352,10 @@ func RunChatOps(ctx context.Context, g GlobalOptions, opts ChatOpsOptions) error
 	}
 	attachEnforcementCallbacks(rt, g, cfg, vault, ledger, nil)
 	rt.discord.Lost = func(err error) {
-		_, _ = fmt.Fprintln(g.stdout(), lostDiscord(err))
+		_, _ = fmt.Fprintln(g.stdout(), lostChat("Discord", err))
+	}
+	rt.slack.Lost = func(err error) {
+		_, _ = fmt.Fprintln(g.stdout(), lostChat("Slack", err))
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -428,6 +431,6 @@ func RunChatOps(ctx context.Context, g GlobalOptions, opts ChatOpsOptions) error
 	return retErr
 }
 
-func lostDiscord(err error) string {
-	return " KYUU chatops · no connection to Discord, trying again · " + core.SanitizeUntrustedText(err.Error(), 200)
+func lostChat(service string, err error) string {
+	return " KYUU chatops · no connection to " + service + ", trying again · " + core.SanitizeUntrustedText(err.Error(), 200)
 }

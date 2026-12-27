@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -49,7 +50,23 @@ type SlackApp struct {
 	AllowlistTTL          time.Duration
 	NowFunc               func() time.Time
 	HTTPClient            *http.Client
+	Lost                  func(error) // called when the connection is lost and does not come back at once
 }
+
+// ErrSlackRefused means that Slack does not let the app in, and that trying again changes nothing.
+var ErrSlackRefused = errors.New("chatops(slack): Slack refuses the app")
+
+// slackPassing are the errors of apps.connections.open that end by themselves.
+var slackPassing = map[string]bool{
+	"internal_error": true, "fatal_error": true, "service_unavailable": true, "request_timeout": true,
+	"ratelimited": true, "rate_limited": true, "team_added_to_org": true,
+}
+
+// Waits between two connections.
+var (
+	slackRetryFirst = time.Second
+	slackRetryMost  = 5 * time.Minute
+)
 
 // BuildInteractiveFindingCard renders a Slack Block Kit payload for a finding with interactive buttons:
 // "Create GitHub issue", "Sync to Linear", and "Allowlist".
@@ -203,7 +220,11 @@ func (s *SlackApp) OpenConnectionURL(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("chatops(slack): apps.connections.open status %d", resp.StatusCode)
+		err := fmt.Errorf("chatops(slack): apps.connections.open status %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return "", errors.Join(ErrSlackRefused, err)
+		}
+		return "", err
 	}
 	var parsed struct {
 		OK    bool   `json:"ok"`
@@ -214,7 +235,11 @@ func (s *SlackApp) OpenConnectionURL(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("chatops(slack): decode apps.connections.open: %w", err)
 	}
 	if !parsed.OK || strings.TrimSpace(parsed.URL) == "" {
-		return "", fmt.Errorf("chatops(slack): apps.connections.open error: %s", core.SanitizeUntrustedText(parsed.Error, 120))
+		err := fmt.Errorf("chatops(slack): apps.connections.open error: %s", core.SanitizeUntrustedText(parsed.Error, 120))
+		if parsed.Error != "" && !slackPassing[parsed.Error] {
+			return "", errors.Join(ErrSlackRefused, err)
+		}
+		return "", err
 	}
 	return strings.TrimSpace(parsed.URL), nil
 }
@@ -226,41 +251,55 @@ type slackSocketEnvelope struct {
 }
 
 // RunSocketMode opens an outbound WebSocket via apps.connections.open, acknowledges Socket Mode envelopes,
-// and dispatches interactive Block Kit actions until ctx is canceled (zero public callback URL required).
+// and dispatches interactive Block Kit actions (zero public callback URL required). It connects again after
+// a lost connection, and returns only when ctx ends or Slack refuses the app.
 func (s *SlackApp) RunSocketMode(ctx context.Context) error {
-	for {
+	if s == nil {
+		return errors.New("chatops(slack): nil app")
+	}
+	if _, err := notifiers.ResolveVaultSecret(s.Vault, s.AppTokenVaultRef); err != nil {
+		return fmt.Errorf("chatops(slack): %w", err)
+	}
+	told := false
+	for wait := slackRetryFirst; ; wait = min(2*wait, slackRetryMost) {
+		began := time.Now()
+		wsURL, err := s.OpenConnectionURL(ctx)
+		if err == nil {
+			err = s.serveSocketConn(ctx, wsURL)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		wsURL, err := s.OpenConnectionURL(ctx)
-		if err != nil {
+		if errors.Is(err, ErrSlackRefused) {
 			return err
 		}
-		reconnect, err := s.serveSocketConn(ctx, wsURL)
-		if ctx.Err() != nil {
+		if time.Since(began) > slackRetryMost {
+			wait, told = slackRetryFirst, false
+		}
+		if err != nil && wait > slackRetryFirst && !told && s.Lost != nil {
+			told = true
+			s.Lost(err)
+		}
+		select {
+		case <-ctx.Done():
 			return ctx.Err()
+		case <-time.After(wait/2 + rand.N(wait)):
 		}
-		if reconnect {
-			continue
-		}
-		return err
 	}
 }
 
-func (s *SlackApp) serveSocketConn(ctx context.Context, wsURL string) (reconnect bool, err error) {
+// serveSocketConn serves one connection until it ends. nil means that Slack asked for a new one.
+func (s *SlackApp) serveSocketConn(ctx context.Context, wsURL string) error {
 	ws, err := DialWebSocket(ctx, wsURL, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer ws.Close()
 
 	for {
 		msg, err := ws.ReadMessage(ctx)
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return false, nil
-			}
-			return false, err
+			return err
 		}
 		var env slackSocketEnvelope
 		if err := json.Unmarshal(msg, &env); err != nil {
@@ -273,7 +312,7 @@ func (s *SlackApp) serveSocketConn(ctx context.Context, wsURL string) (reconnect
 		case "hello":
 			continue
 		case "disconnect":
-			return true, nil
+			return nil
 		case "interactive", "block_actions":
 			reply, _ := s.HandleInteractionPayload(ctx, env.Payload)
 			s.postResponseURLIfPresent(ctx, env.Payload, reply)

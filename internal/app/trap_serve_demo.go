@@ -1279,7 +1279,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			return err
 		}
 		attachEnforcementCallbacks(chatRuntime, g, cfg, vault, ledger, ownerRT)
-		chatRuntime.discord.Lost = func(err error) { writeOut(lostDiscord(err)) }
+		chatRuntime.discord.Lost = func(err error) { writeOut(lostChat("Discord", err)) }
+		chatRuntime.slack.Lost = func(err error) { writeOut(lostChat("Slack", err)) }
 		defer func() {
 			cancel()
 			chatRuntime.discord.Close()
@@ -1469,7 +1470,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		if cfg.ChatOps.Slack.Enabled {
 			writeOut(" KYUU chatops · Slack Socket Mode outbound session active")
 			go func() {
-				if sErr := chatRuntime.slack.RunSocketMode(ctx); sErr != nil && !errors.Is(sErr, context.Canceled) {
+				sErr := chatRuntime.slack.RunSocketMode(ctx)
+				switch {
+				case errors.Is(sErr, chatops.ErrSlackRefused): // a token that was reset does not end the rest
+					writeOut(" KYUU chatops · no connection to Slack · " + core.SanitizeUntrustedText(sErr.Error(), 200))
+				case sErr != nil && !errors.Is(sErr, context.Canceled):
 					errCh <- sErr
 				}
 			}()
