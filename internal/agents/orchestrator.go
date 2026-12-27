@@ -37,6 +37,15 @@ type OrchestratorConfig struct {
 	Redactor *llm.Redactor
 }
 
+// levelsOf returns how much thought each specialist gives to its task.
+func levelsOf(tasks []SpecialistTask) map[AgentRole]llm.Level {
+	out := make(map[AgentRole]llm.Level, len(tasks))
+	for _, t := range tasks {
+		out[t.Agent] = t.Level
+	}
+	return out
+}
+
 // Orchestrator decomposes a single-target blue-team mission across six specialized agents
 // over a shared Blackboard with dynamic escalation, parallel DAG stage execution,
 // two-layer semantic redaction, and deterministic --no-llm fallback.
@@ -180,6 +189,7 @@ func (o *Orchestrator) RunMission(ctx context.Context, req MissionRequest) (*Mis
 		Clock:             missionClock,
 		Language:          req.Language,
 		Known:             req.Known,
+		Levels:            levelsOf(req.Tasks),
 		Look:              o.providers.Look,
 		Lent:              o.providers.Lent,
 		Permit:            o.providers.Permit,
@@ -394,8 +404,9 @@ func (o *Orchestrator) runPlannedTeam(ctx context.Context, rt *AgentRuntime, bb 
 	return o.executeDAGStage(ctx, rt, bb, finalStage, clock, ledgerHook)
 }
 
-// runTasks runs only the specialists that tasks names. Forensics and deception build on what surface and identity
-// find, so they go second. Response goes last.
+// runTasks runs only the specialists that tasks names. They work side by side when they can look at the servers
+// themselves. Otherwise forensics and deception build on what surface and identity find, so they go second. Response
+// goes last.
 func (o *Orchestrator) runTasks(ctx context.Context, rt *AgentRuntime, bb *Blackboard, tasks []SpecialistTask, clock func() time.Time, ledgerHook func(security.LedgerEntry)) error {
 	byRole := make(map[AgentRole]SpecialistTask, len(tasks))
 	for _, t := range tasks {
@@ -416,7 +427,11 @@ func (o *Orchestrator) runTasks(ctx context.Context, rt *AgentRuntime, bb *Black
 		st.Parallel = len(st.Tasks) > 1
 		return []DAGStage{st}
 	}
-	stages := append(stage("look", RoleSurface, RoleIdentity, RoleCode, RoleGuard, RoleReport), stage("dig", RoleForensics, RoleDeception)...)
+	first, second := []AgentRole{RoleSurface, RoleIdentity, RoleCode, RoleGuard, RoleReport}, []AgentRole{RoleForensics, RoleDeception}
+	if rt.LLMEnabled() && rt.look != nil {
+		first, second = append(first, second...), nil
+	}
+	stages := append(stage("look", first...), stage("dig", second...)...)
 	stages = append(stages, stage("respond", RoleResponse)...)
 	bb.RecordDAG(ExecutionDAG{Phase: 1, RecommendedMode: bb.Mode(), Reason: "The specialists that the request needs", Stages: stages}, false)
 	for _, st := range stages {

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,7 @@ const (
 	bridgeTokenEnv = "KYUU_BRIDGE_TOKEN"
 	// toolCallTimeout leaves a person time to answer before a tool runs.
 	toolCallTimeout = 12 * time.Minute
+	cliTimeout      = 2 * time.Minute
 )
 
 type cliClient struct {
@@ -63,22 +65,44 @@ func (c *cliClient) Model() string {
 	return c.model
 }
 
-// Build requests of one turn. Only the already-redacted prompt goes on stdin.
-// Disable external tools, project instructions and session persistence where
-// supported. The temporary working directory contains no KYUU files.
-func (c *cliClient) request(req CompletionRequest) ([]string, []byte, error) {
-	prompt := "Answer only the supplied request. Do not use tools or read files.\n" + req.SystemPrompt
-	tools := req.Tools
-	if tools != nil {
-		if !CanUseTools(c.provider) {
-			return nil, nil, fmt.Errorf("llm: %s cannot use the tools of KYUU", c.provider)
-		}
-		prompt = req.SystemPrompt
+// choice is what a request runs with: its own model, or else that of kyuu.yaml.
+func (c *cliClient) choice(req CompletionRequest) Choice {
+	out := req.Choice
+	if out.Model == "" {
+		out.Model = c.model
+	}
+	// Both end up in the arguments of a program.
+	if strings.HasPrefix(out.Model, "-") || strings.ContainsAny(out.Model, "\r\n\x00") {
+		out.Model = ""
+	}
+	if !slices.Contains(usualEfforts, out.Effort) {
+		out.Effort = ""
+	}
+	return out
+}
+
+func (c *cliClient) named(choice Choice) string { return firstText(choice.Model, c.Model()) }
+
+func (c *cliClient) prompt(req CompletionRequest) string {
+	prompt := req.SystemPrompt
+	if req.Tools == nil {
+		prompt = "Answer only the supplied request. Do not use tools or read files.\n" + prompt
 	}
 	if req.MaxTokens > 0 {
 		prompt += fmt.Sprintf("\nLimit the answer to %d tokens.", req.MaxTokens)
 	}
-	prompt += "\n\n" + req.UserPrompt
+	return prompt + "\n\n" + req.UserPrompt
+}
+
+// Build requests of one turn. Only the already-redacted prompt goes on stdin.
+// Disable external tools, project instructions and session persistence where
+// supported. The temporary working directory contains no KYUU files.
+func (c *cliClient) request(req CompletionRequest, codexLimits []string) ([]string, []byte, error) {
+	tools := req.Tools
+	if tools != nil && !CanUseTools(c.provider) {
+		return nil, nil, fmt.Errorf("llm: %s cannot use the tools of KYUU", c.provider)
+	}
+	prompt, choice := c.prompt(req), c.choice(req)
 	input := []byte(prompt + "\n")
 	var args []string
 	switch c.provider {
@@ -110,19 +134,18 @@ func (c *cliClient) request(req CompletionRequest) ([]string, []byte, error) {
 			args = append(args, "--resume", req.Session.ID)
 		}
 	case ProviderCodex:
-		args = []string{"exec", "--skip-git-repo-check", "--sandbox", "read-only",
-			"--ignore-user-config", "--json", "-c", "features.shell_tool=false", "-c", "features.unified_exec=false"}
+		args = append([]string{"exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ignore-user-config", "--json"}, codexLimits...)
+		search := "disabled"
 		if tools != nil {
 			args = append(args, "-c", "mcp_servers."+bridgeName+".url="+strconv.Quote(tools.URL),
 				"-c", "mcp_servers."+bridgeName+".bearer_token_env_var="+strconv.Quote(bridgeTokenEnv),
 				"-c", "mcp_servers."+bridgeName+`.default_tools_approval_mode="approve"`,
 				"-c", "mcp_servers."+bridgeName+".tool_timeout_sec="+strconv.Itoa(int(toolCallTimeout.Seconds())))
-			search := "disabled"
 			if tools.Search {
 				search = "live"
 			}
-			args = append(args, "--web-search", search)
 		}
+		args = append(args, "--web-search", search)
 		if req.Session == nil {
 			args = append(args, "--ephemeral")
 		}
@@ -142,10 +165,16 @@ func (c *cliClient) request(req CompletionRequest) ([]string, []byte, error) {
 	default:
 		return nil, nil, errors.New("llm: unknown CLI provider")
 	}
-	if c.model != "" {
-		args = append(args, "--model", c.model)
+	if choice.Model != "" {
+		args = append(args, "--model", choice.Model)
+	}
+	if choice.Effort != "" && c.provider != ProviderCodex {
+		args = append(args, "--effort", choice.Effort)
 	}
 	if c.provider == ProviderCodex {
+		if choice.Effort != "" {
+			args = append(args, "-c", "model_reasoning_effort="+strconv.Quote(choice.Effort))
+		}
 		if req.Session != nil && req.Session.ID != "" {
 			args = append(args, "resume", req.Session.ID)
 		}
@@ -245,7 +274,19 @@ func (t *ToolAccess) writeConfig() (file string, remove func(), err error) {
 }
 
 func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
-	limit, env := 2*time.Minute, cliEnvironment()
+	var limits []string
+	if c.provider == ProviderCodex {
+		if req.Session != nil && req.Tools == nil {
+			if resp, err := c.completeOnServer(ctx, req); !errors.Is(err, errCodexServer) {
+				return resp, err
+			}
+		}
+		var err error
+		if limits, err = codexLimits(ctx, c.path); err != nil {
+			return CompletionResponse{}, err
+		}
+	}
+	limit, env := cliTimeout, cliEnvironment()
 	if req.Tools != nil {
 		access := *req.Tools // the caller's stays as it is
 		file, remove, err := access.writeConfig()
@@ -259,7 +300,7 @@ func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (Comple
 		}
 		env = append(env, bridgeTokenEnv+"="+access.Token, fmt.Sprintf("MCP_TOOL_TIMEOUT=%d", toolCallTimeout.Milliseconds()))
 	}
-	args, input, err := c.request(req)
+	args, input, err := c.request(req, limits)
 	if err != nil {
 		return CompletionResponse{}, err
 	}
@@ -287,7 +328,7 @@ func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (Comple
 	if err := output.take(output.pending); err != nil {
 		return CompletionResponse{}, err
 	}
-	resp, err := reply.response(c.Model(), string(input))
+	resp, err := reply.response(c.named(c.choice(req)), string(input))
 	if err == nil && req.Session != nil && reply.session != "" {
 		req.Session.ID = reply.session
 	}

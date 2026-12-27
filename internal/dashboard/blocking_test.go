@@ -262,7 +262,7 @@ const rules = [
   { id: 'web-1', at: at(-2), read: true, ledger: 7, rules: 7, differ: 0, why: '', logins: '' },
   { id: 'web-2', at: at(-1), read: true, ledger: 5, rules: 5, differ: 0, why: '', logins: '' },
 ];
-let text = await show({ ...same, blocking: blocking({ rules, active: 12, auto: 12, wrong: 1 }) }, '#protection');
+let text = await show({ ...same, blocking: blocking({ rules, active: 12, auto: 12, wrong: 1 }) }, '#protection/blocked');
 assert.ok(text.includes('12 in the records, 12 on the servers, difference 0'), text);
 assert.ok(text.includes('Compared 2 minutes ago'), 'the time is not that of the oldest check');
 assert.ok(text.includes('12 automatic blocks in 30 days, 1 wrong'));
@@ -275,23 +275,23 @@ text = await show({ ...same, blocking: blocking({ rules: [
   { id: 'web-4', at: '', read: false, ledger: 0, rules: 0, differ: 0, why: 'login', logins: '' },
   { id: 'web-5', at: at(-1), read: true, ledger: 1, rules: 0, differ: 1, why: 'other', logins: '' },
   { id: 'web-6', at: at(-1), read: true, ledger: 0, rules: 0, differ: 0, why: '', logins: 'old_script' },
-] }) }, '#protection');
+] }) }, '#protection/blocked');
 for (const s of ['8 in the records, 7 on the servers, difference 1',
   'web-3', t('w:unreachable') + ' · Last read 5 hours ago', 'web-4', t('w:login') + ' · Not read yet',
   'web-5', 'Difference 1 · Run kyuu enforce status for the reason', 'web-6', t('oldScript', { host: 'web-6' })]) assert.ok(text.includes(s), 'lacks ' + s + '\n' + text);
 
-text = await show({ ...same, blocking: blocking({ rules: [{ ...rules[0], read: false, at: '', why: 'unreachable' }] }) }, '#protection');
+text = await show({ ...same, blocking: blocking({ rules: [{ ...rules[0], read: false, at: '', why: 'unreachable' }] }) }, '#protection/blocked');
 assert.ok(!text.includes('difference'), 'numbers without a server that was read');
-text = await show({ ...same, blocking: blocking() }, '#protection');
+text = await show({ ...same, blocking: blocking() }, '#protection/blocked');
 assert.ok(!text.includes('difference') && !text.includes('automatic blocks'), 'numbers without a server');
 
 // What makes the firewall of a Mac read the rules is on the page until a block works there.
 const pf = { pf_setup: ['turn on', 'load'], pf_undo: ['turn off'] };
-text = await show({ ...same, blocking: blocking({ ...pf, rules: [{ ...rules[0], read: false, why: 'pf' }] }) }, '#protection');
+text = await show({ ...same, blocking: blocking({ ...pf, rules: [{ ...rules[0], read: false, why: 'pf' }] }) }, '#protection/blocked');
 for (const s of [t('pfUnread').slice(0, -1), 'turn on\nload', 'turn off']) assert.ok(text.includes(s), 'lacks ' + s + '\n' + text);
 const failed = block('a1', { status: 'failed', can_rollback: false, failure: 'pf' });
-assert.ok((await show({ ...same, actions: [failed], blocking: blocking(pf) }, '#protection')).includes('turn on'));
-assert.ok(!(await show({ ...same, actions: [block('a2'), failed], blocking: blocking(pf) }, '#protection')).includes('turn on'));
+assert.ok((await show({ ...same, actions: [failed], blocking: blocking(pf) }, '#protection/blocked')).includes('turn on'));
+assert.ok(!(await show({ ...same, actions: [block('a2'), failed], blocking: blocking(pf) }, '#protection/blocked')).includes('turn on'));
 `)
 }
 
@@ -307,31 +307,30 @@ func TestPageAsksOnceAboutAnAttack(t *testing.T) {
 	}
 	runScript(t, "const homes = "+missedHomes(t)+blockingPage+openPage+showPage+`
 const wait = (id, more) => block(id, { status: 'pending', can_rollback: false, can_approve: true, can_deny: true, ...more });
-const asks = (attacks, actions, more) => show({ ...same, actions, blocking: blocking({ attacks, waiting: actions.length, ...more }) }, '#protection');
+const asks = (attacks, actions) => show({ ...same, actions, blocking: blocking({ attacks, waiting: actions.length }) }, '#protection/waiting');
 const many = { id: 'atk_000000000001', host: 'web-1', deed: 'got_in', requests: 2, sources: 2, blocked: '', working: false, failure: '' };
 const two = [wait('a1', { attack: many.id, deed: 'got_in', reason: 'approve_only_mode' }), wait('a2', { attack: many.id, deed: 'got_in' }), wait('a3', { reason: 'undone_before' })];
 let text = await asks([many], two);
-const list = (s) => s.slice(s.indexOf('Waiting for you')).split('</section>')[0];
 assert.ok(text.includes('Block 2 addresses that attack web-1') && text.includes('Attacked, then signed in') && text.includes('It stays signed in after a block'), text);
-assert.equal(list(text).split('data-verb="approve"').length - 1, 2, 'an attack and a request alone each have one button');
-assert.ok(list(text).includes('data-id="atk_000000000001"') && !list(text).includes('data-id="a1"'));
+assert.equal(text.split('data-verb="approve"').length - 1, 2, 'an attack and a request alone each have one button');
+assert.ok(text.includes('data-id="atk_000000000001"') && !text.includes('data-id="a1"'));
 text = await asks([{ ...many, working: true }], two.slice(0, 2));
-assert.ok(text.includes('Blocking them now') && !list(text).includes('data-verb'), text);
+assert.ok(text.includes('Blocking them now') && !text.includes('data-verb'), text);
 text = await asks([{ ...many, blocked: 'host' }], two.slice(0, 2));
-assert.ok(!list(text).includes('data-verb="approve"') && list(text).includes('data-verb="deny"'), text);
+assert.ok(!text.includes('data-verb="approve"') && text.includes('data-verb="deny"'), text);
 text = await asks([{ ...many, requests: 1, sources: 1 }], two.slice(0, 1));
-assert.ok(list(text).includes('data-id="a1"') && !text.includes('Approve all'), text);
-text = await asks([], [], { allowed: [{ id: many.id, host: 'web-1', deed: 'passwords', until: at(120) }] });
+assert.ok(text.includes('data-id="a1"') && !text.includes('Approve all'), text);
+text = await show({ ...same, blocking: blocking({ allowed: [{ id: many.id, host: 'web-1', deed: 'passwords', until: at(120) }] }) }, '#protection/blocked');
 assert.ok(text.includes('New addresses that attack web-1 are blocked') && text.includes('Ends in 2 hours') && text.includes('data-verb="deny"'), text);
 
 for (const reason of `+string(reasons)+`) {
-  const card = list(await asks([], [wait('a1', { reason, owner: null })]));
-  const plain = list(await asks([], [wait('a1', { reason: 'nothing' })]));
+  const card = (await asks([], [wait('a1', { reason, owner: null })]));
+  const plain = (await asks([], [wait('a1', { reason: 'nothing' })]));
   if (reason !== 'owner_address') assert.notEqual(card.replace(/<p>.*?<\/p>/, ''), plain.replace(/<p>.*?<\/p>/, ''), 'no copy for ' + reason);
 }
 for (const deed of `+string(deeds)+`) {
-  const card = list(await asks([], [wait('a1', { deed, reason: 'nothing' })]));
-  assert.notEqual(card, list(await asks([], [wait('a1', { reason: 'nothing' })])), 'no copy for ' + deed);
+  const card = (await asks([], [wait('a1', { deed, reason: 'nothing' })]));
+  assert.notEqual(card, (await asks([], [wait('a1', { reason: 'nothing' })])), 'no copy for ' + deed);
 }
 `)
 }
@@ -340,7 +339,7 @@ func TestPageSaysHowFarAnActionIs(t *testing.T) {
 	runScript(t, "const homes = "+missedHomes(t)+blockingPage+openPage+showPage+`
 const card = async (more) => {
   const waiting = more.status === 'pending' ? 1 : 0;
-  const text = await show({ ...same, actions: [block('a1', more)], blocking: blocking({ active: 1 - waiting, waiting }) }, '#protection');
+  const text = await show({ ...same, actions: [block('a1', more)], blocking: blocking({ active: 1 - waiting, waiting }) }, '#protection/' + (waiting ? 'waiting' : 'blocked'));
   return text.slice(text.indexOf('class="acts"')).split('</section>')[0];
 };
 for (const [more, shown, never] of [
@@ -363,14 +362,14 @@ for (const [more, shown, never] of [
 }
 
 // The counts are of all, the list is not.
-const many = await show({ ...same, actions: [block('a1')], blocking: blocking({ active: 133 }) }, '#protection');
-assert.ok(many.includes('>133</b>') && many.includes(t('more', { n: 132 })));
+const many = { ...same, actions: [block('a1')], blocking: blocking({ active: 133 }) };
+assert.ok((await show(many, '#protection')).includes('>133</b>') && (await show(many, '#protection/blocked')).includes(t('more', { n: 132 })));
 
 // What was wrong stays on the page.
 const wrong = await show({ ...same, blocking: blocking({ auto: 3, wrong: 3 }), actions: [
   block('a1', { status: 'rolled_back', auto: true, ended: 'mistake' }), block('a2', { status: 'rolled_back', auto: true, ended: 'owner' }),
   block('a3', { status: 'rolled_back', auto: true, ended: 'worse' }), block('a4', { status: 'rolled_back', auto: true, ended: 'manual', subject: '198.51.100.8' }),
-] }, '#protection');
+] }, '#protection/blocked');
 for (const s of ['Blocked by mistake, undone', 'Your address, undone', 'The server or a site stopped answering, undone']) assert.ok(wrong.includes(s), 'lacks ' + s);
 assert.ok(!wrong.includes('198.51.100.8'), 'an ordinary undo counts as wrong');
 `)
@@ -385,7 +384,7 @@ const owners = [
   { address: '203.0.113.8', how: 'visitors', account: '', server: '', last: at(-60) },
 ];
 const rules = [{ id: 'web-9', at: at(-1), read: true, ledger: 0, rules: 0, differ: 0, why: '', logins: 'journal' }];
-const mine = (d) => show(d, '#protection').then((text) => text.slice(text.indexOf('These are you')));
+const mine = (d) => show(d, '#protection/owners').then((text) => text.slice(text.indexOf('These are you')));
 let text = await mine({ ...same, blocking: blocking({ owners, rules }) });
 for (const s of ['KYUU asks you before it blocks these addresses', '203.0.113.5', 'Logged in to web-1 with a key · Last seen 2 hours ago', 'Logged in to web-2 now, with a password<', 'Added by hand<',
   'web-9', 'The login records cannot be read', 'data-owner="203.0.113.5"', 'data-owner=""']) assert.ok(text.includes(s), 'lacks ' + s + '\n' + text);
@@ -394,7 +393,7 @@ assert.ok(shared.includes('203.0.113.8') && !own.includes('203.0.113.8'), 'an ad
 text = await mine({ ...same, interactive: false, blocking: blocking({ owners }) });
 assert.ok(text.includes('203.0.113.5') && !text.includes('data-owner'), 'a read-only page offers changes');
 assert.ok((await mine({ ...same, blocking: blocking() })).includes('None of your addresses is known yet'));
-assert.ok(!(await show({ ...same, blocking: blocking({ enabled: false }) }, '#protection')).includes('These are you'), 'a KYUU that blocks nothing asks for addresses');
+assert.ok(!(await show({ ...same, blocking: blocking({ enabled: false }) }, '#protection')).includes('#protection/owners'), 'a KYUU that blocks nothing asks for addresses');
 
 // Buttons ask first, and send what the person chose.
 const answer = (value, typed) => { page.ask = { showModal() { this.returnValue = value; queueMicrotask(() => this.onclose()); }, querySelector: () => ({ value: typed }) }; };

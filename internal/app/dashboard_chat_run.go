@@ -15,6 +15,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/agents"
 	"github.com/Link2theWorld/kyuu/internal/codecopy"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
@@ -43,8 +44,8 @@ const (
 type chatRun struct {
 	c      *dashboardChat
 	id     string
-	asked  string // when the question came
 	text   string
+	more   []string // what the person wrote since. dashboardChat.mu guards it
 	lang   string
 	actor  string
 	cancel context.CancelCauseFunc
@@ -60,6 +61,10 @@ type chatRun struct {
 	seen     map[string]any    // decoys and intrusions, for the specialists
 	letters  bool              // reports to networks wait for the person
 	wrote    time.Time
+	by       *dashboard.ChatBy // who wrote the last answer
+	level    llm.Level         // of the work
+	engine   string            // the key of the picks
+	judged   bool              // the question is whether something is safe
 }
 
 /* ---------- Writing to the conversation ---------- */
@@ -88,12 +93,61 @@ func copyText(key string, vars ...string) *dashboard.ChatText {
 	return t
 }
 
-// write shows an answer on the page while the AI writes it. Each part holds the whole answer so far.
+// write shows an answer on the page while the AI writes it. Each part holds the whole answer so far, and after says
+// which message it follows.
 func (r *chatRun) write(answer string) {
-	if now := time.Now(); r.c.cfg.Publish != nil && now.Sub(r.wrote) >= chatWriteInterval {
-		r.wrote = now
-		r.c.cfg.Publish(dashboard.StreamEvent{Kind: dashboard.StreamChatText, Data: map[string]any{"chat_id": r.id, "at": r.asked, "text": answer}})
+	now := time.Now()
+	if r.c.cfg.Publish == nil || now.Sub(r.wrote) < chatWriteInterval {
+		return
 	}
+	r.wrote = now
+	r.c.mu.Lock()
+	after := ""
+	if ch := r.c.findLocked(r.id); ch != nil && len(ch.Messages) > 0 {
+		after = strconv.Itoa(len(ch.Messages)) + " " + ch.Messages[len(ch.Messages)-1].At
+	}
+	r.c.mu.Unlock()
+	r.c.cfg.Publish(dashboard.StreamEvent{Kind: dashboard.StreamChatText, Data: map[string]any{"chat_id": r.id, "after": after, "text": answer}})
+}
+
+// tell posts what the AI wrote.
+func (r *chatRun) tell(answer, link string) {
+	r.post(dashboard.ChatMessage{Kind: dashboard.ChatKindLead, Text: &dashboard.ChatText{Raw: answer}, Link: link, By: r.by})
+}
+
+// stage says what the lead agent does now.
+func (r *chatRun) stage(key string) {
+	r.edit(func(ch *dashboard.Chat) {
+		a := ch.Agents[chatRoleLead]
+		a.State, a.Text = dashboard.ChatAgentWork, copyText(key)
+		ch.Agents[chatRoleLead] = a
+	})
+}
+
+// thinks remembers which model a request of the lead agent goes to.
+func (r *chatRun) thinks(level llm.Level) *dashboard.ChatBy {
+	r.by = r.c.by(r.engine, r.c.choice(r.engine, level), r.ai.Client.Model())
+	return r.by
+}
+
+// answerer is the level that writes answers: that of the work, or that of a judgement.
+func (r *chatRun) answerer() llm.Level {
+	if r.judged && r.level != llm.LevelDeep {
+		return llm.LevelJudge
+	}
+	return r.level
+}
+
+// takeMore adds what the person wrote meanwhile to the question.
+func (r *chatRun) takeMore() bool {
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	if len(r.more) == 0 {
+		return false
+	}
+	r.text = strings.Join(append([]string{r.text}, r.more...), "\n")
+	r.more = nil
+	return true
 }
 
 func (r *chatRun) say(text *dashboard.ChatText, link string) {
@@ -104,16 +158,20 @@ func (r *chatRun) say(text *dashboard.ChatText, link string) {
 func (r *chatRun) report(role string, text *dashboard.ChatText) {
 	r.edit(func(ch *dashboard.Chat) {
 		a := ch.Agents[role]
-		a.State, a.Text = dashboard.ChatAgentDone, text
+		a.State, a.Text, a.Now = dashboard.ChatAgentDone, text, nil
 		ch.Agents[role] = a
-		r.c.addLocked(ch, dashboard.ChatMessage{Kind: dashboard.ChatKindUpdate, Role: role, Text: text})
+		m := dashboard.ChatMessage{Kind: dashboard.ChatKindUpdate, Role: role, Text: text}
+		if text != nil && text.Raw != "" {
+			m.By = a.By
+		}
+		r.c.addLocked(ch, m)
 	})
 }
 
 func (r *chatRun) agent(role, state, tool string) {
 	r.edit(func(ch *dashboard.Chat) {
 		a := ch.Agents[role]
-		a.State = state
+		a.State, a.Now = state, nil
 		if tool != "" && (len(a.Tools) == 0 || a.Tools[len(a.Tools)-1] != tool) {
 			a.Tools = append(append([]string(nil), a.Tools...), tool)
 		}
@@ -139,7 +197,11 @@ func (r *chatRun) start(ctx context.Context, topic string) (err error) {
 			r.c.dropSession(r.id)
 		}
 	}()
-	r.agent(chatRoleLead, dashboard.ChatAgentWork, "")
+	r.stage("gThink")
+	r.c.mu.Lock()
+	r.engine = r.c.engineLocked()
+	r.c.mu.Unlock()
+	r.c.loadModels(ctx, r.engine)
 	ai, cfg, leadErr := r.c.lead(r.id)
 	if leadErr != nil {
 		r.aiFailed(leadErr)
@@ -175,9 +237,15 @@ func (r *chatRun) start(ctx context.Context, topic string) (err error) {
 		err = r.check(ctx, home, work)
 	case dashboard.ChatTopicTop:
 		r.top(home)
+		if r.judged {
+			r.explain(ctx, home)
+		}
 	case dashboard.ChatTopicIntrusion:
 		if id == "" {
 			r.intrusions(home)
+			if r.judged {
+				r.explain(ctx, home)
+			}
 			break
 		}
 		r.say(copyText("lNoIntr"), "")
@@ -197,13 +265,17 @@ func (r *chatRun) start(ctx context.Context, topic string) (err error) {
 		r.say(copyText("lHelp"), "")
 	}
 	if answer != "" {
-		r.say(&dashboard.ChatText{Raw: answer}, "")
+		r.tell(answer, "")
 	}
 	if err == nil {
 		err = ctx.Err()
 	}
 	if err == nil {
-		r.agent(chatRoleLead, dashboard.ChatAgentDone, "")
+		r.edit(func(ch *dashboard.Chat) {
+			a := ch.Agents[chatRoleLead]
+			a.State, a.Text, a.Now = dashboard.ChatAgentDone, nil, nil
+			ch.Agents[chatRoleLead] = a
+		})
 	}
 	return err
 }
@@ -224,7 +296,12 @@ func (r *chatRun) route(ctx context.Context, home dashboard.HomeResponse) (topic
 	if r.ai == nil {
 		return guessTopic(r.text, home, r.about()), guessWork(r.text, home), ""
 	}
-	d, err := r.ai.Route(ctx, r.text, chatLanguage(r.lang), r.facts(home))
+	r.thinks(llm.LevelRoute)
+	// The model that sorts the message is a small one, unless the AI has only one.
+	small := r.c.choice(r.engine, llm.LevelRoute) != r.c.choice(r.engine, llm.LevelJudge)
+	picked := r.c.choice(r.engine, llm.LevelRoute) != r.c.choice(r.engine, llm.LevelQuick)
+	r.judged = small && llm.Judges(r.text)
+	d, err := r.ai.Route(ctx, r.text, chatLanguage(r.lang), r.facts(home), !r.judged && !picked)
 	if err != nil {
 		if ctx.Err() != nil {
 			return "", work, ""
@@ -232,15 +309,37 @@ func (r *chatRun) route(ctx context.Context, home dashboard.HomeResponse) (topic
 		r.aiFailed(err)
 		return guessTopic(r.text, home, r.about()), guessWork(r.text, home), ""
 	}
-	r.usedAI = true
-	if d.Topic == "answer" && d.Answer != "" {
-		return "", work, d.Answer
+	r.usedAI, r.level = true, d.Level
+	if small && (llm.Judges(d.Answer) || d.Topic == dashboard.ChatTopicTop || d.Topic == dashboard.ChatTopicIntrusion) {
+		r.judged, d.Answer = true, ""
+	}
+	if d.Topic == "answer" {
+		if d.Answer != "" {
+			return "", work, d.Answer
+		}
+		if d.Say != "" {
+			r.tell(d.Say, "")
+		}
+		if d = r.conclude(ctx, home, false); d.Answer != "" || ctx.Err() != nil {
+			return "", work, d.Answer
+		}
+		return "help", work, ""
+	}
+	if d.Say != "" {
+		r.tell(d.Say, "")
 	}
 	work = r.planned(d, home, nil)
 	if d.Topic == dashboard.ChatTopicCheck && len(work.tasks) == 0 {
 		work = guessWork(r.text, home)
 	}
 	topic = d.Topic
+	if _, open := openIntrusion(home, r.about()); topic == dashboard.ChatTopicIntrusion && d.ID == "" && !open && r.canLook() {
+		// No decoy was used, but that does not say that nobody is in.
+		topic = dashboard.ChatTopicCheck
+		if len(work.tasks) == 0 {
+			work.tasks = []agents.SpecialistTask{{Agent: agents.RoleForensics, Objective: r.text, Level: llm.LevelNormal}}
+		}
+	}
 	if id := strings.TrimSpace(d.ID); id != "" && (topic == dashboard.ChatTopicIntrusion || topic == dashboard.ChatTopicAlert) {
 		topic += ":" + id
 	}
@@ -313,6 +412,14 @@ func alertHasAccount(rule string) bool {
 
 var chatDecoys = map[string]string{"dEnv": "settings file with a key", "dDoc": "document", "dWeb": "web address", "dKey": "cloud key"}
 
+// chatTime writes a time the way the person reads it.
+func chatTime(at string) string {
+	if when, err := time.Parse(time.RFC3339, at); err == nil {
+		return when.Local().Format("2006-01-02 15:04 MST")
+	}
+	return at
+}
+
 func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 	out := llm.ChatFacts{Audit: home.Audit, Blocking: home.Blocking.Mode, Intrusions: []llm.ChatIntrusion{}, Decoys: []llm.ChatDecoy{}, Alerts: []llm.ChatAlert{}, Servers: []llm.ChatServer{}}
 	for _, x := range home.Intrusions {
@@ -320,11 +427,7 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 		for _, done := range x.Steps {
 			handled = handled && done
 		}
-		at := x.At
-		if when, err := time.Parse(time.RFC3339, x.At); err == nil {
-			at = when.Local().Format("2006-01-02 15:04 MST")
-		}
-		out.Intrusions = append(out.Intrusions, llm.ChatIntrusion{ID: x.ID, Incident: x.Incident, Host: x.Host, IP: x.IP, At: at, Handled: handled})
+		out.Intrusions = append(out.Intrusions, llm.ChatIntrusion{ID: x.ID, Incident: x.Incident, Host: x.Host, IP: x.IP, At: chatTime(x.At), Handled: handled})
 	}
 	out.About = r.about()
 	for _, in := range home.Incidents {
@@ -350,16 +453,26 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 			out.NotChecked = append(out.NotChecked, llm.ChatGap{Kind: core.SourceKindTarget, ID: s.ID, Why: s.Why})
 			continue
 		}
-		srv := llm.ChatServer{ID: s.ID, OS: s.OS, NotRead: s.Unread}
+		srv := llm.ChatServer{ID: s.ID, OS: s.OS, NotRead: s.Unread, Login: r.loginTo(s.ID)}
 		for _, p := range s.Open {
 			srv.Open = append(srv.Open, strings.TrimPrefix(p.Name, "p:")+" "+strconv.Itoa(p.Port))
 		}
 		out.Servers = append(out.Servers, srv)
 	}
+	if out.Honeypots = home.Honeypots.Summary(); out.Honeypots != nil {
+		out.Honeypots.Read = chatTime(out.Honeypots.Read)
+		for i := range out.Honeypots.Notable {
+			s := &out.Honeypots.Notable[i]
+			s.First, s.Last = chatTime(s.First), chatTime(s.Last)
+		}
+	}
 	for _, m := range home.Missed {
 		out.NotChecked = append(out.NotChecked, llm.ChatGap{Kind: m.Kind, ID: m.ID, Why: m.Why})
 	}
 	r.seen = map[string]any{"decoys": out.Decoys, "intrusions": out.Intrusions}
+	if out.Honeypots != nil {
+		r.seen["honeypots"] = out.Honeypots.Servers
+	}
 	r.c.mu.Lock()
 	defer r.c.mu.Unlock()
 	if ch := r.c.findLocked(r.id); ch != nil {
@@ -387,10 +500,34 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 	return out
 }
 
+// canLook says whether there is a server that a specialist can look at.
+func (r *chatRun) canLook() bool {
+	return r.c.cfg.Config != nil && slices.ContainsFunc(r.c.cfg.Config.Targets, func(t core.TargetConfig) bool { return r.loginTo(t.ID) != "" })
+}
+
+// loginTo says how KYUU gets into a server, or nothing when it only has files about it.
+func (r *chatRun) loginTo(id string) string {
+	if r.c.cfg.Config == nil {
+		return ""
+	}
+	for _, t := range r.c.cfg.Config.Targets {
+		if t.ID != id && t.Name != id {
+			continue
+		}
+		switch t.Type {
+		case core.TargetTypeSSH:
+			return "SSH key, read-only account " + firstNonEmpty(t.SSHUser, collectors.DefaultSSHCollectorUser)
+		case core.TargetTypeLocal:
+			return "KYUU runs on it"
+		}
+	}
+	return ""
+}
+
 // explain adds the AI's comment under a result KYUU already stated from its own data.
 func (r *chatRun) explain(ctx context.Context, home dashboard.HomeResponse) {
 	if d := r.conclude(ctx, home, false); d.Answer != "" {
-		r.say(&dashboard.ChatText{Raw: d.Answer}, "")
+		r.tell(d.Answer, "")
 	}
 }
 
@@ -407,7 +544,11 @@ func (r *chatRun) conclude(ctx context.Context, home dashboard.HomeResponse, mor
 	if r.ai == nil || ctx.Err() != nil {
 		return llm.ChatDecision{}
 	}
-	d, err := r.ai.Explain(ctx, r.text, chatLanguage(r.lang), r.facts(home), more)
+	r.takeMore()
+	r.stage("gSum")
+	level := r.answerer()
+	r.thinks(level)
+	d, err := r.ai.Explain(ctx, r.text, chatLanguage(r.lang), r.facts(home), level, more)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.aiFailed(err)
@@ -527,6 +668,7 @@ func (r *chatRun) check(ctx context.Context, home dashboard.HomeResponse, work c
 	all := work
 	for round := 1; ; round++ {
 		if len(work.tasks) > 0 {
+			r.judged = true // what they found is
 			if err := r.send(ctx, home, work); err != nil {
 				return err
 			}
@@ -564,7 +706,7 @@ func (r *chatRun) check(ctx context.Context, home dashboard.HomeResponse, work c
 			link = "protection"
 		}
 		if d.Answer != "" {
-			r.say(&dashboard.ChatText{Raw: d.Answer}, link)
+			r.tell(d.Answer, link)
 		}
 		return nil
 	}
@@ -598,6 +740,12 @@ func (r *chatRun) send(ctx context.Context, home dashboard.HomeResponse, work ch
 	if err != nil {
 		return err
 	}
+	// Facts stay after a server got another name or left.
+	gone, err := r.c.cfg.Store.Uncovered(ctx)
+	if err != nil {
+		return err
+	}
+	facts = slices.DeleteFunc(facts, func(f core.Fact) bool { return slices.Contains(gone, f.TargetID) })
 	results := homeResults(seen)
 	results["forensics"] = func() *dashboard.ChatText { return evidence.traces() }
 	if look := work.without(agents.RoleResponse); len(look.tasks) > 0 {
@@ -660,13 +808,17 @@ func (r *chatRun) sayFound(home dashboard.HomeResponse, work chatWork) {
 			}
 		}
 	}
-	if len(alerts) > 0 {
+	if len(alerts) > 0 && (whole || urgent > 0 || r.ai == nil) { // the AI speaks of the others when they matter
 		r.say(copyText("lFound", "n", strconv.Itoa(len(alerts)), "m", strconv.Itoa(urgent)), "alerts")
 		if !whole && r.ai == nil { // nobody else will name them
 			for _, a := range alerts[:min(len(alerts), maxManualFixes)] {
 				r.sayAlert(a, "")
 			}
 		}
+		r.sayMissed(seen)
+		return
+	}
+	if len(alerts) > 0 {
 		r.sayMissed(seen)
 		return
 	}
@@ -1068,9 +1220,12 @@ func (r *chatRun) mission(
 		client = r.ai.Client
 	}
 
-	goals := make(map[string]string, len(req.Tasks))
+	goals, by := make(map[string]string, len(req.Tasks)), make(map[string]*dashboard.ChatBy, len(req.Tasks))
 	for i, t := range req.Tasks {
 		goals[string(t.Agent)] = t.Objective
+		if r.ai != nil {
+			by[string(t.Agent)] = r.c.by(r.engine, r.c.choice(r.engine, t.Level), r.ai.Client.Model())
+		}
 		if t.Objective == "" {
 			req.Tasks[i].Objective = r.text
 		}
@@ -1096,13 +1251,22 @@ func (r *chatRun) mission(
 			}
 		case agents.TraceAgentStarted:
 			r.agent(role, dashboard.ChatAgentWork, "")
-			if goals[role] != "" {
-				r.edit(func(ch *dashboard.Chat) {
-					a := ch.Agents[role]
+			r.edit(func(ch *dashboard.Chat) {
+				a := ch.Agents[role]
+				if goals[role] != "" {
 					a.Text = &dashboard.ChatText{Raw: goals[role]}
-					ch.Agents[role] = a
-				})
-			}
+				}
+				if role != chatRoleLead {
+					a.By = by[role]
+				}
+				ch.Agents[role] = a
+			})
+		case agents.TraceToolCalled:
+			r.edit(func(ch *dashboard.Chat) {
+				a := ch.Agents[role]
+				a.Now = &dashboard.ChatStep{Tool: ev.Tool, Look: ev.Details["look"], Server: ev.Details["server"], Arg: ev.Details["arg"]}
+				ch.Agents[role] = a
+			})
 		case agents.TraceToolResult:
 			if ev.Details["status"] == "ok" {
 				r.agent(role, dashboard.ChatAgentWork, ev.Tool)

@@ -114,6 +114,7 @@ const T = {
   'y:rule_ask': ['kyuu.yaml 里的规则要求先问你', 'A rule in kyuu.yaml asks you first', 'kyuu.yaml의 규칙에 따라 먼저 확인', 'kyuu.yaml のルールで先に確認します'],
 
   // Addresses that KYUU does not block by itself
+  ownersName: ['你的地址', 'Your addresses', '내 주소', 'あなたのアドレス'],
   yours: ['这些是你', 'These are you', '내 주소', 'あなたのアドレス'],
   asksFirst: ['要拦截这些地址，KYUU 会先问你', 'KYUU asks you before it blocks these addresses', '이 주소를 차단하기 전에 KYUU가 먼저 확인합니다', 'これらのアドレスをブロックする前に KYUU が確認します'],
   noneYours: ['还没有认出你的地址', 'None of your addresses is known yet', '아직 알아낸 내 주소가 없음', 'あなたのアドレスはまだ見つかっていません'],
@@ -217,6 +218,7 @@ export const cost = (t, a) => (a.page_rule ? [about(t, 'p', a.page_rule.engine, 
 export const addresses = (t, a) => a.sources?.length > 1 && html`<details data-fold="${a.id} list"><summary>${say(t, 'showAll')}</summary><p>${a.sources.join(t.at % 3 ? ', ' : '、')}${a.count > a.sources.length ? html` ${t('more', { n: a.count - a.sources.length })}` : ''}</p></details>`;
 
 /* ---------- Addresses ---------- */
+export const ownersName = (t) => say(t, 'ownersName');
 const sign = (t, o) => about(t, 'h', o.how, { server: o.server });
 // A login that is open now has no last time, and an address added by hand was not seen.
 const seen = (t, o, when) => ['key', 'console', 'visitors'].includes(o.how) && say(t, 'lastSeen', { time: when(o.last) });

@@ -53,7 +53,7 @@ No Go toolchain required. Release binaries include CycloneDX 1.5 SBOMs, `SHA256S
 
 ```sh
 # Linux (amd64) — swap linux_amd64 for linux_arm64, darwin_arm64, or darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0/kyuu_v0.11.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.12.0/kyuu_v0.12.0_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # Run the offline 3-host golden lab with a simulated canary intrusion (no servers or Docker needed)
@@ -68,16 +68,16 @@ New to security? Run `./kyuu serve --dashboard` and open <http://127.0.0.1:8787/
 `SHA256SUMS` is signed by KYUU's release workflow. Check the signature, then check the binary against it:
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.12.0"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.11.0" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.12.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # Use the same platform name as the download; on macOS use `shasum -a 256 -c -`
-grep ' kyuu_v0.11.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v0.12.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 Both commands must print `Verified OK` and `kyuu: OK`.
@@ -112,7 +112,7 @@ CGO_ENABLED=0 go build -trimpath -o ./bin/kyuu ./cmd/kyuu
 CGO_ENABLED=0 go install github.com/Link2theWorld/kyuu/cmd/kyuu@latest
 
 # Or build the non-root distroless container image
-docker build -t kyuu:v0.11.0 .
+docker build -t kyuu:v0.12.0 .
 
 # Or launch the intentionally misconfigured Docker Compose target lab inside an isolated VM
 ./kyuu demo --docker
@@ -288,7 +288,7 @@ flowchart LR
 1. **Zero heavy dependencies (SQLite-only):** Pure-Go embedded SQLite (`modernc.org/sqlite`) in WAL mode. The daemon takes about 35 MB of RAM at rest, 85 MB while it reads 200 log lines a second, and up to 190 MB in a flood of 5,000 a second; scan peak stays under 512 MB.
 2. **Deterministic-first, optional LLM (`--no-llm` parity):** Vulnerability matching, reachability grading, Zero Trust scoring, DFIR detection, and Top-5 ranking are 100% deterministic. `--no-llm` emits identical findings, fingerprints, remediation commands, and push order.
 3. **Read-only collection, separate write identity:** Collection uses only restricted read-only credentials. Writes go only through the `kyuu-enforce` identity the operator installs on each target, the opt-in Cloudflare WAF token, the admin keys in `enforcement.ai_apps`, and opt-in `--auto-contain` on the host KYUU runs on. Every write has a rollback, firewall rules expire, and each action is appended to the SHA-256 hash-chain Audit Ledger (`.kyuu/audit_ledger.jsonl`) before it runs. Remediation commands, egress allowlists, account lockdowns, and canary deployment bundles remain human-reviewed command blocks, diffs, or scripts.
-4. **Raw data stays local:** External LLMs and MCP clients never receive raw files, configs, logs, or plaintext secrets. Outbound data passes through two-layer semantic redaction (`IP_PUB_01`, `HOST_01`, `USER_01`, `PATH_01`) with Vault-encrypted local restore.
+4. **Raw data stays local:** Raw files, configs and logs stay out of audits, reports, `kyuu ask` and MCP. An agent in the chat reads single processes, log lines and files, and [source code](docs/FAQ.md#can-the-agents-change-my-servers) after you name a folder; what it reads goes to the AI you chose, with the secrets that KYUU recognises masked. Outbound data passes through two-layer semantic redaction (`IP_PUB_01`, `HOST_01`, `USER_01`, `PATH_01`) with Vault-encrypted local restore.
 5. **Collected data treated as untrusted:** Attacker-controlled `User-Agent` headers, logs, HTTP payloads, and container labels are truncated, escaped, wrapped in non-instruction delimiters, and schema-validated so prompt injection cannot alter severity or remediation commands.
 6. **Parasitic workflow integration:** Alerts and tickets flow into chat, issue trackers, CI, and MCP clients your team already uses.
 
@@ -362,7 +362,7 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 - **Web console (`kyuu serve --dashboard`):** Overview, intrusions, alerts, assets, and protection. Read-only by default (`GET`/`HEAD` only, strict CSP, `X-Frame-Options: DENY`, loopback-only unless Vault bearer token is set).
 - **Levels (`/levels`):** Five short levels for people without a background in security, then the first fix on their own server. The console opens before any server is connected. The map shows a rank from what is done on real servers, and saves it as a picture without names or addresses. The leaderboard is read from the project website when you ask for it. Joining opens a public GitHub issue that you send yourself.
 - **Incidents:** Attacks with the same address, decoy, network or uncommon tool are put into one incident, marked as probably the same people, with the clues listed. An attack can be taken out by hand. Each incident has its own conversation: later attacks join it, and it is archived once every step is done.
-- **Chat (`--dashboard-interactive`):** Ask in plain words and the agent team checks servers, follows a suspicious process on a server step by step, reads the source code of your program, blocks an address, or fixes an alert, with live progress. Three modes: read only, ask me first (the default), and automatic. Blocks can be undone. Reading code sends it to the AI you chose; [details](docs/ARCHITECTURE.md#tools). The request is split into tasks, and only the agents it needs run. Works with the Claude Code, Codex, or Antigravity CLI you are signed in to, Ollama, an API key entered on the page, or the built-in rules. The answer appears while it is written (Codex sends it in one piece). A command-line client keeps the conversation in its own history, with names and addresses masked.
+- **Chat (`--dashboard-interactive`):** Ask in plain words and the agent team checks servers, follows a suspicious process on a server step by step, reads the source code of your program, blocks an address, or fixes an alert, with live progress. Three modes: read only, ask me first (the default), and automatic. Blocks can be undone. Reading code sends it to the AI you chose; [details](docs/ARCHITECTURE.md#tools). The request is split into tasks, and only the agents it needs run. Works with the Claude Code, Codex, or Antigravity CLI you are signed in to, Ollama, an API key entered on the page, or the built-in rules. The answer appears while it is written, and you can add to your message while the agents work. You choose the model from the newest that your AI offers, and a newer version takes its place by itself. How long it thinks follows the task. A command-line client keeps the conversation in its own history, with names and addresses masked.
 
 ### 7. Abuse reports
 
@@ -502,7 +502,7 @@ kyuu ask "Show critical findings" --provider codex
 kyuu defend ./demo/fixtures/host-01 --provider claude-code
 ```
 
-Set `llm.provider` and `llm.no_llm: false` in an existing configuration, removing API-only fields. Use `--llm-model` to override the client's model. Each call sends the redacted request via stdin to a fresh process. Client sign-in, network access, logging and usage charges follow that client's settings. Token budgets count what KYUU sends, by estimate. The console chat leaves the limits of a CLI to its subscription. `--no-llm` disables inference. Registration and inference are independent.
+Set `llm.provider` and `llm.no_llm: false` in an existing configuration, removing API-only fields. Use `--llm-model` to override the client's model. Each call sends the redacted request via stdin to a fresh process. Client sign-in, network access, logging and usage charges follow that client's settings. Codex runs without the apps connected to your ChatGPT account, such as mail and files. Token budgets count what KYUU sends, by estimate. The console chat leaves the limits of a CLI to its subscription. `--no-llm` disables inference. Registration and inference are independent.
 
 Run `kyuu ask` with `--json` to check `llm_used`. A true value means KYUU used the model’s filter plan. A false value means KYUU used the local parser, which also handles budget limits, client errors and invalid replies.
 
@@ -531,7 +531,7 @@ KYUU runs on your Mac or Linux computer and connects to the server over SSH. Rep
 ### 1. Download KYUU
 
 ```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0/kyuu_v0.11.0_linux_amd64" -o kyuu && chmod +x kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.12.0/kyuu_v0.12.0_linux_amd64" -o kyuu && chmod +x kyuu
 ```
 
 Saves KYUU in the current directory, where the other commands run too. Replace `linux_amd64` with `darwin_arm64` on a Mac with Apple silicon, `darwin_amd64` on an Intel Mac, or `linux_arm64` on ARM Linux.
@@ -596,6 +596,30 @@ The script enforces four read-only boundaries:
 2. Installs `/usr/local/bin/kyuu-readonly-collect.sh` and `/usr/local/bin/kyuu-look.sh` (`root:root`, `0755`).
 3. Locks `~kyuu-ro/.ssh/authorized_keys` (`0600`) with `command="/usr/local/bin/kyuu-readonly-collect.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty`.
 4. Installs `/etc/sudoers.d/kyuu-ro` (`0440`, validated with `visudo -cf`) whitelisting only fixed read-only inspection commands, and with `--with-docker-proxy` deploys loopback-only `tecnativa/docker-socket-proxy` (`127.0.0.1:2375`, `POST=0`). KYUU rejects direct `unix:///var/run/docker.sock` URLs because `:ro` socket mounts do not block write API calls.
+
+**Honeypots on a server:** name their logs with `--decoy-log '/srv/honeypot/*.jsonl'`, once for each path or glob. The script writes them to `/etc/kyuu/decoy-logs`, one on each line, which can also be edited by hand. The file and its directory must belong to root, and only root may be able to change them. Each line of a log is one JSON object with:
+
+| Field | First of these names |
+| --- | --- |
+| Time, ISO 8601 or seconds since 1970 | `ts`, `timestamp`, `time`, `@timestamp` |
+| Address of the attacker | `ip`, `src_ip`, `src_host`, `remote_addr` |
+| Port of the honeypot | `port`, `dst_port`, `dest_port`, `local_port` |
+| What was asked for | `method` and `path`, or `eventid`, `event`, `kind` |
+| Tags | `tags`, a list of strings |
+
+Each audit sums up the last 24 hours on the server: addresses, counts, tags and the beginning of up to 5 requests. Bodies stay there. The page **Intrusions** shows the result apart from intrusions. KYUU reads at most the last 30 MB of a log, 60 MB in all and 20 logs, and follows no links.
+
+Two more lines are for fake keys that a honeypot gives to its visitors: `--decoy-keys '/srv/honeypot/keys.jsonl'` names the list of those given away, and `--decoy-uses '/srv/listener/*.jsonl'` the log of the listener that they lead to. In `/etc/kyuu/decoy-logs` they are written as `keys PATH` and `uses PATH`. Both have one JSON object on each line:
+
+| Field | First of these names |
+| --- | --- |
+| Time | as above |
+| Fake key in `keys`, a record without one does not count | `key`, `canary`, `token`, `id` |
+| Fake key in `uses`, a record without one does not count | `tag`, `canary`, `token`, `key`, `initiator_pub` |
+| Address and port in `uses` | as above |
+| Service in `uses` | `chan`, `service`, `protocol`, `event`, `kind` |
+
+KYUU counts the keys and lists the addresses that used one. The keys stay on the server. It reads at most 8 MB of `keys` and 100 MB of `uses`.
 
 To let KYUU block on this host, add `--enforce --enforce-pubkey "<write key>"`; see [Direct blocking](#direct-blocking-v05).
 

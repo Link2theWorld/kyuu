@@ -83,6 +83,22 @@ type ChatAgent struct {
 	State string    `json:"s"`
 	Text  *ChatText `json:"text,omitempty"`
 	Tools []string  `json:"tools,omitempty"`
+	Now   *ChatStep `json:"now,omitempty"`
+	By    *ChatBy   `json:"by,omitempty"`
+}
+
+// ChatStep is the tool that an agent uses at the moment. Look, Server and Arg are those of a look at a server.
+type ChatStep struct {
+	Tool   string `json:"tool"`
+	Look   string `json:"look,omitempty"`
+	Server string `json:"server,omitempty"`
+	Arg    string `json:"arg,omitempty"`
+}
+
+// ChatBy is the model behind an answer, and how long it thinks.
+type ChatBy struct {
+	Model  string `json:"model"`
+	Effort string `json:"effort,omitempty"`
 }
 
 // ChatMessage is one entry in a conversation.
@@ -96,6 +112,7 @@ type ChatMessage struct {
 	Alert  string            `json:"alert,omitempty"` // alert whose commands to show
 	Action string            `json:"action,omitempty"`
 	Ask    *ChatAsk          `json:"ask,omitempty"`
+	By     *ChatBy           `json:"by,omitempty"`
 	At     string            `json:"at"`
 }
 
@@ -141,6 +158,15 @@ type ChatEngine struct {
 	Provider string `json:"provider,omitempty"` // whose API key is set
 	Own      bool   `json:"own,omitempty"`      // the key was entered on the page
 	Daily    int    `json:"daily,omitempty"`    // tokens a day, for an API
+	// Models are those to choose from, for the AI in use, and Model is the one that looks and judges.
+	Models []ChatModel `json:"models,omitempty"`
+	Model  string      `json:"model,omitempty"`
+}
+
+// ChatModel is one model of an AI. One without an ID stands for the default of an AI that does not name it.
+type ChatModel struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // ChatAPI is the API key a person enters on the page. An empty provider is detected from the key.
@@ -169,6 +195,8 @@ type ChatRequest struct {
 type ChatController interface {
 	Engines() (current string, engines []ChatEngine)
 	SetEngine(ctx context.Context, id, actor string) error
+	// SetModel chooses for the AI in use. KYUU chooses how long it thinks, for each task.
+	SetModel(ctx context.Context, id, actor string) error
 	// SetAPI tries an API key, keeps it in the vault and uses it from then on.
 	SetAPI(ctx context.Context, api ChatAPI) error
 	SetBlockingMode(ctx context.Context, mode, actor string) error
@@ -360,7 +388,7 @@ func (s *Server) handleAPIKey(w http.ResponseWriter, r *http.Request) {
 	s.writeHomeAfterChange(w, r)
 }
 
-// handleAPISettings serves POST /api/v1/settings/engine, /api/v1/settings/blocking and /api/v1/settings/api.
+// handleAPISettings serves POST /api/v1/settings/engine, model, blocking and api.
 func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
@@ -381,6 +409,8 @@ func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "engine":
 		apply = s.cfg.Chat.SetEngine
+	case "model":
+		apply = s.cfg.Chat.SetModel
 	case "blocking":
 		apply = s.cfg.Chat.SetBlockingMode
 	default:

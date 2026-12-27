@@ -173,7 +173,7 @@ assert.ok(intrHTML.includes('data-report-event="intrusion:a1b2c3d4e5f6"'), 'miss
 assert.ok(intrHTML.includes('data-report-event="trap:ev-1"'), 'missing event row report button');
 const protHTML = await show(home, '#protection');
 assert.ok(protHTML.includes('data-report-event="attack:atk_0123456789ab"'), 'missing attack row report button');
-assert.ok(protHTML.includes('data-abuse="prepare"'), 'prepare button should show when records exist without logs');
+assert.ok((await show(home, '#protection/reports')).includes('data-abuse="prepare"'), 'prepare button should show when records exist without logs');
 
 // reportEvent is exported and opens the dialog with that event chosen.
 const { reportEvent, updateAbuse } = await import('./abuse.js');

@@ -435,6 +435,9 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 	if live.Kernel != "" {
 		meta.Data["kernel"] = live.Kernel
 	}
+	if live.DecoyLogs {
+		meta.Data[core.HostMetaDecoyLogs] = true
+	}
 	if live.Loaded != nil {
 		meta.Data["package_services_read"] = true
 	}

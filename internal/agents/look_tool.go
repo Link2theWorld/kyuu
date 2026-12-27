@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/target"
 )
@@ -274,4 +275,17 @@ func pathHint(name string) string {
 		return ""
 	}
 	return " (" + strings.Join(hints, ", ") + ")"
+}
+
+// lookDetails says for the trace what a look is at. The person who follows it reads the real names.
+func (rt *AgentRuntime) lookDetails(tool string, args map[string]any) map[string]string {
+	if tool != lookToolName {
+		return nil
+	}
+	args = RestoreToolArgs(rt.redactor, args)
+	text := func(key string) string {
+		s, _ := args[key].(string)
+		return core.SanitizeUntrustedText(s, 80)
+	}
+	return map[string]string{"look": text("look"), "server": text("server"), "arg": text("arg")}
 }

@@ -1,7 +1,7 @@
 // The own server: from the first audit to the first problem that is gone. The data is real, so the bird
 // is the only part of the game here.
 import { NEXT, TEXT } from './copy.js';
-import { alertCopy } from '../alerts.js';
+import { alertCopy, alertRows } from '../alerts.js';
 import { html } from '../html.js';
 import { icon } from '../icons.js';
 import { api, auditButton, canAudit, command, groups, lookUp, missed, missedTitle, named, nameList, plan, undo, unsure, whyMissed } from '../page.js';
@@ -9,6 +9,7 @@ import { SETUP, addButton, againButton, toMine } from '../servers.js';
 import { keep, note, save, t, tx } from './stage.js';
 
 const copy = (a) => alertCopy(a, t.at, t);
+const rows = (alerts) => alertRows(alerts, t.at, t).length; // as the page of the alerts counts them
 // The last level is about what a check finds and can call fixed, not about what the logs show now.
 const problems = (d) => d.alerts.filter((a) => !a.rule.startsWith('live.'));
 // The most urgent first, and of these the ones that say how to fix them.
@@ -89,7 +90,7 @@ const inTerminal = (d) => (canAudit(d) ? html`<p>${t('inTerminal')}</p>` : '');
 const stopped = (d) => html`${inTerminal(d)}${again(d)}`;
 // What the logs show is on a page of its own.
 const inLogs = (d, cls) => {
-  const n = d.alerts.length - problems(d).length;
+  const n = rows(d.alerts.filter((a) => a.rule.startsWith('live.')));
   return n ? html`<p>${tx(TEXT.inLogs, { n })}</p>${toConsole('alerts', cls)}` : '';
 };
 // Under a list of problems: what is not in it.
@@ -140,7 +141,7 @@ export const VIEWS = {
       ${problems(d).some((x) => x.id !== a.id) ? html`<button class="g-link" data-fix="">${tx(TEXT.another)}</button>` : ''}`;
   },
   done(d) {
-    const n = d.alerts.length;
+    const n = rows(d.alerts);
     const rest = n ? html`<p>${tx(TEXT.leftOver, { n })}</p>${gap(d)}${toConsole('alerts')}`
       : d.audit === 'failed' ? html`<h2>${t('firstCheckFailed')}</h2>${stopped(d)}`
         : missed(d).length ? html`<h2>${missedTitle(t, d)}</h2>${misses(d)}${unread(d)}${again(d)}`

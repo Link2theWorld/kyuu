@@ -1474,14 +1474,7 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		}
 		effCfg.LLM.APIKeyVaultRef = ephemeralDefendLLMKeyRef
 		if effCfg.LLM.Provider == "" || effCfg.LLM.Provider == "none" {
-			provider, defaultURL, defaultModel := inferEphemeralLLMDefaults(opts.LLMAPIKey)
-			effCfg.LLM.Provider = provider
-			if effCfg.LLM.BaseURL == "" {
-				effCfg.LLM.BaseURL = defaultURL
-			}
-			if effCfg.LLM.Model == "" {
-				effCfg.LLM.Model = defaultModel
-			}
+			effCfg.LLM.Provider = inferEphemeralLLMProvider(opts.LLMAPIKey)
 		}
 		effCfg.LLM.NoLLM = false
 	}

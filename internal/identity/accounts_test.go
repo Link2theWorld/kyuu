@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,13 +31,21 @@ func sshKey(user, fingerprint string) core.Fact {
 // admin is an administrator with a key that kyuu knows.
 var admin = []core.Fact{account("alex", map[string]any{"sudo_all": true, "has_password": true}), sshKey("alex", "SHA256:known")}
 
-// judge returns the severity of each finding about the facts, by "rule account" without the prefix identity.
+// sshd are the settings of sshd on the host web, which lets nobody in with a password unless more says so.
+func sshd(more map[string]any) core.Fact {
+	data := map[string]any{"ports": []int{22}, "password_auth": false, "match_blocks": 0, "match_open": 0, "pubkey_auth": true, "root_login": "prohibit-password"}
+	maps.Copy(data, more)
+	return core.NewFact("ssh", "web", "host.sshd", "web", data)
+}
+
+// judge returns the severity of each finding about the facts, by "rule account" without the prefix identity. sshd takes
+// passwords unless the facts say otherwise.
 func judge(t *testing.T, cfg core.Config, facts ...core.Fact) map[string]core.RiskLevel {
 	t.Helper()
 	cfg.Trust.TrustedSSHKeyFingerprints = []string{"SHA256:known"}
-	facts = append(facts, core.NewFact("ssh", "web", "host.sshd", "web", map[string]any{
-		"ports": []int{22}, "password_auth": true, "pubkey_auth": true, "root_login": "prohibit-password",
-	}))
+	if !slices.ContainsFunc(facts, func(f core.Fact) bool { return f.Kind == "host.sshd" }) {
+		facts = append(facts, sshd(map[string]any{"password_auth": true}))
+	}
 	out := map[string]core.RiskLevel{}
 	for _, r := range identity.DefaultRules() {
 		found, err := r.Evaluate(context.Background(), core.NewEvalContext(facts, &cfg, time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)))
@@ -81,6 +90,34 @@ func TestSudoWithoutPassword(t *testing.T) {
 		}
 		if got := judge(t, core.DefaultConfig(), facts...); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %v, want %v", name, got, want)
+		}
+	}
+}
+
+// Where only a key opens an account that has no password, there is nothing that sudo could ask for.
+func TestSudoOfAnAccountThatOnlyAKeyOpens(t *testing.T) {
+	const cloud = "/etc/sudoers.d/90-cloud-init-users"
+	for name, tc := range map[string]struct {
+		file string
+		user map[string]any
+		sshd map[string]any
+		want core.RiskLevel
+	}{
+		"default user of the cloud":   {file: cloud},
+		"another administrator":       {file: "/etc/sudoers.d/ops"},
+		"it has a password":           {file: "/etc/sudoers.d/ops", user: map[string]any{"has_password": true}, want: core.RiskMedium},
+		"its password was not read":   {file: cloud, user: map[string]any{"has_password": nil}, want: core.RiskLow},
+		"sshd takes passwords":        {file: cloud, sshd: map[string]any{"password_auth": true}, want: core.RiskLow},
+		"sshd takes them from some":   {file: cloud, sshd: map[string]any{"match_blocks": 1, "match_open": 1}, want: core.RiskLow},
+		"settings of sshd not read":   {file: cloud, sshd: map[string]any{"password_auth": nil}, want: core.RiskLow},
+		"nobody uses it":              {file: "/etc/sudoers.d/ops", user: map[string]any{"inactive_days": 70}, want: core.RiskHigh},
+		"nobody uses that of a cloud": {file: cloud, user: map[string]any{"inactive_days": 70}, want: core.RiskLow},
+	} {
+		user := map[string]any{"nopasswd": true, "sudo_all": true, "sudoers_file": tc.file, "has_password": false}
+		maps.Copy(user, tc.user)
+		facts := append([]core.Fact{account("ops", user), sshd(tc.sshd)}, admin...)
+		if got := judge(t, core.DefaultConfig(), facts...)["nopasswd_sudo_legacy_account ops"]; got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
 }
@@ -162,6 +199,15 @@ func TestTheKeyOfKyuuItself(t *testing.T) {
 		if err != nil || len(found) > 0 {
 			t.Errorf("without a registered key: %v %+v", err, found)
 		}
+	}
+}
+
+// A second key on the account that KYUU blocks with is somebody else's, whatever its command looks like.
+func TestAnotherKeyOfTheWriteAccount(t *testing.T) {
+	key := sshKey(core.DefaultEnforceSSHUser, "SHA256:other")
+	key.Data["forced_command"] = "/usr/bin/sudo"
+	if got := judge(t, core.DefaultConfig(), append(admin, account(core.DefaultEnforceSSHUser, nil), key)...); len(got) != 1 {
+		t.Errorf("got %v, want the unknown key", got)
 	}
 }
 

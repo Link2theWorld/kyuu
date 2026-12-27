@@ -257,6 +257,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if err != nil {
 		return nil, err
 	}
+	honeypots := startHoneypots(ctx, effCfg.Targets, allFacts, round, newDecoyReader(g, vault))
 	globalFacts, err := sources.collectRound(ctx, round)
 	if err != nil {
 		return nil, err
@@ -355,6 +356,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		if err := st.SetUncovered(ctx, round.uncovered()); err != nil {
 			return nil, err
 		}
+	}
+	if err := honeypots().store(ctx, st); err != nil {
+		return nil, err
 	}
 	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
 		return nil, err

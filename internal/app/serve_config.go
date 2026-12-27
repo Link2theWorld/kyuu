@@ -20,11 +20,12 @@ var configPoll = time.Second
 type serveConfig struct {
 	cfg        *core.Config
 	passphrase string
+	read       fileVersion // of kyuu.yaml, when configWatch found it
 }
 
 // serveRun connects RunServe with one run of serve.
 type serveRun struct {
-	watch *configWatch
+	watch *configWatch                   // its own, because the one of an earlier run can still be at work
 	ready func(addr, consoleAddr string) // serve answers at these addresses
 	next  *serveConfig                   // set when serve ended to start again with another config
 }
@@ -84,7 +85,7 @@ func (w *configWatch) next(ctx context.Context, g GlobalOptions, key *vaultKey, 
 			g.Passphrase = firstNonEmpty(key.known(), g.Passphrase)
 			var pass string
 			if pass, err = unlock(g, cfg, say, asks); err == nil {
-				return &serveConfig{cfg, pass}
+				return &serveConfig{cfg, pass, now}
 			}
 		}
 		say(configNotUsed(g, err))

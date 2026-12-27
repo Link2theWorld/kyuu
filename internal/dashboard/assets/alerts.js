@@ -37,6 +37,7 @@ const DO = {
   limit: ['限制访问次数', 'Limit request rate', '요청 횟수 제한', 'アクセス回数を制限'],
   rules: ['加强密码要求', 'Tighten password rules', '비밀번호 규칙 강화', 'パスワード規則を強化'],
   review: ['核对名单', 'Review the list', '목록 확인', '一覧を確認'],
+  claim: ['一把一把确认', 'Go through the keys', '키를 하나씩 확인', '鍵を一つずつ確認'],
   export: ['导出后再查一次', 'Export and check again', '내보낸 뒤 다시 점검', 'エクスポートして再確認'],
   captcha: ['加上验证码', 'Add a captcha', '보안 문자 추가', 'CAPTCHA を追加'],
   shield: ['打开流量防护', 'Turn on flood protection', '트래픽 방어 켜기', 'アクセス急増への防御を有効化'],
@@ -95,7 +96,7 @@ const RULES = {
   // Accounts and keys
   'identity.orphan_ssh_key': [['{u} 的登录钥匙没人认领', 'Nobody owns the login key for {u}', '{u}의 로그인 키에 주인이 없습니다', '{u} のログイン鍵に持ち主がいません'], 'delKey'],
   'identity.orphan_ssh_key_privileged': [['{u} 的登录钥匙没人认领', 'Nobody owns the login key for {u}', '{u}의 로그인 키에 주인이 없습니다', '{u} のログイン鍵に持ち主がいません'], 'delKey'],
-  'identity.no_trust_baseline': [['还没确认登录钥匙是谁的', 'Login keys have no confirmed owners yet', '로그인 키의 주인이 아직 확인되지 않았습니다', 'ログイン鍵の持ち主が未確認です'], 'review'],
+  'identity.no_trust_baseline': [['这些登录钥匙是你的吗', 'Are these login keys yours', '이 로그인 키들은 본인 것인가요', 'これらのログイン鍵は自分のものですか'], 'claim'],
   'identity.nopasswd_sudo_legacy_account': [['{u} 不用密码就能当管理员', '{u} can become admin without a password', '{u}이(가) 비밀번호 없이 관리자가 될 수 있습니다', '{u} がパスワードなしで管理者になれます'], 'ask'],
   'identity.legacy_account_naming': [['旧账号 {u} 还能登录', 'The old account {u} still works', '오래된 계정 {u}이(가) 아직 살아 있습니다', '古いアカウント {u} がまだ使えます'], 'off'],
   'identity.stale_account': [['账号 {u} 很久没人用了', 'Nobody has used {u} for a long time', '계정 {u}이(가) 오랫동안 쓰이지 않았습니다', 'アカウント {u} は長く使われていません'], 'off'],
@@ -248,4 +249,17 @@ export function alertCopy(a, i, t) {
   // An account name at the start keeps its own case.
   const named = vars[rule[0][i].match(/^\{(\w+)\}/)?.[1]];
   return { title: named ? title : title[0].toUpperCase() + title.slice(1), action: fill(DO[act][i]) };
+}
+// One problem on several servers is one row: the same rule with the same title and advice. A server that has it twice is in
+// two rows. A row is as urgent as the first of its alerts, which come sorted, and they keep their IDs.
+export function alertRows(alerts, i, t) {
+  const rows = [];
+  for (const a of alerts) {
+    const { title, action } = alertCopy(a, i, t);
+    const name = JSON.stringify([a.rule, title, action]);
+    const row = rows.find((r) => r.name === name && r.alerts.every((x) => x.host !== a.host));
+    if (row) row.alerts.push(a);
+    else rows.push({ name, u: a.u, alerts: [a] });
+  }
+  return rows;
 }

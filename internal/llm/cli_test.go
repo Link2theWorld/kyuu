@@ -40,6 +40,8 @@ func TestCLIProviders(t *testing.T) {
 			script := `#!/bin/sh
 set -eu
 test -z "${KYUU_PASSPHRASE:-}"
+if test "$*" = "features list"; then printf '%s  stable  true\n' shell_tool unified_exec apps plugins undo; exit; fi
+if test "${0##*/}" = codex; then case "$*" in *"--disable apps"*) ;; *) exit 23 ;; esac; fi
 case "$*" in *fixture-input*|*fixture-system*) exit 20 ;; esac
 case "$*" in *--model*demo-model*) ;; *) exit 21 ;; esac
 payload=$(cat)
@@ -55,7 +57,7 @@ cat <<'REPLY'
 			}
 			req := CompletionRequest{SystemPrompt: "fixture-system", UserPrompt: "fixture-input\nline two", MaxTokens: 128}
 			if tc.exe == "agy" {
-				_, data, err := client.(*cliClient).request(req)
+				_, data, err := client.(*cliClient).request(req, nil)
 				if err != nil || !json.Valid(data) || strings.Count(string(data), "\n") != 1 {
 					t.Fatal("expected a single agy user frame")
 				}
@@ -102,5 +104,54 @@ func TestCLIRejectsInvalidResponsesAndConflictingConfig(t *testing.T) {
 	var dst cliOutput
 	if _, err := dst.Write(make([]byte, maxLLMResponseBytes+1)); err == nil {
 		t.Fatal("unbounded CLI output")
+	}
+}
+
+// The server that stays up reads the settings of the person. It must not answer once a tool of theirs is within reach.
+func TestCodexServerRefusesToolsOfThePerson(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX fixture executables")
+	}
+	for tools, want := range map[string]string{`{}`: "from the server", `{"read_mail":{}}`: "from exec"} {
+		dir := t.TempDir()
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		script := `#!/bin/sh
+case "$1" in
+features) printf '%s  stable  true\n' shell_tool unified_exec apps plugins; exit ;;
+exec)
+	cat >/dev/null
+	echo '{"type":"thread.started","thread_id":"t-exec"}'
+	echo '{"type":"item.completed","item":{"type":"agent_message","text":"from exec"}}'
+	echo '{"type":"turn.completed","usage":{"output_tokens":3}}'
+	exit ;;
+esac
+case "$*" in *"--disable apps"*) ;; *) exit 23 ;; esac
+say() { printf '{"id":%s,"result":%s}\n' "$id" "$1"; }
+while read -r line; do
+	id=${line#*\"id\":}; id=${id%%,*}
+	case "$line" in
+	*'"initialize"'*) say '{}' ;;
+	*'"config/read"'*) say '{"config":{"mcp_servers":{"mail":{}}}}' ;;
+	*'"thread/start"'*) case "$line" in *'"mail":{"enabled":false}'*) say '{"thread":{"id":"t-1"}}' ;; *) exit 24 ;; esac ;;
+	*'"mcpServerStatus/list"'*) say '{"data":[{"tools":` + tools + `}]}' ;;
+	*'"turn/start"'*)
+		say '{"turn":{"id":"turn-2"}}'
+		echo '{"method":"turn/completed","params":{"threadId":"t-1","turn":{"id":"turn-1","status":"interrupted"}}}'
+		echo '{"method":"item/completed","params":{"threadId":"t-1","turnId":"turn-2","item":{"type":"agentMessage","text":"from the server"}}}'
+		echo '{"method":"turn/completed","params":{"threadId":"t-1","turn":{"id":"turn-2","status":"completed"}}}' ;;
+	esac
+done
+`
+		if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		client, err := NewClient(core.LLMConfig{Provider: "codex"}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := client.Complete(context.Background(), CompletionRequest{UserPrompt: "hi", Session: &Session{}})
+		if err != nil || res.Content != want {
+			t.Fatalf("with the tools %s: %q, %v", tools, res.Content, err)
+		}
 	}
 }

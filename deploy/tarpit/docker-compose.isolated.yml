@@ -11,7 +11,7 @@
 
 services:
   kyuu-tarpit:
-    image: kyuu:v0.11.0
+    image: kyuu:v0.12.0
     build:
       context: ../..
       dockerfile: Dockerfile

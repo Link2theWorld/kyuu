@@ -299,3 +299,21 @@ func merged(old []core.Finding) core.Finding {
 func worse(f, was core.Finding) bool {
 	return f.Severity.Weight() > was.Severity.Weight() || f.IsKEV() && !was.IsKEV()
 }
+
+// Uncovered returns the targets of the last SetUncovered: their facts are of servers that no source reads any more.
+func (s *Store) Uncovered(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT target_id FROM uncovered_targets`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}

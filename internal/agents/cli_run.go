@@ -55,7 +55,7 @@ func (rt *AgentRuntime) runWithTools(ctx context.Context, spec AgentSpec, tools 
 			schema = map[string]any{"type": "object", "additionalProperties": true}
 		}
 		lent = append(lent, toolbridge.Tool{
-			Name: t.Name, Description: about, Schema: schema,
+			Name: t.Name, Description: about, Schema: schema, ReadOnly: t.Name == lookToolName || t.Name == "read_facts",
 			Run: func(ctx context.Context, args map[string]any) (any, error) {
 				return rt.lentTool(ctx, spec.Role, tools, bb, int(calls.Add(1)), t.Name, args)
 			},
@@ -66,7 +66,7 @@ func (rt *AgentRuntime) runWithTools(ctx context.Context, spec AgentSpec, tools 
 		return fallback(fmt.Sprintf("tool_bridge_error: %v", err), false)
 	}
 	resp, err := rt.client.Complete(ctx, llm.CompletionRequest{
-		SystemPrompt: sysPrompt, UserPrompt: userPrompt, MaxTokens: rt.maxToks,
+		SystemPrompt: sysPrompt, UserPrompt: userPrompt, MaxTokens: rt.maxToks, Level: rt.levels[spec.Role],
 		Tools: &llm.ToolAccess{URL: bridge.URL(), Token: bridge.Token(), Names: names, Turns: cliRunTurns, Timeout: cliRunTimeout, Search: search},
 	})
 	bridge.Close() // nothing runs once the answer is there
@@ -94,7 +94,7 @@ func (rt *AgentRuntime) lentTool(ctx context.Context, role AgentRole, tools *Too
 	if containsInjectionTakeover(args) {
 		return nil, errors.New("refused")
 	}
-	bb.AppendTrace(role, TraceToolCalled, step, name, fmt.Sprintf("%s invoked tool %s", role, name), nil)
+	bb.AppendTrace(role, TraceToolCalled, step, name, fmt.Sprintf("%s invoked tool %s", role, name), rt.lookDetails(name, args))
 	out, err := tools.Execute(ctx, name, RestoreToolArgs(rt.redactor, args))
 	if err != nil {
 		text := llm.SanitizeAttackerPayload(rt.redactor.RedactText(err.Error()), 180)

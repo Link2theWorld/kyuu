@@ -353,6 +353,13 @@ import { noteCopy } from "./notes.js";
       check(!get("#page").innerText.includes(t(line)), line + " although not everything was checked, on " + where);
     }
   };
+  document.startViewTransition = null; // it waits for frames, and there are none in virtual time
+  // One thing of a page has an address of its own.
+  const open = async (address) => {
+    location.hash = address;
+    await until(() => [ui.page, ...ui.path].join("/") === address, address);
+    sound(address + " " + ui.lang);
+  };
   const visit = async (page) => {
     get('.nav a[href="#' + page + '"]').click();
     await until(() => document.body.dataset.page === page, page);
@@ -374,6 +381,13 @@ import { noteCopy } from "./notes.js";
       check(ui.lang === id, "switch to " + id);
       for (const page of PAGES) await visit(page);
     }
+    await visit("alerts");
+    const row = [...document.querySelectorAll("#page a.row")].at(-1);
+    if (row) {
+      row.focus();
+      repaint();
+      check(document.activeElement !== row && document.activeElement.getAttribute("href") === row.getAttribute("href"), "new data took the focus from a row");
+    }
     const before = ui.theme;
     get("[data-theme-toggle]").click();
     check(root.dataset.theme !== before, "theme switch");
@@ -383,9 +397,9 @@ import { noteCopy } from "./notes.js";
     if (d.alerts.length) {
       get('[data-urgency="soon"]').click();
       check(all("#page .rows > li").length === d.alerts.filter((a) => a.u === "soon").length, "urgency filter");
-      get('[data-urgency="all"]').click();
+      get('[data-urgency="soon"]').click();
       for (const a of d.alerts) {
-        get('button[data-open="' + a.id + '"]').click();
+        await open("alerts/" + a.id);
         const parts = [a.cmd, a.confirm, a.undo].filter((x) => x?.length).map((x) => x.join("\n"));
         check(all("#page .more .cmd pre").map((x) => x.textContent).join() === parts.join(), "commands of " + a.id);
         const said = all("#page .more .note p").map((x) => x.textContent);
@@ -405,6 +419,7 @@ import { noteCopy } from "./notes.js";
     check(!lead || get(".hero h2").textContent === t(lead, { n: misses.length }), "first card: " + get(".hero h2").textContent);
     await visit("assets");
     for (const m of misses) check(get("#page").innerText.includes(m.id), m.id + " is not among the servers");
+    for (const link of all('#page a.spot').map((x) => x.hash.slice(1))) await open(link);
 
     await visit("chat");
     if (!d.interactive) check(!get("#saybox") && !get("[data-hand]"), "read-only page offers controls");
@@ -497,6 +512,7 @@ import { noteCopy } from "./notes.js";
       const pending = d.actions.filter((a) => a.status === "pending");
       check(pending.length === 9, "pending actions " + pending.length);
       check(get('.nav [href="#protection"] .count')?.textContent === "9" && !get('.nav [href="#chat"] .count'), "the count is not next to the page with the actions");
+      await open("protection/waiting");
       for (const { id } of LANGS) {
         get('[data-menu="lang"]').click();
         get('[data-lang="' + id + '"]').click();

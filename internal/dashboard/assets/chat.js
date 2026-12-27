@@ -35,6 +35,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   let sending = false;
   let onShow; // the conversation in the log
   let writing = ''; // the answer that the AI is at
+  let began = 0; // when the run on screen was first seen
   let typed = 0; // characters of it on the page
   let typing;
   let folder; // source code for the next message, where the person changed it
@@ -58,7 +59,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const mine = ++latest;
     const next = await request;
     if (mine !== latest) return false;
-    if (!next.running || next.id !== current.id || answered(next)) stopWriting();
+    if (!next.running || place(next) !== place(current)) stopWriting();
+    if (next.running && !(current.running && next.id === current.id)) began = Date.now();
     current = next;
     return true;
   }
@@ -73,9 +75,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const first = list.find((v) => !v.archived);
     if (first) await open(first.id);
   };
-  // The run on screen, by the time of its question, and whether its answer is there in full.
-  const asked = (v) => v.messages.findLast((m) => m.k === 'me')?.at;
-  const answered = (v) => v.messages.findLastIndex((m) => m.k === 'lead' && m.text.raw) > v.messages.findLastIndex((m) => m.k === 'me');
+  // Where a conversation is. The server names the message that a new text follows in the same way.
+  const place = (v) => `${v.id} ${v.messages.length} ${v.messages.at(-1)?.at || ''}`;
   // Reads a running conversation again, in case the news of its end got lost.
   c.catchUp = async () => { if (current.running) await c.changed({ chat_id: current.id }); };
   // The server says a conversation moved on.
@@ -94,8 +95,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     typed = 0;
   }
   // The text comes in pieces. The page types them out, faster when it is behind, and draws only that line again.
-  c.writes = ({ chat_id, at, text }, find) => {
-    if (chat_id !== current.id || !current.running || at !== asked(current) || answered(current)) return;
+  c.writes = ({ chat_id, after, text }, find) => {
+    if (!current.running || `${chat_id} ${after}` !== place(current)) return;
     if (!text.startsWith([...writing].slice(0, typed).join(''))) typed = 0; // the AI began again
     writing = text;
     typing ??= setInterval(() => {
@@ -117,14 +118,26 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     if (sending) return;
     sending = true;
     try {
-      await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID, code: folder }));
-      folder = undefined;
+      const { running } = current; // the agents keep the folder that they began with
+      await show(api('chats', { text, topic, lang: document.documentElement.lang, chat_id: chatID, code: running ? undefined : folder }));
+      if (!running) folder = undefined;
     } finally {
       sending = false;
     }
     // The message is sent even when the list does not load. The next chat event loads it again.
     await loadList().catch(() => {});
   }
+  // The seconds of the run count on without new data.
+  c.tick = (find) => {
+    const box = current.running && find('log')?.querySelector('.live time');
+    if (box) box.textContent = passed();
+  };
+  // The person types. The button to send comes with the first character while the agents work.
+  c.write = (text, find) => {
+    const was = !c.draft.trim();
+    c.draft = text;
+    if (current.running && was !== !text.trim()) renew(find('say-bar'), bar());
+  };
   c.waiting = () => list.filter(asking).length;
   // Actions that wait outside every chat. The Protection page lists them.
   c.waitingElsewhere = () => {
@@ -153,7 +166,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   const respond = () => send(t('cIntrAsk', { host: incidentIn(current).hosts.join(', ') }), current.topic, current.id);
   c.send = async () => {
     const sent = c.draft;
-    if (!sent.trim() || current.running || sending) return;
+    if (!sent.trim() || sending) return;
     await send(sent.trim(), '', current.id);
     // The person can type during the wait. Only what was sent leaves the draft.
     if (c.draft.startsWith(sent)) c.draft = c.draft.slice(sent.length);
@@ -238,11 +251,11 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     if (m.k === 'ask') return askCard(m.ask);
     if (m.k === 'me') return html`<div class="me">${line(m.text)}</div>`;
     if (m.k === 'team') return html`<div class="out"><span>${t('teamOut', { n: m.roles.length })}</span>${m.roles.map((r) => html`<span class="chip">${icon(ICON[r], 15)}${t(NAME[r])}${m.goals?.[r] ? html`<span>${m.goals[r]}</span>` : ''}</span>`)}</div>`;
-    if (m.k === 'update') return html`<div class="upd"><i>${icon(ICON[m.role], 17)}</i><span><small>${t(NAME[m.role])}</small>${line(m.text)}</span>${icon('check', 17, 2.2)}</div>`;
+    if (m.k === 'update') return html`<div class="upd"><i>${icon(ICON[m.role], 17)}</i><span><small>${[t(NAME[m.role]), by(m.by)].filter(Boolean).join(' · ')}</small>${line(m.text)}</span>${icon('check', 17, 2.2)}</div>`;
     if (m.k === 'action') return c.action(actionById(m.action));
     const alert = alertById(m.alert);
     const title = alert && m.text.k === 'lTop' ? copy(alert).title : line(m.text);
-    return html`<div class="says">${face}<div><p>${title}</p>${m.alert ? fix(m.alert) : ''}${m.text.k === 'lFailed' ? again() : ''}${m.to && !(m.to === 'intrusions' && next()) ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
+    return html`<div class="says">${face}<div><p>${title}</p>${m.by ? html`<small class="by">${by(m.by)}</small>` : ''}${m.alert ? fix(m.alert) : ''}${m.text.k === 'lFailed' ? again() : ''}${m.to && !(m.to === 'intrusions' && next()) ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
   }
   // What to do about the incident on screen.
   const next = () => {
@@ -250,8 +263,25 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     if (current.running || i?.handled !== false) return '';
     return html`<div class="next">${left() ? html`<button class="btn small" data-respond>${t('handleNow')}</button>` : ''}<button class="seg" data-see="${i.intrusions[0]}">${t('steps')}${icon('chev', 16)}</button></div>`;
   };
+  // What an agent does at the moment.
+  const doing = (r, a) => {
+    const look = a.now?.look && `l:${a.now.look}`;
+    if (COPY_KEYS.includes(look)) return t(look, { host: a.now.server, x: a.now.arg });
+    if (COPY_KEYS.includes(`u:${a.now?.tool}`)) return t(`u:${a.now.tool}`);
+    return r === 'lead' && a.text ? line(a.text) : t(a.now ? DOING[r] : 'gThink');
+  };
+  const passed = () => t('seconds', { n: Math.max(0, Math.round((Date.now() - began) / 1000)) });
+  // The run as it goes, under the last message: what each agent does, and for how long it has gone on.
+  function live() {
+    if (!current.running || typed > 0 || current.messages.some((m) => m.ask?.state === 'waiting')) return '';
+    const at = ROLES.filter((r) => current.agents[r]?.s === 'work');
+    const now = at.length ? at : ['lead'];
+    return html`<div class="says live"><i class="face">${mark(24, 'beat')}</i><div role="status">${now.map((r) => html`<p>${r === 'lead' ? '' : html`<small>${t(NAME[r])}</small>`}${doing(r, current.agents[r] || {})}</p>`)}</div><time aria-hidden="true">${passed()}</time></div>`;
+  }
+  const by = (x) => (x ? [x.model, x.effort && COPY_KEYS.includes(`ef:${x.effort}`) && t(`ef:${x.effort}`)].filter(Boolean).join(' · ') : '');
+  const hint = () => t(current.running ? 'sayMore' : 'say');
   const log = () => (current.messages.length
-    ? [...current.messages.map(message), typed > 0 && html`<div class="says writing" aria-hidden="true"><i class="face">${mark(24)}</i><div><p>${[...writing].slice(0, typed).join('')}</p></div></div>`, next()]
+    ? [...current.messages.map(message), typed > 0 && html`<div class="says writing" aria-hidden="true"><i class="face">${mark(24)}</i><div><p>${[...writing].slice(0, typed).join('')}</p></div></div>`, live(), next()]
     : [html`<div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('say')}</h3><div>${Object.keys(QUESTIONS).map((x) => html`<button class="seg" data-ask="${x}">${t(x)}</button>`)}</div><div>${offers()}</div></div>`]);
   const convs = () => html`<button class="new" data-new>${icon('plus', 18, 2)}${t('newChat')}</button>${GROUPS.map((g) => section(t(`gr:${g}`), list.filter((v) => !v.archived && v.group === g)))}${archive()}`;
   const conv = (v) => {
@@ -270,21 +300,21 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     // Response is done only when nothing waits for the person.
     if (r === 'response' && a.s !== 'work' && asking(current)) a.s = 'ask';
     const open = openAgent === r && a.tools?.length;
-    const text = a.text ? line(a.text) : a.s === 'work' ? t(DOING[r]) : '';
+    const text = a.s === 'work' && (a.now || r === 'lead') ? doing(r, a) : a.text ? line(a.text) : a.s === 'work' ? t(DOING[r]) : '';
     return html`<li class="${a.s}"><button data-agent="${r}" aria-expanded="${!!open}"><i>${r === 'lead' ? mark(26) : icon(ICON[r], 20)}</i><span><b>${t(NAME[r])}</b>${pill(a.s)}${text ? html`<small>${text}</small>` : ''}</span></button>${open ? html`<ul class="tools">${a.tools.map((x) => html`<li class="mono">${icon('check', 13, 2.2)}${x}</li>`)}</ul>` : ''}</li>`;
   })}</ol>`;
-  const sendButton = () => (current.running
+  const sendButton = () => (current.running && !c.draft.trim()
     ? html`<button type="button" class="send stop" data-stop aria-label="${t('stop')}">${icon('stop', 18)}</button>`
     : html`<button type="button" class="send" data-send aria-label="${t('send')}">${icon('up', 20, 2.2)}</button>`);
 
   const codeNow = () => folder ?? current.code ?? '';
-  const codeButton = () => (d.takes_code ? html`<button type="button" class="chip-code" data-code aria-label="${t('codeRead')}">${icon('code', 17)}<span>${codeNow().split(/[\\/]/).findLast(Boolean) || t('codeRead')}</span></button>` : '');
+  const codeButton = () => (d.takes_code ? html`<button type="button" class="chip-code" data-code aria-label="${t('codeRead')}"${current.running ? ' disabled' : ''}>${icon('code', 17)}<span>${codeNow().split(/[\\/]/).findLast(Boolean) || t('codeRead')}</span></button>` : '');
   const bar = () => html`<div>${menus()}${codeButton()}</div><span>${sendButton()}</span>`;
 
   // The log is empty until toEnd.
   c.view = () => html`<div class="chat${history ? ' show-history' : ''}"><aside class="card convs" id="convs" aria-label="${t('chats')}">${convs()}</aside>
       <section class="card talk"><header id="talk-top">${top()}</header><div class="log" id="log" role="log"></div>
-        <div class="say"><textarea id="saybox" rows="1" maxlength="2000" placeholder="${t('say')}" aria-label="${t('say')}">${c.draft}</textarea><div class="say-bar" id="say-bar">${bar()}</div></div></section>
+        <div class="say"><textarea id="saybox" rows="1" maxlength="2000" placeholder="${hint()}" aria-label="${t('say')}">${c.draft}</textarea><div class="say-bar" id="say-bar">${bar()}</div></div></section>
       <section class="card crew" id="crew">${team()}</section></div>`;
   // New data repaints only the moving parts, so the text box keeps its caret and any IME input.
   const atEnd = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 40;
@@ -297,6 +327,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     renew(find('talk-top'), top());
     renew(find('crew'), team());
     renew(find('say-bar'), bar());
+    if (find('saybox')) find('saybox').placeholder = hint();
     if (end) c.toEnd(find);
     else {
       putEach(box, log());

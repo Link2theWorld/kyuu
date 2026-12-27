@@ -273,9 +273,9 @@ func NewSurfaceAgentSpec(providers Providers, clock func() time.Time) AgentSpec 
 	}
 
 	return AgentSpec{
-		Role:     RoleSurface,
-		MaxSteps: DefaultSpecialistMaxSteps,
-		Instructions: "Drive external L0 recon, expand L2 reverse-proxy/tunnel/container topology, and run deterministic N-day KEV/EPSS, egress, cloud/k8s, and Zero Trust surface exposure verification.",
+		Role:             RoleSurface,
+		MaxSteps:         DefaultSpecialistMaxSteps,
+		Instructions:     "Drive external L0 recon, expand L2 reverse-proxy/tunnel/container topology, and run deterministic N-day KEV/EPSS, egress, cloud/k8s, and Zero Trust surface exposure verification.",
 		BuildTools:       buildTools,
 		FallbackPlaybook: playbook,
 		EnsureInvariants: playbook,
@@ -404,9 +404,9 @@ func NewIdentityAgentSpec(providers Providers, clock func() time.Time) AgentSpec
 	}
 
 	return AgentSpec{
-		Role:     RoleIdentity,
-		MaxSteps: DefaultSpecialistMaxSteps,
-		Instructions: "Collect L1 host identity telemetry when supported, run deterministic identity and secret audits, and correlate SSH key, sudoers/docker-group root equivalence, and static secret lateral blast radius.",
+		Role:             RoleIdentity,
+		MaxSteps:         DefaultSpecialistMaxSteps,
+		Instructions:     "Collect L1 host identity telemetry when supported, run deterministic identity and secret audits, and correlate SSH key, sudoers/docker-group root equivalence, and static secret lateral blast radius.",
 		BuildTools:       buildTools,
 		FallbackPlaybook: playbook,
 		EnsureInvariants: playbook,
@@ -508,9 +508,9 @@ func NewDeceptionAgentSpec(providers Providers) AgentSpec {
 	}
 
 	return AgentSpec{
-		Role:     RoleDeception,
-		MaxSteps: DefaultSpecialistMaxSteps,
-		Instructions: "Fingerprint the target's frameworks, reverse-proxy prefixes, compose directories, and datastores on the blackboard, then propose realistic stack-matched Tier-1 internal canaries and Tier-2 recon decoys.",
+		Role:             RoleDeception,
+		MaxSteps:         DefaultSpecialistMaxSteps,
+		Instructions:     "Fingerprint the target's frameworks, reverse-proxy prefixes, compose directories, and datastores on the blackboard, then propose realistic stack-matched Tier-1 internal canaries and Tier-2 recon decoys.",
 		BuildTools:       buildTools,
 		FallbackPlaybook: playbook,
 		EnsureInvariants: playbook,
@@ -528,6 +528,7 @@ func NewForensicsAgentSpec(providers Providers) AgentSpec {
 		reg := NewToolRegistry()
 		reg.MustRegister(ToolSpec{
 			Name:        "capture_forensic_snapshot",
+			Hidden:      providers.Forensics == nil, // without a server of its own to read
 			Description: "Capture a read-only DFIR volatile snapshot (processes, sockets, kernel/eBPF, persistence, container diffs, auth timeline).",
 			ArgsSchema:  "{}",
 			Handler: func(ctx context.Context, _ map[string]any) (any, error) {
@@ -562,6 +563,7 @@ func NewForensicsAgentSpec(providers Providers) AgentSpec {
 
 		reg.MustRegister(ToolSpec{
 			Name:        "correlate_intrusion_artifacts",
+			Hidden:      providers.Forensics == nil,
 			Description: "Correlate suspicious sockets -> owning PIDs -> binary paths -> persistence hooks -> login events into a MITRE ATT&CK timeline.",
 			ArgsSchema:  "{}",
 			Handler: func(ctx context.Context, _ map[string]any) (any, error) {
@@ -629,6 +631,7 @@ func NewForensicsAgentSpec(providers Providers) AgentSpec {
 
 		reg.MustRegister(ToolSpec{
 			Name:        "seal_evidence_bundle",
+			Hidden:      providers.Forensics == nil,
 			Description: "Seal an immutable Ed25519-signed, SHA-256 Merkle-root cryptographic forensic evidence bag.",
 			ArgsSchema:  `{"reason":"optional string"}`,
 			Handler: func(ctx context.Context, args map[string]any) (any, error) {
@@ -728,9 +731,9 @@ func NewForensicsAgentSpec(providers Providers) AgentSpec {
 	}
 
 	return AgentSpec{
-		Role:     RoleForensics,
-		MaxSteps: DefaultSpecialistMaxSteps,
-		Instructions: "Conduct hypothesis-driven DFIR triage: capture a read-only volatile snapshot, correlate suspicious sockets to PIDs, persistence hooks, and login events mapped to MITRE ATT&CK, and seal an Ed25519 cryptographic evidence bundle when compromise or emergency IR is present.",
+		Role:             RoleForensics,
+		MaxSteps:         DefaultSpecialistMaxSteps,
+		Instructions:     "Conduct hypothesis-driven DFIR triage: capture a read-only volatile snapshot, correlate suspicious sockets to PIDs, persistence hooks, and login events mapped to MITRE ATT&CK, and seal an Ed25519 cryptographic evidence bundle when compromise or emergency IR is present.",
 		BuildTools:       buildTools,
 		FallbackPlaybook: playbook,
 		EnsureInvariants: playbook,

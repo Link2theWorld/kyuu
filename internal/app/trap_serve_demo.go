@@ -706,16 +706,17 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		return err
 	}
 	var works *core.Config // the last config that serve got to run with
-	run := &serveRun{watch: &configWatch{load: load}, ready: func(addr, consoleAddr string) {
+	var read fileVersion   // of the config that KYUU changed to last
+	run := &serveRun{ready: func(addr, consoleAddr string) {
 		works = cfg
 		opts.ListenAddr, opts.DashboardAddr, opts.FlushRecon = addr, consoleAddr, false
 	}}
 	for {
-		run.watch.uses, run.next = auditsOf(cfg), nil
+		run.watch, run.next = &configWatch{load: load, uses: auditsOf(cfg), read: read}, nil
 		err := serve(ctx, g, cfg, opts, run)
 		switch {
 		case run.next != nil:
-			cfg, g.Passphrase = run.next.cfg, run.next.passphrase
+			cfg, g.Passphrase, read = run.next.cfg, run.next.passphrase, run.next.read
 		case err != nil && works != nil && cfg != works:
 			_, _ = fmt.Fprintln(g.stdout(), configNotUsed(g, err))
 			cfg = works
@@ -1250,6 +1251,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		var (
 			servers dashboard.ServerDesk
 			cfDesk  dashboard.CloudflareDesk
+			trust   dashboard.TrustDesk
 		)
 		if dashboardInteractive && !isSample(cfg) {
 			shared := &setupDesk{key: abuseSvc.key, g: g, cfg: cfg, st: st, load: run.watch.load, say: writeOut, restart: func(c *serveConfig) {
@@ -1261,6 +1263,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Server setup changed"})
 			}}
 			cfDesk = &cloudflareDesk{setupDesk: shared}
+			trust = &trustDesk{shared}
 			if runtime.GOOS != "windows" { // its ssh cannot share a login
 				desk := &serverDesk{setupDesk: shared}
 				go desk.watch(ctx)
@@ -1287,6 +1290,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Abuse:             abuseSvc,
 			Servers:           servers,
 			Cloudflare:        cfDesk,
+			Trust:             trust,
 			Sample:            isSample(cfg),
 			Locked:            locked.Load,
 			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),

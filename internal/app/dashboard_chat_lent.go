@@ -44,6 +44,11 @@ func (r *chatRun) planned(d llm.ChatDecision, home dashboard.HomeResponse, done 
 	if r.c.cfg.Abuse == nil {
 		work = work.without(agents.RoleReport)
 	}
+	for i := range work.tasks {
+		if r.judged && work.tasks[i].Level != llm.LevelDeep {
+			work.tasks[i].Level = llm.LevelJudge
+		}
+	}
 	return work
 }
 
