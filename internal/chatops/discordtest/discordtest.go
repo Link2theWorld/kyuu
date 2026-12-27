@@ -107,8 +107,9 @@ func New(t *testing.T, token string) *Server {
 	mux.HandleFunc("PATCH /api/v10/webhooks/{app}/{token}/messages/@original", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		c := s.clicks[r.PathValue("token")]
+		answered := c != nil && c.done
 		s.mu.Unlock()
-		if r.PathValue("app") != applicationID || c == nil || !c.done {
+		if r.PathValue("app") != applicationID || !answered {
 			refuse(w, http.StatusNotFound, 10015)
 			return
 		}
