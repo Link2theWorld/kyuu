@@ -297,6 +297,50 @@ for (const [interactive, enabled, limit, hint] of [
 `)
 }
 
+func TestSettingsReplyAfterReopeningSameForm(t *testing.T) {
+	runScript(t, `
+import assert from 'node:assert/strict';
+import { makeT } from './i18n.js';
+globalThis.location = { search: '' };
+const { createSettings } = await import('./settings.js');
+
+const box = {
+  addEventListener(name, listener) { this[name] = listener; },
+  set innerHTML(_) { this.form = { button: {}, why: {}, url: '' }; },
+  querySelector(selector) { return { '.btn': this.form.button, '[data-why]': this.form.why }[selector]; },
+  contains(form) { return form === this.form; },
+  showModal() { this.open = true; },
+  close() { this.open = false; this.onclose(); },
+};
+globalThis.FormData = class { constructor(form) { return [['url', form.url]]; } };
+const sent = [];
+const settings = createSettings(box, {
+  send: (path, body) => new Promise(resolve => sent.push({ path, body, resolve })),
+});
+const home = { upkeep: { passphrase: '' } };
+settings.bind(makeT('en'), home);
+const submit = () => box.submit({ target: box.form, preventDefault() {} });
+await settings.click('ping');
+box.form.url = 'https://first.example';
+const first = submit();
+box.close();
+await settings.click('ping');
+box.form.url = 'https://second.example';
+sent[0].resolve(home);
+await first;
+assert.equal(sent.length, 1);
+assert.equal(sent[0].body.url, 'https://first.example');
+assert.equal(box.open, true);
+assert.equal(box.form.url, 'https://second.example');
+
+const second = submit();
+assert.equal(sent[1].body.url, 'https://second.example');
+sent[1].resolve(home);
+await second;
+assert.equal(box.open, false);
+`)
+}
+
 // The text box stays open while a message is on its way. Only what was sent may leave it.
 func TestChatDraftDuringSend(t *testing.T) {
 	const setup = `

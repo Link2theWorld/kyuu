@@ -246,6 +246,7 @@ export function createSettings(box, { send, words }) {
     if (!box.open) {
       box.showModal();
       box.onclose = () => {
+        if (box.open) return; // A queued close event can arrive after reopening.
         if (view === 'replace') send('upkeep/drop', {}).catch(console.warn);
         view = '';
       };
@@ -272,6 +273,8 @@ export function createSettings(box, { send, words }) {
     e.preventDefault();
     const { same, ...typed } = Object.fromEntries(new FormData(e.target));
     const was = view;
+    // Reopening the same view creates a different form.
+    const current = () => box.open && box.contains(e.target);
     const button = box.querySelector('.btn');
     const why = box.querySelector('[data-why]');
     const trouble = (text) => {
@@ -288,16 +291,17 @@ export function createSettings(box, { send, words }) {
     button.disabled = true;
     put(button, html`${icon('again', 18, 2, 'turn')}${say(t, WAIT[was])}`);
     try {
-      d = await SEND[was]({ passphrase: '', ...typed });
+      const next = await SEND[was]({ passphrase: '', ...typed });
+      if (!current()) return;
+      d = next;
     } catch (err) {
       console.warn(err);
-      if (view !== was) return;
+      if (!current()) return;
       trouble(words(err.code));
       put(button, label);
       button.disabled = false;
       return;
     }
-    if (view !== was) return;
     if (NEXT[was]) {
       show(NEXT[was]);
       return;
