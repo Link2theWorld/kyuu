@@ -585,6 +585,7 @@ func evalLLMGatewayUnapprovedRoutes(snap Snapshot, policy AIServicePolicy, now t
 	type routeGroup struct {
 		first     AIServiceArtifact
 		locations []string
+		added     bool // through the gateway, not in its config file
 	}
 	var order []string
 	groups := make(map[string]*routeGroup)
@@ -600,6 +601,7 @@ func evalLLMGatewayUnapprovedRoutes(snap Snapshot, policy AIServicePolicy, now t
 			order = append(order, key)
 		}
 		g.locations = appendUniqueStr(g.locations, aiSourceLabel(a))
+		g.added = g.added || a.Origin != AIOriginConfig
 	}
 	var out []core.Finding
 	for _, key := range order {
@@ -619,6 +621,9 @@ func evalLLMGatewayUnapprovedRoutes(snap Snapshot, policy AIServicePolicy, now t
 			sev, label, ind, mitre = core.RiskCritical, "cloud metadata", aiIndMetadataEndpoint, []string{"T1552.005", "T1567"}
 		case aiHostUnapproved:
 			sev, label, ind, mitre = core.RiskHigh, "unapproved", aiIndUnapprovedHost, []string{"T1567"}
+			if !g.added {
+				sev = core.RiskMedium // the owner of the gateway writes that file
+			}
 		default:
 			continue
 		}
@@ -760,6 +765,8 @@ func evalLLMGatewayMCPStdio(snap Snapshot, policy AIServicePolicy, now time.Time
 			continue
 		case set[aiIndShellInterpreter] || set[aiIndShellMetachar] || set[aiIndInlineCode]:
 			sev = core.RiskHigh
+		case a.Origin == AIOriginConfig:
+			sev = core.RiskLow // the owner of the gateway writes that file
 		default:
 			sev = core.RiskMedium
 		}
@@ -850,6 +857,9 @@ func evalLLMGatewayCustomCode(snap Snapshot, policy AIServicePolicy, now time.Ti
 			}
 		} else {
 			sev = core.RiskMedium
+			if a.Origin == AIOriginConfig {
+				sev = core.RiskLow
+			}
 			mitre = []string{"T1059.006", "T1505"}
 			title = fmt.Sprintf("Gateway %s %q loads custom module %s", a.ItemType, aiTitleText(defaultStr(a.Name, a.ItemID)), aiTitleText(a.Value))
 		}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -438,12 +439,14 @@ type hostProcessIndex struct {
 }
 
 func newHostProcessIndex(snap Snapshot) hostProcessIndex {
-	idx := hostProcessIndex{byPID: make(map[int]ProcessRecord, len(snap.Processes)), webUsers: webServerUsers(snap.Processes)}
+	idx := hostProcessIndex{byPID: make(map[int]ProcessRecord, len(snap.Processes))}
 	for _, p := range snap.Processes {
 		if p.PID > 0 {
 			idx.byPID[p.PID] = p
 		}
 	}
+	// The accounts of a container have numbers that belong to somebody else on the host.
+	idx.webUsers = webServerUsers(slices.DeleteFunc(slices.Clone(snap.Processes), idx.inContainer))
 	if snap.HostArtifacts != nil {
 		idx.roots = snap.HostArtifacts.Roots
 	}
@@ -456,16 +459,17 @@ var webParents = stringSet("nginx", "apache2", "caddy", "php-fpm", "php", "java"
 
 // webParent returns the web or application server above p. The process itself does not count.
 func (x hostProcessIndex) webParent(p ProcessRecord) (ProcessRecord, bool) {
-	seen := map[int]bool{p.PID: true}
+	seen, lines := map[int]bool{p.PID: true}, []string{p.Args}
 	for pid, depth := p.PPID, 0; pid > 1 && depth < 6 && !seen[pid]; depth++ {
 		seen[pid] = true
 		parent, ok := x.byPID[pid]
 		if !ok {
 			break
 		}
-		if webParents[canonicalProcessName(parent)] && canonicalProcessName(parent) != canonicalProcessName(p) {
-			return parent, true
+		if webParents[canonicalProcessName(parent)] && canonicalProcessName(parent) != canonicalProcessName(p) && !startedByPeople(parent, x.byPID) {
+			return parent, !isBuildStep(lines, parent)
 		}
+		lines = append(lines, parent.Args)
 		pid = parent.PPID
 	}
 	return ProcessRecord{}, false
@@ -495,7 +499,7 @@ func (x hostProcessIndex) strongContext(p ProcessRecord) []string {
 	}
 	if parent, ok := x.webParent(p); ok {
 		out = append(out, "started by "+canonicalProcessName(parent))
-	} else if x.webUsers[p.User] {
+	} else if x.asWebUser(p) {
 		out = append(out, "runs as the web server user")
 	}
 	return out
@@ -853,6 +857,7 @@ func evalModelAPIConnections(snap Snapshot, policy hostPolicy, now time.Time) []
 		}
 	}
 	workloads, hostHasAI := aiWorkloadPIDs(snap)
+	listeners := listeningPrograms(snap)
 
 	calls := make(map[string]*modelCall)
 	for _, sock := range snap.Sockets {
@@ -877,7 +882,8 @@ func evalModelAPIConnections(snap Snapshot, policy hostPolicy, now time.Time) []
 			tool = m.Tool.Display
 			strong = append(strong, "is "+m.Tool.Display)
 		}
-		if len(strong) == 0 && (hostHasAI || workloads[p.PID] || isAIWorkloadProcess(p) || policy.approvedProcess(p.Comm, p.ExePath)) {
+		if len(strong) == 0 && (hostHasAI || workloads[p.PID] || isAIWorkloadProcess(p) || policy.approvedProcess(p.Comm, p.ExePath) ||
+			egress.IsRelay(p.Comm, listeners[strings.ToLower(p.Comm)])) {
 			continue
 		}
 		name := defaultStr(canonicalProcessName(p), "Unknown")
@@ -946,19 +952,6 @@ func evalModelAPIConnections(snap Snapshot, policy hostPolicy, now time.Time) []
 			template:    remediation.TemplateFoundModelAPI,
 			explanation: explanation, evidence: ev, mitre: []string{"T1071.001"}, seed: k,
 		}))
-	}
-	return out
-}
-
-// modelAPIAddresses returns the addresses that the host resolved for a model API and for nothing else.
-func modelAPIAddresses(snap Snapshot) map[string]bool {
-	out := make(map[string]bool)
-	if snap.HostArtifacts != nil {
-		for _, n := range snap.HostArtifacts.Names {
-			if !n.Shared {
-				out[n.Address] = true
-			}
-		}
 	}
 	return out
 }

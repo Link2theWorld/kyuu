@@ -321,6 +321,39 @@ classify_exe_flags() {
     fi
 }
 
+# Updates also move the running file aside before they delete it (.name.old), and keep each version in a directory of its
+# own. updated_beside says whether the file at a path below a root is gone for such a reason.
+updated_beside() {
+    ub_left="$2"
+    ub_name="${2##*/}"
+    case "$ub_name" in
+        .?*.old)
+            ub_name="${ub_name#.}"
+            [ ! -f "$1${2%/*}/${ub_name%.old}" ] || return 0
+            ;;
+    esac
+    ub_rest=""
+    while [ -n "$ub_left" ]; do
+        ub_part="${ub_left##*/}"
+        ub_left="${ub_left%/*}"
+        case "${ub_part##*-}" in
+            [0-9]*.[0-9]* | v[0-9]*.[0-9]*) ub_like='*[0-9].[0-9]*' ;;
+            *[!0-9a-f]*) ub_like="" ;;
+            ????????????*) ub_like='*[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*' ;;
+            *) ub_like="" ;;
+        esac
+        if [ -n "$ub_like" ]; then
+            # The pattern is one of the two above, and is to match file names.
+            # shellcheck disable=SC2231
+            for ub_other in "$1$ub_left"/$ub_like"$ub_rest"; do
+                [ ! -f "$ub_other" ] || [ ! -x "$ub_other" ] || return 0
+            done
+        fi
+        ub_rest="/$ub_part$ub_rest"
+    done
+    return 1
+}
+
 ETC_DIR="${ROOT_PREFIX}/etc"
 VAR_DIR="${ROOT_PREFIX}/var"
 PROC_DIR="${ROOT_PREFIX}/proc"
@@ -473,7 +506,9 @@ collect_procfs_processes() {
         if [ "$flags" = deleted ]; then
             exe_root="${pdir}/root"
             [ -z "$ROOT_PREFIX" ] || exe_root="$ROOT_PREFIX"
-            [ ! -f "${exe_root}${exe_norm% (deleted)}" ] || flags="replaced"
+            if [ -f "${exe_root}${exe_norm% (deleted)}" ] || updated_beside "$exe_root" "${exe_norm% (deleted)}"; then
+                flags="replaced"
+            fi
         fi
         exe_hash="none"
         if [ "$flags" != "none" ]; then

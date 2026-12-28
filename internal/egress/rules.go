@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -255,6 +256,7 @@ func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	relays := relayTest(eval)
 	var findings []core.Finding
 	for _, f := range openConnections(eval) {
 		if nonBiz, ok := boolVal(f.Data["is_business_container"]); ok && !nonBiz {
@@ -266,7 +268,7 @@ func (r *BarePublicIPRule) Evaluate(ctx context.Context, eval core.EvalContext) 
 		}
 		rec := recs[0]
 
-		if rec.Container != "" && isInfraContainer(rec.Container, r.opts.InfraContainers) {
+		if rec.Container != "" && isInfraContainer(rec.Container, r.opts.InfraContainers) || relays(rec) {
 			continue
 		}
 		if rec.IP == "" || !rec.IsPublicIP {
@@ -417,10 +419,14 @@ func (r *SuspiciousLongConnectionRule) Evaluate(ctx context.Context, eval core.E
 	}
 
 	threshSec := int64(r.opts.LongConnectionThreshold / time.Second)
+	relays := relayTest(eval)
 	var findings []core.Finding
 
 	for _, rec := range recs {
 		if rec.IP != "" && !rec.IsPublicIP {
+			continue
+		}
+		if relays(rec) || UsesPort(rec.Process, rec.Port) {
 			continue
 		}
 		if isMatchedCI(rec.Process, r.opts.ApprovedPersistentProcesses) {
@@ -582,12 +588,13 @@ func (r *UnauthorizedExternalEndpointRule) Evaluate(ctx context.Context, eval co
 			matchedIndicator = rec.Domain
 			sev = core.RiskCritical
 		} else if bucket, provider, ok := detectObjectStorageBucket(rec.Domain, rec.ObservedEndpoints); ok {
-			if !r.isApprovedBucket(bucket, rec.Domain) {
+			if !r.isApprovedBucket(bucket, rec.Domain) && !distributionBucketRe.MatchString(provider+"/"+bucket) {
 				indicatorKind = "unapproved_object_storage"
 				matchedIndicator = firstNonEmptyString(rec.Domain, bucket)
 				bucketName = bucket
-				_ = provider
-				sev = core.RiskHigh
+				if len(r.opts.ApprovedBuckets) == 0 {
+					sev = core.RiskLow // nobody has said yet which ones are theirs
+				}
 			}
 		}
 
@@ -704,6 +711,14 @@ func (r *UnauthorizedExternalEndpointRule) isApprovedBucket(bucket, domain strin
 	}
 	return false
 }
+
+// distributionBucketRe matches the buckets from which servers get their updates, container images and releases.
+var distributionBucketRe = regexp.MustCompile(`^(?:` +
+	`cloudflare_r2/docker-images-prod(?:\..+)?|` +
+	`aws_s3/(?:prod-registry-k8s-io-.+|prod-[a-z0-9-]+-starport-layer-bucket|amazonlinux(?:-2-repos)?-.+|al20[0-9]{2}-repos-.+|` +
+	`github-(?:cloud|production-release-asset-[0-9a-f]+|production-repository-(?:file|image)-[0-9a-f]+)|patch-baseline-snapshot-.+|aws-ssm-.+)|` +
+	`gcs/(?:artifacts\.k8s-artifacts-prod\.appspot\.com|gcs-artifacts-prod|kubernetes-release)|` +
+	`azure_blob/productionresultssa[0-9]+)$`)
 
 // detectObjectStorageBucket identifies external S3, R2, GCS, Azure Blob, DO Spaces, and B2 buckets.
 func detectObjectStorageBucket(domain string, observedEndpoints []string) (bucket, provider string, ok bool) {

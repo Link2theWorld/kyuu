@@ -1448,7 +1448,7 @@ func (r *AllowAllOutboundRule) Evaluate(ctx context.Context, eval core.EvalConte
 			RuleID:   RuleAllowAllOutboundID,
 			Module:   ModuleName,
 			Title:    title,
-			Severity: core.RiskHigh,
+			Severity: core.RiskLow, // new servers and security groups come that way
 			Impact:   core.ImpactDataExposure,
 			Asset: core.Asset{
 				Type:  assetType,

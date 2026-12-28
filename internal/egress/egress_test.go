@@ -830,6 +830,32 @@ func TestLongSessionToAKnownNameIsLessUrgent(t *testing.T) {
 	}
 }
 
+// The users of a proxy choose where it goes. A miner with its name has no users.
+func TestDestinationsOfAProxyAreThoseOfItsUsers(t *testing.T) {
+	goes := core.NewFact("ssh", "web", FactEgressConnection, "c", map[string]any{"process": "xray", "ip": "198.51.100.60", "port": 4444, "max_duration_seconds": 7200})
+	serves := core.NewFact("ssh", "web", collectors.FactHostSocket, "443", map[string]any{"process": "xray", "port": 443})
+	for want, facts := range map[int][]core.Fact{1: {goes}, 0: {goes, serves}} {
+		found, err := NewSuspiciousLongConnectionRule(DefaultRuleOptions()).Evaluate(t.Context(), core.NewEvalContext(facts, nil, time.Now()))
+		if err != nil || len(found) != want {
+			t.Errorf("%v %+v, want %d", err, found, want)
+		}
+	}
+}
+
+func TestBucketsOfPublishersAreNotReported(t *testing.T) {
+	opts := DefaultRuleOptions()
+	for name, want := range map[string]core.RiskLevel{
+		"docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com": "",
+		"prod-us-west-2-starport-layer-bucket.s3.us-west-2.amazonaws.com":              "",
+		"shop-dump.s3.us-east-1.amazonaws.com":                                         core.RiskLow, // nobody has named their own
+	} {
+		found := auditOf(t, OutboundInput{DNSAndProxyLogs: `{"process":"worker","dst_ip":"198.51.100.60","domain":"` + name + `","dst_port":443}`}, opts)
+		if (len(found) == 0) != (want == "") || len(found) > 0 && found[0].Severity != want {
+			t.Errorf("%s: %+v, want %q", name, found, want)
+		}
+	}
+}
+
 func TestRefusedConnectionsAreNotReportedAgain(t *testing.T) {
 	opts := DefaultRuleOptions()
 	opts.MaliciousIPs = []string{"198.51.100.60"}
