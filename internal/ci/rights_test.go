@@ -152,6 +152,7 @@ func TestValuesThatAreNoSecrets(t *testing.T) {
 			"smtp_password: changeme", "private_password: Tr0ub4dor"}, "smtp_password private_password"},
 		"sealed.yaml":  {[]string{"kind: SealedSecret", "  password: AgBy3i4OJSWKPiTySYZZA9rO43cGDEq", "  admin_password: Tr0ub4dor"}, "admin_password"},
 		"package.json": {[]string{`"scripts": {"x": "y",`, `"reset-password": "node reset.js"},`, `"generate-password": "^1.7.1",`, `"npm_password": "Tr0ub4dor"`}, "npm_password"},
+		"db.js":        {[]string{"const password = process.env.DB_PASSWORD;", `const dbPassword = "Tr0ub4dor";`}, "dbPassword"},
 		"login.vue":    {[]string{"  password: form.password.value,", `  api_token: "a1b2c3d4e5f6"`}, "api_token"},
 		"main.tf":      {[]string{"password = random_password.db.result", `master_password = "Tr0ub4dor"`}, "master_password"},
 		"names.py": {[]string{`RESET_PASSWORD = "reset_password"`, `API_KEY = "x-api-key"`, `ENV_PASSWORD = "SHOP_PASSWORD"`, `PEM = "-----BEGIN PRIVATE KEY-----"`, "# the end", "",

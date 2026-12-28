@@ -496,7 +496,7 @@ func extractSourceAssignmentRHS(rawLine string) (string, bool) {
 				}
 			}
 			rhs := strings.TrimSpace(line[idx+len(op):])
-			rhs = strings.TrimRight(rhs, ",")
+			rhs = strings.TrimRight(rhs, ",; ")
 			rhs = strings.TrimSpace(rhs)
 			return rhs, rhs != ""
 		}
