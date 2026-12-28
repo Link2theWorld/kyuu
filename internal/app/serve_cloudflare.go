@@ -339,10 +339,14 @@ func (d *cloudflareDesk) RemoveCloudflare(ctx context.Context, req dashboard.Clo
 			}
 		}
 	}
-	if err := d.st.ClearCloudflareEdge(ctx); err != nil {
+	zones, err := d.st.ListCloudflareZones(ctx)
+	if err != nil {
 		return err
 	}
-	if err := os.RemoveAll(picturesDir(cfg)); err != nil {
+	if err := dropPictures(picturesDir(cfg), zones); err != nil {
+		return err
+	}
+	if err := d.st.ClearCloudflareEdge(ctx); err != nil {
 		return err
 	}
 	if err := d.clearUnusedAuditState(ctx, cfg); err != nil {
@@ -354,6 +358,24 @@ func (d *cloudflareDesk) RemoveCloudflare(ctx context.Context, req dashboard.Clo
 // picturesDir holds the pictures of the home pages. The Mac app writes to the same folder, see desktop/macos/main.swift.
 func picturesDir(cfg *core.Config) string {
 	return filepath.Join(filepath.Dir(cfg.Storage.DBPath), "pictures")
+}
+
+// dropPictures removes the pictures of the zones and nothing else: next to a database in the home folder of a person,
+// the folder can be the one with their own pictures.
+func dropPictures(dir string, zones []store.CloudflareZoneStatus) error {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	for _, z := range zones {
+		if err := root.Remove(z.ZoneName + ".jpg"); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // cloudflareRefresher periodically fetches Cloudflare firewallEventsAdaptive aggregates into SQLite.

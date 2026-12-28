@@ -219,7 +219,7 @@ final class Camera: NSObject, WKNavigationDelegate {
     }
 
     private func shoot() {
-        guard let web = window?.contentView as? WKWebView, let (site, folder) = waiting.first else { return }
+        guard answered, let web = window?.contentView as? WKWebView, let (site, folder) = waiting.first else { return }
         let settings = WKSnapshotConfiguration()
         settings.snapshotWidth = 640
         let mine = turn
