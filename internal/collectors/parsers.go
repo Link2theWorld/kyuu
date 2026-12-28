@@ -370,6 +370,7 @@ type AuthorizedKeyEntry struct {
 	Fingerprint   string
 	Comment       string
 	ForcedCommand string
+	ExpiryTime    string // as sshd reads it: YYYYMMDD[HHMM[SS]][Z]
 	// Attributes of the file and of its directory: i for immutable, a for append only.
 	Attributes, DirAttributes string
 }
@@ -458,10 +459,11 @@ func ParseAuthorizedKeyLine(username, displayPath, line string) (AuthorizedKeyEn
 		return AuthorizedKeyEntry{}, false
 	}
 
-	var forcedCmd string
+	var forcedCmd, expiry string
 	if keyIdx > 0 {
 		optsRaw := strings.Join(tokens[:keyIdx], " ")
-		forcedCmd = extractForcedCommandOption(optsRaw)
+		forcedCmd = authorizedKeyOption(optsRaw, "command")
+		expiry = authorizedKeyOption(optsRaw, "expiry-time")
 	}
 
 	keyType := tokens[keyIdx]
@@ -486,6 +488,7 @@ func ParseAuthorizedKeyLine(username, displayPath, line string) (AuthorizedKeyEn
 		Fingerprint:   fp,
 		Comment:       comment,
 		ForcedCommand: forcedCmd,
+		ExpiryTime:    expiry,
 	}, true
 }
 
@@ -539,7 +542,8 @@ func splitAuthorizedKeyTokens(s string) []string {
 	return tokens
 }
 
-func extractForcedCommandOption(opts string) string {
+// authorizedKeyOption returns the value of an option of a key, or "".
+func authorizedKeyOption(opts, name string) string {
 	inQuote := false
 	escaped := false
 	start := 0
@@ -565,9 +569,8 @@ func extractForcedCommandOption(opts string) string {
 	}
 	parts = append(parts, opts[start:])
 	for _, p := range parts {
-		tp := strings.TrimSpace(p)
-		if len(tp) >= 8 && strings.EqualFold(tp[:8], "command=") {
-			val := strings.TrimSpace(tp[8:])
+		if key, val, ok := strings.Cut(strings.TrimSpace(p), "="); ok && strings.EqualFold(key, name) {
+			val = strings.TrimSpace(val)
 			if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
 				val = strings.ReplaceAll(val[1:len(val)-1], `\"`, `"`)
 			}

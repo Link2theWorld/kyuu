@@ -100,7 +100,7 @@ func buildAuthorizedKeyFact(collector, targetID string, k AuthorizedKeyEntry, co
 		"comment":        k.Comment,
 		"forced_command": k.ForcedCommand,
 	}
-	for name, v := range map[string]string{"file_attributes": k.Attributes, "dir_attributes": k.DirAttributes} {
+	for name, v := range map[string]string{"expiry_time": k.ExpiryTime, "file_attributes": k.Attributes, "dir_attributes": k.DirAttributes} {
 		if v != "" {
 			data[name] = v
 		}

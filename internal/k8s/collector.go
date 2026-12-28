@@ -794,10 +794,9 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 			if ingClass == "" && ing.Metadata.Annotations != nil {
 				ingClass = strings.TrimSpace(ing.Metadata.Annotations["kubernetes.io/ingress.class"])
 			}
-			authConfigured, authMech := detectIngressAuthAnnotations(ing.Metadata.Annotations)
+			authConfigured, authMech := IngressAuth(ing.Metadata.Annotations)
 			rateLimitConfigured := detectIngressRateLimitAnnotations(ing.Metadata.Annotations)
-			tunnelIsolated := strings.EqualFold(ingClass, "tailscale") ||
-				strings.EqualFold(ingClass, "cloudflare-tunnel") ||
+			tunnelIsolated := strings.EqualFold(ingClass, "cloudflare-tunnel") || IngressIsPrivate(ingClass, ing.Metadata.Annotations) ||
 				isServiceTunnelOrInternalIsolated(ing.Metadata.Annotations, ing.Metadata.Labels)
 
 			for rIdx, rule := range ing.Spec.Rules {
@@ -953,29 +952,52 @@ func isServiceTunnelOrInternalIsolated(annotations, labels map[string]string) bo
 	return false
 }
 
-func detectIngressAuthAnnotations(annotations map[string]string) (bool, string) {
+// IngressAuth reports whether the annotations of an ingress ask for a login or a client certificate, or let only some
+// addresses in, and how.
+func IngressAuth(annotations map[string]string) (bool, string) {
 	for k, v := range annotations {
 		lk := strings.ToLower(strings.TrimSpace(k))
 		lv := strings.ToLower(strings.TrimSpace(v))
-		if lv == "" || lv == "false" || lv == "none" {
+		if lv == "" || lv == "false" || lv == "none" || lv == "off" {
 			continue
 		}
+		_, setting, _ := strings.Cut(lk, "/")
 		switch {
 		case lk == "nginx.ingress.kubernetes.io/auth-url":
 			return true, "nginx_external_auth"
 		case lk == "nginx.ingress.kubernetes.io/auth-type":
 			return true, "nginx_" + lv
 		case lk == "traefik.ingress.kubernetes.io/router.middlewares":
-			if strings.Contains(lv, "auth") || strings.Contains(lv, "oauth") || strings.Contains(lv, "jwt") || strings.Contains(lv, "sso") {
+			if strings.Contains(lv, "auth") || strings.Contains(lv, "jwt") || strings.Contains(lv, "sso") || strings.Contains(lv, "oidc") ||
+				strings.Contains(lv, "allowlist") || strings.Contains(lv, "whitelist") {
 				return true, "traefik_middleware"
 			}
 		case strings.Contains(lk, "cloudflare-access") || strings.Contains(lk, "oauth2-proxy") || strings.Contains(lk, "authelia"):
 			return true, lk
-		case lk == "haproxy.org/auth-type":
-			return true, "haproxy_" + lv
+		case setting == "auth-tls-secret":
+			if verify := strings.ToLower(annotations["nginx.ingress.kubernetes.io/auth-tls-verify-client"]); verify == "" || verify == "on" {
+				return true, lk
+			}
+		case setting == "auth-type" || setting == "basic-auth-secret" || setting == "jwt-secret":
+			return true, lk
+		case setting == "whitelist-source-range" || setting == "allowlist-source-range" || setting == "allow-list" || setting == "inbound-cidrs":
+			if !strings.Contains(lv, "0.0.0.0/0") && !strings.Contains(lv, "::/0") {
+				return true, lk
+			}
+		case setting == "configuration-snippet" || setting == "server-snippet" && !strings.Contains(lv, "{"):
+			if strings.Contains(lv, "auth_request ") || strings.Contains(lv, "auth_basic ") || strings.Contains(lv, "deny all") {
+				return true, "nginx_snippet"
+			}
 		}
 	}
 	return false, ""
+}
+
+// IngressIsPrivate reports whether only a private network reaches an ingress, by its class or by the load balancer.
+func IngressIsPrivate(class string, annotations map[string]string) bool {
+	class = strings.ToLower(class)
+	return class == "tailscale" || slices.Contains(strings.FieldsFunc(class, func(r rune) bool { return r == '-' || r == '_' }), "internal") ||
+		strings.EqualFold(annotations["alb.ingress.kubernetes.io/scheme"], "internal")
 }
 
 func detectIngressRateLimitAnnotations(annotations map[string]string) bool {

@@ -193,8 +193,14 @@ func refers(v string) bool {
 			return true
 		}
 	}
-	return variableRe.MatchString(v) || pathRe.MatchString(v) && !random(v)
+	return variableRe.MatchString(v) || IsPath(v)
 }
+
+// IsPath reports whether a value is the path of a file and not a password that begins with "/".
+func IsPath(v string) bool { return pathRe.MatchString(v) && !random(v) }
+
+// IsRandom reports whether a value has a long word of letters and digits, as a key has.
+func IsRandom(v string) bool { return random(v) }
 
 // within mirrors awk within(): the password in an address, or in the words that open the connection to a database.
 func within(v string) string {

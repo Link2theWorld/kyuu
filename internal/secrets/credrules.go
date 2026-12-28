@@ -66,7 +66,7 @@ type credFileRec struct {
 func (r credFileRec) inline() []credEntryRec {
 	var out []credEntryRec
 	for _, e := range r.entries {
-		if e.status == credfile.StatusInline {
+		if e.status == credfile.StatusInline && !isNoKey(e.keyName, e.fingerprint) {
 			out = append(out, e)
 		}
 	}

@@ -221,6 +221,7 @@ type userView struct {
 	sid              string
 	rid              int64
 	enabled          bool
+	expired          bool
 	uac              int64
 	privileged       bool
 	groups           []string
@@ -249,6 +250,7 @@ func usersOf(eval core.EvalContext) []userView {
 			sid:              fstr(d, "sid"),
 			rid:              fintOr(d, "rid", 0),
 			enabled:          fbool(d, "enabled"),
+			expired:          fbool(d, "expired"),
 			uac:              fintOr(d, "uac", 0),
 			privileged:       fbool(d, "privileged"),
 			groups:           fstrs(d, "privileged_groups"),
@@ -281,6 +283,9 @@ func usersOf(eval core.EvalContext) []userView {
 	})
 	return out
 }
+
+// canSignIn reports whether the directory lets an account in: one past its end stays enabled and is refused all the same.
+func (u userView) canSignIn() bool { return u.enabled && !u.expired }
 
 // interactiveUser reports whether u is a normal user account (not a trust, computer, or krbtgt).
 func (u userView) interactiveUser() bool {

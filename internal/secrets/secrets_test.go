@@ -203,6 +203,31 @@ func TestGitleaksVendorPatternsAndSafeInterpolations(t *testing.T) {
 	}
 }
 
+// What stands behind a key that was cut off is not part of the key.
+func TestPrivateKeyWithoutItsEnd(t *testing.T) {
+	body := strings.Repeat("c3ludGhldGljLWtleS1tYXRlcmlhbC1mb3ItdGVzdHM", 2)
+	begin, end := "-----BEGIN RSA PRIVATE "+"KEY-----", "-----END RSA PRIVATE "+"KEY-----"
+	for name, c := range map[string]struct {
+		lines []string
+		want  []int
+	}{
+		"whole key":             {[]string{begin, body, "c3lu", end, "DB_PASSWORD=Rk7vQp2mZx"}, []int{1, 5}},
+		"encrypted key":         {[]string{begin, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC,0123456789ABCDEF", "", body, end}, []int{1}},
+		"key in a program":      {[]string{`"` + begin + `\n" +`, `"` + body + `\n" +`, `"c3lu\n" +`, `"` + end + `"`}, []int{1}},
+		"cut off":               {[]string{begin, body, "DB_PASSWORD=Rk7vQp2mZx"}, []int{1, 3}},
+		"cut off, name in YAML": {[]string{begin, body, "", "password: Rk7vQp2mZx"}, []int{1, 4}},
+		"cut off, another key":  {[]string{begin, body, begin, body, end}, []int{1, 3}},
+	} {
+		var got []int
+		for _, h := range secrets.ScanContent("/srv/app/settings.txt", core.AssetScopeHost, []byte(strings.Join(c.lines, "\n")), 0) {
+			got = append(got, h.Line)
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: lines %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 // Each stock line is copied from an unmodified system package; real is a credential of the same shape.
 func TestStockSystemTextIsNotACredential(t *testing.T) {
 	const opensslCnf = "/etc/ssl/openssl.cnf"
@@ -274,6 +299,51 @@ func TestTextAboutPasswords(t *testing.T) {
 		"comment behind a word":      {"src/app.properties", `password = Rk7vQp2mZx // 数据库密码`, true},
 		"label and a comment":        {"src/app.js", `password: "请输入密码", // label`, false},
 		"variable and a comment":     {"src/app.js", `password: "${DB_PASSWORD}", // 数据库密码`, false},
+
+		"marker to fill in":          {"src/config.yml", `password: "%(DB_PASSWORD)s"`, false},
+		"marker with a text":         {"src/config.yml", `password: REPLACE_ME`, false},
+		"tag of Ansible":             {"src/config.yml", `password: !vault |`, false},
+		"reference to a vault":       {"src/config.yml", `password: op://vault/item/password`, false},
+		"hash":                       {"src/users.yml", `password: "{bcrypt}$2a$10$abcdef"`, false},
+		"password with a mark":       {"src/users.yml", `password: "!12345678"`, true},
+		"type of a field":            {"src/user.ts", `  password: string;`, false},
+		"rule of a field":            {"src/User.php", `'password' => 'required|string|min:8',`, false},
+		"field with a default":       {"src/user.js", `password: { type: String, default: "Rk7vQp2mZx" },`, true},
+		"version of a package":       {"package.json", `"generate-password": "^1.7.0",`, false},
+		"script of a package":        {"package.json", `"reset-password": "node scripts/reset.js",`, false},
+		"route":                      {"src/routes.ts", `  RESET_PASSWORD: "/auth/reset-password",`, false},
+		"policy":                     {"src/config.yml", `password_policy: strict-policy`, false},
+		"address for tokens":         {"src/config.yml", `oauth_token: https://auth.example.com/oauth/token`, false},
+		"token of a page":            {"src/config.yml", `next_page_token: "abcdefg"`, false},
+		"key file":                   {"src/config.yml", `private_key: certs/client.key`, false},
+		"name of a secret":           {"values.yaml", `existing_secret: postgres-credentials`, false},
+		"key for everybody":          {"src/config.yml", `STRIPE_PUBLIC_KEY: pk_live_abcdefghijklmnop`, false},
+		"key of an AI in a page":     {"src/config.yml", `NEXT_PUBLIC_OPENAI_API_KEY: sk-proj-Abcdefgh1234567890`, true},
+		"key that is none":           {"src/config.yml", `OPENAI_API_KEY: sk-xxxxxxxxxxxxxxxxxxxxxxxx`, false},
+		"key of the documents":       {"src/config.yml", `AWS_SECRET_ACCESS_KEY: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY`, false},
+		"address with a sample":      {"src/config.yml", `DATABASE_URL: postgresql://USER:PASSWORD@HOST:5432/db`, false},
+		"address with a password":    {"src/config.yml", `DATABASE_URL: postgres://app:Rk7vQp2mZx@db:5432/app`, true},
+		"words in a sample":          {".env.example", `JWT_SECRET=your-super-secret-jwt-token`, false},
+		"password in a sample":       {".env.example", `DB_PASSWORD=Rk7vQp2mZx`, true},
+		"words in a document":        {"README.md", `POSTGRES_PASSWORD: password123`, false},
+		"words in the settings":      {"src/config.yml", `POSTGRES_PASSWORD: password123`, true},
+		"start of a private key":     {"src/check.go", `if strings.Contains(s, "-----BEGIN RSA PRIVATE KEY-----") {`, false},
+		"secret ID of Vault":         {"src/config.yml", `VAULT_SECRET_ID: 6a174c20-f6de-a53c-74d2-6018fcceff64`, true},
+		"secret ID of Vault, random": {"src/config.yml", `role_secret_id: Zk3Qw8Lm2Np7Rt5Vx9Yb4Cd6`, true},
+		"secret ID of Tencent Cloud": {"src/config.yml", `SecretId: AKIDz8krbsJ5yKBZQpn74WFkmLPx3EXAM`, false},
+		"name of a header":           {"src/config.yml", `jwt_token_header: X-Auth-Token`, false},
+		"key by the name of one":     {"src/config.yml", `jwt_token_header: Zk3Qw8Lm2Np7Rt5Vx9Yb4Cd6`, true},
+		"key by the name of a limit": {"src/config.yml", `password_max: Zk3Qw8Lm2Np7Rt5Vx9Yb4Cd6`, true},
+
+		"variable in Go":           {"src/a.go", `	password := os.Getenv("DB_PASSWORD")`, false},
+		"default in Go":            {"src/a.go", `	password := getEnv("DB_PASSWORD", "Rk7vQp2mZx")`, true},
+		"variable in PHP":          {"src/a.php", `'password' => env('DB_PASSWORD', ''),`, false},
+		"default in PHP":           {"src/a.php", `'password' => env('DB_PASSWORD', 'Rk7vQp2mZx'),`, true},
+		"variable in JavaScript":   {"src/a.js", `  password: process.env.DB_PASSWORD,`, false},
+		"default in JavaScript":    {"src/a.js", `  password: process.env.DB_PASSWORD || "Rk7vQp2mZx",`, true},
+		"variable in Terraform":    {"src/a.tf", `  password = var.db_password`, false},
+		"password in Terraform":    {"src/a.tf", `  password = "Rk7vQp2mZx"`, true},
+		"file inside of Terraform": {"src/a.tf", "user_data = <<-EOF\n  DB_PASSWORD=Rk7vQp2mZx\nEOF", true},
 	} {
 		if hits := secrets.ScanContent(c.location, core.AssetScopeRepo, []byte(c.line+"\n"), 0); (len(hits) > 0) != c.reported {
 			t.Errorf("%s: %d hits, reported should be %v", name, len(hits), c.reported)
@@ -352,6 +422,11 @@ func TestPythonSourceReportsLiteralsOnly(t *testing.T) {
 		`GPGME_IMPORT_SECRET = _gpgme.GPGME_IMPORT_SECRET`,
 		`secret = property(_gpgme._gpgme_key_secret_get, _gpgme._gpgme_key_secret_set, doc=r"""secret""")`,
 		`cls._test_support_token = support.ignore_deprecations_from(`,
+		`password = os.environ.get("DB_PASSWORD")`,
+		`password = request.form["password"]`,
+		`password = models.CharField(max_length=128)`,
+		`otp_token = random.randint(100000, 999999)`,
+		`auth_token = f"Bearer {token}"`,
 	}
 	for _, line := range stock {
 		if got := scan("/usr/lib/python3/x.py", "    "+line+"\n"); len(got) != 0 {
