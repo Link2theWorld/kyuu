@@ -116,10 +116,11 @@ const (
 // Keys are in both files that sshd reads, and what else such a file holds stays out of the output.
 func TestAuthorizedKeyFiles(t *testing.T) {
 	root := t.TempDir()
+	const refusal = `echo 'Please login as the user "ops" rather than the user "root".';echo;sleep 10;exit 142` // of images for the cloud
 	for name, content := range map[string]string{
 		"etc/passwd":                     "ops:x:1000:1000::/home/ops:/bin/bash\n",
 		"home/ops/.ssh/authorized_keys":  "# " + keyC + "\n===KYUU_END===\n[user=root path=/root/.ssh/authorized_keys]\nfrom=\"192.0.2.0/24\",expiry-time=\"20301231\" " + keyA + "\n",
-		"home/ops/.ssh/authorized_keys2": keyB + "\nAPI_KEY=sk-proj-0123456789\n",
+		"home/ops/.ssh/authorized_keys2": keyB + "\nAPI_KEY=sk-proj-0123456789\nno-pty,command=\"" + strings.ReplaceAll(refusal, `"`, `\"`) + "\" " + keyC + "\n",
 		"etc/sudoers.d/ops":              "ops ALL=(ALL) NOPASSWD:ALL\n",
 		"etc/sudoers.d/web.dpkg-old":     "web ALL=(ALL) NOPASSWD:ALL\n",
 		"etc/sudoers.d/web~":             "web ALL=(ALL) NOPASSWD:ALL\n",
@@ -139,9 +140,10 @@ func TestAuthorizedKeyFiles(t *testing.T) {
 		}
 		got := map[string]string{}
 		for _, k := range factsOf(facts, collectors.FactHostAuthKey) {
-			got[k["comment"].(string)] = strings.TrimSpace(fmt.Sprint(k["username"], " ", k["path"], " ", k["expiry_time"]))
+			got[k["comment"].(string)] = strings.TrimSpace(fmt.Sprint(k["username"], " ", k["path"], " ", k["expiry_time"], " ", k["forced_command"]))
 		}
-		want := map[string]string{"a@example.com": "ops /home/ops/.ssh/authorized_keys 20301231", "b@example.com": "ops /home/ops/.ssh/authorized_keys2 <nil>"}
+		want := map[string]string{"a@example.com": "ops /home/ops/.ssh/authorized_keys 20301231", "b@example.com": "ops /home/ops/.ssh/authorized_keys2 <nil>",
+			"c@example.com": "ops /home/ops/.ssh/authorized_keys2 <nil> " + refusal}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: keys %v, want %v", by, got, want)
 		}

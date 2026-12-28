@@ -133,8 +133,9 @@ func holdsNoSecret(location, key, val string) bool {
 		return true
 	case strings.HasPrefix(val, "pk_live_"), strings.HasPrefix(val, "pk_test_"), headerName.MatchString(val):
 		return true
-	// A token called by its own name is the name of a field: "id_token": "id_token".
-	case strings.EqualFold(inWords(key), inWords(val)) && strings.ContainsAny(inWords(key), "-_") && !credfile.IsPasswordName(key):
+	// A token called by its own name is the name of a field: "id_token": "id_token". Some people do use such a secret.
+	case strings.EqualFold(inWords(key), inWords(val)) && strings.ContainsAny(inWords(key), "-_") && !credfile.IsPasswordName(key) &&
+		!strings.Contains(strings.ToUpper(key), "SECRET"):
 		return true
 	case words && (passwordAction.MatchString(key) || entryName.MatchString(key)):
 		return true

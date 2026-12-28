@@ -163,6 +163,8 @@ login_keys() {
             if (text !~ /[!-~]/) return text
             return text ~ /[^A-Za-z \047-]/ || tolower(text) ~ /(^|[ -])(pw|pwd|pass|passw[a-z]*|passphrase|pin|secret|token|login)([ -]|$)/ ? "" : text
         }
+        # What images for the cloud put before the key on root. It opens nothing, which only the whole command shows.
+        BEGIN { REFUSAL = "^echo \047Please login as the user \\\\\"[A-Za-z0-9._-]+\\\\\" rather than the user \\\\\"[A-Za-z0-9._-]+\\\\\"[.]?\047; *echo; *sleep [0-9]+(; *exit [0-9]+)?\"[, \t]+$" }
         BEGIN { KEY = "^(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp[0-9]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\\.com)[ \t]+AAAA[A-Za-z0-9+/]+=*([ \t]|$)" }
         {
             line = $0; sub(/^[ \t]+/, "", line); out = ""
@@ -171,7 +173,8 @@ login_keys() {
                 name = tolower(option); sub(/[=, \t].*/, "", name)
                 if (name ~ /^(command|environment)$/) {
                     sub(/^[^"]*"/, "", option)
-                    option = name "=\"" (name == "command" && match(option, /^[A-Za-z0-9_.\/~-]+[" \t]/) ? substr(option, 1, RLENGTH - 1) : "...") "\"" end
+                    if (name == "command" && option ~ REFUSAL) option = name "=\"" option
+                    else option = name "=\"" (name == "command" && match(option, /^[A-Za-z0-9_.\/~-]+[" \t]/) ? substr(option, 1, RLENGTH - 1) : "...") "\"" end
                 } else if ((option ~ /=/ && name !~ /^(from|expiry-time|permitopen|permitlisten|principals|tunnel)$/) ||
                     (option !~ /=/ && name !~ /^((no-)?(agent-forwarding|port-forwarding|pty|touch-required|user-rc|x11-forwarding)|cert-authority|restrict|verify-required)$/)) option = "unknown" end
                 out = out option

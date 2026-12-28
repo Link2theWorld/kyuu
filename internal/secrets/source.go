@@ -189,8 +189,9 @@ func (l sourceLine) holdsCredential(location, key, val string) bool {
 		return !isText(key, val)
 	}
 	for _, lit := range l.literals {
-		// kindJWTSecret = "jwt_secret"
-		if strings.ContainsAny(lit, "_-.") && strings.Contains(plainName(key), plainName(lit)) {
+		// kindJWTSecret = "jwt_secret". JWT_SECRET_KEY = "jwt-secret-key" is a secret, and a weak one.
+		if strings.ContainsAny(lit, "_-.") && strings.Contains(plainName(key), plainName(lit)) &&
+			!(strings.Contains(lit, "-") && plainName(key) == plainName(lit) && strings.Contains(plainName(key), "secret")) {
 			continue
 		}
 		if holdsNoSecret(location, key, lit) || isText(key, lit) {
