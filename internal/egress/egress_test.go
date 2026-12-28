@@ -847,6 +847,8 @@ func TestBucketsOfPublishersAreNotReported(t *testing.T) {
 	for name, want := range map[string]core.RiskLevel{
 		"docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com": "",
 		"prod-us-west-2-starport-layer-bucket.s3.us-west-2.amazonaws.com":              "",
+		"docker-images-prod.0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com": core.RiskLow, // names that anybody can take
+		"aws-ssm-export.s3.us-east-1.amazonaws.com":                                    core.RiskLow,
 		"shop-dump.s3.us-east-1.amazonaws.com":                                         core.RiskLow, // nobody has named their own
 	} {
 		found := auditOf(t, OutboundInput{DNSAndProxyLogs: `{"process":"worker","dst_ip":"198.51.100.60","domain":"` + name + `","dst_port":443}`}, opts)

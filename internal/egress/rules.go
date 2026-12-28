@@ -712,13 +712,17 @@ func (r *UnauthorizedExternalEndpointRule) isApprovedBucket(bucket, domain strin
 	return false
 }
 
-// distributionBucketRe matches the buckets from which servers get their updates, container images and releases.
+// distributionBucketRe matches the buckets from which servers get their updates, container images and releases. Anybody
+// can take a free name that looks like one of them, so that only whole names count, with nothing but the region open.
 var distributionBucketRe = regexp.MustCompile(`^(?:` +
-	`cloudflare_r2/docker-images-prod(?:\..+)?|` +
-	`aws_s3/(?:prod-registry-k8s-io-.+|prod-[a-z0-9-]+-starport-layer-bucket|amazonlinux(?:-2-repos)?-.+|al20[0-9]{2}-repos-.+|` +
-	`github-(?:cloud|production-release-asset-[0-9a-f]+|production-repository-(?:file|image)-[0-9a-f]+)|patch-baseline-snapshot-.+|aws-ssm-.+)|` +
-	`gcs/(?:artifacts\.k8s-artifacts-prod\.appspot\.com|gcs-artifacts-prod|kubernetes-release)|` +
-	`azure_blob/productionresultssa[0-9]+)$`)
+	`cloudflare_r2/docker-images-prod\.6aa30f8b08e16409b46e0173d6de2f56|` +
+	`aws_s3/(?:(?:prod-registry-k8s-io|amazonlinux-2-repos|aws-ssm|patch-baseline-snapshot)-` + awsRegion + `|` +
+	`prod-` + awsRegion + `-starport-layer-bucket|al2023-repos-` + awsRegion + `-de612dc2|` +
+	`github-cloud|github-production-(?:release-asset-2e65be|repository-file-5c1aeb|repository-image-32fea6))|` +
+	`gcs/artifacts\.k8s-artifacts-prod\.appspot\.com|` +
+	`azure_blob/productionresultssa1?[0-9])$`)
+
+const awsRegion = `(?:us|eu|ap|sa|ca|me|af|il|mx)-(?:gov-)?(?:north|south|east|west|central|northeast|northwest|southeast|southwest)-[1-9]`
 
 // detectObjectStorageBucket identifies external S3, R2, GCS, Azure Blob, DO Spaces, and B2 buckets.
 func detectObjectStorageBucket(domain string, observedEndpoints []string) (bucket, provider string, ok bool) {
