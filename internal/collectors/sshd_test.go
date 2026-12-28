@@ -36,11 +36,11 @@ func TestSSHDDropInsOverrideWhatComesLater(t *testing.T) {
 		if err := os.MkdirAll(file+".d", 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(file+".d/50-web.conf", []byte("Include /etc/crypto-policies/back-ends/opensshserver.config\nInclude /etc/ssh/more.conf\nMatch User web\n\tPasswordAuthentication yes\n"), 0o600); err != nil {
+		if err := os.WriteFile(file+".d/50-web.conf", []byte("Include /etc/crypto-policies/back-ends/opensshserver.config\nInclude /etc/ssh/more.conf\nMatch User web\n\tPasswordAuthentication yes\n\tAuthenticationMethods publickey publickey,password\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		blocks := strings.Count(config, "Match") + strings.Count(config, "Include")
-		script := "sshd() { :; }\nemit_command() { echo 'challengeresponseauthentication no'; }\nemit_sshd() {\n" +
+		script := "sshd() { :; }\nemit_command() { echo 'ChallengeResponseAuthentication no'; }\nemit_sshd() {\n" +
 			strings.ReplaceAll(body, "/etc/ssh/sshd_config", file) + "\n}\nemit_sshd\n"
 		out, err := exec.Command("sh", "-c", script).Output()
 		if err != nil {

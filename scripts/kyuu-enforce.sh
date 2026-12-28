@@ -540,7 +540,7 @@ fi
 
 # ssh_ports prints the ports of sshd, as far as it, systemd in its place and this session tell them.
 ssh_ports() {
-    echo $SSH_PORT $(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }') \
+    echo $SSH_PORT $(sshd -T 2>/dev/null | awk 'tolower($1) == "port" { print $2 }') \
         $(systemctl show ssh.socket sshd.socket -p Listen 2>/dev/null | sed -nE 's/^Listen=(.*:)?([0-9]+) \(Stream\)$/\2/p')
 }
 
