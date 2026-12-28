@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes the Mac app of a published release, has Apple check it, and with --upload adds it to that release.
-#   desktop/macos/release.sh v0.13.0 [--upload]
+#   desktop/macos/release.sh v0.13.1 [--upload]
 # Run it at the tag, on a Mac that has the Developer ID certificate. The program inside the app is the one of the release.
 # KYUU_NOTARY_PROFILE names the keychain profile that a person made with xcrun notarytool store-credentials.
 set -eu
