@@ -406,6 +406,7 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 	// Without any trusted key there is no baseline: every key would look orphaned, so none is judged.
 	trusted := buildTrustedKeySet(eval)
 	hasBaseline := !trusted.empty()
+	paired := pairedKeysOf(eval)
 	seenKeys := make(map[string]bool)
 	for _, f := range eval.FactsOfKind("host.authorized_key") {
 		username := strings.TrimSpace(strVal(f.Data, "username"))
@@ -461,7 +462,7 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 
 		idx.authKeys[f.TargetID] = append(idx.authKeys[f.TargetID], rec)
 
-		if used, _ := boolVal(f.Data, "used_by_kyuu"); used || isRestrictedCollectorKey(rec, *u, eval.Config) {
+		if used, _ := boolVal(f.Data, "used_by_kyuu"); used || isRestrictedCollectorKey(rec, *u, eval.Config) || paired.has(rec, *u) {
 			continue
 		}
 		if !hasBaseline {

@@ -162,6 +162,9 @@ func newRegistry(cfg *core.Config, intelDB *nday.IntelDB, vault *security.Vault,
 	if err := registerV3HostCollectors(reg, cfg, now); err != nil {
 		return nil, err
 	}
+	if err := reg.RegisterCollector(core.CollectorFunc{PluginID: "mintyx.pairings", Fn: mintyxPairings}); err != nil {
+		return nil, err
+	}
 	if err := notifiers.RegisterConfigured(reg, cfg.Notifiers, vault, httpClient); err != nil {
 		return nil, err
 	}
