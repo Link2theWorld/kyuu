@@ -1,5 +1,6 @@
 // Reports to the networks that attackers come from: choose what to report, watch progress, read and send letters,
 // and set up mail without editing kyuu.yaml by hand.
+import { sameDialog, showDialog } from './dialog.js';
 import { html, put } from './html.js';
 import { nameOf } from './i18n.js';
 import { icon } from './icons.js';
@@ -469,12 +470,11 @@ function drawDialog() {
   }
 
   if (!dlgBox.open) {
-    dlgBox.showModal();
-    dlgBox.onclose = () => {
+    showDialog(dlgBox, () => {
       view = '';
       returnTo = '';
       stopPoll();
-    };
+    });
   }
 }
 
@@ -580,6 +580,7 @@ export function bindAbuse(box, ops) {
     if (!view) return;
     e.preventDefault();
     failed = '';
+    const here = sameDialog(box);
     if (view === 'choose') {
       let body;
       if (mode === 'event') {
@@ -596,10 +597,12 @@ export function bindAbuse(box, ops) {
         const home = await dlgOps.send('abuse/prepare', body);
         if (home) dlgD = home;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
         drawDialog();
         return;
       }
+      if (!here()) return;
       dlgPicks.clear();
       dlgOpenLetter = 0;
       if (dlgD.abuse?.working === 'prepare') {
@@ -624,17 +627,18 @@ export function bindAbuse(box, ops) {
       }
       const btn = box.querySelector('button.btn:not(.quiet)');
       if (btn) btn.disabled = true;
+      const saved = mailForm;
       try {
         const home = await dlgOps.send('abuse/mail/save', mailPayload());
         if (home) dlgD = home;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
         drawDialog();
         return;
       }
-      mailForm.password = '';
-      mailForm.passphrase = '';
-      mailForm.same = '';
+      Object.assign(saved, { password: '', passphrase: '', same: '' });
+      if (!here()) return;
       if (returnTo === 'review') {
         view = 'review';
         returnTo = '';
@@ -676,6 +680,7 @@ export function bindAbuse(box, ops) {
       return;
     }
     const act = b.dataset.act;
+    const here = sameDialog(box);
     if (act === 'close') { box.close(); return; }
     if (act === 'back-choose') { view = 'choose'; failed = ''; drawDialog(); return; }
     if (act === 'back-review') { view = 'review'; returnTo = ''; failed = ''; drawDialog(); return; }
@@ -706,8 +711,10 @@ export function bindAbuse(box, ops) {
       }
       try {
         letters[id] = await api(`abuse/${id}`);
+        if (!here()) return;
         dlgOpenLetter = id;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
       }
       drawDialog();
@@ -719,6 +726,7 @@ export function bindAbuse(box, ops) {
         const home = await dlgOps.send(`abuse/${id}/done`, {});
         if (home) dlgD = home;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
       }
       drawDialog();
@@ -733,11 +741,12 @@ export function bindAbuse(box, ops) {
         const home = await dlgOps.send('abuse/send', { ids: list.map((r) => r.id) });
         if (home) dlgD = home;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
         drawDialog();
         return;
       }
-      box.close();
+      if (here()) box.close();
       return;
     }
     if (act === 'letter') {
@@ -750,12 +759,13 @@ export function bindAbuse(box, ops) {
       const address = mailForm.from.trim();
       try {
         await dlgOps.send('abuse/mail/letter', { ...mailPayload(), lang: dlgT.lang?.id || 'en' });
+        if (!here()) return;
         letterSentTo = address;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
-      } finally {
-        letterBusy = false;
       }
+      letterBusy = false;
       drawDialog();
       return;
     }
@@ -775,16 +785,19 @@ async function tryMail() {
   testing = true;
   failed = '';
   drawDialog();
+  const here = sameDialog(dlgBox);
   try {
-    testResult = await api('abuse/mail/test', mailPayload());
+    const result = await api('abuse/mail/test', mailPayload());
+    if (!here()) return;
+    testResult = result;
     if (testResult.smtp && !mailForm.smtp) mailForm.smtp = testResult.smtp;
     if (testResult.need_smtp) failed = testResult.smtp ? say(dlgT, 'confirmSmtp', { host: testResult.smtp }) : dlgOps.words('need_smtp');
   } catch (err) {
+    if (!here()) return;
     testResult = null;
     failed = dlgOps.words(err.code);
-  } finally {
-    testing = false;
   }
+  testing = false;
   drawDialog();
 }
 

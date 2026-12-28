@@ -1,5 +1,6 @@
 // Connecting Cloudflare and drawing zone cards on the Assets page.
 import { fact } from './charts.js';
+import { sameDialog, showDialog } from './dialog.js';
 import { fill } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
@@ -180,10 +181,7 @@ export function createCloudflare(box, { check, send, words }) {
     view = next;
     failed = why;
     put(box, DRAW[view]());
-    if (!box.open) {
-      box.showModal();
-      box.onclose = () => { view = ''; readToken = ''; savedPass = ''; trial = null; trying = false; };
-    }
+    if (!box.open) showDialog(box, () => { view = ''; readToken = ''; savedPass = ''; trial = null; trying = false; });
     box.querySelector('[autofocus]')?.focus();
   }
 
@@ -203,14 +201,15 @@ export function createCloudflare(box, { check, send, words }) {
     const button = box.querySelector('.btn');
     button.disabled = true;
     put(button, say(t, 'saving'));
+    const here = sameDialog(box);
     try {
       d = await send('cloudflare/save', payload);
     } catch (err) {
       console.warn(err);
-      if (view === was) show(was, words(err.code));
+      if (here() && view === was) show(was, words(err.code));
       return;
     }
-    if (view === was) box.close();
+    if (here() && view === was) box.close();
   }
 
   box.addEventListener('submit', async (e) => {
@@ -218,6 +217,7 @@ export function createCloudflare(box, { check, send, words }) {
     e.preventDefault();
     const form = e.target;
     const was = view;
+    const here = sameDialog(box);
 
     if (was === 'watch') {
       const token = String(new FormData(form).get('read_token') || '').trim();
@@ -226,6 +226,7 @@ export function createCloudflare(box, { check, send, words }) {
       put(button, say(t, 'checking'));
       try {
         const res = await check({ token, role: 'read' });
+        if (!here() || view !== was) return;
         readToken = token;
         checkedZones = res.zones || [];
         selectedIDs = checkedZones.map((z) => z.id);
@@ -233,10 +234,10 @@ export function createCloudflare(box, { check, send, words }) {
         wafZoneID = selectedIDs[0] || '';
       } catch (err) {
         console.warn(err);
-        if (view === was) show(was, words(err.code));
+        if (here() && view === was) show(was, words(err.code));
         return;
       }
-      if (view === was) show('zones');
+      show('zones');
       return;
     }
 
@@ -270,10 +271,10 @@ export function createCloudflare(box, { check, send, words }) {
         d = await send('cloudflare/remove', { passphrase });
       } catch (err) {
         console.warn(err);
-        if (view === was) show(was, words(err.code));
+        if (here() && view === was) show(was, words(err.code));
         return;
       }
-      if (view === was) box.close();
+      if (here() && view === was) box.close();
     }
   });
 
@@ -287,6 +288,7 @@ export function createCloudflare(box, { check, send, words }) {
       trying = true;
       trial = null;
       show('watch');
+      const here = sameDialog(box);
       let out;
       try {
         const res = await fetch('/api/v1/cloudflare/try', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -294,8 +296,9 @@ export function createCloudflare(box, { check, send, words }) {
       } catch {
         out = { code: 'offline' };
       }
+      if (!here()) return;
       trying = false;
-      if (view !== 'watch' || !box.open) return;
+      if (view !== 'watch') return;
       if (out && typeof out.made === 'boolean') {
         trial = { made: Boolean(out.made), found: Boolean(out.found), removed: Boolean(out.removed) };
         show('watch', out.code ? words(out.code) : '');

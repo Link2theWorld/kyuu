@@ -341,6 +341,27 @@ assert.equal(box.open, false);
 `)
 }
 
+// The forms share one dialog. What comes late for one of them must not touch the next.
+func TestLateAnswersLeaveTheNextDialogAlone(t *testing.T) {
+	runScript(t, `
+import assert from 'node:assert/strict';
+import { sameDialog, showDialog } from './dialog.js';
+const box = { showModal() { this.open = true; } };
+let closed = 0;
+showDialog(box, () => closed++);
+const first = sameDialog(box);
+assert.ok(first());
+box.open = false;
+assert.ok(!first(), 'a closed dialog still takes the answer');
+showDialog(box, () => closed++);
+box.onclose(); // of the first one
+assert.ok(!first() && sameDialog(box)() && closed === 0);
+box.open = false;
+box.onclose();
+assert.equal(closed, 1);
+`)
+}
+
 // The text box stays open while a message is on its way. Only what was sent may leave it.
 func TestChatDraftDuringSend(t *testing.T) {
 	const setup = `

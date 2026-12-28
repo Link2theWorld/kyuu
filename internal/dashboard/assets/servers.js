@@ -1,5 +1,6 @@
 // Connecting a server: a form, then the one command that a person runs in a terminal, and what the window of the Mac
 // app can do about both.
+import { sameDialog, showDialog } from './dialog.js';
 import { fill, nameOf } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
@@ -95,10 +96,7 @@ export function createServers(box, { send, words }) {
     view = next;
     failed = why;
     put(box, DRAW[view]());
-    if (!box.open) {
-      box.showModal();
-      box.onclose = () => { view = ''; };
-    }
+    if (!box.open) showDialog(box, () => { view = ''; });
     box.querySelector('[autofocus]')?.focus();
   }
 
@@ -116,15 +114,16 @@ export function createServers(box, { send, words }) {
       }
     }
     button.disabled = true;
+    const here = sameDialog(box);
     try {
       if (was === 'remove') await send('servers/remove', { id: leaving });
       else d = await send('servers', { ...rest, port: Number(rest.port) || 0, passphrase, lang: t.lang.id });
     } catch (err) {
       console.warn(err);
-      if (view === was) show(was, words(err.code));
+      if (here() && view === was) show(was, words(err.code));
       return;
     }
-    if (view !== was) return;
+    if (!here() || view !== was) return;
     if (was === 'remove') box.close();
     else show('command');
   });
