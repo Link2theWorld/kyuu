@@ -80,6 +80,9 @@ func AlertVars(f core.Finding) map[string]string {
 		put("ip", first("client"))
 		put("f", first("file"))
 		put("n", first("requests_per_minute", "clients", "count"))
+		if ev["ssh"] == true {
+			put("kind", "own_server_ssh")
+		}
 		return vars
 	}
 	put("u", firstNonEmpty(first("username", "principal", "user", "account"), f.Asset.Name))

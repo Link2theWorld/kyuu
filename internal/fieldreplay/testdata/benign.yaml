@@ -196,6 +196,12 @@
     - {log: access, ip: 203.0.113.39, every: 9s, repeat: 3, methods: [GET, POST], statuses: [200, 422], paths: [/api/v1/captcha, /api/v1/auth/login]}
     - {log: access, ip: 203.0.113.39, gap: 6s, every: 9s, methods: [GET, POST], paths: [/api/v1/captcha, /api/v1/auth/login]}
 
+- id: benign-forgotten-password
+  benign: true
+  title: A person who types nine captchas and passwords in vain
+  steps:
+    - {log: access, ip: 203.0.113.55, every: 14s, repeat: 9, methods: [GET, POST], statuses: [200, 403], paths: [/api/v1/captcha, /api/v1/auth/login]}
+
 - id: benign-reading-api-docs
   benign: true
   title: A developer reading the API documentation of the site

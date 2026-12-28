@@ -297,6 +297,18 @@ func TestLogTailWatcher_RotationTruncationOversizedAndStartAtEnd(t *testing.T) {
 	if len(events) != 3 || events[2].SourceIP != "198.51.100.13" {
 		t.Fatalf("expected event from copytruncate 198.51.100.13, got %+v", events)
 	}
+
+	// A copy that takes the place of the log, as rsync writes it, repeats the lines before the new one.
+	next := filepath.Join(dir, "next")
+	if err := os.WriteFile(next, []byte(shortLine+mkBypassLine("198.51.100.14", base.Add(40*time.Second))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, logPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := watcher.PollOnce(context.Background()); err != nil || len(events) != 4 || events[3].SourceIP != "198.51.100.14" {
+		t.Fatalf("after a copy: %v, %+v", err, events)
+	}
 }
 
 func TestLogTailWatcher_PathSafetyValidation(t *testing.T) {
@@ -749,6 +761,10 @@ func TestLogTailWatcher_SymlinkRejectionGiantLineBudgetAndYearRollover(t *testin
 		want := time.Date(2025, 12, 31, 23, 55, 0, 0, time.UTC)
 		if !rec.ts.Equal(want) {
 			t.Fatalf("expected Dec 31 rollover timestamp %s, got %s", want.Format(time.RFC3339), rec.ts.Format(time.RFC3339))
+		}
+		// East of UTC the new year begins earlier.
+		if got := parseSSHTimestamp("Jan  1 07:50:00 edge-01 sshd[101]: x", time.Date(2025, 12, 31, 23, 55, 0, 0, time.UTC)); !got.Equal(time.Date(2026, 1, 1, 7, 50, 0, 0, time.UTC)) {
+			t.Fatalf("new year east of UTC: %s", got)
 		}
 
 		// Verify cross-port correlation across midnight Dec 31 -> Jan 1 works within the 2h window.

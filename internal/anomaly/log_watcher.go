@@ -95,6 +95,7 @@ type tailFileState struct {
 	path              string
 	isSSH             bool
 	offset            int64
+	tail              []byte // the last bytes before offset
 	initialized       bool
 	skippingOversized bool
 	lastInfo          os.FileInfo
@@ -463,6 +464,10 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 			st.traffic.start(w.clock())
 			st.offset = info.Size()
 			st.skippingOversized = false
+			if f, err := openLog(st.path, info); err == nil {
+				st.remember(f)
+				_ = f.Close()
+			}
 			if !st.isSSH {
 				w.learnFormat(st, info, max(0, info.Size()-logSample))
 				if w.onVisitors != nil {
@@ -476,7 +481,7 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 		}
 	} else {
 		// Handle logrotate (new inode) or copytruncate (file shrank below offset).
-		if st.lastInfo != nil && (!os.SameFile(st.lastInfo, info) || info.Size() < st.offset) {
+		if st.lastInfo != nil && (!os.SameFile(st.lastInfo, info) && !st.copiedTo(info) || info.Size() < st.offset) {
 			st.offset = 0
 			st.skippingOversized = false
 		}
@@ -492,6 +497,7 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 		return nil, false, err
 	}
 	defer func() { _ = f.Close() }()
+	defer func() { st.remember(f) }()
 
 	if st.offset > 0 {
 		if _, err := f.Seek(st.offset, io.SeekStart); err != nil {
@@ -588,6 +594,30 @@ func (w *LogTailWatcher) readFileEvents(ctx context.Context, st *tailFileState) 
 		}
 	}
 	return append(batch, logins...), bytesRead > 0, nil
+}
+
+// remember keeps the end of what was read of the log.
+func (st *tailFileState) remember(f *os.File) {
+	st.tail = make([]byte, min(st.offset, 256))
+	if _, err := f.ReadAt(st.tail, st.offset-int64(len(st.tail))); err != nil {
+		st.tail = nil
+	}
+}
+
+// copiedTo reports whether a new file holds what was read before, as a log does that rsync brings from another server. Its
+// lines are not new.
+func (st *tailFileState) copiedTo(info os.FileInfo) bool {
+	if len(st.tail) == 0 || info.Size() < st.offset {
+		return false
+	}
+	f, err := openLog(st.path, info)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	again := make([]byte, len(st.tail))
+	_, err = f.ReadAt(again, st.offset-int64(len(again)))
+	return err == nil && bytes.Equal(again, st.tail)
 }
 
 // openLog opens the regular file that info describes, not one that took its place since (symlink/TOCTOU hardening).
@@ -860,6 +890,10 @@ func (w *LogTailWatcher) processSSHLineLocked(line string) (AnomalyEvent, bool) 
 	if !ok {
 		return AnomalyEvent{}, false
 	}
+	if w.startAtEnd && noZone(line) {
+		// The line was written just now, so the zone of the server is what its time is off by.
+		rec.ts = rec.ts.Add(w.clock().Sub(rec.ts).Round(30 * time.Minute))
+	}
 	host := core.SanitizeUntrustedText(rec.host, 128)
 	if w.onKeyLogin != nil && rec.kind == sshKindAccepted && sshKeyMethod(rec.method) {
 		// A line that is read as it is written tells the time better than its text, which has no zone in most logs.
@@ -908,16 +942,20 @@ func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent
 		case sshKindPreauthClose:
 			preauthCnt += e.count
 		case sshKindBannerErr:
-			bannerErrs += e.count
+			if e.account != (sshAccountDigest{}) { // others look whether the port answers, as monitors do
+				bannerErrs += e.count
+			}
 		}
 	}
-	if authFails >= 5 || (authFails+preauthCnt) >= 6 {
+	// Some try once an hour, for days.
+	guessing := authFails >= 5 || (authFails+preauthCnt) >= 6 || len(win.unknown) >= sshRunMinFailures
+	if guessing {
 		signals = append(signals, "ssh_auth_bruteforce")
 	}
 	if bannerErrs >= 3 {
 		signals = append(signals, "ssh_banner_probe")
 	}
-	hasBackoff := !onlyKeys && !known && detectSSHAdaptiveBackoff(attempts)
+	hasBackoff := !onlyKeys && !known && len(win.accounts) > 0 && detectSSHAdaptiveBackoff(attempts)
 	if hasBackoff {
 		signals = append(signals, "ssh_adaptive_backoff")
 	}
@@ -937,7 +975,7 @@ func (w *LogTailWatcher) processSSHRecordLocked(rec sshAuthRecord) (AnomalyEvent
 		w.correlator.ObserveSSHProbe(ip, ts, signals)
 	}
 
-	standaloneTrigger := authFails >= 5 || (authFails+preauthCnt) >= 6 || bannerErrs >= 3 || hasBackoff || multiAccount
+	standaloneTrigger := guessing || bannerErrs >= 3 || hasBackoff || multiAccount
 	correlatedWeb := w.correlator.followsWebProbe(ip, ts)
 	if !standaloneTrigger && !correlatedWeb {
 		return AnomalyEvent{}, false

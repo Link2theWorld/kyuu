@@ -143,12 +143,14 @@ func parseSSHTimestamp(line string, fallbackNow time.Time) time.Time {
 	}
 	if m := reSyslogPrefix.FindStringSubmatch(line); m != nil {
 		if parsed, err := time.Parse("Jan 2 15:04:05", m[1]); err == nil {
-			ts := time.Date(fallbackNow.Year(), parsed.Month(), parsed.Day(), parsed.Hour(), parsed.Minute(), parsed.Second(), parsed.Nanosecond(), time.UTC)
-			// Handle Dec 31 -> Jan 1 year-boundary rollover when syslog timestamps omit the year.
-			if ts.After(fallbackNow.Add(24 * time.Hour)) {
-				ts = ts.AddDate(-1, 0, 0)
+			// The line omits the year. It is the last one that does not put the line in the future. In a zone east of UTC
+			// the new year begins while it is still December here.
+			for year := fallbackNow.Year() + 1; ; year-- {
+				ts := time.Date(year, parsed.Month(), parsed.Day(), parsed.Hour(), parsed.Minute(), parsed.Second(), parsed.Nanosecond(), time.UTC)
+				if !ts.After(fallbackNow.Add(24 * time.Hour)) {
+					return ts
+				}
 			}
-			return ts
 		}
 	}
 	if m := reJournalFull.FindStringSubmatch(line); m != nil {
