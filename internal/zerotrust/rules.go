@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -112,6 +113,7 @@ type socketCandidate struct {
 	signupOpen   bool
 	hasSignup    bool
 	reachability core.Reachability
+	decoy        bool
 	serviceBehind
 }
 
@@ -186,6 +188,7 @@ func collectClassifiedSockets(eval core.EvalContext) []socketCandidate {
 			authEnabled:  authEnabled,
 			hasAuthInfo:  hasAuth,
 			reachability: reach,
+			decoy:        decoyRe.MatchString(strVal(f.Data, "unit")) || decoyRe.MatchString(strVal(f.Data, "process")),
 
 			serviceBehind: identifyService(eval, f, proto, port),
 		}
@@ -235,7 +238,7 @@ func evaluatePublicSSH(eval core.EvalContext) ([]core.Finding, error) {
 		if !isSSHSocket(s) {
 			continue
 		}
-		if !s.reachability.IsPublic() {
+		if !s.reachability.IsPublic() || s.decoy || s.gitOverSSH() {
 			continue
 		}
 		severity := core.RiskMedium
@@ -385,6 +388,15 @@ func IsWindowsRule(ruleID string) bool {
 	default:
 		return false
 	}
+}
+
+// decoyRe matches programs that pretend to be an SSH server, for attackers to waste their time on.
+var decoyRe = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:cowrie|kippo|sshpot|sshesame|endlessh(?:-go)?|heralding|opencanaryd?|[a-z0-9]*honeypot|ssh-?tarpit)(?:[^a-z]|$)`)
+
+// gitOverSSH reports whether a socket is the one through which Git comes to a server for repositories. It takes the keys
+// of its users, and has no accounts of the host.
+func (s socketCandidate) gitOverSSH() bool {
+	return s.container != "" && s.known && !s.guess && slices.Contains([]string{"gitlab", "gitea", "forgejo", "gogs"}, s.svc.Slug)
 }
 
 func isSSHSocket(s socketCandidate) bool {

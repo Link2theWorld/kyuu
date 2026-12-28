@@ -238,12 +238,37 @@ func collectOffboardedIdentities(eval core.EvalContext) []*offboardedIdentity {
 	return out
 }
 
+// isGenericSystemUsername reports a name that stands for a task and not for a person. The mailbox info@ that is closed and
+// the account info of a server have nothing to do with each other.
 func isGenericSystemUsername(u string) bool {
 	switch strings.ToLower(strings.TrimSpace(u)) {
-	case "", "root", "admin", "ubuntu", "debian", "ec2-user", "centos", "alpine", "nobody", "daemon", "www-data", "postgres", "redis", "git", "deploy", "kyuu-ro":
+	case "", "root", "admin", "ubuntu", "debian", "ec2-user", "centos", "alpine", "nobody", "daemon", "www-data", "postgres", "redis", "git", "deploy", "kyuu-ro",
+		"administrator", "azureuser", "opc", "fedora", "rocky", "almalinux", "vagrant", "pi", "user", "guest", "mysql", "mongodb", "nginx", "docker",
+		"ansible", "jenkins", "gitlab", "gitlab-runner", "github-runner", "runner", "ci", "app", "api", "web", "www", "bot", "service", "svc",
+		"test", "demo", "dev", "devops", "ops", "it", "team", "office", "mail", "info", "contact", "hello", "support", "help", "sales", "billing",
+		"marketing", "finance", "accounting", "hr", "jobs", "legal", "privacy", "security", "monitoring", "alerts", "abuse", "webmaster",
+		"postmaster", "hostmaster", "noreply", "no-reply", "newsletter":
 		return true
 	default:
 		return false
+	}
+}
+
+// namesAddress reports whether a comment has an email address in it, and not a longer one that ends or begins like it.
+func namesAddress(comment, email string) bool {
+	word := func(c byte) bool { return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' }
+	for from := 0; ; {
+		i := strings.Index(comment[from:], email)
+		if i < 0 {
+			return false
+		}
+		start, end := from+i, from+i+len(email)
+		longer := start > 0 && (word(comment[start-1]) || strings.IndexByte("._%+-", comment[start-1]) >= 0) ||
+			end < len(comment) && word(comment[end]) || end+1 < len(comment) && comment[end] == '.' && word(comment[end+1])
+		if !longer {
+			return true
+		}
+		from = start + 1
 	}
 }
 
@@ -281,7 +306,7 @@ func (id *offboardedIdentity) matchesAuthorizedKey(hostUser, fp, comment string)
 		return false
 	}
 	for em := range id.emails {
-		if lComment == em || strings.Contains(lComment, em) {
+		if namesAddress(lComment, em) {
 			return true
 		}
 	}

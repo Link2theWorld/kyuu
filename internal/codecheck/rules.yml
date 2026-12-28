@@ -266,9 +266,15 @@ rules:
     mode: taint
     pattern-sources: *js-request
     pattern-sinks:
-      - pattern-either:
-          - pattern: res.redirect(...)
-          - pattern: response.redirect(...)
+      - patterns:
+          - pattern-either:
+              - pattern: res.redirect(..., $U)
+              - pattern: response.redirect(..., $U)
+          # What follows a path of the website itself does not lead away from it.
+          - metavariable-regex:
+              metavariable: $U
+              regex: (?!["'`]/[A-Za-z0-9_])
+          - focus-metavariable: $U
   - id: js-tls-off
     languages: [javascript, typescript]
     severity: HIGH
@@ -326,7 +332,13 @@ rules:
           - pattern: pickle.loads(...)
           - pattern: marshal.loads(...)
           - pattern: yaml.unsafe_load(...)
-          - pattern: yaml.load($X)
+          - patterns:
+              - pattern: yaml.load($X)
+              # That of ruamel.yaml reads plain data only.
+              - pattern-not-inside: |
+                  yaml = YAML(...)
+                  ...
+          - pattern: YAML(..., typ="unsafe", ...)
           - pattern: yaml.load($X, ..., Loader=yaml.Loader, ...)
           - pattern: yaml.load($X, ..., Loader=yaml.UnsafeLoader, ...)
   - id: py-sql
@@ -459,7 +471,11 @@ rules:
     languages: [go]
     severity: HIGH
     message: The certificate of the other server is not checked
-    pattern: "tls.Config{..., InsecureSkipVerify: true, ...}"
+    patterns:
+      - pattern: "tls.Config{..., InsecureSkipVerify: true, ...}"
+      # It is checked by the program itself.
+      - pattern-not: "tls.Config{..., VerifyConnection: $F, ...}"
+      - pattern-not: "tls.Config{..., VerifyPeerCertificate: $F, ...}"
 
   # Java
   - id: java-sql

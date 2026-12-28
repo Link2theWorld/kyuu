@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -189,6 +190,14 @@ func classifyDockerFSChanges(containerID, containerName, image string, changes [
 			scripts++
 		}
 	}
+	// Images and administrators install packages into a running container. So do attackers, which leaves it worth a look.
+	if slices.ContainsFunc(normalized, func(ch DockerFSChange) bool { return packageDatabases[ch.Path] }) {
+		for i := range out {
+			if out[i].Reason == systemProgram {
+				out[i].Severity = core.RiskMedium
+			}
+		}
+	}
 	// Many images install their application when they start.
 	if scripts > maxAddedScripts {
 		for i := range out {
@@ -248,19 +257,57 @@ func classifySingleContainerChange(cid, cname, img string, ch DockerFSChange) Co
 	case lowerPath == "/etc/sudoers", strings.HasPrefix(lowerPath, "/etc/sudoers.d/"), strings.HasSuffix(lowerPath, "/.ssh/authorized_keys"):
 		sign("identity_tamper", core.RiskHigh, "It decides who can log in or become administrator.")
 	case isContainerWebrootPath(lowerPath) && webshellExtensions[path.Ext(lowerPath)]:
+		if writtenByApplication(lowerPath) {
+			return item
+		}
 		sign("webshell", core.RiskCritical, "It is a script that visitors of the website can start.")
 	case inTemporaryDir(lowerPath):
 		item.Category = "dropped_binary"
-		if programExtensions[path.Ext(lowerPath)] {
+		if programExtensions[path.Ext(lowerPath)] && !unpackedLibraryRe.MatchString(lowerPath) {
 			sign(item.Category, core.RiskHigh, temporaryProgram)
 		}
 	case slices.ContainsFunc(systemBinPrefixes, func(dir string) bool { return strings.HasPrefix(lowerPath, dir) }):
-		sign("dropped_binary", core.RiskHigh, "It is a program in a directory of the system.")
+		sign("dropped_binary", core.RiskHigh, systemProgram)
 	}
 	return item
 }
 
-const temporaryProgram = "It is a program in a temporary directory."
+const (
+	temporaryProgram = "It is a program in a temporary directory."
+	systemProgram    = "It is a program in a directory of the system."
+)
+
+// packageDatabases change when a package manager installs something.
+var packageDatabases = stringSet("/var/lib/dpkg/status", "/lib/apk/db/installed", "/usr/lib/apk/db/installed",
+	"/var/lib/rpm/rpmdb.sqlite", "/var/lib/rpm/Packages", "/usr/lib/sysimage/rpm/rpmdb.sqlite")
+
+// unpackedLibraryRe matches what runtimes unpack into the temporary directory and mark as executable: native libraries of
+// Java packages, and the scripts of Yarn.
+var unpackedLibraryRe = regexp.MustCompile(`^/tmp/(?:\S*/)?(?:sqlite-[0-9.]+-[0-9a-f-]+-(?:lib)?sqlitejdbc\.so|snappy-[0-9.]+-[0-9a-f-]+-libsnappyjava\.so|` +
+	`libnetty_\S+\.so|jna-?[0-9]+/jna[0-9]+\.tmp|liblz4-java\S*\.so|libzstd-jni\S*\.so|librocksdbjni\S*\.so|libconscrypt\S*\.so|(?:lib)?jansi-?\S*\.so|` +
+	`yarn--[0-9]+-[0-9.]+/(?:node|yarn))$`)
+
+// compiledNameRe matches the names that template engines give to the scripts they compile.
+var compiledNameRe = regexp.MustCompile(`^[0-9a-f]{32,}(?:_[0-9]+)?(?:\.file\.\S+)?$|%%`)
+
+// settingsFileRe matches the files that applications write when they are set up, in the places where they look for them.
+var settingsFileRe = regexp.MustCompile(`/(?:html|www|public|web|htdocs)/(?:wp-config|localsettings|configuration|config|config\.inc)\.php$|` +
+	`/html/config/(?:config|autoconfig)\.php$|/sites/default/settings\.php$|/wp-content/(?:object-cache|advanced-cache|wp-cache-config)\.php$|` +
+	`/bootstrap/cache/(?:packages|services|config|events|routes-v7)\.php$`)
+
+// writtenByApplication reports whether a script in a web root is one that applications write themselves: their settings,
+// and compiled templates in a cache.
+func writtenByApplication(lowerPath string) bool {
+	dirs := strings.Split(path.Dir(lowerPath), "/")
+	name := path.Base(lowerPath)
+	if inUploadDir(lowerPath) {
+		return false
+	}
+	if settingsFileRe.MatchString(lowerPath) {
+		return true
+	}
+	return slices.ContainsFunc(dirs, func(dir string) bool { return cacheDirNames[dir] }) && compiledNameRe.MatchString(scriptStem(name))
+}
 
 var programExtensions = stringSet(".sh", ".elf", ".bin", ".py", ".pl", ".rb", ".php", ".out", ".exe")
 
@@ -370,7 +417,7 @@ func judgeTemporaryFiles(ctx context.Context, client *http.Client, container str
 			continue
 		}
 		item.Suspicious, item.Severity, item.Reason = false, core.RiskPass, ""
-		if mode.IsRegular() && mode&0o111 != 0 {
+		if mode.IsRegular() && mode&0o111 != 0 && !unpackedLibraryRe.MatchString(strings.ToLower(item.Path)) {
 			item.Suspicious, item.Severity, item.Reason = true, core.RiskHigh, temporaryProgram
 		}
 	}

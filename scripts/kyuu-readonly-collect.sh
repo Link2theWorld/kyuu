@@ -163,6 +163,8 @@ login_keys() {
             if (text !~ /[!-~]/) return text
             return text ~ /[^A-Za-z \047-]/ || tolower(text) ~ /(^|[ -])(pw|pwd|pass|passw[a-z]*|passphrase|pin|secret|token|login)([ -]|$)/ ? "" : text
         }
+        # What images for the cloud put before the key on root. It opens nothing, which only the whole command shows.
+        BEGIN { REFUSAL = "^echo \047Please login as the user \\\\\"[A-Za-z0-9._-]+\\\\\" rather than the user \\\\\"[A-Za-z0-9._-]+\\\\\"[.]?\047; *echo; *sleep [0-9]+(; *exit [0-9]+)?\"[, \t]+$" }
         BEGIN { KEY = "^(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp[0-9]+|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\\.com)[ \t]+AAAA[A-Za-z0-9+/]+=*([ \t]|$)" }
         {
             line = $0; sub(/^[ \t]+/, "", line); out = ""
@@ -171,7 +173,8 @@ login_keys() {
                 name = tolower(option); sub(/[=, \t].*/, "", name)
                 if (name ~ /^(command|environment)$/) {
                     sub(/^[^"]*"/, "", option)
-                    option = name "=\"" (name == "command" && match(option, /^[A-Za-z0-9_.\/~-]+[" \t]/) ? substr(option, 1, RLENGTH - 1) : "...") "\"" end
+                    if (name == "command" && option ~ REFUSAL) option = name "=\"" option
+                    else option = name "=\"" (name == "command" && match(option, /^[A-Za-z0-9_.\/~-]+[" \t]/) ? substr(option, 1, RLENGTH - 1) : "...") "\"" end
                 } else if ((option ~ /=/ && name !~ /^(from|expiry-time|permitopen|permitlisten|principals|tunnel)$/) ||
                     (option !~ /=/ && name !~ /^((no-)?(agent-forwarding|port-forwarding|pty|touch-required|user-rc|x11-forwarding)|cert-authority|restrict|verify-required)$/)) option = "unknown" end
                 out = out option
@@ -207,7 +210,7 @@ emit_sudoers_files() {
 
 # key_files: where sshd looks for the keys of an account, as its setting AuthorizedKeysFile.
 key_files() {
-    kf_set=$(sshd -T 2>/dev/null </dev/null | awk '$1 == "authorizedkeysfile" { $1 = ""; print }' || true)
+    kf_set=$(sshd -T 2>/dev/null </dev/null | awk 'tolower($1) == "authorizedkeysfile" { $1 = ""; print }' || true)
     printf '%s\n' "${kf_set:-.ssh/authorized_keys .ssh/authorized_keys2}"
 }
 
@@ -1877,6 +1880,7 @@ emit_network() {
 }
 
 # emit_sshd: the settings sshd applies, from sshd -T. Match blocks are counted only.
+# OpenSSH 10.6 prints the names of the settings as PasswordAuthentication, older ones in lower case.
 emit_sshd() {
     es_bin=$(command -v sshd 2>/dev/null || true)
     [ -n "$es_bin" ] || return 0
@@ -1886,6 +1890,7 @@ emit_sshd() {
         *)
             printf '%s\n' "$es_out" | awk '
                 /^\[/ { print; next }
+                { $1 = tolower($1) }
                 $1 ~ /^(port|listenaddress|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|authenticationmethods|permitemptypasswords|usepam|allowusers|allowgroups|denyusers|denygroups|authorizedkeysfile|maxauthtries)$/ { print }'
             ;;
     esac
@@ -1896,11 +1901,15 @@ emit_sshd() {
         for es_file in /etc/ssh/sshd_config.d/*.conf; do
             [ -r "$es_file" ] && { echo "@file"; cat "$es_file"; echo; }
         done | awk -v main=/etc/ssh/sshd_config '
-            function line(   key) {
+            function line(   key, i) {
                 gsub(/[="]/, " "); key = tolower($1)
                 if (key == "@file") inside = 0
                 else if (key == "match") { inside = 1; blocks++ }
-                else if (inside && key ~ /^(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|skeyauthentication|permitemptypasswords|authenticationmethods|include)$/ && tolower($2) != "no") open++
+                else if (inside && key == "authenticationmethods") {
+                    # "publickey" and "publickey,password" ask for a key.
+                    for (i = 2; i <= NF && $i !~ /^#/; i++) if (tolower($i) !~ /publickey/) { open++; break }
+                }
+                else if (inside && key ~ /^(passwordauthentication|kbdinteractiveauthentication|challengeresponseauthentication|skeyauthentication|permitemptypasswords|include)$/ && tolower($2) != "no") open++
                 return key
             }
             # A file in sshd_config.d can include more files. Those of Red Hat include a list of ciphers.

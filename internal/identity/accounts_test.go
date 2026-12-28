@@ -211,6 +211,27 @@ func TestAnotherKeyOfTheWriteAccount(t *testing.T) {
 	}
 }
 
+func TestKeysThatOpenNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		option, value string
+		want          int
+	}{
+		"key on root of a cloud image":         {"forced_command", `echo 'Please login as the user "ubuntu" rather than the user "root".';echo;sleep 10;exit 142`, 0},
+		"the same with something behind it":    {"forced_command", `echo 'Please login as the user "ubuntu" rather than the user "root".';echo;sleep 10;/bin/sh`, 1},
+		"another command":                      {"forced_command", "borg serve", 1},
+		"past its end":                         {"expiry_time", "20261201", 0},
+		"past its end, with a time of day":     {"expiry_time", "202612010900Z", 0},
+		"not yet past its end":                 {"expiry_time", "20270101", 1},
+		"an end that nobody knows how to read": {"expiry_time", "soon", 1},
+	} {
+		key := sshKey("root", "SHA256:other")
+		key.Data[tc.option] = tc.value
+		if got := judge(t, core.DefaultConfig(), append(admin, account("root", map[string]any{"uid": 0}), key)...); len(got) != tc.want {
+			t.Errorf("%s: got %v, want %d", name, got, tc.want)
+		}
+	}
+}
+
 // A key on an account that a rule of its own lets run every command is as good as one of root.
 func TestUnknownKeyOfAnAdministrator(t *testing.T) {
 	for sudo, want := range map[bool]string{true: "orphan_ssh_key_privileged deploy", false: "orphan_ssh_key deploy"} {

@@ -138,15 +138,16 @@ func init() {
 		}
 		sign(s, func(h *host) {
 			h.internet()
+			far := h.unknown()
 			h.config = "egress:\n  enabled: true\n"
-			holds(h, h.unknown(), port)
+			if s.name == "listed-address" {
+				h.config += fmt.Sprintf("  malicious_ips: [%q]\n", far)
+			}
+			holds(h, far, port)
 		})
 	}
 	connected(setup{name: "suspicious-port", about: "A service is connected to port 4444 of an unknown address", variant: "nft"}, 4444)
-	connected(setup{name: "listed-address", about: "A service is connected to an unknown address, which its owner then puts into egress.malicious_ips", variant: "nft",
-		withheld: "whose_address", resolve: func(h *host, n core.PlanNote) { h.setting("malicious_ips", n.Args["ip"]) }}, 443)
-	connected(setup{name: "provider", about: "A service uses the bare address of a provider", withheld: "whose_address", settles: true,
-		works: (*host).heard, resolve: func(h *host, n core.PlanNote) { h.setting("approved_endpoints", n.Args["address"]) }}, 443)
+	connected(setup{name: "listed-address", about: "A service is connected to an address that its owner has put into egress.malicious_ips", variant: "nft"}, 443)
 }
 
 /* ---------- What starts by itself ---------- */

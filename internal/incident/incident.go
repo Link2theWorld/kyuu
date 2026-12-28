@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // Reasons for a connection. The first three are enough alone. Of the others it takes two.
@@ -115,7 +117,7 @@ func connection(a, b Attack) []string {
 	var strong, weak []string
 	between := gap(a, b)
 	if between <= strongWindow {
-		if a.IP != "" && a.IP == b.IP {
+		if a.IP == b.IP && ofOne(a.IP) {
 			// Anybody can write an address into a request that nobody checks.
 			if a.Verified && b.Verified {
 				strong = append(strong, WhyAddress)
@@ -131,7 +133,7 @@ func connection(a, b Attack) []string {
 		}
 	}
 	if between <= weakWindow {
-		if a.IP != b.IP && neighbours(a.IP, b.IP) {
+		if a.IP != b.IP && ofOne(a.IP) && neighbours(a.IP, b.IP) {
 			weak = append(weak, WhyNetwork)
 		}
 		if slices.ContainsFunc(a.Tools, func(t string) bool { return uncommon(t) && slices.Contains(b.Tools, t) }) {
@@ -162,6 +164,13 @@ func readBy(reader, user Attack) bool {
 		p, err := netip.ParsePrefix(network)
 		return err == nil && p.Contains(ip.Unmap())
 	})
+}
+
+// ofOne reports whether an address is that of a sender. Everybody who comes through a proxy on the same computer, or through
+// Cloudflare, has the same few.
+func ofOne(ip string) bool {
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && !addr.Unmap().IsLoopback() && !core.OfCloudflare(addr)
 }
 
 // neighbours reports whether two addresses are in one /24, or in one /48 of IPv6.

@@ -137,6 +137,22 @@ type authKeyRecord struct {
 	fingerprint   string
 	comment       string
 	forcedCommand string
+	expiryTime    string
+}
+
+// cloudRefusal matches the command that images for the cloud put before the key on root: it tells a visitor to log in as
+// another user, and ends.
+var cloudRefusal = regexp.MustCompile(`^echo 'Please login as the user "[\w.-]+" rather than the user "[\w.-]+"\.?';\s*echo;\s*sleep \d+(?:;\s*exit \d+)?$`)
+
+// opensNothing reports whether a key gives nobody a shell: it is past its end, or the image of the cloud refuses it.
+func (k authKeyRecord) opensNothing(now time.Time) bool {
+	if end, _, _ := strings.Cut(strings.ToUpper(k.expiryTime), "Z"); len(end) == 8 || len(end) == 12 || len(end) == 14 {
+		// The time may be that of the zone of the server.
+		if t, err := time.Parse("20060102150405"[:len(end)], end); err == nil && now.After(t.Add(24*time.Hour)) {
+			return true
+		}
+	}
+	return cloudRefusal.MatchString(strings.TrimSpace(k.forcedCommand))
 }
 
 type sshExposure struct {
@@ -406,6 +422,7 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 			fingerprint:   strVal(f.Data, "fingerprint"),
 			comment:       strVal(f.Data, "comment"),
 			forcedCommand: strVal(f.Data, "forced_command"),
+			expiryTime:    strVal(f.Data, "expiry_time"),
 		}
 		if rec.publicKey != "" && (rec.fingerprint == "" || rec.keyType == "" || rec.comment == "") {
 			if parsed, err := ParseSSHPublicKey(rec.publicKey); err == nil {
@@ -435,6 +452,9 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 
 		dedupKey := f.TargetID + "|" + username + "|" + rec.fingerprint + "|" + NormalizePublicKey(rec.publicKey)
 		if seenKeys[dedupKey] {
+			continue
+		}
+		if rec.opensNothing(evalNow(eval)) {
 			continue
 		}
 		seenKeys[dedupKey] = true

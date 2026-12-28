@@ -203,6 +203,12 @@ func TestWindowsHostRules(t *testing.T) {
 		svc("Hostile", "Auto", map[string]any{"user_writable": true, "run_as": "alice", "writable_by": []string{"Users"},
 			"writable_basis": []string{"binary_writable"}, "writable_paths": []string{`C:\x'; Remove-Item C:\ -Recurse; '.exe`}}),
 		svc("Fine", "Auto", map[string]any{"user_writable": false}),
+		core.NewFact("ssh", tid, collectors.FactWindowsScheduledTask, `\own`, map[string]any{"task_path": `\`, "task_name": "Own", "state": "ready",
+			"user_writable": true, "run_as": `WIN01\alice`, "run_as_privileged": false, "writable_by": []string{"Alice"},
+			"writable_basis": []string{"path_heuristic"}, "writable_paths": []string{`C:\Users\Alice\AppData\Local\Notes\update.exe`}}),
+		core.NewFact("ssh", tid, collectors.FactWindowsScheduledTask, `\other`, map[string]any{"task_path": `\`, "task_name": "Other", "state": "ready",
+			"user_writable": true, "run_as": `WIN01\bob`, "run_as_privileged": false, "writable_by": []string{"Alice"},
+			"writable_basis": []string{"path_heuristic"}, "writable_paths": []string{`C:\Users\Alice\AppData\Local\Notes\update.exe`}}),
 	}
 	all := evaluateAll(t, facts, now)
 
@@ -225,7 +231,7 @@ func TestWindowsHostRules(t *testing.T) {
 	for _, f := range findingsByRule(all, zerotrust.RuleZT06WindowsWritableAutorun) {
 		auto[f.Asset.Name] = f
 	}
-	if len(auto) != 3 || auto["Writable"].Severity != core.RiskHigh || auto["Guessed"].Severity != core.RiskMedium || auto["Hostile"].Severity != core.RiskMedium {
+	if _, ok := auto[`\Other`]; !ok || len(auto) != 4 || auto["Writable"].Severity != core.RiskHigh || auto["Guessed"].Severity != core.RiskMedium || auto["Hostile"].Severity != core.RiskMedium {
 		t.Fatalf("autostart = %v", keysOf(auto))
 	}
 	// Passive mode, another antivirus, or Defender not installed: no Defender finding. In EDR block

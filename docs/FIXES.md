@@ -241,14 +241,8 @@ Not tried: it has no commands: it names the setting, the file and the line.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A service is connected to an unknown address, which its owner then puts into egress.malicious_ips | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
 | A shell that a page of a PHP website started is connected to an unknown address | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause |
-| A service uses the bare address of a provider | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>3</sup> | no commands<sup>4</sup> |
 | A service is connected to port 4444 of an unknown address | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
 | A program in /var/tmp is connected to an unknown address | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft |
-
-1. updater is connected to 198.51.100.52:443. If you know this service, add 198.51.100.52:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.52 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
-2. updater is connected to 198.51.100.51:443. If you know this service, add 198.51.100.51:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.51 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
-3. updater is connected to 198.51.100.50:443. If you know this service, add 198.51.100.50:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.50 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
-4. updater is connected to 198.51.100.54:443. If you know this service, add 198.51.100.54:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.54 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
 
 ## A library that every program loads
 

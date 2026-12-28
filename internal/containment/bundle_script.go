@@ -78,7 +78,7 @@ logs_in_with_key() {
     case ${entry##*:} in '' | */nologin | */false) return 1 ;; esac
     closed=$(getent shadow "$1" | cut -d: -f8)
     [ -z "$closed" ] || [ "$closed" -gt $(($(date +%s) / 86400)) ] || return 1
-    sshd=$(sshd -T -C "user=$1,host=localhost,addr=127.0.0.1" 2>/dev/null) || return 1
+    sshd=$(sshd -T -C "user=$1,host=localhost,addr=127.0.0.1" 2>/dev/null | awk '{ $1 = tolower($1); print }')
     printf '%s\n' "$sshd" | grep -qx 'pubkeyauthentication yes' || return 1
     if [ "$1" = root ] && printf '%s\n' "$sshd" | grep -qxE 'permitrootlogin (no|forced-commands-only)'; then
         return 1

@@ -15,7 +15,7 @@ func evalStalePrivileged(eval core.EvalContext) []core.Finding {
 	users := usersOf(eval)
 	var out []core.Finding
 	for _, u := range users {
-		if !u.enabled || !u.privileged || !u.interactiveUser() || u.rid == ridAdministrator {
+		if !u.canSignIn() || !u.privileged || !u.interactiveUser() || u.rid == ridAdministrator {
 			continue
 		}
 		never := u.lastLogonDays < 0
@@ -64,7 +64,7 @@ func evalStalePrivileged(eval core.EvalContext) []core.Finding {
 func activeAdmins(users []userView, u userView) []string {
 	var names []string
 	for _, o := range users {
-		if o.dom.target == u.dom.target && o.sid != u.sid && o.enabled && o.tier0 && o.interactiveUser() &&
+		if o.dom.target == u.dom.target && o.sid != u.sid && o.canSignIn() && o.tier0 && o.interactiveUser() &&
 			o.lastLogonDays >= 0 && o.lastLogonDays <= StalePrivilegedDays {
 			names = append(names, o.name)
 		}
@@ -80,7 +80,7 @@ func evalPrivilegedNeverExpires(eval core.EvalContext) []core.Finding {
 	doms := domainViews(eval)
 	var out []core.Finding
 	for _, u := range usersOf(eval) {
-		if !u.enabled || !u.privileged || !u.interactiveUser() || u.passwordDays <= OldPasswordDays {
+		if !u.canSignIn() || !u.privileged || !u.interactiveUser() || u.passwordDays <= OldPasswordDays {
 			continue
 		}
 		ev := u.evidence()
@@ -110,7 +110,7 @@ func evalPrivilegedNotRequired(eval core.EvalContext) []core.Finding {
 	now := evalNow(eval)
 	var out []core.Finding
 	for _, u := range usersOf(eval) {
-		if !u.enabled || !u.privileged || !u.interactiveUser() || !hasUAC(u.uac, UACPasswdNotRequired) {
+		if !u.canSignIn() || !u.privileged || !u.interactiveUser() || !hasUAC(u.uac, UACPasswdNotRequired) {
 			continue
 		}
 		ev := u.evidence()
@@ -181,7 +181,7 @@ func evalASREPRoastable(eval core.EvalContext) []core.Finding {
 	now := evalNow(eval)
 	var out []core.Finding
 	for _, u := range usersOf(eval) {
-		if !u.enabled || !hasUAC(u.uac, UACDontRequirePreauth) || !u.interactiveUser() {
+		if !u.canSignIn() || !hasUAC(u.uac, UACDontRequirePreauth) || !u.interactiveUser() {
 			continue
 		}
 		sev, impact := core.RiskHigh, core.ImpactDataExposure

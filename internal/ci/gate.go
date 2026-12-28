@@ -24,6 +24,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/exporters"
+	"github.com/Link2theWorld/kyuu/internal/k8s"
 	"github.com/Link2theWorld/kyuu/internal/nday"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/secrets"
@@ -365,9 +366,10 @@ func evaluateFileSecrets(relPath string, raw []byte, now time.Time) []core.Findi
 	}
 	var out []core.Finding
 	base := filepath.Base(relPath)
+	file := newSecretFile(relPath, string(raw), lines)
 
 	for _, h := range hits {
-		if isFalsePositiveCISecretHit(relPath, lines, h) {
+		if file.holdsNoSecret(h) || isFalsePositiveCISecretHit(relPath, lines, h) {
 			continue
 		}
 		sev := severityForSecretKind(h.SecretKind)
@@ -494,7 +496,7 @@ func extractSourceAssignmentRHS(rawLine string) (string, bool) {
 				}
 			}
 			rhs := strings.TrimSpace(line[idx+len(op):])
-			rhs = strings.TrimRight(rhs, ",")
+			rhs = strings.TrimRight(rhs, ",; ")
 			rhs = strings.TrimSpace(rhs)
 			return rhs, rhs != ""
 		}
@@ -698,8 +700,12 @@ func evaluateComposeContainerRules(relPath, content string, failOnRoot bool, now
 		out = append(out, c.rights(remediation.HostContainer{
 			Name: e.Name, Image: e.Image, Privileged: e.Privileged, Root: e.RunningAsRoot, Caps: e.DangerousCaps, Mounts: e.SensitiveHostMounts, ReadOnly: e.ReadOnlyMounts,
 		})...)
-		if failOnRoot && e.RunningAsRoot && !e.Privileged {
-			out = append(out, c.finding(RuleCIContainerRunsAsRoot, core.RiskHigh, fmt.Sprintf("Container %s runs as root", e.Name), c.line, "user", e.User,
+		if failOnRoot && e.RunningAsRoot && !e.Privileged && (e.User != "" || !e.Built) {
+			title := "Container %s runs as root"
+			if e.User == "" { // the image may name one
+				title = "Container %s allows root execution"
+			}
+			out = append(out, c.finding(RuleCIContainerRunsAsRoot, core.RiskHigh, fmt.Sprintf(title, e.Name), c.line, "user", e.User,
 				remediation.Note("repo_not_root", "file", relPath, "name", e.Name, "options", `user: "65532:65532"`)))
 		}
 	}
@@ -787,12 +793,14 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 		return nil
 	}
 	type stageInfo struct {
+		name      string
 		baseImage string
 		fromLine  int
 		lastUser  string
 		userLine  int
 	}
 	var stages []stageInfo
+	args := map[string]string{} // before the first stage, with their defaults
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 
 	for idx, rawLine := range lines {
@@ -806,16 +814,33 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 			continue
 		}
 		switch strings.ToUpper(fields[0]) {
+		case "ARG":
+			if name, value, ok := strings.Cut(fields[1], "="); ok && len(stages) == 0 {
+				args[name] = strings.Trim(value, `"'`)
+			}
 		case "FROM":
 			i := 1
 			for i < len(fields) && strings.HasPrefix(fields[i], "--") {
 				i++
 			}
 			if i < len(fields) {
-				stages = append(stages, stageInfo{
-					baseImage: fields[i],
-					fromLine:  lineNo,
-				})
+				stage := stageInfo{
+					baseImage: os.Expand(fields[i], func(name string) string {
+						name, other, _ := strings.Cut(name, ":-")
+						return firstNonEmptyStr(args[name], other, "${"+name+"}")
+					}),
+					fromLine: lineNo,
+				}
+				if i+2 < len(fields) && strings.EqualFold(fields[i+1], "AS") {
+					stage.name = fields[i+2]
+				}
+				for _, s := range slices.Backward(stages) {
+					if s.name != "" && strings.EqualFold(s.name, stage.baseImage) { // it starts where that one ends
+						stage.baseImage, stage.lastUser, stage.userLine = s.baseImage, s.lastUser, s.userLine
+						break
+					}
+				}
+				stages = append(stages, stage)
 			}
 		case "USER":
 			if len(stages) > 0 {
@@ -837,9 +862,6 @@ func evaluateDockerfileRules(relPath, content string, failOnRoot bool, now time.
 	ordinaryUser := []core.PlanNote{remediation.Note("repo_image_user", "file", relPath, "options", "USER 65532:65532")}
 	effectiveUser := strings.TrimSpace(finalStage.lastUser)
 	if effectiveUser == "" {
-		if strings.Contains(baseLower, ":nonroot") || strings.Contains(baseLower, "-nonroot") {
-			return nil
-		}
 		if !collectors.IsContainerRunningAsRoot("", finalStage.baseImage, false) {
 			return nil
 		}
@@ -980,12 +1002,19 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 			file: relPath, lines: lines, name: workloadName, line: 1,
 			evidence: map[string]any{"workload": workloadName}, capability: "capabilities.add: ", mount: "hostPath: %s", now: now,
 		}
+		var dirs []string
+		measures := false
+		for _, ctr := range podSpec.Containers {
+			dirs = append(dirs, podSpec.container(ctr).Mounts...)
+			measures = measures || k8s.Measures(ctr.Image)
+		}
+		extends := k8s.ExtendsNodes(doc.Kind, dirs)
 		for _, share := range []struct {
 			on  bool
 			key string
 		}{{podSpec.HostPID, "hostPID"}, {podSpec.HostIPC, "hostIPC"}} {
 			// With root and nothing else, its programs see those of the server and do not get into them.
-			if share.on {
+			if share.on && !extends && !measures {
 				out = append(out, place.finding(RuleCIK8sHostNamespace, core.RiskLow, fmt.Sprintf("K8s %s shares %s with the host", workloadName, share.key),
 					place.lineOf(share.key), "shares", share.key, remediation.Note("repo_take_out", "file", relPath, "name", workloadName, "options", share.key+": true")))
 			}
@@ -994,13 +1023,17 @@ func evaluateKubernetesManifestRules(relPath, content string, failOnRoot bool, n
 			place.name = workloadName + ":" + firstNonEmptyStr(ctr.Name, workloadName)
 			place.line = findLineContaining(lines, firstNonEmptyStr(ctr.Name, workloadName))
 			place.evidence = map[string]any{"workload": workloadName, "container": ctr.Name}
+			if i < len(podSpec.InitContainers) && ctr.RestartPolicy != "Always" {
+				continue // it ends before the program starts
+			}
 			c := podSpec.container(ctr)
+			if extends {
+				c.Privileged, c.Root = false, false // what is left is the socket of the engine
+			}
 			if ctr.SecurityContext != nil {
 				place.privilegedLine = ctr.SecurityContext.Privileged.Line
 			}
-			if i >= len(podSpec.InitContainers) || ctr.RestartPolicy == "Always" { // the others end before the program starts
-				out = append(out, place.rights(c)...)
-			}
+			out = append(out, place.rights(c)...)
 			if failOnRoot && c.Root && !c.Privileged {
 				out = append(out, place.finding(RuleCIContainerRunsAsRoot, core.RiskHigh, fmt.Sprintf("K8s container %s allows root execution", place.name), place.line,
 					"runs_as_root", true, remediation.Note("repo_not_root", "file", relPath, "name", place.name, "options", "securityContext: {runAsUser: 65532}")))
@@ -1055,10 +1088,6 @@ func k8sContainerRunsAsRoot(podSC *k8sPodSecCtx, ctrSC *k8sContainerSecCtx, imag
 		return *podSC.RunAsUser == 0
 	}
 	if podSC != nil && podSC.RunAsNonRoot != nil && *podSC.RunAsNonRoot {
-		return false
-	}
-	lowerImg := strings.ToLower(strings.TrimSpace(image))
-	if strings.Contains(lowerImg, ":nonroot") || strings.Contains(lowerImg, "-nonroot") {
 		return false
 	}
 	return collectors.IsContainerRunningAsRoot("", image, false)

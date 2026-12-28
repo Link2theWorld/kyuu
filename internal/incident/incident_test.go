@@ -56,6 +56,13 @@ func TestGroup(t *testing.T) {
 			},
 			[][]string{{"c", "b", "z"}}, []string{WhyDecoy, WhyAddress},
 		},
+		"addresses that everybody has behind a proxy": {
+			[]Attack{
+				attack("a", "web", "127.0.0.1", 0), attack("b", "db", "127.0.0.1", 10*day),
+				attack("c", "web", "104.16.0.7", 20*day), attack("d", "db", "104.16.0.7", 30*day), attack("e", "db", "104.16.0.9", 30*day),
+			},
+			[][]string{{"d"}, {"e"}, {"c"}, {"b"}, {"a"}}, nil,
+		},
 		"a person took it out": {
 			[]Attack{attack("a", "web", "192.0.2.7", 0), with(attack("b", "db", "192.0.2.7", 1), func(a *Attack) { a.Apart = true })},
 			[][]string{{"b"}, {"a"}}, nil,

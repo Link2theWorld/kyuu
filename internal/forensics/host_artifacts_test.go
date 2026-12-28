@@ -615,8 +615,8 @@ func TestOutboundConnectionSeverity(t *testing.T) {
 		h    hostStream
 		want core.RiskLevel // empty: no finding of this rule
 	}{
-		{"ordinary program", hostStream{procs: []string{app}, socks: []string{estab("203.0.113.50:443", "billing", 60)}}, core.RiskMedium},
-		{"web application", hostStream{procs: []string{php}, socks: []string{estab("203.0.113.50:443", "php-fpm8.2", 400)}}, core.RiskMedium},
+		{"ordinary program", hostStream{procs: []string{app}, socks: []string{estab("203.0.113.50:443", "billing", 60)}}, ""},
+		{"web application", hostStream{procs: []string{php}, socks: []string{estab("203.0.113.50:443", "php-fpm8.2", 400)}}, ""},
 		{"named model API", hostStream{
 			procs: []string{app}, socks: []string{estab("203.0.113.51:443", "billing", 60)},
 			host: []string{"HA_NAME\tsource=resolver_cache\taddr=203.0.113.51\thost=api.openai.com"},
