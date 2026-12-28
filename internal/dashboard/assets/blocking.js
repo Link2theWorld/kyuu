@@ -1,6 +1,6 @@
 // Blocking: how the rules on the servers compare with the records, what a card says about an action, and the addresses
 // that KYUU does not block by itself.
-import { COPY_KEYS, fill } from './i18n.js';
+import { COPY_KEYS, fill, nameOf } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
 
@@ -148,7 +148,7 @@ const join = (list) => list.filter(Boolean).join(' · ').replace(/[。.] · /g, 
 export function comparison(t, { rules }, when) {
   const read = rules.filter((r) => r.read);
   const sum = (k) => read.reduce((n, r) => n + r[k], 0);
-  const rows = rules.filter((r) => !r.read || r.why || r.logins === 'old_script').map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${r.id}</b><span class="sub">${join([
+  const rows = rules.filter((r) => !r.read || r.why || r.logins === 'old_script').map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${nameOf(r.id)}</b><span class="sub">${join([
     r.read && r.differ && say(t, 'apart', { n: r.differ }),
     (r.why || r.logins === 'old_script') && failure(t, r.why || r.logins, r.id),
     !r.read && (r.at ? say(t, 'readLast', { time: when(r.at) }) : say(t, 'neverRead')),
@@ -230,7 +230,7 @@ export function owners(t, d, head, when) {
   const visitors = all.filter((o) => o.how === 'visitors');
   const unread = rules.filter((r) => r.logins && r.logins !== 'old_script');
   return html`<section class="card c12">${head('person', say(t, 'yours'))}<p class="muted">${say(t, mine.length ? 'asksFirst' : 'noneYours')}</p>${list(mine, 'notMe')}
-    ${unread.length ? html`<ul class="rows">${unread.map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${r.id}</b><span class="sub">${failure(t, r.logins, r.id)}</span></span></li>`)}</ul>` : ''}
+    ${unread.length ? html`<ul class="rows">${unread.map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${nameOf(r.id)}</b><span class="sub">${failure(t, r.logins, r.id)}</span></span></li>`)}</ul>` : ''}
     ${visitors.length ? html`<h3 class="hint">${say(t, 'shared')}</h3>${list(visitors, 'takeOff')}` : ''}
     ${d.interactive ? html`<button class="btn small hint" data-owner="">${icon('plus', 18)}${say(t, 'addOne')}</button>` : ''}</section>`;
 }

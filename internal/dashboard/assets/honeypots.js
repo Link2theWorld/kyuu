@@ -1,6 +1,6 @@
 // What attackers did on the honeypots of the person. An attack on a honeypot is what it is for, so nothing here alarms.
 import { areas, badge, fact, mini } from './charts.js';
-import { fill } from './i18n.js';
+import { fill, nameOf } from './i18n.js';
 import { html } from './html.js';
 import { icon } from './icons.js';
 
@@ -77,7 +77,7 @@ function wanted(t, h) {
 
 function sourceRow(t, s) {
   const at = time(t, { month: 'short', day: 'numeric' });
-  return html`<li><details data-fold="honeypot ${s.ip}"><summary class="row">${badge(SIGN[s.did.find((x) => SIGN[x])] || 'globe', 'probe', 20)}<span class="grow"><b>${did(t, s)}</b><span class="sub">${s.ip} · ${s.servers.join(comma(t))}</span></span><span class="sub num">${t('times', { n: number(t, s.count) })}</span>${icon('chev', 18, 1.8, 'chev')}</summary>
+  return html`<li><details data-fold="honeypot ${s.ip}"><summary class="row">${badge(SIGN[s.did.find((x) => SIGN[x])] || 'globe', 'probe', 20)}<span class="grow"><b>${did(t, s)}</b><span class="sub">${s.ip} · ${s.servers.map(nameOf).join(comma(t))}</span></span><span class="sub num">${t('times', { n: number(t, s.count) })}</span>${icon('chev', 18, 1.8, 'chev')}</summary>
     <div class="more"><div class="facts"><span>${say(t, 'first')} <b>${at(s.first)}</b></span><span>${say(t, 'last')} <b>${at(s.last)}</b></span>${s.ports.length ? html`<span>${say(t, 'ports')} <b>${s.ports.join(', ')}</b></span>` : ''}</div>
     ${deeds(t, s).length > NAMED ? html`<p>${say(t, 'also')}${t.at % 3 ? ': ' : '：'}${inOneLine(t, deeds(t, s).slice(NAMED))}</p>` : ''}
     ${s.samples.length ? html`<ul class="asked mono">${s.samples.map((x) => html`<li>${x}</li>`)}</ul>` : ''}</div></details></li>`;
@@ -118,7 +118,7 @@ function trail(t, h) {
 function useRow(t, x) {
   const at = time(t, { month: 'short', day: 'numeric' });
   const what = x.for.filter((f) => FOR[f]);
-  return html`<li class="row">${badge(FOR[what[0]] || 'key', 'probe', 20)}<span class="grow"><b>${inOneLine(t, what.map((f) => say(t, f))) || say(t, 'keys')}</b><span class="sub">${x.ip} · ${x.servers.join(comma(t))}</span></span><span class="sub">${t('times', { n: number(t, x.count) })}<br>${at(x.last)}</span></li>`;
+  return html`<li class="row">${badge(FOR[what[0]] || 'key', 'probe', 20)}<span class="grow"><b>${inOneLine(t, what.map((f) => say(t, f))) || say(t, 'keys')}</b><span class="sub">${x.ip} · ${x.servers.map(nameOf).join(comma(t))}</span></span><span class="sub">${t('times', { n: number(t, x.count) })}<br>${at(x.last)}</span></li>`;
 }
 
 // The section on the page about intrusions. It is empty when no server has honeypots.

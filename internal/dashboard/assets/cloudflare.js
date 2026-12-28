@@ -1,5 +1,5 @@
 // Connecting Cloudflare and drawing zone cards on the Assets page.
-import { badge, fact, mini } from './charts.js';
+import { fact } from './charts.js';
 import { fill } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
@@ -74,26 +74,25 @@ const PERM_KEY = {
 
 const fmtCount = (t, n, capped) => (capped ? say(t, 'atLeast', { n }) : String(n));
 
-const stateOf = (z) => (z.why ? 'miss' : z.read_at ? 'good' : '');
+export const zoneState = (z) => (z.why ? 'miss' : z.read_at ? 'good' : '');
 const busiest = (z) => ((z.days || []).slice(0, 6).some((n) => n > 0) ? z.days : z.hours || []);
 // A site among the servers.
-export const zoneTile = (t, z) => html`<a class="spot ${stateOf(z)}" href="#assets/${encodeURIComponent(z.name)}/cloudflare"><span class="spot-top">${badge('globe', stateOf(z))}<span class="pills"><span class="pill">Cloudflare</span></span></span>
-    <b>${z.name}</b>${z.why ? html`<span class="muted">${named(t, 'w:', z.why)}</span>` : html`<span class="pips">${icon('protection', 15)}${say(t, 'stopped24')} <b class="num">${fmtCount(t, z.stopped_24h || 0, z.capped_24h)}</b></span>`}${mini(busiest(z), `${say(t, 'stopped7')} ${fmtCount(t, z.stopped_7d || 0, z.capped_7d)}`)}</a>`;
+export const zoneFacts = (t, z) => (z.why ? html`<span class="muted">${named(t, 'w:', z.why)}</span>` : html`<span class="pips">${icon('protection', 15)}${say(t, 'stopped24')} <b class="num">${fmtCount(t, z.stopped_24h || 0, z.capped_24h)}</b></span>`);
 // One site: what Cloudflare stopped, and from where.
-export function zonePage(t, d, z, { country, when, hourAt, dayAt, head }) {
+export function zonePart(t, d, z, { country, when, hourAt, dayAt, head }) {
   const values = busiest(z);
   const useDays = values === z.days;
   const label = useDays ? dayAt : hourAt;
   const max = Math.max(...values, 1);
   const line = z.why ? say(t, 'readFailed', { why: named(t, 'w:', z.why) }) : z.read_at ? say(t, 'readAt', { time: when(z.read_at) }) : t('notChecked');
   const most = z.countries?.[0]?.n;
-  return html`<div class="grid"><div class="facts-grid c12">
+  return html`<div class="facts-grid c12">
       ${fact({ ic: 'protection', n: fmtCount(t, z.stopped_24h || 0, z.capped_24h), name: say(t, 'stopped24') })}
       ${fact({ ic: 'block', n: z.blocked || 0, name: say(t, 'blocked') })}${fact({ ic: 'ask', n: z.challenged || 0, name: say(t, 'challenged') })}${fact({ ic: 'list', n: z.logged || 0, name: say(t, 'logged') })}</div>
     <section class="card ${most ? 'c7' : 'c12'}">${head('intrusions', say(t, useDays ? 'stopped7' : 'stopped24'))}<div class="cols tall">${values.map((v, i) => html`<div class="col" data-tip="${`${label(i)}\n${t('times', { n: v })}`}"><i data-h="${(v / max) * 88}"></i></div>`)}</div>
       ${useDays ? html`<div class="axis days">${values.map((_, i) => html`<span>${dayAt(i)}</span>`)}</div>` : html`<div class="axis"><span>${t('h24')}</span><span>${t('now24')}</span></div>`}</section>
     ${most ? html`<section class="card c5">${head('globe', say(t, 'topCountries'))}<ul class="rank">${z.countries.map((c) => html`<li><span>${country(c.cc)}</span><b class="num">${c.n}</b><div class="track"><i data-w="${(c.n / most) * 100}"></i></div></li>`)}</ul></section>` : ''}
-    <div class="acts-line c12 zone-foot"><span class="muted">${[z.plan, line].filter(Boolean).join(' · ')}</span>${d.cf_setup ? html`<button class="btn small quiet" data-cloudflare="">${say(t, 'manage')}</button>` : ''}</div></div>`;
+    <div class="acts-line c12 zone-foot"><span class="muted">${[z.plan, line].filter(Boolean).join(' · ')}</span>${d.cf_setup ? html`<button class="btn small quiet" data-cloudflare="">${say(t, 'manage')}</button>` : ''}</div>`;
 }
 
 // Cloudflare setup dialog in the shared <dialog id="ask">.

@@ -1,6 +1,7 @@
 // The pages about alerts: all of them, and one with the way to fix it.
 import { badge } from './charts.js';
 import { html } from './html.js';
+import { nameOf } from './i18n.js';
 import { icon } from './icons.js';
 import { asksWhose, claims, whose } from './keys.js';
 import { groups, nameList, plan, undo } from './page.js';
@@ -27,7 +28,7 @@ function one(k, { u, alerts }) {
   const { t, d, ui, copy } = k;
   const [a] = alerts;
   if (alerts.every(asksWhose)) return html`<div class="grid"><section class="card c12 more">${whose(t, alerts, ui.foreign)}</section></div>`;
-  const place = (x) => (d.servers.some((s) => s.id === x.host) ? html`<a class="chip" href="#assets/${encodeURIComponent(x.host)}">${icon('assets', 15)}${x.host}</a>` : html`<span class="chip">${icon('assets', 15)}${x.host}</span>`);
+  const place = (x) => (d.servers.some((s) => s.id === x.host) ? html`<a class="chip" href="#assets/${encodeURIComponent(x.host)}">${icon('assets', 15)}${nameOf(x.host)}</a>` : html`<span class="chip">${icon('assets', 15)}${nameOf(x.host)}</span>`);
   // KYUU does it when asked. The person can do it by hand, and that is all there is on a page that may change nothing.
   const byHand = (x) => html`<details class="more" data-fold="by hand ${x.id}"${d.interactive ? '' : ' open'}><summary>${t('byHand')}</summary>${ladder(t, x)}${about(t, x)}</details>`;
   const each = (x) => html`<section class="card c12"><div class="acts-line at">${place(x)}<span class="go-end acts-line">${k.handOff(x.id)}${claims(t, x)}</span></div>${byHand(x)}</section>`;
@@ -48,7 +49,7 @@ function all(k, lost) {
   const hosts = groups(k.weaknesses(), (a) => a.host).sort((a, b) => b[1].length - a[1].length).slice(0, MAX_HOSTS);
   const bars = hosts.map(([host, items]) => {
     const n = countBy(items);
-    return html`<div class="stackrow"><span title="${host}">${host}</span><div class="stack" data-w="${(items.length / hosts[0][1].length) * 100}">${urgencies.filter((u) => n[u]).map((u) => html`<i class="${u}" data-grow="${n[u]}" data-tip="${`${host}\n${t(u)} ${n[u]}`}"></i>`)}</div><b class="num">${items.length}</b></div>`;
+    return html`<div class="stackrow"><span title="${nameOf(host)}">${nameOf(host)}</span><div class="stack" data-w="${(items.length / hosts[0][1].length) * 100}">${urgencies.filter((u) => n[u]).map((u) => html`<i class="${u}" data-grow="${n[u]}" data-tip="${`${nameOf(host)}\n${t(u)} ${n[u]}`}"></i>`)}</div><b class="num">${items.length}</b></div>`;
   });
   return html`<div class="grid">${notice}<div class="facts-grid three c12">${urgencies.map(level)}</div>
     <section class="card ${hosts.length > 1 ? 'c8' : 'c12'}"><ul class="rows">${list.map((r) => alertRow(k, r))}</ul></section>

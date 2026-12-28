@@ -1,6 +1,7 @@
 // Reports to the networks that attackers come from: choose what to report, watch progress, read and send letters,
 // and set up mail without editing kyuu.yaml by hand.
 import { html, put } from './html.js';
+import { nameOf } from './i18n.js';
 import { icon } from './icons.js';
 import { api, command, groups, whyMissed } from './page.js';
 
@@ -288,18 +289,18 @@ function recordedEvents(t, d) {
     out.push({ id, label });
   };
   for (const x of d.intrusions || []) {
-    push(`intrusion:${x.id}`, `${x.host} · ${x.ip} · ${fmtTime(t, x.at)}`);
+    push(`intrusion:${x.id}`, `${nameOf(x.host)} · ${x.ip} · ${fmtTime(t, x.at)}`);
   }
   for (const inc of d.incidents || []) {
     if (inc.intrusions?.length > 1) {
-      push(`incident:${inc.id}`, `${inc.hosts.join(', ')} · ${inc.ips.length} · ${fmtTime(t, inc.at)}`);
+      push(`incident:${inc.id}`, `${inc.hosts.map(nameOf).join(', ')} · ${inc.ips.length} · ${fmtTime(t, inc.at)}`);
     }
   }
   for (const k of d.blocking?.attacks || []) {
-    push(`attack:${k.id}`, `${k.host} · ${number(t, k.sources)}`);
+    push(`attack:${k.id}`, `${nameOf(k.host)} · ${number(t, k.sources)}`);
   }
   for (const k of d.blocking?.allowed || []) {
-    push(`attack:${k.id}`, `${k.host}`);
+    push(`attack:${k.id}`, nameOf(k.host));
   }
   for (const e of d.events || []) {
     if (e.id) push(`trap:${e.id}`, `${e.ip} · ${e.path} · ${fmtTime(t, e.at)}`);

@@ -55,6 +55,10 @@ The hardened runtime is used with no entitlements file:
 
 A link with `download` from the console or a `blob:` URL opens a save panel through `WKDownload`, with the suggested name filled in. Nothing is opened after saving. Other links on `http`, `https` or `mailto` still open in the browser or mail app.
 
+## Pictures of the sites
+
+For the sites at Cloudflare, the console asks the app for a picture of the home page once a day. The app opens `https://<site>/` in a web view of its own, out of sight and without the cookies of anything else, and saves `.kyuu/pictures/<site>.jpg` next to the other data. In a browser, the console shows the pictures that are there and takes none.
+
 ## Background protection
 
 On the first close of the own-servers window (not sample data) KYUU asks whether to keep protecting: then it stays in the menu bar without a Dock icon, and can also start at login. Cmd-Q, Quit or choosing not to keep protecting stops the helper and quits.

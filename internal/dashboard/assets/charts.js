@@ -1,6 +1,7 @@
 // Drawings of the console. Sizes go in data-* and are applied after render, so the page needs no inline styles.
 import { html } from './html.js';
 import { icon } from './icons.js';
+import { hostName, logo } from './providers.js';
 
 /* ---------- Rings ---------- */
 // One value from 0 to 100 on an arc of 270 degrees, with pathLength 100.
@@ -60,7 +61,11 @@ export const mini = (values, tip) => {
 /* ---------- Signs ---------- */
 // What stands for a thing, in the color of its state. The small sign at the corner says the same without the color.
 const SIGN = { good: 'check', now: 'bang', soon: 'bang', intr: 'heart', miss: 'ask' };
-export const badge = (ic, tone = '', size = 26) => html`<i class="badge ${tone}">${icon(ic, size)}${SIGN[tone] ? html`<b>${icon(SIGN[tone], 12, 3)}</b>` : ''}</i>`;
+const corner = (tone) => (SIGN[tone] ? html`<b>${icon(SIGN[tone], 12, 3)}</b>` : '');
+export const badge = (ic, tone = '', size = 26) => html`<i class="badge ${tone}">${icon(ic, size)}${corner(tone)}</i>`;
+// A server has the logo of the company where it is.
+export const serverBadge = (t, s, tone, size) => (s.provider
+  ? html`<i class="badge logo ${tone}"><img src="${logo(s.provider)}" alt="${hostName(t, s.provider)}">${corner(tone)}</i>` : badge('assets', tone, size));
 // A number that leads to what it counts. Without an address it is only a number.
 export const fact = ({ ic, n, name, href, tone = '', mark = '' }) => {
   const inside = html`<span class="fact-top">${icon(ic, 22)}${href ? icon('chev', 16, 2, 'chev') : ''}</span><b class="num">${n}</b><span>${name}</span>${mark}`;

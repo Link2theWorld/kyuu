@@ -1,22 +1,24 @@
-import { COPY_KEYS, REASONS, makeT } from './i18n.js';
+import { COPY_KEYS, REASONS, makeT, nameOf, setNames } from './i18n.js';
 import { bindAbuse, report, reportEvent, updateAbuse, waitingReports } from './abuse.js';
 import { createKeyForm, keyItem, offers, providerName } from './ai.js';
 import { alertRow, alertsPage, alertsTrail } from './alertpage.js';
 import { alertCopy, alertRows } from './alerts.js';
-import { assetsPage, assetsTrail } from './assets.js';
+import { assetOpen, assetsPage, assetsTrail } from './assets.js';
 import { ask, askOwner, askUndo } from './blocking.js';
-import { badge, dial } from './charts.js';
+import { badge, dial, serverBadge } from './charts.js';
 import { createChat } from './chat.js';
 import { createCloudflare } from './cloudflare.js';
 import { html, put } from './html.js';
 import { icon, mark } from './icons.js';
 import { doneCount, intrusionsPage, intrusionsTrail } from './intrusions.js';
 import { QUESTION } from './keys.js';
+import { createLabels, renameButton } from './labels.js';
 import { morph, still, turnTheme, watchFocus, zoom } from './motion.js';
 import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, inOrder, isNew, keepFocus, languages, menu as choices, missed, missedTitle, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
 import { protectionPage, protectionTrail } from './protection.js';
 import { createSettings, settingsPage, settingsTrail, upkeepAsks, upkeepNews } from './settings.js';
 import { addButton, createServers, samplePill, toMine, toSample, toShell } from './servers.js';
+import { askPictures } from './sites.js';
 
 const $ = (id) => document.getElementById(id);
 const PAGES = ['overview', 'chat', 'intrusions', 'alerts', 'assets', 'protection'];
@@ -56,6 +58,8 @@ const begin = inOrder();
 function setHome(home, newest = begin()) {
   if (!newest()) return undefined;
   d = { ...home, intrusion: openIntrusion(home) };
+  setNames(d.servers);
+  askPictures(d);
   return isNew(home);
 }
 // Whether the data changed. undefined: too late, as an answer or as a failure.
@@ -114,6 +118,14 @@ const cloudflare = createCloudflare($('ask'), {
     setHome(await api(path, body));
     repaint();
     return d;
+  },
+  words: (code) => reason(code),
+});
+
+const labels = createLabels($('ask'), {
+  send: async (path, body) => {
+    setHome(await api(path, body));
+    repaint();
   },
   words: (code) => reason(code),
 });
@@ -241,7 +253,7 @@ const gauge = () => (d.score === null
 function route(x) {
   return html`<div class="route">
     <div class="stop bad"><i>${icon('person', 26)}</i><b>${t('attacker')}</b><span>${country(x.cc)}</span></div><div class="wire"></div>
-    <div class="stop hit"><i>${icon('assets', 26)}</i><b>${x.host}</b><span>${t('server')}</span></div><div class="wire"></div>
+    <div class="stop hit"><i>${icon('assets', 26)}</i><b>${nameOf(x.host)}</b><span>${t('server')}</span></div><div class="wire"></div>
     <div class="stop hit"><i>${icon(DECOY_ICON[x.decoy], 26)}</i><b>${t(x.decoy)}</b><span>${t('touched')}</span></div></div>`;
 }
 function serverState(s) {
@@ -259,7 +271,7 @@ const sources = () => {
 };
 
 // A decoy among the things of a page.
-const decoy = (k) => html`<li class="thing${k.used ? ' intr' : ''}">${badge(DECOY_ICON[k.n], k.used ? 'intr' : '', 22)}<div><b>${t(k.n)}</b><span class="muted">${k.host}</span></div><span class="pill ${k.used ? 'intr' : ''}">${k.used ? t('dUsed') : k.hits ? `${t('probe')} ${t('times', { n: k.hits })}` : t('dQuiet')}</span></li>`;
+const decoy = (k) => html`<li class="thing${k.used ? ' intr' : ''}">${badge(DECOY_ICON[k.n], k.used ? 'intr' : '', 22)}<div><b>${t(k.n)}</b><span class="muted">${nameOf(k.host)}</span></div><span class="pill ${k.used ? 'intr' : ''}">${k.used ? t('dUsed') : k.hits ? `${t('probe')} ${t('times', { n: k.hits })}` : t('dQuiet')}</span></li>`;
 
 // The levels are for quiet times.
 const levelsLink = (cls = '') => (d.intrusion ? '' : html`<a class="${cls}" href="/levels">${icon('flag', 21)}<span>${t('levels')}</span></a>`);
@@ -304,7 +316,7 @@ function hero() {
 const RANK = { intr: 0, now: 1, soon: 2, miss: 3, later: 4, good: 5 };
 const sortedServers = () => d.servers.map((s) => [s, serverState(s)]).sort((a, b) => RANK[a[1].cls] - RANK[b[1].cls]);
 const serverTiles = () =>
-  sortedServers().slice(0, MAX_TILES).map(([s, st]) => html`<a class="tile" href="#assets/${encodeURIComponent(s.id)}"><span class="tile-top">${icon('assets', 24)}<i class="dot ${st.cls}"></i></span><b>${s.id}</b><span class="sub muted">${st.name}</span></a>`);
+  sortedServers().slice(0, MAX_TILES).map(([s, st]) => html`<a class="tile" href="#assets/${encodeURIComponent(s.id)}"><span class="tile-top">${s.provider ? serverBadge(t, s, '') : icon('assets', 24)}<i class="dot ${st.cls}"></i></span><b>${nameOf(s.id)}</b><span class="sub muted">${st.name}</span></a>`);
 const noAlerts = () => (unsure(d)
   ? html`<div class="empty">${t(unsure(d))}</div>`
   : html`<div class="empty">${icon('okRing', 44, 1.6)}${t('noAlerts')}</div>`);
@@ -321,7 +333,7 @@ const serverCount = () => (d.servers.some((s) => s.why) ? `${d.checked}/${d.serv
 function missedHero() {
   const list = missed(d);
   return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${missedTitle(t, d)}</h2></div>
-    <div><div class="tiles">${list.slice(0, MAX_TILES).map((m) => html`<a class="tile" href="#assets${m.kind ? '' : `/${encodeURIComponent(m.id)}`}"><span class="tile-top">${icon(m.kind ? 'globe' : 'assets', 24)}<i class="dot miss"></i></span><b>${m.id}</b><span class="sub muted">${whyMissed(t, d, m)}</span></a>`)}</div>${more(list.length - MAX_TILES, 'assets')}</div>
+    <div><div class="tiles">${list.slice(0, MAX_TILES).map((m) => html`<a class="tile" href="#assets${m.kind ? '' : `/${encodeURIComponent(m.id)}`}"><span class="tile-top">${icon(m.kind ? 'globe' : 'assets', 24)}<i class="dot miss"></i></span><b>${nameOf(m.id)}</b><span class="sub muted">${whyMissed(t, d, m)}</span></a>`)}</div>${more(list.length - MAX_TILES, 'assets')}</div>
     ${nextCheck(d.audit ? '' : t('seeWhy'))}</section>`;
 }
 // One line with what the numbers above it leave out. The status card names the misses unless it has something urgent.
@@ -430,7 +442,10 @@ async function change(b, k) {
 
 /* ---------- Render ---------- */
 function addControl() {
-  if (ui.page === 'assets' && !ui.path.length) {
+  if (ui.page === 'assets') {
+    const open = assetOpen(d, ui.path);
+    if (open) return renameButton(t, d, ...open);
+    if (trail().length) return '';
     const items = [];
     if (d.setup) items.push({ attr: html`data-server=""`, label: t('server') });
     if (d.cf_setup) items.push({ attr: html`data-cloudflare=""`, label: 'Cloudflare' });
@@ -551,6 +566,10 @@ document.addEventListener('click', async (e) => {
     if (wasOpen) repaint();
     servers.open(t, d, k.server);
     return;
+  } else if (k.label) {
+    if (wasOpen) repaint();
+    labels.open(t, d, k.label, k.id);
+    return;
   } else if ('cloudflare' in k) {
     if (wasOpen) repaint();
     cloudflare.open(t, d);
@@ -609,6 +628,7 @@ document.addEventListener('compositionend', () => { composing = false; setTimeou
 showTips();
 watchFocus();
 document.addEventListener('kyuushell', () => { if (d) repaint(); });
+document.addEventListener('kyuupicture', refresh);
 // Going up shows the page where the person left it.
 const tops = new Map();
 addEventListener('hashchange', () => {

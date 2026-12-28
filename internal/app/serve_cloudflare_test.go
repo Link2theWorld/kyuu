@@ -303,10 +303,22 @@ func TestConsoleCloudflareConnectSaveRemoveAndSecretBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = st.Close()
+	pictures := filepath.Join(dir, ".kyuu", "pictures")
+	if err := os.Mkdir(pictures, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"example.org.jpg", "holiday.jpg"} {
+		if err := os.WriteFile(filepath.Join(pictures, name), []byte("picture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	code, body = s.postRaw("cloudflare/remove", dashboard.CloudflareRemoveRequest{})
 	if code != http.StatusOK {
 		t.Fatalf("remove after rollback = %d %s", code, body)
+	}
+	if left, err := filepath.Glob(filepath.Join(pictures, "*")); err != nil || len(left) != 1 || filepath.Base(left[0]) != "holiday.jpg" {
+		t.Fatalf("pictures after remove = %v %v", left, err)
 	}
 	s.openedAgain(3)
 

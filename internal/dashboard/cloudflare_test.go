@@ -219,11 +219,18 @@ let home = {
       why: 'permission',
     },
   ],
+  sites: [{ id: 'example.org', below: ['www.example.org'] }, { id: 'shop.example.org', name: 'My shop', below: [] }],
 };
 const hash = '#assets';
 `+openPage+showPage+`
 let text = await show(home, '#assets');
-assert.ok(text.includes('href="#assets/example.org/cloudflare"') && text.includes('href="#assets/shop.example.org/cloudflare"'), 'a zone is missing');
+assert.ok(text.includes('href="#assets/.sites"') && !text.includes('My shop'), 'servers and sites are not apart');
+text = await show(home, '#assets/.sites');
+assert.ok(text.includes('href="#assets/.sites/example.org"') && text.includes('href="#assets/.sites/shop.example.org"'), 'a site is missing');
+assert.ok(text.includes('My shop') && !text.includes('www.example.org'), 'the names of the sites are wrong');
+assert.ok(page.top.innerHTML.includes('data-menu="add"'), 'Add menu missing');
+text = await show(home, '#assets/.sites/example.org');
+assert.ok(text.includes('www.example.org'), 'a name below a site is missing');
 text = await show(home, '#assets/example.org');
 assert.ok(text.includes('Free'), 'plan missing');
 assert.ok(text.includes('>0</b>'), 'zero state must display 0, not empty');
