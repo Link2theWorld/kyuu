@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -341,10 +342,18 @@ func (d *cloudflareDesk) RemoveCloudflare(ctx context.Context, req dashboard.Clo
 	if err := d.st.ClearCloudflareEdge(ctx); err != nil {
 		return err
 	}
+	if err := os.RemoveAll(picturesDir(cfg)); err != nil {
+		return err
+	}
 	if err := d.clearUnusedAuditState(ctx, cfg); err != nil {
 		return err
 	}
 	return d.restartWithConfig()
+}
+
+// picturesDir holds the pictures of the home pages. The Mac app writes to the same folder, see desktop/macos/main.swift.
+func picturesDir(cfg *core.Config) string {
+	return filepath.Join(filepath.Dir(cfg.Storage.DBPath), "pictures")
 }
 
 // cloudflareRefresher periodically fetches Cloudflare firewallEventsAdaptive aggregates into SQLite.

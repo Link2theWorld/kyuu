@@ -450,10 +450,10 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 	}
 	for _, s := range home.Servers {
 		if s.Why != "" {
-			out.NotChecked = append(out.NotChecked, llm.ChatGap{Kind: core.SourceKindTarget, ID: s.ID, Why: s.Why})
+			out.NotChecked = append(out.NotChecked, llm.ChatGap{Kind: core.SourceKindTarget, ID: s.ID, Name: s.Name, Why: s.Why})
 			continue
 		}
-		srv := llm.ChatServer{ID: s.ID, OS: s.OS, NotRead: s.Unread, Login: r.loginTo(s.ID)}
+		srv := llm.ChatServer{ID: s.ID, Name: s.Name, OS: s.OS, NotRead: s.Unread, Login: r.loginTo(s.ID)}
 		for _, p := range s.Open {
 			srv.Open = append(srv.Open, strings.TrimPrefix(p.Name, "p:")+" "+strconv.Itoa(p.Port))
 		}

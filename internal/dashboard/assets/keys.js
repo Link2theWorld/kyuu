@@ -1,5 +1,6 @@
 // Whose login keys these are. KYUU asks it once for all servers, and the answer is kept in kyuu.yaml.
 import { html } from './html.js';
+import { nameOf } from './i18n.js';
 import { icon } from './icons.js';
 import { command, plan, undo } from './page.js';
 
@@ -17,7 +18,7 @@ const merged = (alerts) => {
     for (const k of a.keys) {
       const key = keys.get(k.fp) || { fp: k.fp, comment: '', on: [] };
       key.comment ||= k.comment || '';
-      key.on.push(...k.accounts.map((x) => ({ ...x, id: `${a.id} ${k.fp} ${x.u}`, at: `${a.host} · ${x.u}` })));
+      key.on.push(...k.accounts.map((x) => ({ ...x, id: `${a.id} ${k.fp} ${x.u}`, at: `${nameOf(a.host)} · ${x.u}` })));
       keys.set(k.fp, key);
     }
   }

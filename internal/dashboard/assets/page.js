@@ -1,5 +1,5 @@
 // What the pages of the console share: language, theme, data and the parts of a fix.
-import { COPY_KEYS, LANGS } from './i18n.js';
+import { COPY_KEYS, LANGS, nameOf } from './i18n.js';
 import { noteCopy } from './notes.js';
 import { html } from './html.js';
 import { icon } from './icons.js';
@@ -89,7 +89,7 @@ export const groups = (list, key) => [...list.reduce((all, x) => all.set(key(x),
 const MAX_NAMES = 4;
 export const nameList = (t, list) => {
   const rest = list.length - MAX_NAMES;
-  return [...list.slice(0, MAX_NAMES).map((m) => m.id), ...(rest > 0 ? [t('more', { n: rest })] : [])].join(', ');
+  return [...list.slice(0, MAX_NAMES).map((m) => nameOf(m.id)), ...(rest > 0 ? [t('more', { n: rest })] : [])].join(', ');
 };
 
 /* ---------- Pieces ---------- */

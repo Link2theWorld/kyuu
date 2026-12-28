@@ -1331,6 +1331,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),
 			OnUse:             noteConsoleUse(ctx, st, g.nowUTC),
 			Command:           g.commandLine,
+			Reverse:           net.DefaultResolver.LookupAddr,
+			PicturesDir:       picturesDir(cfg),
 			ZeroTrustEvaluator: func(eval core.EvalContext, fs []core.Finding) core.ZeroTrustScore {
 				return ztv2.EvaluateAllLaws(ctx, eval, fs)
 			},

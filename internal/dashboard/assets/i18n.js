@@ -107,7 +107,7 @@ const T = {
   // Assets
   add: ['添加', 'Add', '추가', '追加'],
   servers: ['服务器', 'Servers', '서버', 'サーバー'],
-  sites: ['网址', 'Websites', '웹 주소', 'サイト'],
+  sites: ['网站', 'Sites', '사이트', 'サイト'],
   openDoors: ['对外开放', 'Open to internet', '외부에 열림', '外部に公開'],
   internet: ['互联网', 'Internet', '인터넷', 'インターネット'],
   insideOnly: ['仅内部可用', 'Internal only', '내부 전용', '内部のみ'],
@@ -284,6 +284,8 @@ const T = {
   xDry: ['只演练，没有执行', 'Dry run, not applied', '모의 실행만 함', '予行のみ、未実行'],
   xRefused: ['安全规则不允许', 'Stopped by safety rules', '안전 규칙이 막음', '安全規則により中止'],
   xFailed: ['没有成功', 'Failed', '실패', '失敗'],
+  badLabel: ['名字太长，或者有用不了的字符', 'The name is too long, or has characters that do not work', '이름이 너무 길거나 사용할 수 없는 문자가 있습니다', '名前が長すぎるか、使えない文字があります'],
+  nameTaken: ['这个名字已经用了', 'This name is in use', '이미 사용 중인 이름입니다', 'この名前はすでに使われています'],
   badName: ['昵称要 2 到 20 个字，只用文字、数字、空格和短横', '2 to 20 letters, digits, spaces or hyphens', '글자, 숫자, 공백, 하이픈으로 2~20자', '文字、数字、空白、ハイフンで2～20文字'],
   mailUnsupported: ['Outlook 和 Hotmail 不再支持用密码通过 SMTP 发信，请换用其他邮箱。', 'Outlook and Hotmail no longer take a password over SMTP. Use another mailbox.', 'Outlook과 Hotmail은 더 이상 SMTP 비밀번호 로그인을 지원하지 않습니다. 다른 메일함을 사용하세요.', 'Outlook と Hotmail は SMTP でのパスワード認証に対応しなくなりました。別のメールを使ってください。'],
   needSmtp: ['没查到这家邮箱的发信服务器，请填写地址和端口。', 'Could not find the mail server for this address. Enter host:port.', '이 메일의 발신 서버를 찾지 못했습니다. 호스트:포트를 입력하세요.', 'このメールの送信サーバーが見つかりませんでした。ホスト:ポートを入力してください。'],
@@ -469,7 +471,7 @@ export const REASONS = {
   waf_modify: 'noModify', approver: 'noApprover', paused: 'notNow', handled: 'handled', late: 'xLate',
   refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', old_script: 'oldScript', pf: 'pfUnread', address: 'notAddress',
   server: 'notServer', no_key_file: 'noKeyFile', passphrase: 'wrongPassphrase', has_blocks: 'hasBlocks',
-  unknown_key: 'unknownKey', key_refused: 'keyRefused', no_answer: 'noAnswer', busy: 'chatBusy', bad_name: 'badName', sign_in: 'signIn', folder: 'notFolder', offline: 'offline',
+  unknown_key: 'unknownKey', key_refused: 'keyRefused', no_answer: 'noAnswer', busy: 'chatBusy', bad_name: 'badName', bad_label: 'badLabel', name_taken: 'nameTaken', sign_in: 'signIn', folder: 'notFolder', offline: 'offline',
   cf_refused: 'cfToken', cf_write_token: 'cfWriteToken', cf_same_token: 'cfSameToken', cf_no_zones: 'cfNoZones',
   cf_waf_perm: 'cfWafPerm', cf_has_blocks: 'cfHasBlocks', cf_unreachable: 'cfUnreachable',
   mail_unsupported: 'mailUnsupported', need_smtp: 'needSmtp', no_event: 'noEvent', bad_period: 'badPeriod', mail_bad: 'mailBad',
@@ -477,8 +479,14 @@ export const REASONS = {
   active_blocks: 'activeBlocks', ping_address: 'pingAddress', ping_failed: 'pingFailed', no_release: 'noRelease',
 };
 
+// What the person calls the servers, by their ID.
+let names = new Map();
+export const setNames = (servers) => { names = new Map(servers.filter((x) => x.name).map((x) => [x.id, x.name])); };
+export const nameOf = (id) => names.get(id) ?? id;
+const SERVERS = ['host', 'server'];
+
 // {s} is the plural ending of English, by the value of {n}.
-export const fill = (text, v) => text.replace(/\{(\w+)\}/g, (_, k) => (k === 's' ? (+v?.n === 1 ? '' : 's') : v?.[k] ?? ''));
+export const fill = (text, v) => text.replace(/\{(\w+)\}/g, (_, k) => (k === 's' ? (+v?.n === 1 ? '' : 's') : SERVERS.includes(k) ? nameOf(v?.[k]) ?? '' : v?.[k] ?? ''));
 export function makeT(lang) {
   const at = Math.max(0, LANGS.findIndex((l) => l.id === lang));
   const t = (key, v) => {

@@ -56,6 +56,8 @@ const (
 	CodePingAddress     = "ping_address"     // what was entered is no address of a monitoring service
 	CodePingFailed      = "ping_failed"      // the monitoring service did not answer
 	CodeNoRelease       = "no_release"       // GitHub did not answer
+	CodeBadLabel        = "bad_label"        // a name for a server or a site that KYUU does not take
+	CodeNameTaken       = "name_taken"       // another server or site has this name
 )
 
 // CodedError is a failure that the page can explain. Err stays the text for API clients.

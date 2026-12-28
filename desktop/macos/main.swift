@@ -98,6 +98,8 @@ final class Server {
     }
     // The console writes it when somebody connects a server.
     var connect: URL { folder.appendingPathComponent(".kyuu/connect.sh") }
+    // The console reads them there, see sites.go.
+    var pictures: URL { folder.appendingPathComponent(".kyuu/pictures") }
     var log: URL { folder.appendingPathComponent("kyuu.log") }
     // The page keeps its language and the finished levels per address, so the port stays the same where it can.
     let port: Int
@@ -156,6 +158,104 @@ final class Server {
     }
 }
 
+// Takes pictures of the home pages of the sites, one after the other. Nothing of them stays here but the picture.
+final class Camera: NSObject, WKNavigationDelegate {
+    private static let size = NSRect(x: 0, y: 0, width: 1280, height: 800)
+    private static let patience: TimeInterval = 60 // Cloudflare may check the visitor first
+    private static let pause: TimeInterval = 3600 // before a site that gave no picture is asked again
+    private var waiting: [(site: String, folder: URL)] = []
+    private var tried: [String: Date] = [:]
+    private var window: NSWindow? // out of sight. There is one while a picture is taken
+    private var answered = false // with the page itself, not with an error or a check of the visitor
+    private var turn = 0
+    private let taken: () -> Void
+
+    init(taken: @escaping () -> Void) { self.taken = taken }
+
+    func take(_ sites: [String], to folder: URL) {
+        for site in sites where site.range(of: "^([a-z0-9-]{1,63}\\.)+[a-z][a-z0-9-]{1,62}$", options: .regularExpression) != nil {
+            if let last = tried[site], Date().timeIntervalSince(last) < Self.pause { continue }
+            tried[site] = Date()
+            waiting.append((site, folder))
+        }
+        if window == nil { next() }
+    }
+
+    private func next() {
+        turn += 1
+        if let web = window?.contentView as? WKWebView {
+            web.navigationDelegate = nil
+            web.stopLoading()
+        }
+        window = nil
+        guard let site = waiting.first?.site else { return }
+        let settings = WKWebViewConfiguration()
+        settings.websiteDataStore = .nonPersistent()
+        settings.mediaTypesRequiringUserActionForPlayback = .all
+        let web = WKWebView(frame: Self.size, configuration: settings)
+        web.navigationDelegate = self
+        let hidden = NSWindow(contentRect: Self.size.offsetBy(dx: -20000, dy: -20000), styleMask: .borderless, backing: .buffered, defer: false)
+        hidden.isReleasedWhenClosed = false
+        hidden.isExcludedFromWindowsMenu = true
+        hidden.contentView = web
+        hidden.orderBack(nil)
+        window = hidden
+        answered = false
+        web.load(URLRequest(url: URL(string: "https://\(site)/")!))
+        after(Self.patience) { $0.done() }
+    }
+
+    private func after(_ delay: TimeInterval, _ work: @escaping (Camera) -> Void) {
+        let mine = turn
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, mine == self.turn else { return }
+            work(self)
+        }
+    }
+
+    private func done() {
+        waiting.removeFirst()
+        next()
+    }
+
+    private func shoot() {
+        guard let web = window?.contentView as? WKWebView, let (site, folder) = waiting.first else { return }
+        let settings = WKSnapshotConfiguration()
+        settings.snapshotWidth = 640
+        let mine = turn
+        web.takeSnapshot(with: settings) { [weak self] image, _ in
+            guard let self, mine == self.turn else { return }
+            if let raw = image?.tiffRepresentation, let jpeg = NSBitmapImageRep(data: raw)?.representation(using: .jpeg, properties: [.compressionFactor: 0.75]) {
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                if (try? jpeg.write(to: folder.appendingPathComponent("\(site).jpg"), options: .atomic)) != nil { self.taken() }
+            }
+            self.done()
+        }
+    }
+
+    func webView(_: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let known = ["https", "http", "about", "blob", "data"].contains(action.request.url?.scheme ?? "")
+        decisionHandler(known && !action.shouldPerformDownload ? .allow : .cancel)
+    }
+
+    func webView(_: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if response.isForMainFrame, let http = response.response as? HTTPURLResponse {
+            answered = http.statusCode == 200 && http.value(forHTTPHeaderField: "cf-mitigated") == nil
+            if answered { after(8) { $0.shoot() } } // some pages never end loading
+        }
+        decisionHandler(response.canShowMIMEType ? .allow : .cancel)
+    }
+
+    // Pictures and fonts of the page may still arrive.
+    func webView(_: WKWebView, didFinish _: WKNavigation!) {
+        if answered { after(1.5) { $0.shoot() } }
+    }
+
+    func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { done() }
+    }
+}
+
 // Moves the window. The page reaches under the title bar and would take the mouse there.
 final class Handle: NSView {
     override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
@@ -176,6 +276,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             source: shellScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         return WKWebView(frame: .zero, configuration: settings)
     }()
+    private lazy var camera = Camera { [weak self] in
+        self?.web.evaluateJavaScript("document.dispatchEvent(new Event('kyuupicture'))", completionHandler: nil)
+    }
     private let note = NSTextField(labelWithString: say("正在启动…", "Starting…"))
     private var changing = false // from one server to the next
     private var terminating = false
@@ -311,7 +414,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
     }
 
-    // What the page asks for, see servers.js. The page names no file and no program.
+    // What the page asks for, see servers.js and sites.js. The page names no file and no program.
     func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
         let from = message.frameInfo.securityOrigin
         guard message.frameInfo.isMainFrame, from.host == server.page.host, from.port == server.page.port, let text = message.body as? String else { return }
@@ -323,6 +426,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         default: break
         }
         if let shows = Shows(rawValue: text) { return show(shows) }
+        let words = text.split(separator: " ").map(String.init)
+        if words.first == "pictures", server.shows == .mine { return camera.take(Array(words.dropFirst()), to: server.pictures) }
         guard text == "terminal", FileManager.default.fileExists(atPath: server.connect.path),
               let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
         NSWorkspace.shared.open([server.connect], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())

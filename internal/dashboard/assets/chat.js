@@ -1,7 +1,7 @@
 // Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
 import { addresses, askCode, because, cost, ending, lines, requests, unsettled } from './blocking.js';
 import { html, putEach, renew } from './html.js';
-import { COPY_KEYS } from './i18n.js';
+import { COPY_KEYS, nameOf } from './i18n.js';
 
 export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response', 'code', 'guard', 'report'];
 const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse', code: 'aCode', guard: 'aGuard', report: 'aReport' };
@@ -155,7 +155,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
       return left() ? respond() : undefined;
     }
     const incident = d.incidents.find((i) => `incident:${i.id}` === what);
-    return send(alert ? `${alert.host} · ${copy(alert).title}` : incident ? t('cIntrAsk', { host: incident.hosts.join(', ') }) : t('q4'), topic);
+    return send(alert ? `${nameOf(alert.host)} · ${copy(alert).title}` : incident ? t('cIntrAsk', { host: incident.hosts.map(nameOf).join(', ') }) : t('q4'), topic);
   };
   const incidentIn = (v) => d.incidents.find((i) => `incident:${i.id}` === v.topic);
   // Whether something came to the incident on screen since the person last wrote.
@@ -163,7 +163,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const last = (test) => current.messages.findLastIndex(test);
     return !current.running && incidentIn(current)?.handled === false && last((m) => NEWS.includes(m.text?.k)) > last((m) => m.k === 'me');
   };
-  const respond = () => send(t('cIntrAsk', { host: incidentIn(current).hosts.join(', ') }), current.topic, current.id);
+  const respond = () => send(t('cIntrAsk', { host: incidentIn(current).hosts.map(nameOf).join(', ') }), current.topic, current.id);
   c.send = async () => {
     const sent = c.draft;
     if (!sent.trim() || sending) return;
@@ -236,7 +236,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   const askCard = (a) => {
     if (!a) return '';
     const say = (prefix, other) => (COPY_KEYS.includes(prefix + a.tool) ? t(prefix + a.tool) : other);
-    const what = [say('u:', a.tool), a.server].filter(Boolean).join(' · ');
+    const what = [say('u:', a.tool), nameOf(a.server)].filter(Boolean).join(' · ');
     if (a.state === 'waiting') {
       const cost = say('uc:', COPY_KEYS.includes(a.cost) ? t(a.cost) : '');
       const buttons = d.interactive ? html`<div><button class="btn" data-ask-id="${a.id}" data-answer="yes">${t('askAllow')}</button><button class="btn quiet" data-ask-id="${a.id}" data-answer="no">${t('askSkip')}</button></div>` : '';

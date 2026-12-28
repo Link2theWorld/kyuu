@@ -59,6 +59,10 @@ type Config struct {
 	OnUse func(netip.Addr)
 	// Command returns a KYUU command for the config file of this process, ready to paste into a shell.
 	Command func(args ...string) string
+	// Reverse asks the DNS for the names of an address. Without it, only the name of a server says at which provider it is.
+	Reverse func(ctx context.Context, ip string) ([]string, error)
+	// PicturesDir holds the pictures of home pages, as <site>.jpg.
+	PicturesDir string
 	// BoardURL overrides the public board.json URL in tests. Empty uses board.PublicURL.
 	BoardURL string
 }
@@ -76,6 +80,8 @@ type Server struct {
 	closeOnce   sync.Once
 	boardMu     sync.Mutex
 	boardCache  *cachedBoard
+	reverseMu   sync.Mutex
+	reverse     map[string]string // the provider of an address, empty until it is known
 }
 
 // NewServer validates configuration (including strict accent constraints) and constructs a Dashboard Server.
@@ -161,7 +167,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isWriteRoute(path string) bool {
-	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" || path == "/api/v1/cloudflare" || path == "/api/v1/board" || path == "/api/v1/trust" {
+	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" || path == "/api/v1/cloudflare" || path == "/api/v1/board" || path == "/api/v1/trust" || path == "/api/v1/labels" {
 		return true
 	}
 	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/", "/api/v1/servers/", "/api/v1/cloudflare/", "/api/v1/upkeep/"} {
@@ -189,6 +195,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/cloudflare", s.handleAPICloudflare)
 	s.mux.HandleFunc("/api/v1/cloudflare/", s.handleAPICloudflare)
 	s.mux.HandleFunc("/api/v1/trust", s.handleAPITrust)
+	s.mux.HandleFunc("/api/v1/labels", s.handleAPILabel)
+	s.mux.HandleFunc("/api/v1/pictures/", s.handleAPIPicture)
 	s.mux.HandleFunc("/api/v1/overview", s.handleAPIOverview)
 	s.mux.HandleFunc("/api/v1/topology", s.handleAPITopology)
 	s.mux.HandleFunc("/api/v1/findings", s.handleAPIFindings)
@@ -213,6 +221,7 @@ var assetTypes = map[string]string{
 	".css": "text/css; charset=utf-8",
 	".js":  "application/javascript; charset=utf-8",
 	".png": "image/png",
+	".svg": "image/svg+xml",
 }
 
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {

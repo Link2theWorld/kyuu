@@ -3,6 +3,7 @@ import { reportLabel } from './abuse.js';
 import { badge, lead } from './charts.js';
 import { honeypotPage, honeypotTrail, honeypots } from './honeypots.js';
 import { html } from './html.js';
+import { nameOf } from './i18n.js';
 import { icon } from './icons.js';
 import { incidentOf, story } from './page.js';
 
@@ -10,12 +11,12 @@ const at = (d, id) => d.intrusions.find((x) => x.id === id);
 export const doneCount = (x) => x.steps.filter(Boolean).length;
 const FEW = 5;
 
-const attackRow = ({ t, d, when, country }, x, on = false) => html`<a class="row" href="#intrusions/${x.id}"${on ? html` aria-current="true"` : ''}><i class="dot ${doneCount(x) === 4 ? 'good' : 'intr'}"></i><span class="grow"><b>${x.host}</b><span class="sub">${country(x.cc)} · ${x.ip}</span></span><span class="sub">${when(x.at)}</span>${d.interactive ? html`<span class="pill${doneCount(x) === 4 ? ' good' : ' intr'}">${doneCount(x)}/4</span>` : ''}</a>`;
+const attackRow = ({ t, d, when, country }, x, on = false) => html`<a class="row" href="#intrusions/${x.id}"${on ? html` aria-current="true"` : ''}><i class="dot ${doneCount(x) === 4 ? 'good' : 'intr'}"></i><span class="grow"><b>${nameOf(x.host)}</b><span class="sub">${country(x.cc)} · ${x.ip}</span></span><span class="sub">${when(x.at)}</span>${d.interactive ? html`<span class="pill${doneCount(x) === 4 ? ' good' : ' intr'}">${doneCount(x)}/4</span>` : ''}</a>`;
 // An incident of several attacks. It opens at the newest that is left.
 const gangRow = ({ t, d, when }, i) => {
   const list = i.intrusions.map((id) => at(d, id));
   const x = list.find((a) => doneCount(a) < 4) || list[0];
-  return html`<a class="row" href="#intrusions/${x.id}"><i class="dot ${i.handled ? 'good' : 'intr'}"></i><span class="grow"><b>${i.hosts.join(', ')}</b><span class="sub">${t('samePeople')} · ${t('attacksN', { n: list.length })}</span></span><span class="sub">${when(i.at)}</span>${d.interactive ? html`<span class="pill${i.handled ? ' good' : ' intr'}">${t(i.handled ? 'sDone' : 'waits')}</span>` : ''}</a>`;
+  return html`<a class="row" href="#intrusions/${x.id}"><i class="dot ${i.handled ? 'good' : 'intr'}"></i><span class="grow"><b>${i.hosts.map(nameOf).join(', ')}</b><span class="sub">${t('samePeople')} · ${t('attacksN', { n: list.length })}</span></span><span class="sub">${when(i.at)}</span>${d.interactive ? html`<span class="pill${i.handled ? ' good' : ' intr'}">${t(i.handled ? 'sDone' : 'waits')}</span>` : ''}</a>`;
 };
 // The other attacks that probably have the same people behind them, and what says so.
 const gang = (k, x) => {

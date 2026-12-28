@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"net/http"
 	"net/netip"
 	"path"
@@ -72,7 +73,7 @@ type HomeResponse struct {
 	Servers     []HomeServer            `json:"servers"`
 	Checked     int                     `json:"checked"` // servers that the last audit read
 	Missed      []HomeMiss              `json:"missed"`
-	Sites       []string                `json:"sites"`
+	Sites       []HomeSite              `json:"sites"`
 	Score       *int                    `json:"score"`
 	Laws        []*int                  `json:"laws"`
 	Hours       []int                   `json:"hours"`
@@ -182,6 +183,7 @@ type HomePort struct {
 // that kyuu init lists make some of these parts readable, and with Sync the command of that name.
 type HomeServer struct {
 	ID     string     `json:"id"`
+	Name   string     `json:"name,omitempty"` // that a person gave it
 	OS     string     `json:"os,omitempty"`
 	Open   []HomePort `json:"open"`
 	Inside []HomePort `json:"inside"`
@@ -191,6 +193,9 @@ type HomeServer struct {
 	Setup  bool       `json:"setup,omitempty"`
 	Sync   bool       `json:"sync,omitempty"`
 	Pot    bool       `json:"honeypot,omitempty"` // its owner put honeypots there
+
+	Provider    string `json:"provider,omitempty"`     // where it is rented, see providers.go
+	ProviderSet bool   `json:"provider_set,omitempty"` // a person said so
 }
 
 // HomeSource counts the last 24 hours of probes from one country.
@@ -392,12 +397,21 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		return HomeResponse{}, err
 	}
 	used := s.fillDecoyActivity(&out, decoys, events, verified, steps, now)
-	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
+	var names []string
+	out.Servers, names = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
 	if err := s.addHoneypots(ctx, &out, facts); err != nil {
 		return HomeResponse{}, err
 	}
 	if out.Cloudflare, err = s.homeCloudflareZones(ctx, facts, now); err != nil {
+		return HomeResponse{}, err
+	}
+	zones := make([]string, 0, len(out.Cloudflare))
+	for _, z := range out.Cloudflare {
+		zones = append(zones, z.Name)
+	}
+	out.Sites = homeSites(names, zones)
+	if err := s.addLabels(ctx, &out, s.serverAddresses(topo.Graph)); err != nil {
 		return HomeResponse{}, err
 	}
 
@@ -757,14 +771,24 @@ func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, [
 		sort.Strings(srv.Apps)
 		servers = append(servers, *srv)
 	}
-	sites := make([]string, 0, len(siteSet))
-	for site := range siteSet {
-		if site != "" {
-			sites = append(sites, site)
+	delete(siteSet, "")
+	return servers, slices.Collect(maps.Keys(siteSet))
+}
+
+// serverAddresses returns the public address of each server by its ID on the page.
+func (s *Server) serverAddresses(graph topology.AssetGraph) map[string]string {
+	out := make(map[string]string)
+	if s.cfg.AppConfig != nil {
+		for _, t := range s.cfg.AppConfig.Targets {
+			out[serverID(t.ID)] = firstNonEmpty(t.PublicIP, t.Host)
 		}
 	}
-	sort.Strings(sites)
-	return servers, sites
+	for _, n := range graph.Nodes {
+		if ip := n.Metadata["public_ip"]; n.Kind == topology.NodeHost && ip != "" {
+			out[escapeUntrustedField(firstNonEmpty(n.TargetID, n.Host, n.Label), 64)] = ip
+		}
+	}
+	return out
 }
 
 var osNames = map[string]string{

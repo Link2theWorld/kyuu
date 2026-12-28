@@ -50,6 +50,7 @@ type ChatReport struct {
 type ChatGap struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
+	Name string `json:"name,omitempty"` // that the person gave it
 	Why  string `json:"why"`
 }
 
@@ -127,6 +128,7 @@ type ChatHoneypotSource struct {
 // ChatServer is one server with its ports open to the internet.
 type ChatServer struct {
 	ID      string   `json:"id"`
+	Name    string   `json:"name,omitempty"` // that the person gave it
 	OS      string   `json:"os,omitempty"`
 	Open    []string `json:"open,omitempty"`
 	NotRead []string `json:"not_read,omitempty"` // parts the last audit could not read
@@ -216,6 +218,7 @@ func chatRules(lang string) string {
 			"honeypots names the servers that the person set up to be attacked, and what attackers did there in the last 24 hours. That is what they are for: no risk and nothing to fix. Tell what the attackers were after, not only numbers. "+
 			"It shows what they tried, not whether somebody got through to the server itself. When the person asks that and no specialist looked yet, have forensics look before you say no.\n"+
 			"honeypots.keys counts the fake keys that honeypots gave to visitors, all and in the last 24 hours, and the addresses that used one there or elsewhere in the last 24 hours. A missing number is not known.\n"+
+			"A server with a name is called by it: write the name to the person, and its id only in the field server.\n"+
 			"Keep placeholders such as HOST_01, USER_01 and IP_PUB_01 exactly as they are.\n"+
 			"Reply with one JSON object and nothing else.\n",
 		UntrustedDataBegin, UntrustedDataEnd, lang)
@@ -294,9 +297,11 @@ func (c *Chat) complete(ctx context.Context, system, message string, facts ChatF
 	}
 	for _, s := range facts.Servers {
 		redactor.RedactHost(s.ID)
+		redactor.RedactHost(s.Name)
 	}
 	for _, g := range facts.NotChecked {
 		redactor.RedactHost(g.ID)
+		redactor.RedactHost(g.Name)
 	}
 	for _, d := range facts.Decoys {
 		redactor.RedactHost(d.Host)

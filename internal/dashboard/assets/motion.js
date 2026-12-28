@@ -146,6 +146,7 @@ export function zoom(from, to, work) {
   if (still.matches || !document.startViewTransition || !(into || from.startsWith(`${to}/`))) return work();
   const thing = (address) => document.querySelector(`#page a[href="#${CSS.escape(address)}"]`);
   const page = () => document.querySelector('#page > .grid > *');
+  if (thing(into ? to : from)?.closest('.tabs')) return work(); // the two lists stand side by side
   const mark = (el) => { if (el) el.style.viewTransitionName = 'thing'; };
   const root = document.documentElement;
   mark(into ? thing(to) : page());
