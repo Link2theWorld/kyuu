@@ -40,6 +40,13 @@ func (l *sshLog) offerKeys(at time.Duration, ip, user string, n int) int {
 	return 40000 + l.port
 }
 
+// unknownName logs a connection for an account that the server does not have.
+func (l *sshLog) unknownName(at time.Duration, ip, user string) {
+	l.port++
+	l.add(at, "Invalid user %s from %s port %d", user, ip, 40000+l.port)
+	l.add(at+500*time.Millisecond, "Connection closed by invalid user %s %s port %d [preauth]", user, ip, 40000+l.port)
+}
+
 func (l *sshLog) accept(at time.Duration, ip, user, method string) {
 	l.port++
 	l.add(at, "Accepted %s for %s from %s port %d ssh2", method, user, ip, 40000+l.port)
@@ -294,6 +301,27 @@ func TestSSH_OrdinarySignInsAreQuiet(t *testing.T) {
 				l.accept(at+10*time.Second, testAttacker, user, "password")
 			}
 		},
+		"monitors that look whether the port answers": func(l *sshLog) {
+			for i := 0; i < 180; i++ {
+				l.port++
+				for _, line := range []string{"Connection reset by %s port %d [preauth]", "Did not receive identification string from %s port %d",
+					"banner exchange: Connection from %s port %d: invalid format"} {
+					l.add(time.Duration(i)*time.Minute, line, testAttacker, 40000+l.port)
+				}
+			}
+		},
+		"three names that the server does not have": func(l *sshLog) {
+			for i, user := range []string{"ubuntu", "ec2-user", "debian"} {
+				l.unknownName(time.Duration(i)*20*time.Second, testAttacker, user)
+			}
+		},
+		"two wrong passwords, twice": func(l *sshLog) {
+			for _, at := range []time.Duration{0, time.Minute} {
+				l.failPassword(at, testAttacker, "root")
+				l.add(at+4*time.Second, "Failed password for root from %s port %d ssh2", testAttacker, 40000+l.port)
+				l.add(at+6*time.Second, "Connection closed by authenticating user root %s port %d [preauth]", testAttacker, 40000+l.port)
+			}
+		},
 	}
 	for name, build := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -308,8 +336,20 @@ func TestSSH_OrdinarySignInsAreQuiet(t *testing.T) {
 	}
 }
 
-// Merging agent key offers must not hide key probing.
+// Counting a connection once must not hide key probing or guessing.
 func TestSSH_KeyFailuresStillCount(t *testing.T) {
+	for name, every := range map[string]time.Duration{"a guess every two minutes": 2 * time.Minute, "a guess every hour": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			var l sshLog
+			for i := range 12 {
+				l.unknownName(time.Duration(i)*every, testAttacker, "admin")
+			}
+			events, _ := runWatcher(t, l.lines, nil)
+			if len(withSignal(events, "ssh_auth_bruteforce")) == 0 || len(withSignal(events, "ssh_adaptive_backoff")) > 0 {
+				t.Fatalf("%+v", events)
+			}
+		})
+	}
 	t.Run("many refused keys without a login", func(t *testing.T) {
 		var l sshLog
 		for i := 0; i < 8; i++ {
@@ -587,6 +627,12 @@ func TestSSH_LoginAfterWebActivity(t *testing.T) {
 		ev, ok := w.processSSHLineLocked(login(10 * time.Minute)[0])
 		if !ok || ev.Severity != core.RiskCritical {
 			t.Fatalf("ok=%v %+v", ok, ev)
+		}
+		// Before the web activity, by the clock of a server that writes the time of its own zone.
+		_, w = runWatcher(t, nil, []string{jwtNoneLine(30*time.Minute, testAttacker)})
+		w.startAtEnd, w.clock = true, func() time.Time { return sshTestBase }
+		if ev, ok := w.processSSHLineLocked(sshTestBase.Add(time.Hour).Format("Jan _2 15:04:05") + " edge-01 sshd[101]: Accepted password for deploy from " + testAttacker + " port 40001 ssh2"); ok {
+			t.Fatalf("a login before the web activity: %+v", ev)
 		}
 	})
 

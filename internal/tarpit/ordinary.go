@@ -20,6 +20,7 @@ const (
 	// password, before the fifth rejected form.
 	captchaSiteMinHits    = 5
 	captchaSiteMinRejects = 5
+	captchaTypingTime     = 10 * time.Second // that a person takes at least to read a captcha and fill in the form
 
 	// auth_bruteforce_burst on a real site: ten wrong passwords is the usual limit before an account is locked, and
 	// people reset the password before that. Slow guessing needs twice as many over the long window.

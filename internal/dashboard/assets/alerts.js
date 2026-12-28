@@ -218,6 +218,7 @@ const CAN = ['谁都能通过 {p} 控制这台服务器', 'Anyone can control th
 const DATA = ['谁都能读写 {p} 里的数据', 'Anyone can read and change the data in {p}', '누구나 {p}의 데이터를 읽고 바꿀 수 있습니다', '誰でも {p} のデータを読み書きできます'];
 const SHARES = ['{p} 文件共享对全网开放', '{p} file sharing is open to the internet', '{p} 파일 공유가 인터넷에 열려 있습니다', '{p} のファイル共有が外部に公開されています'];
 const KINDS = {
+  'own_server_ssh': [['你自己的服务器 {ip} 一直登录不上这台服务器', 'A server of yours, {ip}, keeps failing to sign in to this one', '내 서버 {ip}이(가) 이 서버에 계속 로그인하지 못하고 있습니다', '自分のサーバー {ip} がこのサーバーへのログインに失敗し続けています'], 'who'],
   'database_open': [DATA, 'local'],
   'store': [['谁都能连上 {p}', 'Anyone can reach {p}', '누구나 {p}에 접속할 수 있습니다', '誰でも {p} に接続できます'], 'local'],
   'store_open': [DATA, 'local'],

@@ -819,16 +819,15 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 		}
 	}
 
-	signInBurst := false // no other errors make up high_rate_recon_burst
 	if cfg.ProductionAccessLogMode {
 		// A denied route counts half: an expired session or a limited role rejects several routes of one
 		// page, while guessed routes mostly do not exist.
 		// The errors have to be a good part of what the source did: hundreds of people can share one address.
 		weight := 2*len(distinctErrRoutes) + len(deniedRoutes)
-		if (weight >= 8 || (errEvents >= 6 && rapidErrIntervals >= 3)) && max(weight, errEvents) >= len(answeredRoutes) {
+		// Sign-ins that fail are no search for routes, see auth_bruteforce_burst.
+		if (weight >= 8 || (errEvents-signInErrs >= 6 && rapidErrIntervals >= 3)) && max(weight, errEvents) >= len(answeredRoutes) {
 			scannerScore += errorBurstScore
 			signals["high_rate_recon_burst"] = true
-			signInBurst = weight < 8 && errEvents-signInErrs < 6
 		}
 	} else if len(distinctRoutes) >= 4 || (len(events) >= 4 && rapidIntervals >= 2) {
 		scannerScore += 35
@@ -929,9 +928,6 @@ func evaluateWindow(events []historicalProbe, longEvents []longHorizonProbe, cur
 	}
 	if signals["captcha_ocr_burst"] {
 		ownAgent, ownScanner = ownAgent+captchaAgentScore, ownScanner+captchaScore
-	}
-	if signInBurst {
-		ownScanner += errorBurstScore
 	}
 	manyPeople := cfg.ProductionAccessLogMode && ownScanner > 0 && agentScore-ownAgent < 45 && scannerScore-ownScanner < 35 && severalSignedIn(longEvents)
 

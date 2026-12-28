@@ -542,6 +542,11 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		}
 		opts.Policy.Mode = string(containment.Stricter(containmentModeFromAutoDefense(opts.Policy.Mode), mode))
 	}
+	own, err := ownAddressesOf(cfg, opts.Policy)
+	if err != nil {
+		return nil, err
+	}
+	opts.Policy.IgnoreCIDRs = own
 	ledger := opts.Ledger
 	if ledger == nil {
 		var err error

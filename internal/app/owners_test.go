@@ -163,6 +163,20 @@ func TestAddressInEitherListIsNotBlocked(t *testing.T) {
 					t.Fatalf("the limit counts the own addresses: %+v", limit)
 				}
 			}
+
+			policy, err := anomaly.PolicyFromConfig(cfg.AutoDefense)
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy.Enabled = true
+			svc, err := NewAutoDefenseService(AutoDefenseServiceConfig{Global: g, Config: &cfg, Policy: policy, HotDeployController: defence.Controller})
+			if err != nil {
+				t.Fatal(err)
+			}
+			guess := anomaly.AnomalyEvent{ID: "a1", Source: anomaly.SourceSSHLog, Category: anomaly.CategoryAuthBruteForce, Severity: core.RiskCritical, Confidence: 92, SourceIP: own, SourceVerified: true}
+			if d := svc.SubmitAnomaly(ctx, guess); d.Status != anomaly.DecisionSuppressedAllowlist {
+				t.Fatalf("woke KYUU: %+v", d)
+			}
 		})
 	}
 }
