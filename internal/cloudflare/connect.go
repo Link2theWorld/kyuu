@@ -67,7 +67,7 @@ func CleanCountryCode(raw string) string {
 }
 
 // ClassifyFirewallAction groups Cloudflare firewallEventsAdaptive actions into "blocked", "challenged",
-// "logged", or "" (for non-blocking allow/skip actions).
+// "logged", or "" (for non-blocking allow/skip actions, and visitors who passed a challenge).
 func ClassifyFirewallAction(action string) string {
 	a := strings.ToLower(strings.TrimSpace(action))
 	switch {
@@ -76,6 +76,10 @@ func ClassifyFirewallAction(action string) string {
 	case a == "block" || a == "drop" || a == "connection_close" || a == "force_connection_close" || a == "read_timeout" || strings.HasPrefix(a, "block_"):
 		return "blocked"
 	case strings.Contains(a, "challenge"):
+		// Cloudflare logs one more event when a visitor passes, and one for each later request that passes with it.
+		if strings.HasSuffix(a, "solved") || strings.HasSuffix(a, "bypassed") || strings.HasSuffix(a, "skipped") {
+			return ""
+		}
 		return "challenged"
 	case a == "log" || a == "simulate" || strings.HasPrefix(a, "log_"):
 		return "logged"

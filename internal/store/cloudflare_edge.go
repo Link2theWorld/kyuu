@@ -199,6 +199,9 @@ func (s *Store) RecordCloudflareEdgeBatch(ctx context.Context, zone CloudflareZo
 		if a := core.SanitizeUntrustedText(strings.TrimSpace(ev.Action), 40); a != "" {
 			d.actions[a]++
 		}
+		if ev.Bucket == "" { // let through, so neither the visitor nor the page is under attack
+			continue
+		}
 		if cc := strings.ToUpper(strings.TrimSpace(ev.Country)); len(cc) == 2 {
 			d.countries[cc]++
 		}
