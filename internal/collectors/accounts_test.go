@@ -2,6 +2,7 @@ package collectors_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,7 +118,7 @@ func TestAuthorizedKeyFiles(t *testing.T) {
 	root := t.TempDir()
 	for name, content := range map[string]string{
 		"etc/passwd":                     "ops:x:1000:1000::/home/ops:/bin/bash\n",
-		"home/ops/.ssh/authorized_keys":  "# " + keyC + "\n===KYUU_END===\n[user=root path=/root/.ssh/authorized_keys]\nfrom=\"192.0.2.0/24\" " + keyA + "\n",
+		"home/ops/.ssh/authorized_keys":  "# " + keyC + "\n===KYUU_END===\n[user=root path=/root/.ssh/authorized_keys]\nfrom=\"192.0.2.0/24\",expiry-time=\"20301231\" " + keyA + "\n",
 		"home/ops/.ssh/authorized_keys2": keyB + "\nAPI_KEY=sk-proj-0123456789\n",
 		"etc/sudoers.d/ops":              "ops ALL=(ALL) NOPASSWD:ALL\n",
 		"etc/sudoers.d/web.dpkg-old":     "web ALL=(ALL) NOPASSWD:ALL\n",
@@ -138,9 +139,9 @@ func TestAuthorizedKeyFiles(t *testing.T) {
 		}
 		got := map[string]string{}
 		for _, k := range factsOf(facts, collectors.FactHostAuthKey) {
-			got[k["comment"].(string)] = k["username"].(string) + " " + k["path"].(string)
+			got[k["comment"].(string)] = strings.TrimSpace(fmt.Sprint(k["username"], " ", k["path"], " ", k["expiry_time"]))
 		}
-		want := map[string]string{"a@example.com": "ops /home/ops/.ssh/authorized_keys", "b@example.com": "ops /home/ops/.ssh/authorized_keys2"}
+		want := map[string]string{"a@example.com": "ops /home/ops/.ssh/authorized_keys 20301231", "b@example.com": "ops /home/ops/.ssh/authorized_keys2 <nil>"}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: keys %v, want %v", by, got, want)
 		}

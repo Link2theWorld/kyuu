@@ -216,7 +216,7 @@ type groupSummary struct {
 	group        *groupObj
 	memberNames  []string
 	memberCount  int
-	nonDefault   int
+	nonDefault   int // enabled ones besides the built-in Administrator
 	enabledCount int
 	nestedNames  []string
 	nestedCount  int
@@ -231,18 +231,18 @@ func summarize(def groupDef, g *groupObj, exp *expansion) groupSummary {
 	var names []string
 	for _, u := range exp.users {
 		names = append(names, u.name)
-		if u.rid != ridAdministrator {
-			sum.nonDefault++
-		}
 		if u.enabled() {
 			sum.enabledCount++
+			if u.rid != ridAdministrator {
+				sum.nonDefault++
+			}
 		}
 	}
 	for _, c := range exp.computers {
 		names = append(names, c.name)
-		sum.nonDefault++
 		if c.enabled() {
 			sum.enabledCount++
+			sum.nonDefault++
 		}
 	}
 	sum.memberCount = len(names)

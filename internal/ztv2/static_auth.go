@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/k8s"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
@@ -120,12 +122,13 @@ func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfi
 			}
 			if d.IsDir() {
 				name := d.Name()
-				if name == ".git" || name == "node_modules" || name == "vendor" || name == ".venv" || p != trimmedRoot && slices.Contains(notOwn, p) {
+				if name == ".git" || name == "node_modules" || name == "vendor" || name == ".venv" ||
+					p != trimmedRoot && (slices.Contains(notOwn, p) || slices.Contains(notDeployed, name) || name == "test" && slices.Contains(target.RepoPaths, root)) {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			if !isStaticInspectablePath(p) {
+			if !isStaticInspectablePath(p) || switchedOff(p) {
 				return nil
 			}
 			fi, statErr := d.Info()
@@ -154,7 +157,7 @@ func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfi
 	var facts []core.Fact
 	for _, p := range paths {
 		content := filesToInspect[p]
-		routes := ParseProxyAuthConfigs(p, content)
+		routes := parseProxyAuth(p, content, nginxAbove(p, filesToInspect))
 		for idx, rt := range routes {
 			key := fmt.Sprintf("%s:%s:%d:%s%s", rt.ProxyKind, p, idx, rt.Host, rt.Path)
 			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindZT05RouteAuth, key, map[string]any{
@@ -192,6 +195,26 @@ func (c *StaticAuthCollector) Collect(_ context.Context, target core.TargetConfi
 	return facts, nil
 }
 
+// notDeployed are directories with what tests and documents need.
+var notDeployed = []string{"testdata", "__tests__", "__mocks__", "fixtures", "tests", "examples", "docs"}
+
+// switchedOff reports whether a file is a site of a web server that no link in sites-enabled turns on.
+func switchedOff(file string) bool {
+	dir := filepath.Dir(file)
+	if filepath.Base(dir) != "sites-available" {
+		return false
+	}
+	enabled, err := os.ReadDir(filepath.Join(filepath.Dir(dir), "sites-enabled"))
+	if err != nil {
+		return false
+	}
+	// The links can be absolute, and the root of the server elsewhere.
+	return !slices.ContainsFunc(enabled, func(d fs.DirEntry) bool {
+		to, _ := os.Readlink(filepath.Join(filepath.Dir(dir), "sites-enabled", d.Name()))
+		return filepath.Base(to) == filepath.Base(file) || d.Name() == filepath.Base(file)
+	})
+}
+
 func isSystemRoot(dir string) bool {
 	for _, sub := range []string{"etc", "usr"} {
 		if info, err := os.Stat(filepath.Join(dir, sub)); err != nil || !info.IsDir() {
@@ -201,9 +224,18 @@ func isSystemRoot(dir string) bool {
 	return true
 }
 
+// notInUse matches tests in Python, samples, and the copies that editors and package managers leave behind.
+var notInUse = regexp.MustCompile(`^(?:test_.*|conftest)\.py$|^\.env\.testing$|(?:^|[._-])(?:example|sample)(?:\.[a-z]+)?$|\.(?:dist|bak|old|orig|save|disabled|off|default|swp|rpm(?:new|save|orig)|dpkg-[a-z]+)[0-9]*$|~$`)
+
+// included reports whether a web server reads a file whatever its name says: it takes all in sites-enabled.
+func included(p string) bool {
+	dir := path.Base(path.Dir(filepath.ToSlash(p)))
+	return dir == "sites-enabled" || dir == "conf.d" && strings.HasSuffix(p, ".conf")
+}
+
 func isStaticInspectablePath(p string) bool {
 	base := strings.ToLower(filepath.Base(p))
-	if strings.HasSuffix(base, "_test.go") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
+	if strings.HasSuffix(base, "_test.go") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") || notInUse.MatchString(base) && !included(p) {
 		return false
 	}
 	if strings.Contains(base, "caddy") || strings.Contains(base, "nginx") || strings.Contains(base, "traefik") ||
@@ -237,8 +269,17 @@ type StaticRouteAuth struct {
 
 // ParseProxyAuthConfigs auto-detects Caddy, Nginx, Traefik, or K8s Ingress syntax and statically extracts route auth posture.
 func ParseProxyAuthConfigs(configPath, content string) []StaticRouteAuth {
+	return parseProxyAuth(configPath, content, "")
+}
+
+// parseProxyAuth also gets the directives of nginx that a file inherits from others.
+func parseProxyAuth(configPath, content, above string) []StaticRouteAuth {
 	lowerPath := strings.ToLower(configPath)
 	base := strings.ToLower(filepath.Base(configPath))
+	switch filepath.Ext(base) {
+	case ".go", ".js", ".ts", ".py", ".json": // a program that reads or writes such settings
+		return nil
+	}
 
 	if strings.Contains(content, "kind: Ingress") || strings.Contains(content, "networking.k8s.io/v1") {
 		if ingRoutes := ParseK8sIngressAuthYAML(configPath, content); len(ingRoutes) > 0 {
@@ -250,7 +291,7 @@ func ParseProxyAuthConfigs(configPath, content string) []StaticRouteAuth {
 		return ParseCaddyAuthRoutes(configPath, content)
 	case strings.Contains(base, "nginx") || strings.Contains(lowerPath, "/nginx/") || strings.HasSuffix(base, ".conf"):
 		if strings.Contains(content, "proxy_pass") {
-			return ParseNginxAuthRoutes(configPath, content)
+			return parseNginx(configPath, content, above)
 		}
 	case strings.Contains(base, "traefik") || strings.Contains(lowerPath, "/traefik") || strings.Contains(content, "routers:"):
 		if tr := ParseTraefikAuthRoutes(configPath, content); len(tr) > 0 {
@@ -265,6 +306,14 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 	var out []StaticRouteAuth
 	lines := strings.Split(content, "\n")
 	snippets := caddySnippetAuth(lines)
+	inFile := caddyMatchers(lines)
+	inSite := inFile
+	matcher := func(name string) caddyMatcher {
+		if m, ok := inSite[name]; ok {
+			return m
+		}
+		return inFile[name] // of a snippet
+	}
 
 	var siteHost string
 	sitePublic := true
@@ -277,10 +326,13 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 	handleAuth := ""
 	handleFirst := 0
 
+	// refusals are the paths of the site that only some addresses reach.
+	var refusals []string
+
 	// Caddy runs its directives in an order of its own, so a login below a route counts for it as well.
-	asks := func(first int, mech string) {
+	asks := func(first int, mech string, paths ...string) {
 		for i := first; i < len(out); i++ {
-			if !out[i].AuthConfigured {
+			if !out[i].AuthConfigured && (len(paths) == 0 || caddyPathIn(out[i].Path, paths)) {
 				out[i].AuthConfigured, out[i].AuthMechanism = true, mech
 			}
 		}
@@ -301,7 +353,7 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 				clean := strings.TrimPrefix(strings.TrimPrefix(addresses[0], "https://"), "http://")
 				siteHost = strings.TrimSuffix(clean, "/")
 				sitePublic = !listensPrivately(siteHost)
-				siteAuth, siteFirst = "", len(out)
+				siteAuth, siteFirst, refusals, inSite = "", len(out), nil, caddyMatchers(lines[idx:])
 			}
 			depth += opens - closes
 			if depth <= 0 {
@@ -319,13 +371,29 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 					curHandlePath = fields[1]
 					handleDepth = depth + opens
 					handleAuth, handleFirst = "", len(out)
+					if matcher(fields[1]).only {
+						handleAuth = "caddy_ip_acl"
+					}
 				}
 				if dir == "bind" && len(fields) >= 2 {
 					sitePublic = !listensPrivately(fields[1])
 				}
 				mech := matchCaddyAuthDirective(dir)
 				if dir == "import" && len(fields) >= 2 {
-					mech = snippets[fields[1]]
+					var here bool
+					if mech, here = snippets[fields[1]]; !here && authName.MatchString(fields[1]) {
+						mech = "caddy_import"
+					}
+				}
+				if (dir == "abort" || dir == "error" || dir == "respond") && len(fields) >= 2 {
+					if m := matcher(fields[1]); m.refuse && (dir == "abort" || refusedRe.MatchString(line)) {
+						if len(m.paths) == 0 {
+							mech = "caddy_ip_acl"
+						} else {
+							refusals = append(refusals, m.paths...)
+							asks(siteFirst, "caddy_ip_acl", m.paths...)
+						}
+					}
 				}
 				if mech != "" {
 					if handleDepth > 0 {
@@ -338,7 +406,7 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 				}
 				if dir == "reverse_proxy" && len(fields) >= 2 {
 					routePath := curHandlePath
-					upstream := ""
+					upstream, only := "", ""
 					for _, arg := range fields[1:] {
 						if arg == "{" || arg == "to" || strings.HasPrefix(arg, "-") {
 							continue
@@ -348,6 +416,9 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 							continue
 						}
 						if strings.HasPrefix(arg, "@") {
+							if matcher(arg).only {
+								only = "caddy_ip_acl"
+							}
 							continue
 						}
 						upstream = arg
@@ -357,7 +428,10 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 						routePath = "/*"
 					}
 					if upstream != "" {
-						mech := firstNonEmptyStr(handleAuth, siteAuth)
+						mech := firstNonEmptyStr(handleAuth, siteAuth, only, loginProxy(upstream))
+						if mech == "" && caddyPathIn(routePath, refusals) {
+							mech = "caddy_ip_acl"
+						}
 						// Caddy has no limit on requests of its own.
 						out = append(out, StaticRouteAuth{
 							ProxyKind:      "caddy",
@@ -394,6 +468,86 @@ func ParseCaddyAuthRoutes(configPath, content string) []StaticRouteAuth {
 	return out
 }
 
+// authName matches the names of files, snippets and middlewares that ask for a login or let some addresses in.
+var authName = regexp.MustCompile(`(?i)auth|sso|oidc|saml|jwt|login|keycloak|pomerium|allow-?list|white-?list|ip-?allow|(?:lan|vpn|local|internal|private)-?only`)
+
+// loginProxy names the program that asks for a login when a route leads to one.
+func loginProxy(upstream string) string {
+	if loginProxyName.MatchString(upstream) {
+		return "login_proxy"
+	}
+	return ""
+}
+
+var loginProxyName = regexp.MustCompile(`(?i)oauth2?[-_]?proxy|authelia|authentik|pomerium|\bvouch\b|tinyauth|traefik-forward-auth`)
+
+// refusedRe matches the status of an answer that refuses a visitor.
+var refusedRe = regexp.MustCompile(`\s40[0-9]\b`)
+
+// caddyMatcher is a named matcher: only matches visitors from some addresses, or refuse all others, on some paths or on all.
+type caddyMatcher struct {
+	only, refuse bool
+	paths        []string
+}
+
+// caddyMatchers returns the named matchers of a Caddyfile. Sites can use one name for different matchers: the first counts.
+func caddyMatchers(lines []string) map[string]caddyMatcher {
+	out := map[string]caddyMatcher{}
+	name, block, more := "", false, false
+	var m caddyMatcher
+	for _, raw := range lines {
+		fields := strings.Fields(stripInlineComment(raw))
+		if len(fields) == 0 {
+			continue
+		}
+		if name == "" {
+			if len(fields) < 2 || !strings.HasPrefix(fields[0], "@") {
+				continue
+			}
+			name, m, more = fields[0], caddyMatcher{}, false
+			fields = fields[1:]
+			if block = fields[0] == "{"; block {
+				continue
+			}
+		}
+		others := fields[0] == "not" && len(fields) > 1
+		if others {
+			fields = fields[1:]
+		}
+		switch fields[0] {
+		case "remote_ip", "client_ip":
+			m.only, m.refuse = m.only || !others, m.refuse || others
+		case "path":
+			if !others {
+				m.paths = fields[1:]
+			}
+		case "{": // not { ... }
+			block, m = false, caddyMatcher{}
+		case "}":
+			block = false
+		default:
+			more = true
+		}
+		if block {
+			continue
+		}
+		// It refuses only those who meet the other conditions as well.
+		m.refuse = m.refuse && !more
+		if _, seen := out[name]; !seen {
+			out[name] = m
+		}
+		name = ""
+	}
+	return out
+}
+
+func caddyPathIn(route string, paths []string) bool {
+	return slices.ContainsFunc(paths, func(p string) bool {
+		prefix, all := strings.CutSuffix(p, "*")
+		return route == p || all && strings.HasPrefix(route, prefix)
+	})
+}
+
 // caddySnippetAuth returns how the named snippets of a Caddyfile ask for a login.
 func caddySnippetAuth(lines []string) map[string]string {
 	out := map[string]string{}
@@ -401,7 +555,9 @@ func caddySnippetAuth(lines []string) map[string]string {
 	for _, raw := range lines {
 		line := stripInlineComment(raw)
 		if header, _, found := strings.Cut(line, "{"); depth == 0 && found {
-			name = strings.TrimSpace(header)
+			if name = strings.TrimSpace(header); strings.HasPrefix(name, "(") {
+				out[strings.Trim(name, "()")] = ""
+			}
 		} else if fields := strings.Fields(line); depth > 0 && len(fields) > 0 && strings.HasPrefix(name, "(") {
 			if mech := matchCaddyAuthDirective(strings.ToLower(fields[0])); mech != "" {
 				out[strings.Trim(name, "()")] = mech
@@ -433,6 +589,8 @@ func matchCaddyAuthDirective(dir string) string {
 		return "caddy_jwt"
 	case "oauth2":
 		return "caddy_oauth2"
+	case "client_auth":
+		return "caddy_client_cert"
 	default:
 		return ""
 	}
@@ -440,11 +598,49 @@ func matchCaddyAuthDirective(dir string) string {
 
 // ParseNginxAuthRoutes statically inspects nginx.conf server and location blocks for auth and limit_req directives.
 func ParseNginxAuthRoutes(configPath, content string) []StaticRouteAuth {
+	return parseNginx(configPath, content, "")
+}
+
+func nginxWithoutComments(content string) string {
 	var cleanLines []string
 	for _, l := range strings.Split(content, "\n") {
 		cleanLines = append(cleanLines, stripInlineComment(l))
 	}
-	cleaned := strings.Join(cleanLines, "\n")
+	return strings.Join(cleanLines, "\n")
+}
+
+// nginxGeneral returns the directives of a file that hold for every server.
+func nginxGeneral(content string) string {
+	cleaned := nginxWithoutComments(content)
+	if blocks := extractBraceBlocksByKeyword(cleaned, "http"); len(blocks) > 0 {
+		return stripNestedBraces(blocks[0].body)
+	}
+	return stripNestedBraces(cleaned)
+}
+
+// nginxAbove returns what nginx.conf above a file and the files beside it in conf.d set for every server.
+func nginxAbove(file string, files map[string]string) string {
+	if !strings.Contains(files[file], "proxy_pass") {
+		return ""
+	}
+	var out []string
+	for other, content := range files {
+		dir := path.Dir(other)
+		if other != file && (path.Base(other) == "nginx.conf" && strings.HasPrefix(file, dir+"/") ||
+			dir == path.Dir(file) && path.Base(dir) == "conf.d" && strings.HasSuffix(other, ".conf")) {
+			out = append(out, nginxGeneral(content))
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, ";")
+}
+
+// nginxLimit matches a limit on requests or connections, not the definition of its zone.
+var nginxLimit = regexp.MustCompile(`(?:^|[;{}\s])limit_(?:req\s+zone=|conn\s+\S)`)
+
+func parseNginx(configPath, content, above string) []StaticRouteAuth {
+	cleaned := nginxWithoutComments(content)
+	general := above + ";" + nginxGeneral(content)
 
 	var out []StaticRouteAuth
 	for _, srv := range extractBraceBlocksByKeyword(cleaned, "server") {
@@ -454,7 +650,10 @@ func ParseNginxAuthRoutes(configPath, content string) []StaticRouteAuth {
 		serverName := findSimpleDirective(topDirectives, "server_name")
 		public := !listensPrivately(listen)
 		srvAuth := detectNginxAuthDirective(topDirectives)
-		srvRate := strings.Contains(topDirectives, "limit_req") || strings.Contains(topDirectives, "limit_conn")
+		if srvAuth == "" && !strings.Contains(topDirectives, "auth_basic off") {
+			srvAuth = detectNginxAuthDirective(general)
+		}
+		srvRate := strings.Contains(topDirectives, "limit_req") || strings.Contains(topDirectives, "limit_conn") || nginxLimit.MatchString(general)
 
 		for _, loc := range extractNginxLocationBlocks(srvBody) {
 			proxyPass := findSimpleDirective(loc.body, "proxy_pass")
@@ -466,6 +665,7 @@ func ParseNginxAuthRoutes(configPath, content string) []StaticRouteAuth {
 			if authMech == "" && !strings.Contains(loc.body, "auth_basic off") {
 				authMech = srvAuth
 			}
+			authMech = firstNonEmptyStr(authMech, loginProxy(proxyPass))
 			rl := srvRate || strings.Contains(loc.body, "limit_req") || strings.Contains(loc.body, "limit_conn")
 
 			out = append(out, StaticRouteAuth{
@@ -514,6 +714,10 @@ func detectNginxAuthDirective(block string) string {
 			}
 		case "internal":
 			return "nginx_internal"
+		case "ssl_verify_client":
+			if len(fields) >= 2 && fields[1] == "on" {
+				return "nginx_client_cert"
+			}
 		}
 	}
 	if strings.Contains(block, "deny all") {
@@ -538,6 +742,8 @@ type traefikAuthConfigYAML struct {
 
 var (
 	staticTraefikHostRe = regexp.MustCompile("Host\\(`([^`]+)`\\)")
+	secureEntry         = regexp.MustCompile(`(?i)secure|https|tls|443`)
+	privateEntry        = regexp.MustCompile(`(?i)^(?:internal|private|local|lan|vpn|tailscale|wireguard|traefik)$`)
 	staticTraefikPathRe = regexp.MustCompile("Path(?:Prefix)?\\(`([^`]+)`\\)")
 )
 
@@ -570,6 +776,32 @@ func ParseTraefikAuthRoutes(configPath, content string) []StaticRouteAuth {
 		}
 	}
 
+	redirects := func(ref string) bool {
+		for kind := range parsed.HTTP.Middlewares[ref] {
+			return strings.EqualFold(kind, "redirectScheme")
+		}
+		return strings.Contains(strings.ToLower(ref), "redirect")
+	}
+	// A chain asks for a login when one of its parts does.
+	var nature func(ref string, depth int) (string, bool)
+	nature = func(ref string, depth int) (mech string, rl bool) {
+		ref, _, _ = strings.Cut(strings.TrimSpace(ref), "@")
+		base := strings.ToLower(ref)
+		if mech = authMW[base]; mech == "" && authName.MatchString(base) {
+			mech = "traefik_" + base
+		}
+		rl = rateMW[base] || strings.Contains(base, "ratelimit") || strings.Contains(base, "rate-limit")
+		if chain, ok := parsed.HTTP.Middlewares[ref]["chain"].(map[string]any); ok && depth < 5 {
+			parts, _ := chain["middlewares"].([]any)
+			for _, part := range parts {
+				name, _ := part.(string)
+				m, r := nature(name, depth+1)
+				mech, rl = firstNonEmptyStr(mech, m), rl || r
+			}
+		}
+		return mech, rl
+	}
+
 	routerNames := make([]string, 0, len(parsed.HTTP.Routers))
 	for name := range parsed.HTTP.Routers {
 		routerNames = append(routerNames, name)
@@ -583,6 +815,8 @@ func ParseTraefikAuthRoutes(configPath, content string) []StaticRouteAuth {
 			Rule        string   `yaml:"rule"`
 			Middlewares []string `yaml:"middlewares"`
 			Service     string   `yaml:"service"`
+			EntryPoints []string `yaml:"entryPoints"`
+			TLS         any      `yaml:"tls"`
 		}
 		if err := node.Decode(&r); err != nil {
 			continue
@@ -602,21 +836,17 @@ func ParseTraefikAuthRoutes(configPath, content string) []StaticRouteAuth {
 			upstream = svc.LoadBalancer.Servers[0].URL
 		}
 
-		mech := ""
+		// A router for HTTP alone that sends visitors on to HTTPS passes nothing to the service.
+		if r.TLS == nil && len(r.EntryPoints) > 0 && !slices.ContainsFunc(r.EntryPoints, secureEntry.MatchString) && slices.ContainsFunc(r.Middlewares, redirects) {
+			continue
+		}
+		mech := loginProxy(upstream)
 		rl := false
 		for _, mwRef := range r.Middlewares {
-			baseRef := strings.ToLower(strings.Split(strings.TrimSpace(mwRef), "@")[0])
-			if m, ok := authMW[baseRef]; ok && mech == "" {
-				mech = m
-			} else if strings.Contains(baseRef, "auth") || strings.Contains(baseRef, "oauth") || strings.Contains(baseRef, "jwt") {
-				if mech == "" {
-					mech = "traefik_" + baseRef
-				}
-			}
-			if rateMW[baseRef] || strings.Contains(baseRef, "ratelimit") || strings.Contains(baseRef, "rate-limit") {
-				rl = true
-			}
+			m, limited := nature(mwRef, 0)
+			mech, rl = firstNonEmptyStr(mech, m), rl || limited
 		}
+		public := len(r.EntryPoints) == 0 || slices.ContainsFunc(r.EntryPoints, func(e string) bool { return !privateEntry.MatchString(e) })
 
 		out = append(out, StaticRouteAuth{
 			ProxyKind:           "traefik",
@@ -625,11 +855,11 @@ func ParseTraefikAuthRoutes(configPath, content string) []StaticRouteAuth {
 			Host:                host,
 			Path:                path,
 			Upstream:            upstream,
-			Public:              true,
+			Public:              public,
 			RequiresAuth:        IsSensitiveAdminOrInternalRoute(host, path, upstream),
 			AuthConfigured:      mech != "",
 			AuthMechanism:       mech,
-			RequiresRateLimit:   IsRateLimitSensitiveRoute(path),
+			RequiresRateLimit:   public && IsRateLimitSensitiveRoute(path),
 			RateLimitConfigured: rl,
 		})
 	}
@@ -674,10 +904,9 @@ func ParseK8sIngressAuthYAML(configPath, content string) []StaticRouteAuth {
 		if err := yaml.Unmarshal([]byte(doc), &ing); err != nil || !strings.EqualFold(ing.Kind, "Ingress") || ing.Metadata.Decode(&meta) != nil {
 			continue
 		}
-		authOK, authMech := parseStaticK8sIngressAuth(meta.Annotations)
+		authOK, authMech := k8s.IngressAuth(meta.Annotations)
 		rlOK := parseStaticK8sIngressRateLimit(meta.Annotations)
-		public := !strings.EqualFold(ing.Spec.IngressClassName, "tailscale") &&
-			!strings.EqualFold(ing.Spec.IngressClassName, "internal")
+		public := !k8s.IngressIsPrivate(firstNonEmptyStr(ing.Spec.IngressClassName, meta.Annotations["kubernetes.io/ingress.class"]), meta.Annotations)
 
 		for _, rule := range ing.Spec.Rules {
 			for _, p := range rule.HTTP.Paths {
@@ -709,27 +938,6 @@ func ParseK8sIngressAuthYAML(configPath, content string) []StaticRouteAuth {
 	return out
 }
 
-func parseStaticK8sIngressAuth(ann map[string]string) (bool, string) {
-	for k, v := range ann {
-		lk := strings.ToLower(strings.TrimSpace(k))
-		lv := strings.ToLower(strings.TrimSpace(v))
-		if lv == "" || lv == "false" || lv == "none" {
-			continue
-		}
-		if lk == "nginx.ingress.kubernetes.io/auth-url" || lk == "nginx.ingress.kubernetes.io/auth-type" {
-			return true, lk
-		}
-		if lk == "traefik.ingress.kubernetes.io/router.middlewares" &&
-			(strings.Contains(lv, "auth") || strings.Contains(lv, "oauth") || strings.Contains(lv, "jwt")) {
-			return true, "traefik_middleware"
-		}
-		if strings.Contains(lk, "oauth2-proxy") || strings.Contains(lk, "cloudflare-access") || strings.Contains(lk, "authelia") {
-			return true, lk
-		}
-	}
-	return false, ""
-}
-
 func parseStaticK8sIngressRateLimit(ann map[string]string) bool {
 	for k, v := range ann {
 		lk := strings.ToLower(strings.TrimSpace(k))
@@ -748,11 +956,18 @@ func parseStaticK8sIngressRateLimit(ann map[string]string) bool {
 	return false
 }
 
+// openRoute matches the parts of an application that have to answer before a login: its login page, its pictures and
+// scripts, health checks, and webhooks, which prove themselves with a signature.
+var openRoute = regexp.MustCompile(`/(?:(?:log-?in|log-?out|sign-?in|callback|health(?:z|check)?|readyz?|livez?|ping|favicon\.ico|robots\.txt)/?\*?|(?:sso|saml2?|oauth2?|webhooks?|static|assets|css|js|img|images|fonts|\.well-known)(?:/?\*?|/.*))$`)
+
 // IsSensitiveAdminOrInternalRoute reports whether a proxy/ingress route exposes an internal, admin, debug, or metrics surface.
 func IsSensitiveAdminOrInternalRoute(host, path, upstream string) bool {
 	lh := strings.ToLower(strings.TrimSpace(host))
 	lp := strings.ToLower(strings.TrimSpace(path))
 	lu := strings.ToLower(strings.TrimSpace(upstream))
+	if openRoute.MatchString(lp) {
+		return false
+	}
 
 	for _, hostPref := range []string{"admin.", "internal.", "ops.", "metrics.", "debug.", "grafana.", "portainer.", "prometheus."} {
 		if strings.HasPrefix(lh, hostPref) {
@@ -802,12 +1017,23 @@ type StaticAuthPolicy struct {
 }
 
 var (
-	envKVRe          = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*['"]?([^'"#\s]+)['"]?`)
-	jsJWTSignRe      = regexp.MustCompile(`jwt\.sign\s*\(`)
-	jsJWTOptionsRe   = regexp.MustCompile(`jwt\.sign\s*\(.*,[^,{}()]+,\s*[A-Za-z_$][\w$.]*\s*\)`)
-	pyJWTEncodeRe    = regexp.MustCompile(`jwt\.encode\s*\(`)
+	envKVRe = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*[:=]\s*['"]?([^'"#\s]+)['"]?`)
+	// The jwt of an object, as in fastify.jwt.sign, gets its end from the settings of the object.
+	jsJWTSignRe      = regexp.MustCompile(`(?:^|[^.\w])jwt\.sign\s*\(`)
+	pyJWTEncodeRe    = regexp.MustCompile(`(?:^|[^.\w])jwt\.encode\s*\(`)
 	goJWTNewClaimsRe = regexp.MustCompile(`jwt\.NewWithClaims\s*\(`)
-	claimsNameRe     = regexp.MustCompile(`jwt\.(?:NewWithClaims\s*\([^,]+,|(?:sign|encode)\s*\()\s*&?([A-Za-z_$][\w$]*)\s*[,)]`)
+	claimsNameRe     = regexp.MustCompile(`^&?([A-Za-z_$][\w$]*)$`)
+	tokenEndRe       = regexp.MustCompile(`\bexp\b|(?i:expiresIn|expiresAt|setExpirationTime)`)
+	// What another object adds to the claims or the options is not known.
+	spreadRe = regexp.MustCompile(`\.\.\.\s*[A-Za-z_$(]|\*\*\s*[A-Za-z_(]`)
+
+	ignoresEndRe = regexp.MustCompile(`ignoreExpiration["']?\s*:\s*true`)
+	noVerifyRe   = regexp.MustCompile(`["']verify_exp["']\s*:\s*False`)
+
+	goRouterRe  = regexp.MustCompile(`\bhttp\.Handle|\bHandleFunc\(|\b(?:gin|chi|echo)\.(?:New|Default|NewRouter|NewMux)\(`)
+	hasLimitRe  = regexp.MustCompile(`(?i)rate[-_ ]?limit|(?:^|[^e])limiter|throttl|httprate|tollbooth|slowapi|slow-?down`)
+	commentLine = regexp.MustCompile(`^\s*(?://|/\*|\*(?:[\s/]|$)|#)`)
+	comments    = regexp.MustCompile(`(?m)(?:^|\s)(?://|#).*$`)
 )
 
 // ParseStaticAuthPolicies statically scans config and source files for JWT / API key expiration (`exp`/TTL)
@@ -836,11 +1062,16 @@ func ParseStaticAuthPolicies(configPath, content string) []StaticAuthPolicy {
 
 			// Never store secret values — only evaluate lifecycle / TTL / boolean policy keys!
 			switch {
+			case upperKey == "EXPIRESIN" && !strings.Contains(strings.ToLower(content), "jwt"), // of an invitation, or an answer of an API
+				upperKey == "SESSION_MAX_AGE" && val == "0": // until the browser closes
 			case isJWTExpiryKey(upperKey):
 				validTTL := isBoundedPositiveTTL(val)
 				reason := "JWT expiration TTL configured"
 				if !validTTL {
 					reason = "JWT expiration disabled or unbounded"
+					if strings.HasPrefix(upperKey, "SESSION_") {
+						reason = "Session expiration disabled or unbounded"
+					}
 				}
 				out = append(out, StaticAuthPolicy{
 					ConfigPath:       configPath,
@@ -991,10 +1222,13 @@ func isBoundedPositiveTTL(val string) bool {
 func inspectGoAuthSource(configPath string, lines []string, full string) []StaticAuthPolicy {
 	var out []StaticAuthPolicy
 	for idx, line := range lines {
-		if goJWTNewClaimsRe.MatchString(line) {
+		if commentLine.MatchString(line) {
+			continue
+		}
+		if at := goJWTNewClaimsRe.FindStringIndex(line); at != nil {
 			window := sliceLinesWindow(lines, idx-claimsAbove, claimsAbove+15)
 			hasExp := strings.Contains(window, `"exp"`) || strings.Contains(window, "ExpiresAt")
-			if !hasExp && !claimsSeen(line, window) {
+			if args := callArgs(lines, idx, at[1]); !hasExp && (len(args) < 2 || !claimsSeen(args[1], window)) {
 				continue
 			}
 			out = append(out, StaticAuthPolicy{
@@ -1022,20 +1256,14 @@ func inspectGoAuthSource(configPath string, lines []string, full string) []Stati
 	}
 
 	if strings.Contains(full, `"/api/`) || strings.Contains(full, `"/v1/`) || strings.Contains(full, `"/login"`) {
-		if strings.Contains(full, "http.Handle") || strings.Contains(full, "HandleFunc(") ||
-			strings.Contains(full, "gin.") || strings.Contains(full, "chi.") || strings.Contains(full, "echo.") {
-			hasRL := strings.Contains(full, "httprate") ||
-				strings.Contains(full, "rate.NewLimiter") ||
-				strings.Contains(full, "tollbooth") ||
-				strings.Contains(full, "RateLimit") ||
-				strings.Contains(full, "rateLimit")
+		if goRouterRe.MatchString(full) {
 			out = append(out, StaticAuthPolicy{
 				ConfigPath:       configPath,
 				Line:             1,
 				PolicyKind:       "endpoint_rate_limit",
 				SubjectName:      "go_api_router",
 				ExpiryEnabled:    true,
-				RateLimitEnabled: hasRL,
+				RateLimitEnabled: hasLimitRe.MatchString(comments.ReplaceAllString(full, "")),
 				Reason:           "Go HTTP API router rate-limit middleware check",
 			})
 		}
@@ -1046,10 +1274,13 @@ func inspectGoAuthSource(configPath string, lines []string, full string) []Stati
 func inspectJSAuthSource(configPath string, lines []string, full string) []StaticAuthPolicy {
 	var out []StaticAuthPolicy
 	for idx, line := range lines {
-		if jsJWTSignRe.MatchString(line) {
+		if commentLine.MatchString(line) {
+			continue
+		}
+		if at := jsJWTSignRe.FindStringIndex(line); at != nil {
 			window := sliceLinesWindow(lines, idx-claimsAbove, claimsAbove+10)
-			hasExp := strings.Contains(window, "expiresIn") || strings.Contains(window, "exp:") || strings.Contains(window, `"exp"`)
-			if !hasExp && (jsJWTOptionsRe.MatchString(line) || !claimsSeen(line, window)) {
+			hasExp := tokenEndRe.MatchString(comments.ReplaceAllString(window, ""))
+			if args := callArgs(lines, idx, at[1]); !hasExp && (len(args) < 2 || !claimsSeen(args[0], window) || len(args) > 2 && !optionsSeen(args[2])) {
 				continue
 			}
 			out = append(out, StaticAuthPolicy{
@@ -1062,7 +1293,7 @@ func inspectJSAuthSource(configPath string, lines []string, full string) []Stati
 				Reason:           "jwt.sign without expiresIn or exp",
 			})
 		}
-		if strings.Contains(line, "ignoreExpiration") && strings.Contains(line, "true") {
+		if ignoresEndRe.MatchString(line) {
 			out = append(out, StaticAuthPolicy{
 				ConfigPath:       configPath,
 				Line:             idx + 1,
@@ -1078,14 +1309,13 @@ func inspectJSAuthSource(configPath string, lines []string, full string) []Stati
 
 	if (strings.Contains(full, "express(") || strings.Contains(full, "fastify(")) &&
 		(strings.Contains(full, "'/api") || strings.Contains(full, `"/api`) || strings.Contains(full, "'/login") || strings.Contains(full, `"/login`)) {
-		hasRL := strings.Contains(full, "rateLimit") || strings.Contains(full, "rate-limit") || strings.Contains(full, "RateLimiter")
 		out = append(out, StaticAuthPolicy{
 			ConfigPath:       configPath,
 			Line:             1,
 			PolicyKind:       "endpoint_rate_limit",
 			SubjectName:      "node_api_router",
 			ExpiryEnabled:    true,
-			RateLimitEnabled: hasRL,
+			RateLimitEnabled: hasLimitRe.MatchString(comments.ReplaceAllString(full, "")),
 			Reason:           "Node.js API router rate-limit middleware check",
 		})
 	}
@@ -1095,10 +1325,13 @@ func inspectJSAuthSource(configPath string, lines []string, full string) []Stati
 func inspectPythonAuthSource(configPath string, lines []string, full string) []StaticAuthPolicy {
 	var out []StaticAuthPolicy
 	for idx, line := range lines {
-		if pyJWTEncodeRe.MatchString(line) {
+		if commentLine.MatchString(line) {
+			continue
+		}
+		if at := pyJWTEncodeRe.FindStringIndex(line); at != nil {
 			window := sliceLinesWindow(lines, idx-claimsAbove, claimsAbove+8)
-			hasExp := strings.Contains(window, `"exp"`) || strings.Contains(window, `'exp'`)
-			if !hasExp && !claimsSeen(line, window) {
+			hasExp := tokenEndRe.MatchString(comments.ReplaceAllString(window, ""))
+			if args := callArgs(lines, idx, at[1]); !hasExp && (len(args) == 0 || !claimsSeen(args[0], window)) {
 				continue
 			}
 			out = append(out, StaticAuthPolicy{
@@ -1111,7 +1344,7 @@ func inspectPythonAuthSource(configPath string, lines []string, full string) []S
 				Reason:           "jwt.encode without exp",
 			})
 		}
-		if strings.Contains(line, `"verify_exp"`) && strings.Contains(line, "False") {
+		if noVerifyRe.MatchString(line) {
 			out = append(out, StaticAuthPolicy{
 				ConfigPath:       configPath,
 				Line:             idx + 1,
@@ -1127,14 +1360,13 @@ func inspectPythonAuthSource(configPath string, lines []string, full string) []S
 
 	if (strings.Contains(full, "FastAPI(") || strings.Contains(full, "Flask(")) &&
 		(strings.Contains(full, `"/api`) || strings.Contains(full, `'/api`) || strings.Contains(full, `"/login`)) {
-		hasRL := strings.Contains(full, "Limiter") || strings.Contains(full, "slowapi") || strings.Contains(full, "RateLimiter")
 		out = append(out, StaticAuthPolicy{
 			ConfigPath:       configPath,
 			Line:             1,
 			PolicyKind:       "endpoint_rate_limit",
 			SubjectName:      "python_api_router",
 			ExpiryEnabled:    true,
-			RateLimitEnabled: hasRL,
+			RateLimitEnabled: hasLimitRe.MatchString(comments.ReplaceAllString(full, "")),
 			Reason:           "Python API router rate-limit middleware check",
 		})
 	}
@@ -1146,9 +1378,49 @@ const claimsAbove = 15
 
 // claimsSeen reports whether the claims that a call signs stand in the call or in the lines around it. What another
 // function puts into them is not known.
-func claimsSeen(call, around string) bool {
-	m := claimsNameRe.FindStringSubmatch(call)
-	return m == nil || regexp.MustCompile(regexp.QuoteMeta(m[1])+`\b[^=\n]*=[^=\n]*\{`).MatchString(around)
+func claimsSeen(claims, around string) bool {
+	if m := claimsNameRe.FindStringSubmatch(claims); m != nil {
+		at := regexp.MustCompile(`(?:^|[^\w.])` + regexp.QuoteMeta(m[1]) + `\b[^=\n]*=[^=\n]*\{`).FindStringIndex(around)
+		return at != nil && !spreadRe.MatchString(strings.Join(callArgs([]string{around[at[1]:]}, 0, 0), ","))
+	}
+	return (strings.Contains(claims, "{") || strings.HasPrefix(claims, "dict(")) && !spreadRe.MatchString(claims)
+}
+
+// optionsSeen reports whether the third argument of jwt.sign says all there is to know about the end of a token: it is
+// written out, or it is the function that gets the token.
+func optionsSeen(arg string) bool {
+	return strings.HasPrefix(arg, "{") && !spreadRe.MatchString(arg) || strings.Contains(arg, "=>") || strings.HasPrefix(arg, "function")
+}
+
+// callArgs returns the arguments of a call that opens before the byte at of a line.
+func callArgs(lines []string, line, at int) []string {
+	text := lines[line][at:] + "\n" + sliceLinesWindow(lines, line+1, 25)
+	var out []string
+	depth, start, quote := 0, 0, byte(0)
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case quote != 0:
+			if c == '\\' {
+				i++
+			} else if c == quote || c == '\n' && quote != '`' {
+				quote = 0
+			}
+		case c == '"' || c == '\'' || c == '`':
+			quote = c
+		case c == '(' || c == '[' || c == '{':
+			depth++
+		case c == ',' && depth == 0:
+			out, start = append(out, strings.TrimSpace(text[start:i])), i+1
+		case c == ')' || c == ']' || c == '}':
+			if depth--; depth < 0 {
+				if last := strings.TrimSpace(text[start:i]); last != "" {
+					out = append(out, last)
+				}
+				return out
+			}
+		}
+	}
+	return out
 }
 
 func sliceLinesWindow(lines []string, start, count int) string {
@@ -1299,8 +1571,11 @@ func evaluateZT05MissingTokenExpiration(eval core.EvalContext) ([]core.Finding, 
 		seen[dedup] = true
 
 		label := "JWT"
-		if kind == "api_key_lifecycle" {
+		switch {
+		case kind == "api_key_lifecycle":
 			label = "API key"
+		case strings.HasPrefix(subject, "session_"):
+			label = "Session"
 		}
 		loc := cfgPath
 		if line > 0 {

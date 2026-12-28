@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -442,7 +443,7 @@ func evaluateCloudflareMgmtExposure(eval core.EvalContext) ([]core.Finding, erro
 		// Suppress records routed over Cloudflare Tunnel, Cloudflare Access, Tailscale, WireGuard, or private RFC1918/loopback IPs.
 		tunnel, _ := boolVal(f.Data, "tunnel")
 		accessProtected, accessRead := boolVal(f.Data, "access_protected")
-		if tunnel || accessProtected || strings.HasSuffix(targetAddr, ".cfargotunnel.com") || isPrivateOrMeshTarget(targetAddr) {
+		if tunnel || accessProtected || strings.HasSuffix(targetAddr, ".cfargotunnel.com") || privateName.MatchString(targetAddr) || isPrivateOrMeshTarget(targetAddr) {
 			continue
 		}
 
@@ -507,6 +508,9 @@ func evaluateCloudflareMgmtExposure(eval core.EvalContext) ([]core.Finding, erro
 	})
 	return findings, nil
 }
+
+// privateName matches names that only a private network resolves or reaches, such as those of Tailscale.
+var privateName = regexp.MustCompile(`(?i)\.(?:ts\.net|internal|local|lan|home\.arpa)\.?$`)
 
 func isPrivateOrMeshTarget(addr string) bool {
 	ip := net.ParseIP(strings.Trim(addr, "[]"))
