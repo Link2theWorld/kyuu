@@ -156,7 +156,7 @@ const RULES = {
   'l0.bundle_public_key': [['网页代码里的密钥要限制用途', 'Limit what the keys in the website can do', '웹페이지에 있는 키의 사용 범위를 제한해야 합니다', 'ページ内のキーの用途を制限する必要があります'], 'review'],
   'l0.config_endpoint_exposed': [['谁都能看到网站的内部设置', 'Anyone can read internal settings of the website', '누구나 웹사이트의 내부 설정을 볼 수 있습니다', '誰でもサイトの内部設定を見られます'], 'edit'],
   'l0.error_page_disclosure': [['出错页面会泄露内部细节', 'The error page reveals internal details', '오류 페이지에 내부 정보가 드러납니다', 'エラーページから内部の情報が分かります'], 'edit'],
-  'l0.bundle_api_inventory': [['网页代码里有很多接口地址', 'The code of the website lists many API addresses', '웹페이지 코드에 API 주소가 많이 있습니다', 'ページのコードに API のアドレスが多数あります'], 'review'],
+  'l0.bundle_api_inventory': [['网页代码里有接口地址或内部主机名', 'The code of the website names API addresses or internal hosts', '웹페이지 코드에 API 주소나 내부 호스트 이름이 있습니다', 'ページのコードに API のアドレスか内部のホスト名があります'], 'review'],
 
   // Outbound traffic
   'egress.allow_all_outbound': [['服务器可以随意连外网', 'The server can connect anywhere', '서버가 어디로든 연결할 수 있습니다', 'サーバーがどこにでも接続できます'], 'outbound'],

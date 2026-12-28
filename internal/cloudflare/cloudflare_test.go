@@ -213,6 +213,33 @@ func TestReadOnlyExposureCollectorAndReachabilityEnrichment(t *testing.T) {
 	}
 }
 
+// A setting that the token may not read is not known to be off.
+func TestZoneSettingsThatCannotBeRead(t *testing.T) {
+	refused := http.StatusForbidden
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/settings/ssl") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"id": "ssl", "value": "strict"}})
+			return
+		}
+		w.WriteHeader(refused)
+	}))
+	defer srv.Close()
+	c := &ExposureCollector{cfg: ExposureConfig{BaseURL: srv.URL}}
+	for status, want := range map[int]any{
+		http.StatusForbidden: nil,
+		http.StatusNotFound:  false, // the zone has no rules
+	} {
+		refused = status
+		f, err := c.fetchZoneSecurityFact(t.Context(), "token", "cloudflare", cfZone{ID: "zone_1", Name: "example.com"}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Data["ssl_mode"] != "strict" || f.Data["always_use_https"] != nil || f.Data["waf_enabled"] != want || f.Data["managed_ruleset_enabled"] != want {
+			t.Errorf("HTTP %d: %v", status, f.Data)
+		}
+	}
+}
+
 func TestTemporaryVirtualPatchMitigationDrafts(t *testing.T) {
 	_, ledger := openTestVaultAndLedger(t)
 

@@ -50,6 +50,8 @@ func TestWebServerRules(t *testing.T) {
 	record := func(name, content string) core.Fact {
 		return core.NewFact("cloudflare", "cf:zone", "cloudflare.dns_record", name, map[string]any{"name": name, "type": "A", "content": content, "proxied": true})
 	}
+	inside := core.NewFact(core.CollectorTargetL0, "vm", core.FactKindL0TLSIPCertLeak, "10.0.0.5:443", map[string]any{
+		"host": "10.0.0.5", "port": 443, "leaked_domains": []string{"shop.example.com"}, "vantage": core.VantageExternal})
 	meta := core.NewFact("ssh", "vm", "host.meta", "vm", map[string]any{"public_ip": "203.0.113.5"})
 	open := socket("nginx", "0.0.0.0", 443, "")
 	const certificate = "proxy.missing_ssl_reject_handshake: Certificate on port 443 names shop.example.com and 1 more to everybody · nginx"
@@ -60,6 +62,7 @@ func TestWebServerRules(t *testing.T) {
 		"certificate":           {[]core.Fact{open, server(nil)}, "low " + certificate},
 		"seen from outside too": {[]core.Fact{open, server(nil), outside}, "low " + certificate},
 		"seen from outside":     {[]core.Fact{open, outside}, "low l0.tls_ip_cert_leak: Bare-IP TLS certificate leaks domain shop.example.com on 203.0.113.5:443"},
+		"seen from the inside":  {[]core.Fact{open, inside}, ""},
 		"another port seen": {[]core.Fact{open, server(func(w *website.WebServer) { w.TLS[0].Port = 8443 }), outside},
 			"low l0.tls_ip_cert_leak: Bare-IP TLS certificate leaks domain shop.example.com on 203.0.113.5:443"},
 		"for the host only":                     {[]core.Fact{socket("nginx", "127.0.0.1", 443, ""), server(nil)}, ""},

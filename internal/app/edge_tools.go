@@ -229,10 +229,10 @@ func cloudflareSettingsTool(st *store.Store, redactor *llm.Redactor) toolbridge.
 				ZoneName         string   `json:"zone_name"`
 				Plan             string   `json:"plan,omitempty"`
 				SSLMode          string   `json:"ssl_mode"`
-				AlwaysUseHTTPS   bool     `json:"always_use_https"`
+				AlwaysUseHTTPS   *bool    `json:"always_use_https,omitempty"`
 				SecurityLevel    string   `json:"security_level"`
-				WAFEnabled       bool     `json:"waf_enabled"`
-				ManagedRulesetOn bool     `json:"managed_ruleset_enabled"`
+				WAFEnabled       *bool    `json:"waf_enabled,omitempty"`
+				ManagedRulesetOn *bool    `json:"managed_ruleset_enabled,omitempty"`
 				ExposedRecords   []string `json:"exposed_origin_records,omitempty"`
 				Weaknesses       []string `json:"weaknesses"`
 			}
@@ -245,10 +245,17 @@ func cloudflareSettingsTool(st *store.Store, redactor *llm.Redactor) toolbridge.
 					continue
 				}
 				sslMode := strings.ToLower(strings.TrimSpace(edgeFactString(f, "ssl_mode")))
-				alwaysHTTPS, _ := f.Data["always_use_https"].(bool)
+				// nil: the token could not read it.
+				setting := func(key string) *bool {
+					if on, ok := f.Data[key].(bool); ok {
+						return &on
+					}
+					return nil
+				}
+				alwaysHTTPS := setting("always_use_https")
 				secLevel := strings.ToLower(strings.TrimSpace(edgeFactString(f, "security_level")))
-				wafEnabled, _ := f.Data["waf_enabled"].(bool)
-				managedOn, _ := f.Data["managed_ruleset_enabled"].(bool)
+				wafEnabled := setting("waf_enabled")
+				managedOn := setting("managed_ruleset_enabled")
 				plan := core.SanitizeUntrustedText(edgeFactString(f, "zone_plan"), 48)
 
 				weak := []string{}
@@ -259,15 +266,19 @@ func cloudflareSettingsTool(st *store.Store, redactor *llm.Redactor) toolbridge.
 				default:
 					weak = append(weak, "ssl_mode is "+core.SanitizeUntrustedText(sslMode, 24)+" (not strict)")
 				}
-				if !alwaysHTTPS {
+				if alwaysHTTPS == nil {
+					weak = append(weak, "always_use_https is unknown")
+				} else if !*alwaysHTTPS {
 					weak = append(weak, "always_use_https is off")
 				}
 				if secLevel == "off" || secLevel == "essentially_off" {
 					weak = append(weak, "security_level is "+secLevel)
 				}
-				if !wafEnabled {
+				if wafEnabled == nil {
+					weak = append(weak, "waf is unknown")
+				} else if !*wafEnabled {
 					weak = append(weak, "waf is disabled")
-				} else if !managedOn {
+				} else if managedOn != nil && !*managedOn {
 					weak = append(weak, "managed WAF ruleset is off")
 				}
 

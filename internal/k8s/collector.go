@@ -525,9 +525,10 @@ type k8sClusterRoleListWire struct {
 	Items []struct {
 		Metadata k8sObjectMeta `json:"metadata"`
 		Rules    []struct {
-			APIGroups []string `json:"apiGroups"`
-			Resources []string `json:"resources"`
-			Verbs     []string `json:"verbs"`
+			APIGroups     []string `json:"apiGroups"`
+			Resources     []string `json:"resources"`
+			ResourceNames []string `json:"resourceNames"` // the only objects that the rule is about
+			Verbs         []string `json:"verbs"`
 		} `json:"rules"`
 	} `json:"items"`
 }
@@ -749,8 +750,10 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 				}
 			}
 			var ports, nodePorts []int
+			var protocols []string
 			for _, sp := range svc.Spec.Ports {
 				ports, nodePorts = append(ports, sp.Port), append(nodePorts, sp.NodePort)
+				protocols = append(protocols, strings.ToLower(cmp.Or(sp.Protocol, "tcp")))
 			}
 			sources := svc.Spec.LoadBalancerSourceRanges
 			if list := svc.Metadata.Annotations["service.beta.kubernetes.io/load-balancer-source-ranges"]; len(sources) == 0 && list != "" {
@@ -765,6 +768,7 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 				"name":                    name,
 				"service_type":            svcType,
 				"ports":                   ports,
+				"protocols":               protocols,
 				"node_ports":              nodePorts,
 				"external_ips":            svc.Spec.ExternalIPs,
 				"load_balancer_addrs":     lbIngress,
@@ -843,7 +847,7 @@ func (c *Collector) Collect(ctx context.Context, target core.TargetConfig) ([]co
 		for _, cr := range crList.Items {
 			for _, rule := range cr.Rules {
 				// Whoever can write secrets of every namespace gets the token of any account that way.
-				if containsStr(rule.Verbs, "*") && (containsStr(rule.APIGroups, "*") || containsStr(rule.APIGroups, "")) &&
+				if len(rule.ResourceNames) == 0 && containsStr(rule.Verbs, "*") && (containsStr(rule.APIGroups, "*") || containsStr(rule.APIGroups, "")) &&
 					(containsStr(rule.Resources, "*") || containsStr(rule.Resources, "secrets")) {
 					fullRoles[cr.Metadata.Name] = true
 				}
@@ -936,6 +940,8 @@ func isServiceTunnelOrInternalIsolated(annotations, labels map[string]string) bo
 		case strings.Contains(lk, "cloudflare") && strings.Contains(lk, "tunnel"):
 			return true
 		case strings.Contains(lk, "load-balancer") && strings.Contains(lk, "internal") && lv == "true": // Azure, AWS, OpenStack, Oracle
+			return true
+		case lk == "service.beta.kubernetes.io/aws-load-balancer-internal" && lv != "" && lv != "false": // 0.0.0.0/0 for one
 			return true
 		case (strings.Contains(lk, "load-balancer") || strings.Contains(lk, "loadbalancer")) && lv == "internal": // Google Cloud, AWS, DigitalOcean
 			return true

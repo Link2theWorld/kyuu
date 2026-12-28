@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -203,6 +204,9 @@ var workloadRules = []says{
 // sharesNamespace lets the programs of a workload see those of the node, and not get into them.
 var sharesNamespace = says{RuleK8sHostNamespace, TemplateK8sIsolateHostNS, func(w workload) (string, core.RiskLevel, []string) {
 	shared := w.shared()
+	if w.extendsNodes() || slices.ContainsFunc(w.Containers, func(c container) bool { return Measures(c.Image) }) {
+		shared = nil // that is what it is for
+	}
 	return "Pod shares " + strings.Join(shared, ", ") + " with its node", core.RiskLow, shared
 }}
 
@@ -222,10 +226,39 @@ func handsOver(g remediation.Grant) bool {
 	return g.Kind == remediation.GrantSocket || g.Kind == remediation.GrantCluster || g.Name == "/"
 }
 
+// pluginDir matches the directories where a node looks for what gives its pods storage, a network and devices.
+var pluginDir = regexp.MustCompile(`^(/var/lib/kubelet/(plugins|plugins_registry|device-plugins)|/etc/cni/net\.d|/opt/cni/bin)(/|$)`)
+
+// ExtendsNodes reports a program that gives each node its storage, network or devices, by the directories of the node that
+// it has. It cannot do so without the rights of the node.
+func ExtendsNodes(kind string, dirs []string) bool {
+	return strings.EqualFold(kind, "DaemonSet") && slices.ContainsFunc(dirs, pluginDir.MatchString)
+}
+
+// Measures reports an image that tells how the nodes are doing, which takes a look at their programs.
+func Measures(image string) bool {
+	svc, ok := core.ServiceForImage(image)
+	return ok && svc.Kind == core.ServiceMonitoring
+}
+
+func (w workload) extendsNodes() bool {
+	var dirs []string
+	for _, c := range w.Containers {
+		for _, m := range c.Mounts {
+			dirs = append(dirs, m.Path)
+		}
+	}
+	return ExtendsNodes(w.Kind, dirs)
+}
+
 // with returns what name says about each grant of the containers, without repeating it.
 func (w workload) with(name func(c container, g remediation.Grant) string) []string {
 	var out []string
+	extends := w.extendsNodes()
 	for _, c := range w.Containers {
+		if extends {
+			c.Privileged, c.Root = false, false // what is left is the socket of the engine
+		}
 		for _, g := range c.grants() {
 			if n := name(c, g); n != "" && !slices.Contains(out, n) {
 				out = append(out, n)

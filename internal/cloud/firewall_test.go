@@ -25,6 +25,7 @@ var firewallAnswers = map[string]map[string]string{
 		"DescribeSecurityGroups": `<DescribeSecurityGroupsResponse><securityGroupInfo><item><groupId>fw-1</groupId><groupName>web</groupName><ipPermissions>
 			<item><ipProtocol>tcp</ipProtocol><fromPort>{port}</fromPort><toPort>{port}</toPort><ipRanges><item><cidrIp>{from}</cidrIp><description>it's open</description></item><item><cidrIp>198.51.100.7/32</cidrIp></item></ipRanges><ipv6Ranges><item><cidrIpv6>::/0</cidrIpv6></item></ipv6Ranges></item>
 		</ipPermissions></item></securityGroupInfo></DescribeSecurityGroupsResponse>`,
+		"DescribeNetworkInterfaces": `<DescribeNetworkInterfacesResponse><networkInterfaceSet><item><networkInterfaceId>eni-1</networkInterfaceId><groupSet><item><groupId>fw-1</groupId></item></groupSet></item></networkInterfaceSet></DescribeNetworkInterfacesResponse>`,
 	},
 	"hetzner": {
 		"/firewalls": `{"firewalls":[{"id":1,"name":"web","applied_to":[{"type":"label_selector","applied_to_resources":[{"type":"server","server":{"id":55}}]}],"rules":[
@@ -352,11 +353,19 @@ func TestCloudRulesThatAreFine(t *testing.T) {
 		provider string
 		pairs    []string
 	}{
-		"Vultr: only from Cloudflare":  {"vultr", []string{`"source":""`, `"source":"cloudflare"`}},
-		"Vultr: guards nothing":        {"vultr", []string{`"firewall_group_id":"fw-1"`, `"firewall_group_id":""`, `"instance_count":1`, `"instance_count":0`}},
-		"DigitalOcean: denies":         {"digitalocean", []string{`"action":"allow"`, `"action":"deny"`}},
-		"DigitalOcean: guards nothing": {"digitalocean", []string{`"tags":["web"],"inbound_rules"`, `"tags":[],"inbound_rules"`}},
-		"Hetzner: guards nothing":      {"hetzner", []string{`{"type":"label_selector","applied_to_resources":[{"type":"server","server":{"id":55}}]}`, ``}},
+		"Vultr: only from Cloudflare":      {"vultr", []string{`"source":""`, `"source":"cloudflare"`}},
+		"Vultr: guards nothing":            {"vultr", []string{`"firewall_group_id":"fw-1"`, `"firewall_group_id":""`, `"instance_count":1`, `"instance_count":0`}},
+		"DigitalOcean: denies":             {"digitalocean", []string{`"action":"allow"`, `"action":"deny"`}},
+		"DigitalOcean: guards nothing":     {"digitalocean", []string{`"tags":["web"],"inbound_rules"`, `"tags":[],"inbound_rules"`}},
+		"Hetzner: guards nothing":          {"hetzner", []string{`{"type":"label_selector","applied_to_resources":[{"type":"server","server":{"id":55}}]}`, ``}},
+		"Hetzner: no server has the label": {"hetzner", []string{`[{"type":"server","server":{"id":55}}]`, `[]`}},
+		"AWS: guards nothing":              {"aws", []string{`<groupId>fw-1</groupId></item></groupSet>`, `<groupId>fw-2</groupId></item></groupSet>`}},
+		"Google Cloud: another network": {"gcp", []string{
+			`"networkInterfaces":[{`, `"networkInterfaces":[{"network":"https://www.googleapis.com/compute/v1/projects/shop/global/networks/default",`,
+			`"direction":"INGRESS"`, `"direction":"INGRESS","network":"https://www.googleapis.com/compute/v1/projects/shop/global/networks/lab"`}},
+		"Google Cloud: another service account": {"gcp", []string{`"direction":"INGRESS"`, `"direction":"INGRESS","targetServiceAccounts":["cache@shop.iam.gserviceaccount.com"]`}},
+		"Google Cloud: a rule that goes first denies it": {"gcp", []string{`{"items":[{"id":"77",`,
+			`{"items":[{"id":"78","name":"no-redis","direction":"INGRESS","priority":900,"sourceRanges":["0.0.0.0/0"],"denied":[{"IPProtocol":"tcp","ports":["6379"]}]},{"id":"77","priority":65534,`}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pairs := append(tc.pairs, "{port}", "6379", "{from}", "0.0.0.0/0")
