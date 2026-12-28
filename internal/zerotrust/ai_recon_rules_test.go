@@ -159,6 +159,34 @@ func TestAIReconProxyAndCDNOriginBypassRulesAndMonotonicity(t *testing.T) {
 	}
 }
 
+// A website behind Cloudflare says something about a server only when its name leads there.
+func TestOriginAPIOfOtherWebsites(t *testing.T) {
+	record := func(kind, name, target string, proxied bool) core.Fact {
+		return core.NewFact("cloudflare.exposure", "cloudflare", "cloudflare.dns_record", name, map[string]any{
+			"name": name, "record_type": kind, "target": target, "proxied": proxied})
+	}
+	server := []core.Fact{
+		core.NewFact("ssh", "edge-01", "host.meta", "edge-01", map[string]any{"public_ip": "203.0.113.50"}),
+		core.NewFact("ssh", "edge-01", "host.socket", "tcp:0.0.0.0:8080:pay-api", map[string]any{
+			"proto": "tcp", "bind_address": "0.0.0.0", "port": 8080, "process": "pay-api", "firewall_allowed": true}),
+	}
+	for name, c := range map[string]struct {
+		records []core.Fact
+		want    int
+	}{
+		"this server":            {[]core.Fact{record("A", "example.com", "203.0.113.50", true)}, 1},
+		"another server":         {[]core.Fact{record("A", "example.com", "203.0.113.60", true)}, 0},
+		"by another name":        {[]core.Fact{record("A", "origin.example.com", "203.0.113.50", false), record("CNAME", "www.example.com", "origin.example.com", true)}, 1},
+		"at a hosting company":   {[]core.Fact{record("CNAME", "www.example.com", "shop.pages.dev", true)}, 0},
+		"names that go in rings": {[]core.Fact{record("CNAME", "a.example.com", "b.example.com", true), record("CNAME", "b.example.com", "a.example.com", true)}, 0},
+	} {
+		got := findingsByRule(evaluateAll(t, append(c.records, server...), time.Now()), zerotrust.RuleNetworkNonstandardOriginAPIExposed)
+		if len(got) != c.want {
+			t.Errorf("%s: findings = %v", name, ruleAssets(got))
+		}
+	}
+}
+
 // Versions alone matter less than a description of the whole API.
 func TestPublicVersionsAreALowRisk(t *testing.T) {
 	health := core.NewFact(core.CollectorTargetL0, "edge-01", core.FactKindL0AIReconMetadata, "api.example.test:443", map[string]any{

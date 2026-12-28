@@ -539,6 +539,11 @@ func evaluateWindowsWritableAutostart(eval core.EvalContext) ([]core.Finding, er
 			severity, impact = core.RiskHigh, core.ImpactRootOrEscape
 		}
 		heuristicOnly := len(bases) == 1 && bases[0] == "path_heuristic"
+		// Programs that a user installed run as this user, from their own folder. They gain nothing by changing them.
+		account := runAs[strings.LastIndexByte(runAs, '\\')+1:]
+		if heuristicOnly && !privileged && len(writers) == 1 && strings.EqualFold(writers[0], account) {
+			return
+		}
 		if heuristicOnly {
 			severity = lowerRisk(severity)
 		}

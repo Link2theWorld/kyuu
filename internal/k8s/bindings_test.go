@@ -121,6 +121,10 @@ func TestWhoCanManageTheCluster(t *testing.T) {
 			roles:   `{"metadata":{"name":"rollouts"},"rules":[{"apiGroups":["argoproj.io"],"resources":["*"],"verbs":["*"]}]}`,
 			binding: strings.Replace(binding("rollouts", "", deployer), "cluster-admin", "rollouts", 1),
 		},
+		"everything about one secret": {
+			roles:   `{"metadata":{"name":"rotate"},"rules":[{"apiGroups":[""],"resources":["secrets"],"resourceNames":["web-tls"],"verbs":["*"]}]}`,
+			binding: strings.Replace(binding("rotate", "", deployer), "cluster-admin", "rotate", 1),
+		},
 		"another role with all rights": {
 			roles:   `{"metadata":{"name":"superuser"},"rules":[{"apiGroups":["*"],"resources":["*"],"verbs":["*"]}]}`,
 			binding: strings.Replace(binding("deploy", "", deployer), "cluster-admin", "superuser", 1),

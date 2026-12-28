@@ -24,7 +24,8 @@ type service struct {
 
 	Type        string   `json:"service_type"`
 	Ports       []int    `json:"ports"`
-	NodePorts   []int    `json:"node_ports"` // of each port, or 0
+	Protocols   []string `json:"protocols,omitempty"` // of each port: "tcp", "udp" or "sctp"
+	NodePorts   []int    `json:"node_ports"`          // of each port, or 0
 	ExternalIPs []string `json:"external_ips,omitempty"`
 	Addresses   []string `json:"load_balancer_addrs,omitempty"`
 	Sources     []string `json:"source_ranges,omitempty"` // the only ones that a load balancer lets in
@@ -53,6 +54,9 @@ func (s service) public() bool {
 	case "NodePort":
 		return true
 	case "LoadBalancer":
+		if len(s.Addresses) == 0 && s.NoNodePorts {
+			break // nothing outside the cluster leads to it
+		}
 		narrow := len(s.Sources) > 0 && !slices.ContainsFunc(s.Sources, func(r string) bool { return strings.HasSuffix(r, "/0") })
 		if !narrow && (len(s.Addresses) == 0 || !inside(s.Addresses)) {
 			return true
@@ -73,7 +77,7 @@ func evaluateExposedMgmtServices(eval core.EvalContext) ([]core.Finding, error) 
 		if isolated, _ := boolVal(fact.Data, "tunnel_isolated"); isolated || s.Name == "" || !s.public() {
 			continue
 		}
-		svc, label, ok := k8sMgmtService(s.Name, s.Ports)
+		svc, label, ok := k8sMgmtService(s.Name, s.Ports, s.Protocols)
 		if !ok {
 			continue
 		}
@@ -117,9 +121,15 @@ func evaluateExposedMgmtServices(eval core.EvalContext) ([]core.Finding, error) 
 
 // k8sMgmtService names the service behind a Kubernetes service that strangers have no business with, by a port or by
 // what the service is called.
-func k8sMgmtService(name string, ports []int) (svc core.Service, label string, ok bool) {
-	for _, p := range ports {
-		if svc, _, ok = core.FindService(core.Listener{Proto: "tcp", Port: p}); ok && (svc.Kind == core.ServiceSSH || svc.ForOwner("tcp", p, p)) {
+func k8sMgmtService(name string, ports []int, protocols []string) (svc core.Service, label string, ok bool) {
+	proto := func(i int) string {
+		if i < len(protocols) {
+			return protocols[i]
+		}
+		return "tcp"
+	}
+	for i, p := range ports {
+		if svc, _, ok = core.FindService(core.Listener{Proto: proto(i), Port: p}); ok && (svc.Kind == core.ServiceSSH || svc.ForOwner(proto(i), p, p)) {
 			name := svc.Display
 			if svc.Kind == core.ServiceSSH { // whatever program of a pod speaks it
 				name = "SSH"
@@ -128,8 +138,12 @@ func k8sMgmtService(name string, ports []int) (svc core.Service, label string, o
 		}
 	}
 	svc, ok = core.ServiceInName(name)
+	forOwner := len(ports) == 0
+	for i, p := range ports {
+		forOwner = forOwner || svc.ForOwner(proto(i), p, p) // and not the website of a Git server
+	}
 	// docker in a name says how something was built.
-	return svc, svc.Display, ok && svc.Kind != core.ServiceWeb && svc.Kind != core.ServiceSSH && svc.Slug != "docker-api"
+	return svc, svc.Display, ok && forOwner && svc.Kind != core.ServiceWeb && svc.Kind != core.ServiceSSH && svc.Slug != "docker-api"
 }
 
 // writeCloseService leaves a service to the programs in the cluster.
