@@ -2,6 +2,7 @@ package nday
 
 import (
 	"cmp"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -33,10 +34,57 @@ func CompareEcosystemVersions(ecosystem, rangeType, a, b string) int {
 	case "rpm":
 		return CompareRPMVersions(a, b)
 	}
+	if strings.EqualFold(strings.TrimSpace(ecosystem), "Packagist") {
+		return CompareComposerVersions(a, b)
+	}
 	if strings.EqualFold(rangeType, "ECOSYSTEM") && (strings.Contains(a, "+deb") || strings.Contains(b, "+deb") || strings.Contains(a, "ubuntu") || strings.Contains(b, "ubuntu")) {
 		return CompareDpkgVersions(a, b)
 	}
 	return CompareSemver(a, b)
+}
+
+var (
+	composerPart = regexp.MustCompile(`[0-9]+|[a-z]+`)
+	// composerStage has the parts of a version in letters, from the first release for tests to the patches of a finished
+	// one. Any other word is older than all of them.
+	composerStage = map[string]int{"dev": 1, "alpha": 2, "a": 2, "beta": 3, "b": 3, "rc": 4, "stable": 5, "patch": 6, "pl": 6, "p": 6}
+)
+
+// CompareComposerVersions compares versions the way Composer does: 2.4.6-beta1, 2.4.6, 2.4.6-p1, 2.4.7.
+func CompareComposerVersions(a, b string) int {
+	parts := func(v string) []string {
+		v, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(v)), "+")
+		return composerPart.FindAllString(strings.TrimPrefix(v, "v"), -1)
+	}
+	pa, pb := parts(a), parts(b)
+	for i := range max(len(pa), len(pb)) {
+		at := func(parts, other []string) string {
+			switch {
+			case i < len(parts):
+				return parts[i]
+			case isAllDigits(other[i]):
+				return "0"
+			}
+			return "stable"
+		}
+		x, y := at(pa, pb), at(pb, pa)
+		if isAllDigits(x) && isAllDigits(y) {
+			if c := compareDecimalDigitStrings(x, y); c != 0 {
+				return c
+			}
+			continue
+		}
+		stage := func(part string) int {
+			if isAllDigits(part) {
+				return composerStage["stable"]
+			}
+			return composerStage[part]
+		}
+		if c := cmp.Compare(stage(x), stage(y)); c != 0 {
+			return c
+		}
+	}
+	return 0
 }
 
 // CompareDpkgVersions implements Debian Policy Manual §5.6.12 version comparison

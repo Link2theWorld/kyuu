@@ -200,6 +200,8 @@ type ChatController interface {
 	// SetAPI tries an API key, keeps it in the vault and uses it from then on.
 	SetAPI(ctx context.Context, api ChatAPI) error
 	SetBlockingMode(ctx context.Context, mode, actor string) error
+	// SetHold takes "on" or "off": whether KYUU blocks an attacker for a short time while it asks.
+	SetHold(ctx context.Context, value, actor string) error
 	IntrusionSteps() map[string]IntrusionProgress
 	SetIntrusionStep(ctx context.Context, id string, step int, done bool, actor string) error
 	// SetIntrusionApart takes an intrusion out of its incident, or puts it back.
@@ -388,7 +390,7 @@ func (s *Server) handleAPIKey(w http.ResponseWriter, r *http.Request) {
 	s.writeHomeAfterChange(w, r)
 }
 
-// handleAPISettings serves POST /api/v1/settings/engine, model, blocking and api.
+// handleAPISettings serves POST /api/v1/settings/engine, model, blocking, hold and api.
 func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
@@ -413,6 +415,8 @@ func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 		apply = s.cfg.Chat.SetModel
 	case "blocking":
 		apply = s.cfg.Chat.SetBlockingMode
+	case "hold":
+		apply = s.cfg.Chat.SetHold
 	default:
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return

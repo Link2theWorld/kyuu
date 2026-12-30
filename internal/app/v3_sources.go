@@ -250,6 +250,9 @@ func buildV3Sources(cfg *core.Config, vault *security.Vault, httpClient *http.Cl
 			}
 			src.global = append(src.global, logs)
 		}
+		if idp.AppInventory.Enabled {
+			src.global = append(src.global, appInventorySource(idp, tenant, vault, httpClient, now))
+		}
 	}
 
 	for _, kc := range cfg.K8s.Clusters {

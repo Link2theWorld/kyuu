@@ -299,11 +299,13 @@ flowchart LR
 The commands that KYUU proposes for a Linux server are tried on real systems first: does the problem go away, does the service still work, can you still log in, does the undo work. [See the results](docs/FIXES.md).
 
 ### 1. Reachable N-day exposure
-- Offline OSV (with the advisories of Debian, Ubuntu, Red Hat, Rocky Linux, AlmaLinux, and Alpine), CISA KEV, and FIRST EPSS matching using `dpkg`, `apk`, `rpm`, and SemVer comparators.
+- Offline OSV (with the advisories of Debian, Ubuntu, Red Hat, Rocky Linux, AlmaLinux, and Alpine), CISA KEV, and FIRST EPSS matching using `dpkg`, `apk`, `rpm`, Composer, and SemVer comparators.
 - Deterministic reachability ladder across socket binds, Docker port maps, host firewalls, reverse-proxy routes, Tailscale/WireGuard/Cloudflare Tunnels, Cloudflare proxy state, and cloud security groups.
 - Top-5 push cap (with every CISA KEV + publicly reachable finding always pushed) plus Caddy/Nginx/Cloudflare WAF virtual-patch drafts (`kyuu audit --mitigation-draft <id>`).
-- `kyuu intel sync` refreshes the bundled intelligence into `.kyuu/intel`: the CISA KEV catalog, OSV advisories for self-hosted AI packages (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector), and FIRST EPSS scores for CVEs already known locally. `--inventory` adds the packages found by local scans to the OSV query and sends the system versions and that package list to the OSV API. Without it, packages are only compared with the bundled advisories. An audit lists under `Not read` which software of a server nobody compared, and which systems get no advisories, such as Ubuntu 20.04 and CentOS 9. Audit summaries show `Intel <n> d old` once intelligence is older than 7 days; `kyuu intel status` shows each feed.
+- `kyuu intel sync` refreshes the bundled intelligence into `.kyuu/intel`: the CISA KEV catalog, OSV advisories for self-hosted AI packages (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector) and web shops (Magento, WooCommerce, PrestaShop), and FIRST EPSS scores for CVEs already known locally. `--inventory` adds the packages found by local scans to the OSV query and sends the system versions and that package list to the OSV API. Without it, packages are only compared with the bundled advisories. An audit lists under `Not read` which software of a server nobody compared, and which systems get no advisories, such as Ubuntu 20.04 and CentOS 9. Audit summaries show `Intel <n> d old` once intelligence is older than 7 days; `kyuu intel status` shows each feed.
 - Versions of self-hosted AI services come from container image tags (`ghcr.io/berriai/litellm:main-v1.55.3`) and, at L0, from the LiteLLM version header or the opt-in `--enable-version-probe` requests.
+- Magento Open Source, Adobe Commerce, WooCommerce, PrestaShop, and the packages in `composer.lock`, in the directories of the websites that nginx and Apache serve. Two patches of Adobe that leave the version as it is, for CVE-2026-75650 and CVE-2026-48356, are recognized by their code. Other patches of that kind are not. `kyuu ci` and local scans of a repository do not read `composer.lock`.
+- nginx and Apache websites that run PHP scripts from the upload directory of Magento, WordPress, or PrestaShop (`proxy.scripts_in_uploads`). When the settings leave it open whether a script runs, nothing is reported. Caddy is not checked.
 
 ### 2. Shadow accounts, credentials & identity cross-audit
 - Audits host accounts, `sudoers`, `docker`-group membership, login history, and orphan SSH keys.
@@ -311,7 +313,8 @@ The commands that KYUU proposes for a Linux server are tried on real systems fir
 - Credential files of AI tools and cloud CLIs (`secrets.credential_file`): Claude Code, Codex, MCP client configs (Cursor, VS Code, Claude Desktop, Windsurf), gcloud, AWS, Azure, OCI, kubeconfig (including k3s), `~/.git-credentials`, and unencrypted SSH keys. LiteLLM-style gateway `config.yaml` files are checked for a plaintext or default master key and provider keys (`secrets.llm_gateway_key`); `os.environ/...` counts as a reference. Key names, file mode, owner, age, and a fingerprint are computed on the host. A file is reported when every account or an internet-facing AI service can read it. Hosts onboarded earlier need `kyuu-target-init.sh` re-run to install the updated collector.
 - A key counts as orphaned only against a trust baseline (`--github-user`, `--trusted-key`, or Org import). Without one, keys are reported once per host as unverified. Removal commands match the key itself, never its comment.
 - Cross-correlates GitHub Org, GitLab Group, Google Workspace, Microsoft Entra ID, and Okta offboarding against host SSH keys and cloud IAM keys into one path (`identity.offboarded_user_active_credential`).
-- Sign-in logs (off by default, `cloud.idps[].sign_in_logs`): password spraying, sign-ins after a spray, service principal misuse, and credentials added to applications in Entra ID and Okta. Needs an extra read permission; Entra ID also needs a P1 license.
+- Sign-in logs (off by default, `cloud.idps[].sign_in_logs`): password spraying, sign-ins after a spray, service principal misuse, and credentials added to applications in Entra ID and Okta, and for Entra ID applications that sign in with a valid key from a new network. Needs an extra read permission; Entra ID also needs a P1 license.
+- Applications of Entra ID (off by default, `cloud.idps[].app_inventory`): which company runs each one, its permissions, keys and last sign-in, listed by `kyuu show --apps`. Needs `Application.Read.All`.
 - Active Directory (v0.5, `ad.domains`): privileged groups, stale and weak privileged accounts, Kerberoastable and AS-REP roastable accounts, unconstrained delegation, krbtgt password age, machine account quota, LAPS coverage, password policy, DES-only Kerberos, Protected Users, and disabled AD accounts that still hold SSH keys on hosts. Read-only LDAP with a regular domain user: bind and search only. `kyuu ad check` tests the connection and bind.
 
 ### 3. Egress audit & outbound allowlists
@@ -382,7 +385,7 @@ A network probe alone (`kyuu defend <ip>` without host access) assesses ZT-02 on
 | `block_sources` | More than 12 sources of one attack within an hour, or a flood | The same holds for each address. A flood always asks once |
 | `disable_chat_ui_item`, `block_gateway_key` | Backdoored Open WebUI tool or function, LiteLLM key minted by an unlisted creator | CRITICAL and reversible |
 
-Other actions wait 24 hours for approval, and without `mode: auto` every action does. External decoy hits, self-tests, and public secret scanners never produce an action. Postgres and SMTP decoy logins are blocked only when `kyuu serve` answers them (`--postgres`, `--smtp`), not `kyuu trap listen`.
+Other actions wait 24 hours for approval, and without `mode: auto` every action does. With `hold: 15m`, KYUU blocks a sure attacker for that time while it waits, see [Block first, then ask](docs/AGENTIC_DEFENSE.md#block-first-then-ask). External decoy hits, self-tests, and public secret scanners never produce an action. Postgres and SMTP decoy logins are blocked only when `kyuu serve` answers them (`--postgres`, `--smtp`), not `kyuu trap listen`.
 
 The anti-lockout guard does not block SSH ports, the KYUU host, target addresses, `allow_cidrs`, loopback, link-local, or multicast ranges, refuses networks wider than IPv4 /8 or IPv6 /32, and does not cut off `cloudflare.com` or `cfargotunnel.com`. The host script checks SSH ports, protected ranges, network width, and the address of its own SSH session again.
 
@@ -431,6 +434,7 @@ enforcement:
 ./kyuu enforce rollback enf_0123456789ab
 ./kyuu enforce rollback 203.0.113.7        # lets one address go, also from a list
 ./kyuu enforce owners   # your addresses, and those of many visitors
+./kyuu enforce hold on  # block a sure attacker for 15 minutes while KYUU waits for your answer
 ./kyuu enforce off      # observe mode, roll back every action, remove the rules of KYUU
 ./kyuu enforce on
 ```
@@ -471,6 +475,10 @@ The configuration of each site has to read that directory:
 - nginx, in the `server` block: `include /etc/nginx/kyuu-waf.d/*.conf;`
 - nginx, in the `http` block: `include /etc/nginx/kyuu-waf.d/*.limit;`, for [limits on one page](docs/AGENTIC_DEFENSE.md#a-page-that-thousands-of-networks-attack)
 - Caddy, in the site block: `import /etc/caddy/kyuu-waf.d/*.caddy`
+
+A client that is blocked on every page gets status 429 with `Retry-After`, the seconds until the block ends.
+
+**A decoy site in place of a block (optional).** With `decoy: 127.0.0.1:18080`, KYUU sends a sure attacker of the website to `kyuu tarpit` instead of blocking it. Cost: if KYUU is wrong, that visitor sees made-up pages until the rule ends. Details in [An attacker sees a decoy site](docs/AGENTIC_DEFENSE.md#an-attacker-sees-a-decoy-site).
 
 KYUU checks the configuration, reloads the proxy, and gives the rule files the owner and the mode of `config_path`. It refuses a rule that the proxy does not read or could never match. Both end a rule by themselves; `kyuu serve` then removes its file.
 
@@ -763,6 +771,7 @@ kyuu audit [--only-new] [--notify] [--no-notify]
            [--create-jira-issue <id> --jira-project <key>] [--mitigation-draft <id>]
 
 kyuu show [--json]
+kyuu show --apps [--json]
 kyuu show <id> [--ai] [--json] [--accept --expires <dur|RFC3339>] [--allowlist [--expires <dur|RFC3339>]]
 kyuu trap plan [--output-dir <dir>] [--callback-mode <cloudflare_worker|thinkst_canarytokens|direct_serve|protocol_listener>] [--callback-url <url>]
 kyuu trap test [--trap-id <id>] [--callback-url <url>]
@@ -772,7 +781,7 @@ kyuu trap inference list [--limit <n>] | show <id> | summary | delete <id>|--all
 kyuu egress [--output-dir <dir>] [--window <dur>] [--enable-rdap]
 kyuu approve --ip <ip> --approver <id> [--action <managed_challenge|block>] [--ttl <dur>] [--submit-crowdsec]
 kyuu chatops [--listen <addr>] [--slack-socket] [--discord-gateway]
-kyuu enforce status | list [--pending|--active] [--limit <n>] | approve <id> | deny <id> | rollback <id> [--mistake] | owners [add|remove <ip-or-cidr>] | off | on [--json]
+kyuu enforce status | list [--pending|--active] [--limit <n>] | approve <id> | deny <id> | rollback <id> [--mistake] | owners [add|remove <ip-or-cidr>] | hold on|off | off | on [--json]
 kyuu abuse prepare [--from-access-log <path>] [--from-ssh-log <path>] [--since <dur>] | list | show <id> | send <id>...|--all | done <id>... | drop <id>... | check [--new-key] [--json]
 kyuu ci [--repo <dir>] [--exclude <csv>] [--fail-on <CRITICAL|HIGH|MEDIUM>] [--export-sarif <path>] [--sbom <path>]
 kyuu serve [--listen <addr>] [--interval <dur>] [--once] [--flush-recon] [--dashboard] [--dashboard-addr <addr>] [--dashboard-interactive] [--chatops] [--postgres <addr|off>] [--smtp <addr|off>] [--auto-contain <observe|dry-run|auto>]
@@ -781,6 +790,9 @@ kyuu mcp [--stdio | --listen <loopback-addr>] [--storage-root <dir>]
 kyuu ad check [--domain <id>]
 kyuu vault set <key> | list | delete <key>
 kyuu tarpit [--listen <addr>] [--db <path>] [--daily-token-budget <int>] [--per-ip-rpm <int>] [--fake-console --fake-console-accept <list> [--decoy-credentials-file <path>]]
+             [--like <file>] [--client-ip-header <name>]
+kyuu tarpit learn <url> [--out <file>]
+kyuu tarpit entries [--db <path>] [--seed-file <path>] [--json]
 kyuu tarpit trace [--db <path>] [--seed-file <path>] [--file <path>|-] [--json] [<text>]
 kyuu tarpit decoy-hashes [--out <path>]
 kyuu ask "<query>" [--limit <n>] [--json] [--provider <cli>] [--llm-model <model>]
@@ -826,7 +838,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | `storage` | v0.1 | `db_path`, `vault_path`, `ledger_path`, `intel_dir`, `retention_days` (default `90`) |
 | `egress` | v0.2 | `enabled`, `window`, `long_connection_threshold`, `suspicious_ports`, `infra_containers`, `approved_persistent_domains`, `approved_persistent_processes`, `approved_buckets`, `approved_endpoints`, `malicious_ips`, `malicious_domains`, `dns_resolvers`, `newly_registered_domain` (`enabled` [default `false`], `max_age_days`, `rdap_base_url`), `oob_services` (`extra[]` [`name`, `kind`, `domains`], `exempt[]`) |
 | `cloudflare` | v0.2 | `enabled`, `api_base_url`, `read_only_token_vault_ref`, `zone_ids`, `waf` (`enabled` [default `false`], `zone_id`, `waf_token_vault_ref`, `allowed_approvers`, `default_action`, `default_ttl`, `behavior_rules` [`enabled` (default `false`), `match_on` (`path_and_client` / `ja4` / `asn`; required), `action`, `ttl`, `max_active` (default `3`)]), `crowdsec` (`enabled` [default `false`], `lapi_url`, `machine_id`, `password_vault_ref`, `token_vault_ref`, `scenario`) |
-| `cloud` | v0.2–v0.3 | `accounts[]` (`id`, `provider` [`aws` / `hetzner` / `digitalocean` / `vultr` / `gcp`], `account_id`, `region`, `token_vault_ref`, `access_key_id_vault_ref`, `secret_key_vault_ref`, `session_token_vault_ref`), `orgs[]` (`provider` [`github` / `gitlab`], `name`, `token_vault_ref`, `pull_member_ssh_keys`), `idps[]` (`provider` [`google_workspace` / `entra_id` / `okta`], `customer`, `domain`, `tenant_id`, `org_name`, `token_vault_ref`, `sign_in_logs` [`enabled` (default `false`), `lookback`, `max_events`, `service_principals_beta`, `thresholds`]) |
+| `cloud` | v0.2–v0.3 | `accounts[]` (`id`, `provider` [`aws` / `hetzner` / `digitalocean` / `vultr` / `gcp`], `account_id`, `region`, `token_vault_ref`, `access_key_id_vault_ref`, `secret_key_vault_ref`, `session_token_vault_ref`), `orgs[]` (`provider` [`github` / `gitlab`], `name`, `token_vault_ref`, `pull_member_ssh_keys`), `idps[]` (`provider` [`google_workspace` / `entra_id` / `okta`], `customer`, `domain`, `tenant_id`, `org_name`, `token_vault_ref`, `sign_in_logs` [`enabled` (default `false`), `lookback`, `max_events`, `service_principals_beta`, `thresholds`], `app_inventory` [`enabled` (default `false`), `entra_id` only]) |
 | `k8s` | v0.3 | `clusters[]` (`id`, `server_url`, `token_vault_ref`, `service_account_token_path`, `ca_cert_path`, `kubeconfig_path`) |
 | `zero_trust` | v0.2–v0.3 | `east_west` (`enabled` [default `false`], `source_node`, `timeout_seconds`, `targets[]` [`host`, `port`, `service`, `kind`]), `static_auth` (`enabled` [default `false`], `paths[]`) |
 | `ticketing` | v0.2–v0.3 | `linear` (`team_id`, `api_key_vault_ref`, `endpoint`, `done_state_id`, `minimum_severity`), `gitlab` (`base_url`, `project_id`, `token_vault_ref`, `confidential`), `jira` (`base_url`, `project_key`, `issue_type`, `email`, `token_vault_ref`) |
@@ -838,7 +850,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | `offline_facts` | v0.2 | `paths[]` (pre-collected JSON fact snapshots for air-gapped environments or fixtures) |
 | `traps` | v0.5 | `value_kinds` (default `http`; `postgres` and `smtp` are added when a listener host is set), `proxy_routes`, `per_source_values` (default `false`), `decoy_depth` (default `false`, needs `per_source_values`), `protocol_listener` (`public_host`, `postgres_addr`, `smtp_addr`, `postgres_port`, `smtp_port`, `max_conns`, `daily_bytes`), `inference_decoy` (`enabled` [default `false`], `modes` [`openai` / `ollama`; required], `capture` [`metadata` / `full`; required], `listen_addr`, `public_base_url`, `trusted_proxies`, `retention_days` [default `14`], `max_request_bytes`, `daily_bytes`, `max_conns`, `responder` [`builtin` / `llm`], `llm_daily_tokens`, `openai_models`, `ollama_models`) |
 | `ad` | v0.5 | `domains[]` (`id`, `ldap_url`, `start_tls`, `allow_plaintext`, `base_dn`, `bind_dn`, `password_vault_ref`, `ca_cert_path`, `timeout` [default `30s`], `page_size` [default `500`]); `ldap://` needs `start_tls: true` or `allow_plaintext: true` |
-| `enforcement` | v0.5 | `mode` (`approve_only` [default] / `auto` / `observe` / `dry_run`; the web console can switch to a stricter mode, never a looser one; `auto_defense` does no more than this either), `rules` (`allow`, `ask`, `deny`: `kind`, `kind(arg)`, or `kind(arg@target)` with `*` and `?`), `allow_cidrs`, `default_ttl` (default `24h`), `max_ttl` (default and limit `168h`), `approval_ttl` (default `24h`), `ai_apps[]` (`id`, `type` [`open_webui` / `litellm`], `target_id`, `base_url`, `api_key_vault_ref`, `ca_cert_path`), `local_waf` (`enabled` [default `false`], `engine` [`auto` (default) / `nginx` / `caddy`], `snippet_dir`, `config_path`, `binary_path`) |
+| `enforcement` | v0.5 | `mode` (`approve_only` [default] / `auto` / `observe` / `dry_run`; the web console can switch to a stricter mode, never a looser one; `auto_defense` does no more than this either), `rules` (`allow`, `ask`, `deny`: `kind`, `kind(arg)`, or `kind(arg@target)` with `*` and `?`), `allow_cidrs`, `default_ttl` (default `24h`), `max_ttl` (default and limit `168h`), `approval_ttl` (default `24h`), `hold` (`5m` to `1h`, or `off` [default]), `ai_apps[]` (`id`, `type` [`open_webui` / `litellm`], `target_id`, `base_url`, `api_key_vault_ref`, `ca_cert_path`), `local_waf` (`enabled` [default `false`], `engine` [`auto` (default) / `nginx` / `caddy`], `snippet_dir`, `config_path`, `binary_path`, `decoy` [address of the decoy site; default empty]) |
 
 </details>
 

@@ -67,7 +67,7 @@ func TestBuildBehaviorRulesExpressions(t *testing.T) {
 		{
 			name: "offensive header and sign-in path", kind: core.BehaviorMatchPathAndClient,
 			events: []BehaviorEvent{behaviorEvent("/login", testBrowserUA, "offensive_tool_header")},
-			want:   host + `lower(http.request.uri.path) in {"/login"} and (any(lower(http.request.headers.names[*])[*] == "x-artx-key") or any(lower(http.request.headers.names[*])[*] == "x-implant-token")) and ` + botExclusion,
+			want:   host + `lower(http.request.uri.path) in {"/login"} and (any(lower(http.request.headers.names[*])[*] == "x-artx-key") or any(lower(http.request.headers.names[*])[*] == "x-cairn-worker") or any(lower(http.request.headers.names[*])[*] == "x-implant-token")) and ` + botExclusion,
 		},
 		{
 			name: "tool product and paths from two addresses", kind: core.BehaviorMatchPathAndClient,

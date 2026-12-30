@@ -204,6 +204,8 @@ func defaultMITREForRule(ruleID string) []string {
 		return []string{"T1059"}
 	case RuleWebrootScriptID, RuleDatabaseLogInWebrootID, RuleWindowsWebScriptID:
 		return []string{"T1505.003"}
+	case RulePaymentPageScriptID:
+		return []string{"T1056.003"}
 	case RuleAgentProbeArtifactID, RuleWindowsProbeArtifactID:
 		return []string{"T1105"}
 	case RuleTunnelToolID:

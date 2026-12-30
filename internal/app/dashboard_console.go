@@ -122,6 +122,7 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 		snap.ConfiguredMode, snap.LimitMode = string(rep.ConfiguredMode), string(rep.LimitMode)
 		snap.EffectiveMode = string(rep.EffectiveMode)
 		snap.Stopped = rep.Stopped
+		snap.Hold, snap.HoldChoice = rep.Hold, rep.HoldChoice
 		if rep.EffectiveMode == containment.ModeApproveOnly { // no other mode needs an answer
 			snap.Answers = rep.Answers
 		}

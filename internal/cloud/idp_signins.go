@@ -81,7 +81,8 @@ type SignInLogCollectorConfig struct {
 }
 
 // SignInLogCollector reads sign-in and audit logs with GET requests, runs the sign-in detections in memory,
-// and returns one fact per detection. Log events are not stored.
+// and returns one fact per detection, and one per service principal with the networks it signed in from. Log
+// events are not stored.
 type SignInLogCollector struct {
 	cfg SignInLogCollectorConfig
 }
@@ -225,11 +226,13 @@ func (c *SignInLogCollector) Collect(ctx context.Context, target core.TargetConf
 	}
 	data.since = s.since
 	found := detectSignInThreats(data, c.cfg.Settings)
+	tenant = cleanLogText(tenant, 128)
 	facts := found.facts(c.ID(), targetID, map[string]any{
 		"provider":       c.cfg.Provider,
-		"tenant_id":      cleanLogText(tenant, 128),
+		"tenant_id":      tenant,
 		"lookback_hours": int(c.cfg.Settings.Lookback / time.Hour),
 	})
+	facts = append(facts, appNetworkFacts(c.ID(), targetID, observeAppNetworks(data.apps, c.cfg.Provider, tenant), now)...)
 	for i := range facts {
 		facts[i].CollectedAt = now
 	}
@@ -608,6 +611,9 @@ type graphSignIn struct {
 	AutonomousSystemNumber int64  `json:"autonomousSystemNumber"` // beta only
 	ServicePrincipalID     string `json:"servicePrincipalId"`     // beta only
 	ServicePrincipalName   string `json:"servicePrincipalName"`   // beta only
+	AppOwnerTenantID       string `json:"appOwnerTenantId"`       // beta only
+	CredentialType         string `json:"clientCredentialType"`   // beta only
+	CredentialKeyID        string `json:"servicePrincipalCredentialKeyId"`
 	Status                 struct {
 		ErrorCode int64 `json:"errorCode"`
 	} `json:"status"`
@@ -765,6 +771,9 @@ func (s *signInSession) graphSignIns(dst *[]signInEvent, servicePrincipals bool)
 				ev.user = identityKey(firstNonEmpty(it.AppID, it.ServicePrincipalID))
 				ev.userID = it.ServicePrincipalID
 				ev.name = s.intern(cleanLogText(firstNonEmpty(it.ServicePrincipalName, it.AppDisplayName, it.AppID), 128))
+				ev.owner = s.intern(identityKey(it.AppOwnerTenantID))
+				ev.keyless = it.CredentialType == "federatedIdentityCredential" || it.CredentialType == "managedIdentity"
+				ev.keyID = s.intern(safeID(it.CredentialKeyID))
 			} else {
 				if ev.outcome = entraOutcome(code); ev.outcome == 0 {
 					continue

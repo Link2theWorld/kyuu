@@ -2048,6 +2048,10 @@ function Write-KyuuWebFiles {
             foreach ($e in [System.IO.Directory]::GetFileSystemEntries($d, 'artex-probe-*')) {
                 if ($probes.Count -lt 100) { $probes.Add($e) }
             }
+            if ($d -ceq $env:ProgramData) { continue }
+            foreach ($e in [System.IO.Directory]::GetFileSystemEntries($d, 'zz*')) {
+                if ($probes.Count -lt 100 -and [System.IO.Path]::GetFileName($e) -cmatch '^zz[0-9]{3,8}[_-]?(probe|cfg|perm)(\.[a-z0-9]{1,5})?$') { $probes.Add($e) }
+            }
         } catch {
             Set-KyuuPartial (Get-KyuuErrorKind $_)
         }

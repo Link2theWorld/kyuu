@@ -41,6 +41,17 @@ const T = {
   'n:sites': ['网站', 'the sites', '사이트', 'サイト'],
   'n:logins': ['谁正登录着', 'who is logged in', '로그인 중인 사람', 'ログイン中の人'],
 
+  // A short block while a person decides
+  hold: ['先封 {n} 分钟再问', 'Block for {n} minutes, then ask', '{n}분 먼저 차단하고 확인', '{n} 分ブロックしてから確認'],
+  holdCost: ['看准的攻击先封，同时问你。认错的话，对方有一阵打不开网站。', 'Clear attacks are blocked while KYUU asks you. If it is wrong, that visitor cannot open the site for a while.', '확실한 공격은 먼저 차단하고 물어봅니다. 잘못 짚으면 그 방문자는 잠시 사이트를 열 수 없습니다.', '明らかな攻撃は先にブロックして確認します。誤りの場合、その訪問者はしばらくサイトを開けません。'],
+  on: ['开', 'On', '켬', 'オン'],
+  off: ['关', 'Off', '끔', 'オフ'],
+  held: ['已经先封着，{time}自动解除', 'Blocked for now. It lifts {time}', '우선 차단됨, {time} 자동 해제', '先にブロック中、{time}に自動解除'],
+  holding: ['等你决定时先封着', 'Blocked while you decide', '결정하는 동안 차단 중', '決定を待つ間ブロック中'],
+
+  // A client that sees the decoy site
+  decoyCost: ['认错的话，这位访客看到的是假内容，直到解除。', 'If it is wrong, that visitor sees made-up pages until it ends.', '잘못 짚으면 그 방문자는 해제될 때까지 가짜 내용을 봅니다.', '誤りの場合、その訪問者には解除まで偽の内容が表示されます。'],
+
   // Why an action was wrong
   'e:mistake': ['封错了，已撤回', 'Blocked by mistake, undone', '잘못 차단하여 되돌림', '誤ったブロックのため取り消し'],
   'e:owner': ['是你的地址，已撤回', 'Your address, undone', '내 주소여서 되돌림', 'あなたのアドレスのため取り消し'],
@@ -208,11 +219,20 @@ export function lines(t, a, when) {
     ? join([say(t, a.state), unsettled(a) && a.failure && failure(t, a.failure, a.target_id)])
     : a.expires_at && t('lifts', { time: when(a.expires_at) });
   const skipped = (a.not_checked || []).map((n) => about(t, 'n', n)).join(t.at % 3 ? ', ' : '、');
-  return [state, because(t, a), skipped && say(t, 'skipped', { list: skipped })].filter(Boolean).map((x) => html`<small>${x}</small>`);
+  return [a.hold && say(t, 'holding'), state, because(t, a), skipped && say(t, 'skipped', { list: skipped })].filter(Boolean).map((x) => html`<small>${x}</small>`);
+}
+
+// Until when the source of a request is blocked already.
+export const held = (t, a, when) => a.held_until && say(t, 'held', { time: when(a.held_until) });
+// Whether KYUU blocks for a short time before it asks. Where it may not, kyuu.yaml has to say so.
+export function hold(t, { interactive, blocking: b }) {
+  if (b.mode !== 'approve_only' || !b.enabled || !b.hold && !b.hold_choice) return '';
+  const button = (v) => html`<button class="seg" data-hold="${v}" aria-pressed="${b.hold === (v === 'on')}"${interactive ? '' : ' disabled'}>${say(t, v)}</button>`;
+  return html`<div class="hold"><span><b>${say(t, 'hold', { n: b.hold_for })}</b><small class="muted">${say(t, 'holdCost')}</small></span><div class="segs">${['on', 'off'].map(button)}</div></div>`;
 }
 
 // What a rule about one page costs its visitors.
-export const cost = (t, a) => (a.page_rule ? [about(t, 'p', a.page_rule.engine, a.page_rule), a.page_rule.seen && say(t, 'p:seen', a.page_rule), say(t, 'p:lasts', a.page_rule)].filter(Boolean) : []);
+export const cost = (t, a) => (a.decoy ? [say(t, 'decoyCost')] : a.page_rule ? [about(t, 'p', a.page_rule.engine, a.page_rule), a.page_rule.seen && say(t, 'p:seen', a.page_rule), say(t, 'p:lasts', a.page_rule)].filter(Boolean) : []);
 
 // The addresses of a list.
 export const addresses = (t, a) => a.sources?.length > 1 && html`<details data-fold="${a.id} list"><summary>${say(t, 'showAll')}</summary><p>${a.sources.join(t.at % 3 ? ', ' : '、')}${a.count > a.sources.length ? html` ${t('more', { n: a.count - a.sources.length })}` : ''}</p></details>`;

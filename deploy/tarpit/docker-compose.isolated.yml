@@ -41,6 +41,10 @@ services:
       # KYUU_TARPIT_FAKE_CONSOLE: "1"
       # KYUU_TARPIT_FAKE_CONSOLE_ACCEPT: ""
       # KYUU_TARPIT_DECOY_CREDENTIALS_FILE: "/var/lib/kyuu-tarpit/decoy-hashes"
+      # Answer like the website next to it, with the file of `kyuu tarpit learn` in the tarpit_data volume. The proxy has to
+      # set X-Real-IP on every request.
+      # KYUU_TARPIT_LIKE: "/var/lib/kyuu-tarpit/look.json"
+      # KYUU_TARPIT_CLIENT_IP_HEADER: "X-Real-IP"
     ports:
       - "127.0.0.1:18080:8080"
     tmpfs:

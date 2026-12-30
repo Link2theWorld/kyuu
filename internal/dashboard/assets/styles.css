@@ -327,6 +327,9 @@ summary.row::-webkit-details-marker { display: none; }
 .segs .seg:hover::after { background: var(--inset); }
 .segs .seg[aria-pressed="true"]::before { z-index: -1; background: var(--accent); }
 [data-theme="dark"] .seg[aria-pressed="true"] { color: #2b0a19; }
+.hold { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-top: 16px; }
+.hold > span { flex: 1 1 260px; display: grid; gap: 4px; }
+.hold small { font-size: 14px; }
 
 /* Steps */
 .step { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 58px; padding: 8px 0; text-align: left; font-size: 16px; font-weight: 600; }

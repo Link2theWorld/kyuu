@@ -375,8 +375,14 @@ var (
 
 // newSite chooses the public appearance of the deployment that owns the catalog key.
 func (c *TemplateCatalog) newSite() site {
+	fw := frameworks[c.num("framework")%uint64(len(frameworks))]
+	if c.look != nil {
+		if of, ok := c.look.framework(); ok {
+			fw = of
+		}
+	}
 	s := site{
-		fw:           frameworks[c.num("framework")%uint64(len(frameworks))],
+		fw:           fw,
 		product:      c.pick("product-noun", productNouns...) + " " + c.pick("product-kind", productKinds...),
 		version:      fmt.Sprintf("%d.%d.%d", 1+c.num("ver-major")%6, c.num("ver-minor")%24, c.num("ver-patch")%16),
 		apiPrefix:    c.pick("api-prefix", "/api/v1", "/api/v2", "/api/v3", "/api", "/v1", "/v2"),

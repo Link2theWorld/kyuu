@@ -432,6 +432,7 @@ async function change(b, k) {
   else if (k.upkeep) await settings.click(k.upkeep);
   else if (k.engine) setHome(await api('settings/engine', { value: k.engine }));
   else if ('model' in k) setHome(await api('settings/model', { value: k.model }));
+  else if (k.hold) setHome(await api('settings/hold', { value: k.hold }));
   else {
     // Watch only drops every block, in effect or waiting.
     const lost = d.blocking.active + d.blocking.waiting;
@@ -594,7 +595,7 @@ document.addEventListener('click', async (e) => {
   else if (k.foreign) ui.foreign.delete(k.foreign) || ui.foreign.add(k.foreign);
   else if (k.urgency) ui.urgency = ui.urgency === k.urgency ? 'all' : k.urgency;
   else if (k.span) ui.span = k.span;
-  else if (k.mode || k.engine || 'model' in k || k.verb || k.step || k.apart || k.abuse || k.mine || k.upkeep || 'audit' in k || 'owner' in k) {
+  else if (k.mode || k.engine || 'model' in k || k.verb || k.step || k.apart || k.abuse || k.mine || k.upkeep || k.hold || 'audit' in k || 'owner' in k) {
     if (b.ariaDisabled === 'true' || !(await act(b, () => change(b, k)))) return;
   }
   else if (k.copy) {

@@ -35,6 +35,7 @@ const (
 	TemplateProxyRejectBareIPTLS        = "PROXY-01/nginx-ssl-reject-handshake"
 	TemplateProxyHideVersion            = "PROXY-02/hide-version"
 	TemplateProxyVisitorAddress         = "PROXY-03/visitor-address"
+	TemplateProxyRefuseScripts          = "PROXY-04/refuse-scripts-in-uploads"
 	TemplateReconHideMetadata           = "RECON-01/hide-api-description"
 	TemplateReconRemoveSourceMaps       = "RECON-02/remove-public-source-maps"
 	TemplateReconRotateBundleKey        = "RECON-03/rotate-bundle-key"
@@ -71,6 +72,7 @@ const (
 	TemplateFoundTool                   = "DFIR-18/review-tunnel-or-remote-control-tool"
 	TemplateDisguisedProgram            = "DFIR-19/capture-disguised-process"
 	TemplateFoundModelAPI               = "DFIR-20/review-model-api-connection"
+	TemplatePageScript                  = "DFIR-21/restore-page-from-release"
 	TemplateKeepChange                  = "FIX-01/keep-change"
 )
 
@@ -148,6 +150,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateProxyRejectBareIPTLS, render: renderRejectBareIPTLS},
 		hostTemplate{id: TemplateProxyHideVersion, render: renderHideVersion},
 		hostTemplate{id: TemplateProxyVisitorAddress, render: renderVisitorAddress},
+		dynamicTemplate{id: TemplateProxyRefuseScripts, render: renderRefuseScripts},
 		dynamicTemplate{id: TemplateReconHideMetadata, render: renderPublicDocs},
 		dynamicTemplate{id: TemplateReconRemoveSourceMaps, render: renderSourceMaps},
 		dynamicTemplate{id: TemplateReconRotateBundleKey, render: renderBundleKey},
@@ -184,6 +187,7 @@ func BuiltinTemplates() []core.RemediationTemplate {
 		hostTemplate{id: TemplateFoundTool, render: renderFoundTool},
 		hostTemplate{id: TemplateDisguisedProgram, render: renderPauseProgram},
 		hostTemplate{id: TemplateFoundModelAPI, render: renderFoundModelAPI},
+		dynamicTemplate{id: TemplatePageScript, render: renderPageScript},
 		hostTemplate{id: TemplateKeepChange, render: renderKeepChange},
 	}
 }
@@ -268,6 +272,8 @@ func DefaultTemplateIDForFinding(f core.Finding) string {
 		return TemplateProxyHideVersion
 	case "proxy.visitors_hidden":
 		return TemplateProxyVisitorAddress
+	case "proxy.scripts_in_uploads":
+		return TemplateProxyRefuseScripts
 	default:
 		if f.Vuln != nil {
 			if f.Asset.Scope == core.AssetScopeRepo {
@@ -501,6 +507,8 @@ func FormatExplanation(f core.Finding) string {
 		parts = append(parts, fmt.Sprintf("%s on %s sends its version with every answer.", f.Asset.Name, hostOrTarget(f)))
 	case "proxy.visitors_hidden":
 		parts = append(parts, fmt.Sprintf("The log of %s on %s has the address of a proxy in place of the visitors'.", f.Asset.Name, hostOrTarget(f)))
+	case "proxy.scripts_in_uploads":
+		parts = append(parts, fmt.Sprintf("%s on %s runs scripts from a directory for uploads.", f.Asset.Name, hostOrTarget(f)))
 	case "network.nonstandard_origin_api_exposed":
 		port := paramOrDefault(DefaultParamsForFinding(f), "port", "8443")
 		parts = append(parts, fmt.Sprintf("Non-standard origin port %s on %s is directly reachable from the public internet, bypassing CDN WAF controls.", port, hostOrTarget(f)))

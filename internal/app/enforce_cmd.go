@@ -378,6 +378,33 @@ func RunEnforceOn(ctx context.Context, g GlobalOptions, opts EnforceOptions) (*E
 	return res, err
 }
 
+// RunEnforceHold switches the short block on or off that KYUU makes while it asks.
+func RunEnforceHold(ctx context.Context, g GlobalOptions, on bool, opts EnforceOptions) (*EnforceStatus, error) {
+	rt, err := openEnforcement(g, opts, true)
+	if err != nil {
+		return nil, err
+	}
+	defer rt.Close()
+	if err := rt.enforcer.SetHold(ctx, on, opts.actor()); err != nil {
+		return nil, err
+	}
+	rep, err := rt.enforcer.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rep.Edge, rep.AIApps = rt.edge, rt.aiApps
+	res := &EnforceStatus{EnforcementStatusReport: rep, Rules: rt.cfg.Enforcement.Rules}
+	if opts.JSON {
+		return res, writeIndentedJSON(g.stdout(), res)
+	}
+	line := " Hold off · KYUU only asks\n"
+	if rep.Hold != "" {
+		line = fmt.Sprintf(" Hold on · an attacker is blocked for %s while KYUU asks. A visitor taken for one stays outside until then\n", rep.Hold)
+	}
+	_, err = fmt.Fprint(g.stdout(), line)
+	return res, err
+}
+
 // enforceModeLine says at the start of kyuu serve who decides about a block.
 func enforceModeLine(ctx context.Context, cfg *core.Config, rt *enforcementRuntime) string {
 	mode, err := rt.enforcer.EffectiveMode(ctx)
@@ -389,6 +416,9 @@ func enforceModeLine(ctx context.Context, cfg *core.Config, rt *enforcementRunti
 		line += ", enforcement.mode is not set"
 	}
 	if mode == containment.ModeApproveOnly {
+		if life, err := rt.enforcer.Hold(ctx); err == nil && life > 0 {
+			return line + " · an attacker is blocked for " + containment.HoldText(life) + " while a person decides"
+		}
 		line += " · every block waits for approval"
 	}
 	return line
@@ -400,6 +430,9 @@ func renderEnforceStatus(s *EnforceStatus) string {
 		fmt.Fprintf(&b, " KYUU enforce · stopped · mode observe · configured %s · resume with kyuu enforce on\n", s.ConfiguredMode)
 	} else {
 		fmt.Fprintf(&b, " KYUU enforce · mode %s\n", s.EffectiveMode)
+	}
+	if s.Hold != "" && s.EffectiveMode == containment.ModeApproveOnly {
+		fmt.Fprintf(&b, " Hold · an attacker is blocked for %s while a person decides\n", s.Hold)
 	}
 	fmt.Fprintf(&b, " Pending %d · Active %d", s.Pending, s.Active)
 	if s.Unconfirmed > 0 {

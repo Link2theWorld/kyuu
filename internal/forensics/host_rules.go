@@ -18,6 +18,7 @@ import (
 // DFIR rule IDs for traces that agentic attack tools leave on a host.
 const (
 	RuleWebrootScriptID        = "forensics.webroot_script_suspicious"
+	RulePaymentPageScriptID    = "forensics.payment_page_script"
 	RuleAgentProbeArtifactID   = "forensics.agent_probe_artifact"
 	RuleDatabaseLogInWebrootID = "forensics.database_log_in_webroot"
 	RuleTunnelToolID           = "forensics.tunnel_tool"
@@ -36,6 +37,7 @@ const (
 func hostArtifactRules() []core.Rule {
 	return []core.Rule{
 		NewWebrootScriptRule(),
+		NewPaymentPageScriptRule(),
 		NewAgentProbeArtifactRule(),
 		NewDatabaseLogInWebrootRule(),
 		NewTunnelToolRule(),
@@ -50,7 +52,14 @@ func NewWebrootScriptRule() core.Rule {
 	return newHostRule(RuleWebrootScriptID, evalWebrootScripts)
 }
 
-// NewAgentProbeArtifactRule flags artex-probe files and accounts.
+// NewPaymentPageScriptRule flags templates and browser scripts that ask for card numbers and send data to an address that
+// they hide in base64. A release changes many files at once: the collector and the parser leave those out.
+func NewPaymentPageScriptRule() core.Rule {
+	return newHostRule(RulePaymentPageScriptID, evalPaymentPages)
+}
+
+// NewAgentProbeArtifactRule flags files, accounts, programs and containers with a name that an automated attack
+// framework uses.
 func NewAgentProbeArtifactRule() core.Rule {
 	return newHostRule(RuleAgentProbeArtifactID, evalAgentProbes)
 }
@@ -295,6 +304,41 @@ func evalWebrootScripts(snap Snapshot, _ hostPolicy, now time.Time) []core.Findi
 	return out
 }
 
+// ---------------------------------------------------------------------------
+// forensics.payment_page_script (T1056.003)
+// ---------------------------------------------------------------------------
+
+func evalPaymentPages(snap Snapshot, _ hostPolicy, now time.Time) []core.Finding {
+	if snap.HostArtifacts == nil {
+		return nil
+	}
+	var out []core.Finding
+	for _, p := range snap.HostArtifacts.Pages {
+		if len(out) >= maxHostFindings {
+			break
+		}
+		out = append(out, newHostFinding(snap, now, hostFindingSpec{
+			ruleID: RulePaymentPageScriptID, title: "Page code sends data to a hidden address: " + aiTitleText(p.Path),
+			severity: core.RiskHigh, impact: core.ImpactDataExposure,
+			assetType: "file", assetKey: "page:" + p.Path, assetName: aiPathText(p.Path), location: p.Path,
+			reach: core.ReachPublicInferred, sources: []string{"web_root_listing"},
+			attackPath: []string{
+				fmt.Sprintf("web root %s", aiPathText(p.Root)),
+				fmt.Sprintf("%s (owner=%s, modified=%s)", aiPathText(p.Path), p.Owner, hostTimeText(p.ModifiedAt)),
+			},
+			template: remediation.TemplatePageScript,
+			explanation: fmt.Sprintf("%s asks for card numbers and sends data to an address in base64. It changed on its own, at %s.",
+				aiPathText(p.Path), hostTimeText(p.ChangedAt)),
+			evidence: map[string]any{
+				"web_root": p.Root, "file_path": p.Path, "file_sha256": p.SHA256, "file_owner": p.Owner, "mode": p.Mode,
+				"size_bytes": p.Size, "modified_at": hostTimeText(p.ModifiedAt), "changed_at": hostTimeText(p.ChangedAt),
+			},
+			mitre: []string{"T1056.003"}, seed: "page:" + p.Path,
+		}))
+	}
+	return out
+}
+
 func marked(list []string, name string) bool {
 	for _, m := range list {
 		if m == name {
@@ -313,15 +357,30 @@ func aiPathText(p string) string {
 // ---------------------------------------------------------------------------
 
 func evalAgentProbes(snap Snapshot, _ hostPolicy, now time.Time) []core.Finding {
+	out := evalAgentWorkers(snap, now)
 	if snap.HostArtifacts == nil {
-		return nil
+		return out
 	}
-	var files []NamedArtifact
-	var out []core.Finding
+	var files, numbered []NamedArtifact
 	for _, a := range snap.HostArtifacts.Named {
 		switch a.Kind {
 		case NamedProbeFile:
 			files = append(files, a)
+		case NamedNumberedFile:
+			numbered = append(numbered, a)
+		case NamedAgentContainer:
+			name := aiTitleText(a.Path)
+			out = append(out, newHostFinding(snap, now, hostFindingSpec{
+				ruleID: RuleAgentProbeArtifactID, title: "Attack agent container: " + name,
+				severity: core.RiskMedium, impact: core.ImpactServiceCompromise,
+				assetType: "container", assetKey: "probe:container:" + a.Path, assetName: name, location: a.Path,
+				reach: core.ReachLocalOnly, sources: []string{"container_settings"},
+				attackPath:  []string{fmt.Sprintf("%s (image=%s)", name, aiPathText(a.Tool))},
+				template:    remediation.TemplateProbe,
+				explanation: fmt.Sprintf("The container %s runs %s. Cairn, an automated attack framework, uses the name cairn-worker.", name, aiPathText(a.Tool)),
+				evidence:    map[string]any{"worker_container": a.Path, "image": a.Tool},
+				mitre:       []string{"T1610"}, seed: "container:" + a.Path,
+			}))
 		case NamedProbeAccount:
 			name := aiTitleText(a.Path)
 			out = append(out, newHostFinding(snap, now, hostFindingSpec{
@@ -337,8 +396,42 @@ func evalAgentProbes(snap Snapshot, _ hostPolicy, now time.Time) []core.Finding 
 			}))
 		}
 	}
+	// The numbered names are known from one report, and somebody else can have chosen one.
+	return slices.Concat(out,
+		probeFiles(snap, now, files, "files", core.RiskHigh, "match the artex-probe naming that an automated attack framework uses to test write access"),
+		probeFiles(snap, now, numbered, "numbered", core.RiskMedium, "have a name of zz and a number, as reported for files that an automated attack framework leaves in web shops"))
+}
+
+// evalAgentWorkers flags programs of Cairn.
+func evalAgentWorkers(snap Snapshot, now time.Time) []core.Finding {
+	var out []core.Finding
+	for _, p := range snap.Processes {
+		exe := strings.TrimSpace(strings.TrimSuffix(p.ExePath, "(deleted)"))
+		if !isAgentWorker(p.Comm, path.Base(exe), path.Base(startedProgram(p.Args))) || len(out) >= maxHostFindings {
+			continue
+		}
+		shown := aiTitleText(defaultStr(p.Comm, p.Args))
+		out = append(out, newHostFinding(snap, now, hostFindingSpec{
+			ruleID: RuleAgentProbeArtifactID, title: fmt.Sprintf("Attack agent program: %s (PID %d)", shown, p.PID),
+			severity: core.RiskMedium, impact: core.ImpactServiceCompromise,
+			assetType: "process", assetKey: "probe:worker", assetName: shown, location: exe,
+			reach: core.ReachLocalOnly, sources: []string{"process_names"},
+			attackPath:  []string{fmt.Sprintf("%s (pid=%d, exe=%s)", shown, p.PID, aiPathText(exe))},
+			template:    remediation.TemplateDisguisedProgram,
+			explanation: fmt.Sprintf("PID %d runs %s. Cairn, an automated attack framework, uses the name cairn-worker.", p.PID, aiPathText(exe)),
+			evidence: map[string]any{
+				"pid": p.PID, "ppid": p.PPID, "comm": p.Comm, "args": p.Args, "process_exe": exe,
+				"exe_sha256": p.SHA256, "process_user": p.User,
+			},
+			mitre: []string{"T1105"}, seed: fmt.Sprintf("worker:%d:%s", p.PID, exe),
+		}))
+	}
+	return out
+}
+
+func probeFiles(snap Snapshot, now time.Time, files []NamedArtifact, key string, severity core.RiskLevel, what string) []core.Finding {
 	if len(files) == 0 {
-		return out
+		return nil
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	items := make([]map[string]any, 0, maxHostFindingFiles)
@@ -348,18 +441,17 @@ func evalAgentProbes(snap Snapshot, _ hostPolicy, now time.Time) []core.Finding 
 		}
 	}
 	first := files[0]
-	return append(out, newHostFinding(snap, now, hostFindingSpec{
+	return []core.Finding{newHostFinding(snap, now, hostFindingSpec{
 		ruleID: RuleAgentProbeArtifactID, title: "Attack agent probe file: " + aiTitleText(first.Path),
-		severity: core.RiskHigh, impact: core.ImpactServiceCompromise,
-		assetType: "file", assetKey: "probe:files", assetName: aiPathText(first.Path), location: first.Path,
+		severity: severity, impact: core.ImpactServiceCompromise,
+		assetType: "file", assetKey: "probe:" + key, assetName: aiPathText(first.Path), location: first.Path,
 		reach: core.ReachLocalOnly, sources: []string{"file_names"},
-		attackPath: []string{fmt.Sprintf("%s (owner=%s, modified=%s)", aiPathText(first.Path), first.Owner, hostTimeText(first.ModifiedAt))},
-		template:   remediation.TemplateProbe,
-		explanation: fmt.Sprintf("%d path(s) match the artex-probe naming that an automated attack framework uses to test write access.",
-			len(files)),
-		evidence: map[string]any{"file_count": len(files), "files": items, "file_path": first.Path},
-		mitre:    []string{"T1105"}, seed: "files",
-	}))
+		attackPath:  []string{fmt.Sprintf("%s (owner=%s, modified=%s)", aiPathText(first.Path), first.Owner, hostTimeText(first.ModifiedAt))},
+		template:    remediation.TemplateProbe,
+		explanation: fmt.Sprintf("%d path(s) %s.", len(files), what),
+		evidence:    map[string]any{"file_count": len(files), "files": items, "file_path": first.Path},
+		mitre:       []string{"T1105"}, seed: key,
+	})}
 }
 
 func namedEvidence(a NamedArtifact) map[string]any {

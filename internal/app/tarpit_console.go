@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -90,6 +91,62 @@ func printTarpitDeployment(w io.Writer, engine *tarpit.Engine, seedNote string, 
 	if fc.Enabled {
 		_, _ = fmt.Fprintf(w, " KYUU tarpit · fake console on · accepts %s\n", strings.Join(fc.Accept, ", "))
 	}
+}
+
+// RunTarpitLearn reads how a website answers and writes that for `kyuu tarpit --like`. An empty out prints it.
+func RunTarpitLearn(ctx context.Context, g GlobalOptions, site, out string) error {
+	look, err := tarpit.LearnLook(ctx, g.HTTPClient, site)
+	if err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(look, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	if out == "" {
+		_, err = g.stdout().Write(raw)
+		return err
+	}
+	// The tarpit container runs as another user, and the file holds only what the site sends to everybody.
+	if err := os.WriteFile(out, raw, 0o644); err != nil {
+		return fmt.Errorf("app: write the look of the site: %w", err)
+	}
+	_, err = fmt.Fprintf(g.stdout(), " KYUU tarpit · %s · %s\n", look.Summary(), out)
+	return err
+}
+
+// TarpitEntries is the result of `kyuu tarpit entries`.
+type TarpitEntries struct {
+	Entries []tarpit.Entry `json:"entries"`
+	Forward []string       `json:"forward"`
+}
+
+// RunTarpitEntries prints what leads into the tarpit with the seed in seedFile, or next to dbPath.
+func RunTarpitEntries(g GlobalOptions, dbPath, seedFile string) error {
+	if seedFile == "" {
+		var ok bool
+		if seedFile, ok = tarpit.SeedPathForDB(firstNonEmpty(dbPath, os.Getenv("KYUU_TARPIT_DB_PATH"))); !ok {
+			return errors.New("app: --db or --seed-file is required")
+		}
+	}
+	seed, err := tarpit.ReadSeed(seedFile)
+	if err != nil {
+		return err
+	}
+	var res TarpitEntries
+	res.Entries, res.Forward = tarpit.Entries(seed)
+	if g.JSON {
+		return writeIndentedJSON(g.stdout(), res)
+	}
+	title := map[string]string{"script": "In a script of the site, never used there", "api_description": "In \"paths\" of its API description"}
+	var b strings.Builder
+	for _, e := range res.Entries {
+		fmt.Fprintf(&b, " %s\n   %s\n", title[e.Place], e.Text)
+	}
+	fmt.Fprintf(&b, " Forward to the tarpit\n   %s\n", strings.Join(res.Forward, "\n   "))
+	_, err = io.WriteString(g.stdout(), b.String())
+	return err
 }
 
 // TarpitTraceOptions configures `kyuu tarpit trace`.

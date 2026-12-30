@@ -465,6 +465,20 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 		})
 		recs = append(own, slices.DeleteFunc(recs, func(r core.EnforcementRecord) bool { return !theirs(r) })...)
 	}
+	waits := make(map[string]bool)
+	for _, rec := range recs {
+		waits[rec.ID] = rec.Status == core.EnforcementPending
+	}
+	for i, rec := range recs {
+		if rec.Hold == "" || !rec.Open() || rec.Undo != nil || waits[rec.Hold] || e.underWay(rec) {
+			continue
+		}
+		undo := e.answered() // KYUU was cut short when a person answered
+		if _, err := e.changeOpen(ctx, &rec, func(r *core.EnforcementRecord) { r.Undo = &undo }); err != nil {
+			rep.Errors = append(rep.Errors, err.Error())
+		}
+		recs[i] = rec
+	}
 	servers := make(map[string]bool)
 	since := func(last core.ServerCheck) time.Duration {
 		if now.Before(last.Tried) {

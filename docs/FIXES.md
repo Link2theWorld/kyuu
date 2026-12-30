@@ -312,6 +312,12 @@ Not tried: it has no commands: only the owner knows whether the program needs it
 
 Not tried: it has no commands: it names the setting, the file and the line.
 
+## Code in a payment page with a hidden address
+
+`DFIR-21/restore-page-from-release`
+
+Not tried: it has no commands: the file has to come from the release of the shop.
+
 ## Suspicious code in Open WebUI
 
 `DFIR-07/disable-and-preserve-chat-ui-code`
@@ -581,6 +587,12 @@ Not tried: it is a change in the code of a program.
 | nginx package behind a proxy in the private network | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
 | nginx package behind Cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare |
 
+## Refuse scripts in a directory for uploads
+
+`PROXY-04/refuse-scripts-in-uploads`
+
+Not tried: it has no commands: it names the line for the settings and where it goes.
+
 ## Hide the description of an API
 
 `RECON-01/hide-api-description`
@@ -745,6 +757,6 @@ Not tried: it is a change in the code of a website.
 
 | Fixes | Why |
 | --- | --- |
-| `CLOUD-05/enforce-cloud-console-mfa`, `ORG-02/review-outside-collaborator`, `IDP-01/enforce-privileged-mfa`, `IDP-03/contain-password-spray`, `IDP-04/reset-account-after-spray`, `IDP-05/reset-service-principal`, `IDP-06/remove-added-credential` | The plans hold no commands. They name the page of the provider and what to do there. |
+| `CLOUD-05/enforce-cloud-console-mfa`, `ORG-02/review-outside-collaborator`, `IDP-01/enforce-privileged-mfa`, `IDP-03/contain-password-spray`, `IDP-04/reset-account-after-spray`, `IDP-05/reset-service-principal`, `IDP-06/remove-added-credential`, `IDP-07/replace-application-key` | The plans hold no commands. They name the page of the provider and what to do there. |
 | `WIN-02/enable-firewall-profile`, `WIN-05/require-rdp-nla`, `WIN-06/disable-smb1`, `WIN-07/enable-defender-realtime`, `WIN-08/restrict-autostart-acl` | The lab has no Windows. `internal/fixlab/windows.ps1` holds the checks, and the workflow `Fix lab for Windows` has not run yet. |
 | `AD/disable-stale-privileged`, `AD/renew-old-password`, `AD/password-required`, `AD/kerberoast-hardening`, `AD/require-preauth`, `AD/remove-unconstrained-delegation`, `AD/rotate-krbtgt`, `AD/machine-account-quota`, `AD/deploy-laps`, `AD/clear-admincount`, `AD/password-policy`, `AD/disable-reversible-encryption`, `AD/disable-des`, `AD/protected-users`, `AD/privileged-group-review` | The lab has no domain. The commands follow the reference of Microsoft. |

@@ -335,8 +335,11 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 |---|---|---|
 | `traps.inference_decoy` | 像 OpenAI 兼容服务与 Ollama 一样应答被盗的诱饵 AI 密钥，记录对方发来的内容 | `capture: full` 会存下可能含第三方数据的请求正文，加密保存、到期删除；`responder: llm` 消耗 token，并把对方的提示词发给所配置的模型服务商 |
 | `tarpit.fake_console` | 诱饵登录成功，进入假后台；每条假数据可追溯到读取它的会话 | 对方可能宣称已攻破 |
+| `enforcement.hold` | 确认是攻击者就先封 15 分钟，同时问你；你不答，到点自己解开 | 认错的话，对方这段时间打不开你的服务器 |
+| `enforcement.local_waf.decoy` | 不封攻击网站的人，改把对方转进假网站 | 认错的话，对方看到的是假内容，直到解除 |
 | `cloudflare.waf.behavior_rules` | 按路径、请求头、JA4、ASN 组合生成 Cloudflare 规则 | 可能质询到行为相同的正常访客；JA4 需要 Cloudflare Enterprise 与 Bot Management |
-| `cloud.idps[].sign_in_logs` | 读取 Entra ID、Okta 登录日志，识别密码喷洒与服务主体异常 | 需要额外的只读权限；Entra ID 需要 P1 许可 |
+| `cloud.idps[].sign_in_logs` | 读取 Entra ID、Okta 登录日志，识别密码喷洒与服务主体异常，包括应用用有效密钥从陌生网络登录 | 需要额外的只读权限；Entra ID 需要 P1 许可 |
+| `cloud.idps[].app_inventory` | 列出 Entra ID 里的应用：哪家公司在用、权限、密钥、最近登录，用 `kyuu show --apps` 看 | 需要 `Application.Read.All`，能读到租户里所有应用 |
 
 ## v0.5 自建 AI 基础设施防御与直接抵挡
 
@@ -347,7 +350,7 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 - **凭证文件**：检查 Claude Code、Codex、MCP 客户端与云 CLI 的凭证文件，以及 LiteLLM 网关 `config.yaml` 中的明文或默认主密钥；键名、文件权限、属主、存在时长与指纹在主机上计算。较早上线的主机需要重新运行 `kyuu-target-init.sh` 安装新版采集脚本。
 - **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。加上 `--inventory`，再查体检时读到的软件包，系统版本、软件包的名字和版本会发给 OSV；不加时，软件包只和自带的少量公告比对。哪台服务器的哪些软件还没比对、哪些系统没有公告（如乌班图 20.04、CentOS 9），体检会列在「没读到」里。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
 - **带外出站**：在连接、DNS 与代理日志中识别 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；除非显式豁免，生成的出站白名单不放行这些服务。
-- **本机 nginx 或 Caddy 的规则**（默认关闭）：在 `enforcement.local_waf` 里启用，并让每个站点读取规则目录：nginx 在 `server` 块里写 `include /etc/nginx/kyuu-waf.d/*.conf;`，Caddy 在站点块里写 `import /etc/caddy/kyuu-waf.d/*.caddy`。代理读不到或无法匹配的规则，KYUU 不写。设置见 [Local nginx or Caddy](README.md#local-nginx-or-caddy)。
+- **本机 nginx 或 Caddy 的规则**（默认关闭）：在 `enforcement.local_waf` 里启用，并让每个站点读取规则目录：nginx 在 `server` 块里写 `include /etc/nginx/kyuu-waf.d/*.conf;`，Caddy 在站点块里写 `import /etc/caddy/kyuu-waf.d/*.caddy`。代理读不到或无法匹配的规则，KYUU 不写。被封的地址收到 429，并写明多久后解除。设置见 [Local nginx or Caddy](README.md#local-nginx-or-caddy)。
 - **举报攻击来源**：`kyuu abuse` 从日志里整理证据，查到对方机房的举报邮箱，给每家写好一封信。你看过、点头后才寄出，用自己的邮箱或服务器的 25 端口。在控制台“防护”页可以选某一天、某段时间或某条事件来整理和寄出，也可以在对话里说一声让 AI 整理，发信邮箱在页面上就能设置。设置见 [docs/ABUSE_REPORTS.md](docs/ABUSE_REPORTS.md)。
 - **诱饵与 Tarpit**：诱饵值可以是 LLM 网关主密钥、Postgres `DATABASE_URL` 或 SMTP 凭据；`kyuu serve --postgres <地址> --smtp <地址>` 应答 Postgres 与 SMTP 诱饵登录，不返回数据，也不转发邮件，诱饵登录会进入直接抵挡（单独运行的 `kyuu trap listen` 只告警）。诱饵指向 5432 与 587 端口；以非 root 用户监听 587 需要 `CAP_NET_BIND_SERVICE`（systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`），或把 587 转发到更高的端口。Tarpit 能识别同一来源轮换爬虫 User-Agent、同一路径或诱饵令牌在 5 分钟内被 10 个以上网络重放，以及对 LLM 网关与模型服务 API 的探测。
 - **Windows 与 Active Directory**：只读审计 Windows Server 2019+ 与 Windows 10/11（OpenSSH + Windows PowerShell 5.1）；用普通域用户以只读 LDAP 审计 Active Directory，包括已禁用但仍在主机上持有 SSH 密钥的 AD 账号。

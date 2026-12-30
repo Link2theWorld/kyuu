@@ -1,6 +1,7 @@
 package remediation
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"path"
@@ -292,8 +293,11 @@ func (d dependency) plan(change string) core.RemediationPlan {
 	switch id := d.str("osv_id"); {
 	case strings.HasPrefix(id, "MAL-"):
 		plan.Before = []core.PlanNote{note("malicious_package", "package", pkg, "installed", installed, "manifest", manifest)}
+	case fixed == "" && d.str("patches_from") != "": // see below
 	case fixed == "":
 		plan.Before = []core.PlanNote{note("no_fixed_dependency", "package", pkg, "manifest", manifest)}
+	case change == "" && d.str("program") != "":
+		plan.Before = []core.PlanNote{note("update_shop", "package", d.str("program"), "fixed", fixed, "dir", strings.TrimSuffix(path.Dir(manifest), "/src/Core"))}
 	case change == "" || !pathParam.MatchString(path.Dir(manifest)):
 		plan.Before = []core.PlanNote{note("dependency_by_hand", "package", pkg, "fixed", fixed, "manifest", manifest)}
 	default:
@@ -302,8 +306,12 @@ func (d dependency) plan(change string) core.RemediationPlan {
 			plan.Before = []core.PlanNote{note("major_change", "package", pkg, "installed", installed, "fixed", fixed)}
 		}
 	}
-	if open := sliceFromEvidence(d, "open_holes"); fixed != "" && len(open) > 0 {
-		plan.Before = append(plan.Before, note("rest_unfixed", "holes", strings.Join(open, ", ")))
+	switch open, from := strings.Join(sliceFromEvidence(d, "open_holes"), ", "), d.str("patches_from"); {
+	case open == "":
+	case from != "":
+		plan.Before = append(plan.Before, note("vendor_patches", "holes", open, "vendor", from, "package", cmp.Or(d.str("program"), pkg)))
+	case fixed != "":
+		plan.Before = append(plan.Before, note("rest_unfixed", "holes", open))
 	}
 	return plan
 }

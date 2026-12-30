@@ -643,7 +643,7 @@ In automatic mode the enforcer blocks an address for the blocking agent only if 
 The code agent reads a copy. KYUU leaves out what belongs to no program, such as `.env` files, and masks the secrets that it recognises. The AI service sees the rest of the code, and a password in an unusual form can be among it. The ledger records each time.
 
 - Agents look and propose. Only the enforcer changes anything, through the same classifier and limits as `kyuu enforce`.
-- `approve_only`, the default, queues every block for a person. The console can choose a stricter mode than `kyuu.yaml`, never a looser one.
+- `approve_only`, the default, queues every block for a person. With `enforcement.hold`, a sure attacker is blocked for that time while the request waits. The console can choose a stricter mode than `kyuu.yaml`, never a looser one.
 - Conversations, response steps, and the chosen AI are kept in `console.json` next to the database (`0600`): 100 conversations, 200 messages each. Three runs at a time, 20 minutes each.
 
 ---

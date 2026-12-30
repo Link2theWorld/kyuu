@@ -1220,12 +1220,16 @@ function most(m) { if (n > m) n = m }
 function put(end,   i, out, d) {
     if (n == 0) { if (end == "}") print NR "\t}"; return }
     d = W[1]
-    if (d !~ /^(http|include|user|server|listen|server_name|location|if|return|rewrite|root|alias|try_files|allow|deny|satisfy|auth_basic|auth_request|internal|perl|stub_status|content_by_[a-z_]+|[a-z]+_pass)$/) d = "other"
+    if (d !~ /^(http|include|user|server|listen|server_name|location|if|return|rewrite|root|alias|try_files|allow|deny|satisfy|auth_basic|auth_request|internal|perl|stub_status|content_by_[a-z_]+|[a-z]+_pass|set|fastcgi_param)$/) d = "other"
+    if (d == "fastcgi_param" && W[2] ~ /^PHP_(ADMIN_)?(VALUE|FLAG)$/ && index(W[3], "engine")) W[3] = "engine"
+    else if (d == "fastcgi_param" && W[2] != "SCRIPT_FILENAME") d = "other"
     out = NR "\t" d
     if (d == "if") { if (W[2] !~ /^\(\$(uri|request_uri|document_uri)$/ || index(W[4], "=")) n = 1 }
     else if (d == "return") { if (W[2] !~ /^[0-9][0-9][0-9]$/) W[2] = "url"; most(2) }
     else if (d == "rewrite") { W[3] = (n > 3 ? W[4] : ""); n = (n > 3 ? 3 : 2) }
     else if (d == "auth_basic") { if (W[2] != "off") W[2] = "on"; most(2) }
+    else if (d == "set") { if (tolower(W[2]) !~ /^\$[a-z0-9_]*(root|dir|path)$/) n = 1; else { if (W[3] !~ /^\//) W[3] = "other"; most(3) } }
+    else if (d == "fastcgi_param") { if (W[3] != "engine") W[3] = (W[3] ~ /\$(fastcgi_script_name|real_script_name|uri|document_uri|request_filename)$/ ? "file" : "other"); most(3) }
     else if (d ~ /^(include|user|root|alias|allow|deny|satisfy)$/) most(2)
     else if (d == "location") most(3)
     else if (d == "try_files") { for (i = 2; i <= n; i++) sub(/\?.*/, "?", W[i]) }
@@ -1236,6 +1240,7 @@ function put(end,   i, out, d) {
 END { exit (deep || skip || lua || q != "" ? 3 : 0) }
 '"$NGINX_AWK"
 WEB_AWK_APACHE="$AWK_RANDOM"'
+function handler(h) { return tolower(h) ~ /^(application\/x-httpd-(ea-)?php[0-9]*|php[0-9]*-script|proxy:(unix|fcgi):.*)$/ ? "php" : "other" }
 {
     line = $0; sub(/\r$/, "", line)
     if (more != "") { line = more " " line; more = "" }
@@ -1266,8 +1271,10 @@ WEB_AWK_APACHE="$AWK_RANDOM"'
     else if (d ~ /^(allow|deny)$/) { if (W[3] != "all") W[3] = "other"; if (n > 3) n = 3 }
     else if (d == "require") { if (W[2] != "all") { W[2] = "other"; n = 2 } }
     else if (d == "rewritecond") { if (W[2] !~ /^%\{(REQUEST_URI|REQUEST_FILENAME)\}$/) { W[2] = "other"; n = 2 } }
-    else if (d ~ /^(authtype|sethandler)$/) n = 1
-    else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|virtualdocumentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user)$/) next
+    else if (d == "authtype") n = 1
+    else if (d ~ /^(sethandler|addhandler|addtype)$/) W[2] = handler(W[2])
+    else if (d ~ /^php_(admin_)?flag$/) { if (tolower(W[2]) != "engine") next; W[3] = (tolower(W[3]) ~ /^(on|1)$/ ? "on" : "off"); n = 3 }
+    else if (d !~ /^(include|includeoptional|serverroot|listen|servername|serveralias|documentroot|virtualdocumentroot|alias|aliasmatch|order|allowoverride|rewriteengine|user|removehandler|removetype)$/) next
     out = NR "\t" d
     for (i = 2; i <= n; i++) out = out "\t" (d ~ /^(<location|rewrite|redirect|proxypass)/ || i == 2 && d ~ /^alias/ ? address(W[i]) : W[i])
     print out
@@ -1433,6 +1440,121 @@ web_files() {
     IFS="$wf_ifs"; set +f
 }
 
+web_programs() {
+    # $1 root directory of the web server, $2 its kind, $3 its settings: the web shops and the libraries of PHP in the
+    # directories of its websites, with the directories into which a shop lets others put files.
+    wg_seen="|"; wg_below="|"
+    wg_dirs=$(printf '%s\n' "$3" | awk -F'\t' '
+        $2 == "set" && NF == 4 { from[++v] = $3; to[v] = $4 }
+        $2 == "define" && NF == 4 { from[++v] = "${" $3 "}"; to[v] = $4 }
+        $2 ~ /^(root|alias|documentroot)$/ { dir[++n] = $NF }
+        END {
+            for (i = 1; i <= n; i++) {
+                for (j = 1; j <= v; j++) if (at = index(dir[i], from[j])) dir[++n] = substr(dir[i], 1, at - 1) to[j] substr(dir[i], at + length(from[j]))
+                if (n > 1000) exit
+                if (dir[i] ~ /^\// && dir[i] !~ /[$%{]/ && !(dir[i] in had)) { had[dir[i]]; print dir[i] }
+            }
+        }' | head -n 100)
+    wg_ifs="$IFS"; IFS="$NL"; set -f
+    for wg_dir in $wg_dirs; do
+        if late "the programs of the websites"; then break; fi
+        wg_dir="${wg_dir%/}"
+        if ! real_path "$1" "$wg_dir" || [ ! -d "$1$rp_path" ]; then continue; fi
+        wg_base="$rp_path"
+        case "$wg_dir$wg_base" in *"|"*|*[[:cntrl:]]*) continue ;; esac
+        if [ "$wg_base" != "$wg_dir" ]; then printf 'link|%s|%s\n' "$wg_dir" "$wg_base"; fi
+        # The files that a website hands out are often in a directory of the program.
+        for wg_dir in "$wg_base" "${wg_base%/*}"; do
+            case "$wg_seen" in *"|$wg_dir|"*) continue ;; esac
+            if [ -z "$wg_dir" ]; then continue; fi
+            wg_seen="$wg_seen$wg_dir|"
+            web_program "$1" "$2" "$wg_dir"
+        done
+    done
+    IFS="$wg_ifs"; set +f
+}
+
+web_program() {
+    # $1 root directory of the web server, $2 its kind, $3 directory without links.
+    wg_file="$3/composer.lock"; wg_out=""
+    if disk_file "$1" "$wg_file"; then
+        # Composer writes each package with its name and version on lines of their own.
+        wg_out=$(web_read "$1$rp_path" '
+            /^    "packages": \[/ { on = 1 }
+            /^    "packages-dev": \[/ { on = 0; whole = 1 }
+            on && match($0, /^            "(name|version)": "[^"]*"/) {
+                split($0, part, "\"")
+                if (part[2] == "name") name = part[4]
+                else if (name ~ /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/ && part[4] ~ /^v?[0-9][0-9A-Za-z.+-]*$/ && ++n <= 3000) print name "|" part[4]
+            }
+            END { if (!whole) exit 3 }') || unread "the packages in $wg_file" "its end is missing"
+    elif wg_file="$3/composer.json"; disk_file "$1" "$wg_file"; then
+        wg_out=$(web_read "$1$rp_path" '
+            match($0, /"magento\/product-(community|enterprise)-edition"[ \t]*:[ \t]*"[0-9][0-9A-Za-z.-]*"/) {
+                split(substr($0, RSTART, RLENGTH), part, "\""); print part[2] "|" part[4]
+            }') || wg_out=""
+    fi
+    for wg_out in $wg_out; do printf 'package|%s|%s\n' "$wg_out" "$wg_file"; done
+    wg_puts=""
+    if disk_file "$1" "$3/vendor/magento/framework/registration.php"; then
+        wg_puts="pub/media|Magento${NL}var|Magento"
+        # Patches of Adobe leave the version as it is. This is code that they bring along.
+        for wg_file in "CVE-2026-75650|module-email/Model/AbstractTemplate.php|function setTemplateStyles" "CVE-2026-48356|module-store/etc/config.xml|<xht>xht</xht>"; do
+            wg_hole="${wg_file%%|*}"; wg_file="${wg_file#*|}"
+            if disk_file "$1" "$3/vendor/magento/${wg_file%%|*}" && grep -qF "${wg_file#*|}" "$1$rp_path" 2>/dev/null; then printf 'patched|%s|%s\n' "$wg_hole" "$3"; fi
+        done
+    fi
+    if disk_file "$1" "$3/wp-includes/version.php"; then
+        wg_puts="wp-content/uploads|WordPress"
+        wg_file="$3/wp-content/plugins/woocommerce/woocommerce.php"
+        if disk_file "$1" "$wg_file"; then
+            web_program_version woocommerce/woocommerce "$1$rp_path" "$wg_file" '^[ \t*]*Version:[ \t]*'
+        fi
+    fi
+    if disk_file "$1" "$3/config/defines.inc.php"; then
+        for wg_file in "$3/src/Core/Version.php" "$3/app/AppKernel.php"; do
+            if ! disk_file "$1" "$wg_file"; then continue; fi
+            wg_out=$(web_program_version prestashop/prestashop "$1$rp_path" "$wg_file" 'const VERSION = ["'"'"']')
+            if [ -n "$wg_out" ]; then printf '%s\n' "$wg_out"; wg_puts="upload|PrestaShop${NL}img|PrestaShop"; break; fi
+        done
+    fi
+    for wg_up in $wg_puts; do
+        if ! real_path "$1" "$3/${wg_up%|*}" || [ ! -d "$1$rp_path" ]; then continue; fi
+        # What a .htaccess file says decides, so the directory is named after all of them are.
+        if [ "$2" != apache ] || web_below "$1" "$3/${wg_up%|*}"; then printf 'upload|%s|%s\n' "$3/${wg_up%|*}" "${wg_up#*|}"; fi
+    done
+}
+
+web_program_version() {
+    # $1 name of the package, $2 file, $3 what to call it, $4 pattern of what stands before the version.
+    head -c 65536 "$2" 2>/dev/null | NAME="$1" FILE="$3" BEFORE="$4" awk '
+        length($0) < 1000 && match($0, ENVIRON["BEFORE"]) {
+            $0 = substr($0, RSTART + RLENGTH)
+            if (match($0, /^[0-9][0-9A-Za-z.+-]*/)) { print "package|" ENVIRON["NAME"] "|" substr($0, 1, RLENGTH) "|" ENVIRON["FILE"]; exit }
+        }'
+}
+
+web_below() {
+    # $1 root directory of the web server, $2 directory: prints the .htaccess files that apply to it. Fails when one
+    # cannot be read.
+    wb_rest="${2#/}/"; wb_dir=""
+    while :; do
+        case "$wg_below" in
+            *"|$wb_dir|"*) ;;
+            *)
+                if disk_file "$1" "$wb_dir/.htaccess"; then
+                    wb_out=$(web_read "$1$rp_path" "$WEB_AWK_APACHE") || return 1
+                    printf 'below|%s\n%s\n' "$wb_dir/.htaccess" "$wb_out"
+                elif [ -L "$1$wb_dir/.htaccess" ] || [ -e "$1$wb_dir/.htaccess" ]; then
+                    return 1
+                fi
+                wg_below="$wg_below$wb_dir|" ;;
+        esac
+        if [ -z "$wb_rest" ]; then return 0; fi
+        wb_dir="$wb_dir/${wb_rest%%/*}"; wb_rest="${wb_rest#*/}"
+    done
+}
+
 of_image() {
     # After only_root for a program in the container of process $1: whether nobody in there can change it though it does
     # not belong to root. The program of the official image of Caddy belongs to 1001, which is no account in there. A
@@ -1531,7 +1653,9 @@ emit_websites() {
                 if [ "${ws_who#*|}" = 0 ] || { real_path "$ws_pre" "$ws_conf" && only_root; }; then ws_by=root; fi
             fi
             printf 'server|%s|%s|%s|%s|%s\n' "$ws_kind" "$ws_exe" "$ws_conf" "$ws_id" "$ws_by"
-            web_files "$ws_awk" "$ws_pre" "$ws_conf" "$ws_dir"
+            ws_out=$(web_files "$ws_awk" "$ws_pre" "$ws_conf" "$ws_dir")
+            printf '%s\n' "$ws_out"
+            web_programs "$ws_pre" "$ws_kind" "$ws_out"
         done
     done
     GONE_DRIVES="$ws_gone"

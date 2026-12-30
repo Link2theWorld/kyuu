@@ -151,6 +151,26 @@ func renderRejectBareIPTLS(h *Host, f core.Finding, _ map[string]string) core.Re
 
 func plainPath(p string) bool { return composePathParam.MatchString(p) && !strings.Contains(p, "..") }
 
+// renderRefuseScripts names the line that has a website refuse scripts from a directory for uploads. A shop can have a
+// rule of its own that lets one of them through, so its owner puts the line there.
+func renderRefuseScripts(f core.Finding, _ map[string]string) (core.RemediationPlan, error) {
+	plan := core.RemediationPlan{TemplateID: TemplateProxyRefuseScripts}
+	had := map[string]bool{}
+	for _, site := range mapsFromEvidence(f.Evidence, "websites") {
+		str := func(key string) string { return fmt.Sprint(site[key]) }
+		n := note("scripts_refuse", "url", str("url"), "file", str("config_path"), "line", str("line"), "rule", str("rule"))
+		if str("rule") == "" || str("config_path") == "" {
+			n = note("scripts_by_hand", "url", str("url"), "path", str("path"))
+		}
+		if key := n.Text; !had[key] {
+			had[key] = true
+			plan.Before = append(plan.Before, n)
+		}
+	}
+	plan.After = []core.PlanNote{note("scripts_check")}
+	return plan, nil
+}
+
 // renderHideVersion makes a web server leave its version out of its answers.
 func renderHideVersion(h *Host, f core.Finding, _ map[string]string) core.RemediationPlan {
 	w := h.webServer(f)

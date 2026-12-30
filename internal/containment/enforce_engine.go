@@ -130,6 +130,10 @@ type EnforcerConfig struct {
 	Notify     func(ctx context.Context, n core.EnforcementNotice)
 	// WAFRules decides and reverts waf_rule actions. While it is nil, those calls fail and name the reason.
 	WAFRules WAFRuleActions
+	// Hold is how long KYUU blocks an attacker while it asks, and HoldChoice lets a person switch that on where the
+	// configuration does not say. See enforce_hold.go.
+	Hold       time.Duration
+	HoldChoice bool
 }
 
 // WAFRuleActions runs waf_rule actions under the current configuration. HotDeployController does the work; the
@@ -440,9 +444,7 @@ func (e *Enforcer) Process(ctx context.Context, cands []Candidate) (EnforcementR
 				st.out.Event, st.err = st.send(ctx)
 				if errors.Is(st.err, errNoAnswer) {
 					for _, rest := range todo[i+1:] {
-						if rest.out.Record.Status == core.EnforcementApplying {
-							rest.out.Event = EventUnconfirmed // the next check of this server sends it
-						}
+						rest.out.Event = e.unsent(ctx, rest.out)
 					}
 					return
 				}
@@ -554,7 +556,7 @@ func (e *Enforcer) decide(ctx context.Context, mode Mode, c Candidate) (*step, e
 		next := st.send
 		st.send = func(ctx context.Context) (string, error) {
 			if err := e.end(ctx, &prev, e.expiry(), nil); errors.Is(err, errNoAnswer) {
-				return EventUnconfirmed, err
+				return e.unsent(ctx, st.out), err
 			}
 			return next(ctx)
 		}
@@ -755,10 +757,28 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 	st.out.Record, st.out.Decision = rec, d
 	switch {
 	case rec.Status == core.EnforcementApplying:
-		st.send = func(ctx context.Context) (string, error) { return e.carryOut(ctx, &st.out.Record, c) }
+		st.send = func(ctx context.Context) (string, error) {
+			if same {
+				if err := e.endHolds(ctx, rec.ID); errors.Is(err, errNoAnswer) {
+					return EventUnconfirmed, err
+				}
+			}
+			return e.carryOut(ctx, &st.out.Record, c)
+		}
 		return st, nil
-	case rec.Status == core.EnforcementPending && tell:
-		e.notify(ctx, rec, core.NoticePending)
+	case rec.Status == core.EnforcementPending:
+		if byItself && d.Verdict == VerdictExecute {
+			life, err := e.holds(ctx, rec, c)
+			if err == nil && life > 0 {
+				st.send = func(ctx context.Context) (string, error) { return e.holdThenAsk(ctx, &st.out, c, life, tell) }
+				return st, e.ledger(ledger, actor, rec, details)
+			} else if err != nil {
+				return st, errors.Join(err, e.ledger(ledger, actor, rec, details))
+			}
+		}
+		if tell {
+			e.notify(ctx, rec, core.NoticePending)
+		}
 	}
 	return st, e.ledger(ledger, actor, rec, details)
 }
@@ -919,6 +939,7 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 	if err := e.ledger(LedgerEnforcementApproved, actor, rec, map[string]string{"channel": firstNonEmpty(channel, "cli"), "channels": strings.Join(legs, ",")}); err != nil {
 		return rec, err
 	}
+	_ = e.endHolds(ctx, rec.ID) // before the block that takes its place: at Cloudflare both can be the same entry
 	ttl := e.cfg.DefaultTTL
 	if rec.RuleTTL > 0 {
 		ttl = min(rec.RuleTTL, e.cfg.MaxTTL)
@@ -948,6 +969,9 @@ func (e *Enforcer) approveWAF(ctx context.Context, rec core.EnforcementRecord, a
 		return rec, errWAFRulesUnavailable(rec.ID)
 	}
 	wasPending := rec.Status == core.EnforcementPending
+	if wasPending {
+		_ = e.endHolds(ctx, rec.ID)
+	}
 	res, err := e.cfg.WAFRules.ApproveWAFRule(ctx, rec.ID, actor, channel)
 	if res.Record.ID != "" {
 		rec = res.Record
@@ -983,6 +1007,9 @@ func (e *Enforcer) Reject(ctx context.Context, idOrPrefix, actor, channel string
 	}
 	actor = firstNonEmpty(strings.TrimSpace(actor), "unknown")
 	err = e.closePending(ctx, &rec, core.EnforcementRejected, actor, e.now().Add(e.cfg.MaxTTL), map[string]string{"channel": firstNonEmpty(channel, "cli")})
+	if rec.Status == core.EnforcementRejected {
+		err = errors.Join(err, e.endHolds(ctx, rec.ID))
+	}
 	return rec, err
 }
 
@@ -1033,6 +1060,9 @@ type EnforcementStatusReport struct {
 	AIApps         bool               `json:"ai_apps"`
 	Counts         map[string]int     `json:"counts,omitempty"`
 	Checks         []core.ServerCheck `json:"checks,omitempty"`
+	// Hold is how long KYUU blocks an attacker while it asks, or empty, and HoldChoice whether a person can switch that on.
+	Hold       string `json:"hold,omitempty"`
+	HoldChoice bool   `json:"hold_choice"`
 	// Auto counts what KYUU did without a person in the last 30 days, and AutoWrong how much of it was wrong.
 	Auto      int `json:"auto_30d"`
 	AutoWrong int `json:"auto_wrong_30d"`
@@ -1054,6 +1084,12 @@ func (e *Enforcer) Status(ctx context.Context) (EnforcementStatusReport, error) 
 		Edge:           e.edgeEnabled(),
 		AIApps:         e.cfg.AIApps != nil,
 		Counts:         make(map[string]int),
+		HoldChoice:     e.HoldChoice(),
+	}
+	if life, err := e.Hold(ctx); err != nil {
+		return rep, err
+	} else if life > 0 {
+		rep.Hold = HoldText(life)
 	}
 	if e.cfg.Host != nil {
 		rep.HostChannel, rep.ChannelTargets = e.cfg.Host.Name(), e.hostServers(nil)
@@ -1149,7 +1185,10 @@ func (e *Enforcer) carryOutStep(ctx context.Context, st *step, err error) (Enfor
 		return EnforcementOutcome{Event: EventFailed}, err
 	}
 	if st.send != nil {
-		st.out.Event, err = st.send(ctx)
+		var sent error
+		if st.out.Event, sent = st.send(ctx); st.out.Event != EventQueued {
+			err = sent // the request waits, whatever became of the hold: its own record says that
+		}
 	}
 	return st.out, err
 }
@@ -1192,7 +1231,7 @@ func (e *Enforcer) ledger(action, actor string, rec core.EnforcementRecord, extr
 }
 
 func (e *Enforcer) notify(ctx context.Context, rec core.EnforcementRecord, event string) {
-	if event != core.NoticeExecuted || ctx.Value(quiet{}) == nil {
+	if event != core.NoticeExecuted || ctx.Value(quiet{}) == nil && rec.Hold == "" {
 		e.send(ctx, NoticeOf(event, rec))
 	}
 }
@@ -1216,6 +1255,8 @@ func NoticeOf(event string, recs ...core.EnforcementRecord) core.EnforcementNoti
 			Deed:      r.Deed,
 			Auto:      r.Auto,
 			Page:      r.PageRule(),
+			Decoy:     r.ToDecoy(),
+			HeldUntil: r.HeldUntil,
 		}
 		if list := r.Listed(); r.Kind == string(ActionBlockSources) && len(list) > 0 {
 			ns[i].Subject, ns[i].Subjects, ns[i].Count = list[0], list[:min(len(list), core.MaxNoticeSubjects)], len(list)
