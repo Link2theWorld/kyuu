@@ -22,6 +22,7 @@ const enforceHelp = `Usage:
   kyuu enforce rollback <id|ip> [--mistake] [--json]
   kyuu enforce owners [--json]
   kyuu enforce owners add|remove <ip-or-cidr> [--json]
+  kyuu enforce hold on|off [--json]
   kyuu enforce off [--json]
   kyuu enforce on [--json]
 
@@ -35,6 +36,8 @@ Commands:
   deny        Close a pending action. With the ID of an attack, close all its requests or stop blocking new sources
   rollback    Revert an active action now. With an address, unblock it on every server
   owners      Your addresses, and those of many visitors. KYUU asks before it blocks one
+  hold        In the mode approve_only, block an attacker at once for 15 minutes while KYUU asks. A visitor taken for an
+              attacker stays outside until then
   off         Stop: observe mode, roll back every active action, remove the rules of KYUU
   on          Return to the configured mode
 
@@ -125,9 +128,9 @@ func runEnforceCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		fs.StringVar(&applyOpts.Actor, "actor", "", "Optional actor identifier recorded in the Audit Ledger")
 	case "rollback":
 		fs.BoolVar(&opts.Mistake, "mistake", false, "The action was wrong")
-	case "status", "approve", "deny", "owners", "off", "on":
+	case "status", "approve", "deny", "owners", "hold", "off", "on":
 	default:
-		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown enforce subcommand %q (want status, list, inspect, apply, approve, deny, rollback, owners, off, or on)", sub), app.ExitUsageError)
+		printOperationalErrorCode(*g, stderr, fmt.Errorf("unknown enforce subcommand %q (want status, list, inspect, apply, approve, deny, rollback, owners, hold, off, or on)", sub), app.ExitUsageError)
 		return app.ExitUsageError
 	}
 	pos, helpReq, err := parseInterspersedFlags(fs, rest)
@@ -157,6 +160,11 @@ func runEnforceCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 	case sub == "owners" && len(pos) > 0:
 		if len(pos) != 2 || pos[0] != "add" && pos[0] != "remove" {
 			printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu enforce owners [add|remove <ip-or-cidr>]"), app.ExitUsageError)
+			return app.ExitUsageError
+		}
+	case sub == "hold":
+		if len(pos) != 1 || pos[0] != "on" && pos[0] != "off" {
+			printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu enforce hold on|off"), app.ExitUsageError)
 			return app.ExitUsageError
 		}
 	case !needsID && len(pos) > 0:
@@ -229,6 +237,8 @@ func runEnforceCmd(ctx context.Context, g *app.GlobalOptions, args []string, std
 		} else {
 			_, err = app.RunEnforceOwnerChange(ctx, *g, pos[1], pos[0] == "add", opts)
 		}
+	case "hold":
+		_, err = app.RunEnforceHold(ctx, *g, pos[0] == "on", opts)
 	case "off":
 		var rep *app.EnforceOffReport
 		rep, err = app.RunEnforceOff(ctx, *g, opts)

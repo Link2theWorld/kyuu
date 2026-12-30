@@ -66,13 +66,14 @@ func Inventory(facts []core.Fact) []PackageRef {
 	}
 	for _, f := range facts {
 		if version := strVal(f.Data["version"]); f.Kind == collectors.FactRepoDependency && version != "" {
-			out = append(out, PackageRef{Ecosystem: strVal(f.Data["ecosystem"]), Name: strVal(f.Data["package"]), Version: version})
+			name := strVal(f.Data["package"])
+			out = append(out, PackageRef{Ecosystem: strVal(f.Data["ecosystem"]), Name: cmp.Or(composerPrograms[name], name), Version: version})
 		}
 	}
 	return out
 }
 
-// AIInfraWatchlist lists self-hosted AI infrastructure packages seen under attack in the wild.
+// AIInfraWatchlist lists self-hosted AI infrastructure packages and web shops seen under attack in the wild.
 // Syncing it sends only these public package names, never anything from the local inventory.
 var AIInfraWatchlist = []PackageRef{
 	{Ecosystem: "PyPI", Name: "litellm"},
@@ -80,6 +81,9 @@ var AIInfraWatchlist = []PackageRef{
 	{Ecosystem: "PyPI", Name: "vllm"},
 	{Ecosystem: "Go", Name: "github.com/ollama/ollama"},
 	{Ecosystem: "npm", Name: "@modelcontextprotocol/inspector"},
+	{Ecosystem: "Packagist", Name: "magento/community-edition"},
+	{Ecosystem: "Packagist", Name: "woocommerce/woocommerce"},
+	{Ecosystem: "Packagist", Name: "prestashop/prestashop"},
 }
 
 // OfficialSyncOptions configures SyncOfficial. Empty URLs fall back to the official endpoints.
@@ -436,7 +440,7 @@ type osvBatchResponse struct {
 func osvEcosystems(ecosystem string) []string {
 	system, version, _ := strings.Cut(ecosystem, ":")
 	switch system {
-	case "Debian", "Ubuntu", "Alpine", "Rocky Linux", "AlmaLinux", "Go", "npm", "PyPI":
+	case "Debian", "Ubuntu", "Alpine", "Rocky Linux", "AlmaLinux", "Go", "npm", "PyPI", "Packagist":
 		return []string{ecosystem}
 	case "Red Hat":
 		var out []string

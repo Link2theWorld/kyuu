@@ -121,8 +121,10 @@ func RunEgressWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config,
 	if err != nil {
 		return nil, err
 	}
-	// Outbound planning uses no sign-in logs.
-	sources.global = slices.DeleteFunc(sources.global, func(sc scopedCollector) bool { return sc.kind == cloud.SourceKindIdPSignIns })
+	// Outbound planning uses no sign-in logs and no applications of an identity service.
+	sources.global = slices.DeleteFunc(sources.global, func(sc scopedCollector) bool {
+		return sc.kind == cloud.SourceKindIdPSignIns || sc.kind == cloud.SourceKindIdPApps
+	})
 	globalFacts, err := sources.collectRound(ctx, round)
 	if err != nil {
 		return nil, err

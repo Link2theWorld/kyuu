@@ -20,6 +20,8 @@ func TestIdPSignInLogsValidation(t *testing.T) {
 		"gap":           {"provider: entra_id\nsign_in_logs: {thresholds: {spray_max_median_gap: 5m}}", "sign_in_logs.thresholds.spray_max_median_gap"},
 		"provider":      {"provider: google_workspace\nsign_in_logs: {enabled: true}", "sign_in_logs.enabled is available for entra_id and okta only"},
 		"beta provider": {"provider: okta\nsign_in_logs: {service_principals_beta: true}", "sign_in_logs.service_principals_beta is available for entra_id only"},
+		"apps":          {"provider: entra_id\napp_inventory: {enabled: true}", ""},
+		"apps provider": {"provider: okta\napp_inventory: {enabled: true}", "app_inventory.enabled is available for entra_id only"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := DefaultConfig()
@@ -47,7 +49,7 @@ func TestIdPSignInLogsDefaults(t *testing.T) {
 		t.Fatalf("defaults %+v", got)
 	}
 	out, err := yaml.Marshal(IdPConfig{Provider: "okta"})
-	if err != nil || strings.Contains(string(out), "sign_in_logs") {
-		t.Fatalf("saved configuration names the unused option: %s %v", out, err)
+	if err != nil || strings.Contains(string(out), "sign_in_logs") || strings.Contains(string(out), "app_inventory") {
+		t.Fatalf("saved configuration names an unused option: %s %v", out, err)
 	}
 }

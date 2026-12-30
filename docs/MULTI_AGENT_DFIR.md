@@ -131,14 +131,15 @@ Missions start in `--mode posture` (`posture_defense`) by default and auto-escal
 | `forensics.llm_gateway_custom_code` | `LOW`–`CRITICAL` | `T1059.006`, `T1505` | Custom auth, callback, and guardrail modules (`MEDIUM`, in the config file `LOW`); inline Python in gateway settings (`HIGH` / `CRITICAL`). |
 | `forensics.webroot_script_suspicious` | `MEDIUM`–`CRITICAL` | `T1505.003` | Script files in host web roots, scored by content markers, directory, owner, name, and change time. |
 | `forensics.windows_web_script` | `MEDIUM`–`CRITICAL` | `T1505.003` | The same scoring for IIS sites (`kyuu audit`). |
-| `forensics.agent_probe_artifact` | `HIGH` | `T1105`, `T1136.001` | `artex-probe-*` files and accounts. |
-| `forensics.windows_probe_artifact` | `HIGH` | `T1105` | The same files on Windows, and `C:\ProgramData\artx5v`. |
+| `forensics.payment_page_script` | `HIGH` | `T1056.003` | Templates and browser scripts in host web roots that ask for card numbers and send data to an address in base64. Files that changed together with more than five others within an hour count as a release and are left out. Code that a shop keeps in its database is not read. |
+| `forensics.agent_probe_artifact` | `MEDIUM` / `HIGH` | `T1105`, `T1136.001`, `T1610` | `artex-probe-*` files and accounts. `MEDIUM`: names such as `zz11694probe` and `zz11965_cfg` in temporary directories and web roots, and programs and running containers with the name `cairn-worker`. |
+| `forensics.windows_probe_artifact` | `MEDIUM` / `HIGH` | `T1105` | The same files on Windows, and `C:\ProgramData\artx5v`. |
 | `forensics.database_log_in_webroot` | `MEDIUM` / `HIGH` | `T1505.003` | MySQL or MariaDB log files with a script extension or inside a web root. |
 | `forensics.tunnel_tool` | `LOW`–`CRITICAL` | `T1572`, `T1219`, `T1036.005` | chisel, frp, SoftEther, and AdaptixC2 server or client, as process, service, or file. |
 | `forensics.kernel_thread_name_on_program` | `HIGH` | `T1036.004` | Programs that present a kernel thread name such as `[kworker/...]`. |
 | `forensics.model_api_connection` | `LOW`–`HIGH` | `T1071.001` | Connections to hosted model APIs from processes that are not a known AI workload. |
 
-`kyuu forensics capture` lists script files in web roots, probe files, tunnel tools and database log settings. File content is reduced to a SHA-256 and marker names. Checks that did not run are shown as `Not assessed`, and parts of the host that could not be read as `Not read`. A capture without host data seals nothing and exits `1`. It needs a login with a shell: the `kyuu-ro` login that `kyuu init` sets up runs only the audit collector. The scan adds up to 60 seconds.
+`kyuu forensics capture` lists script files in web roots, pages that ask for card numbers, probe files, tunnel tools and database log settings. File content is reduced to a SHA-256 and marker names. Checks that did not run are shown as `Not assessed`, and parts of the host that could not be read as `Not read`. A capture without host data seals nothing and exits `1`. It needs a login with a shell: the `kyuu-ro` login that `kyuu init` sets up runs only the audit collector. The scan adds up to 60 seconds.
 
 A capture prints the commands for each finding. They pause a program and keep a copy before anything ends it, turn lines into comments, move files to `/var/lib/kyuu-evidence` (mode `0700`), and have undo commands. Nothing touches a process whose start time differs from the one in the capture. Connections are refused for addresses in `egress.malicious_ips`, for ports that backdoors use, and for programs that hide. Where only the owner can judge, such as the settings of an application, the plan has notes in place of commands.
 

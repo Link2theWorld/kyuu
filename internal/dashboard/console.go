@@ -76,6 +76,10 @@ type EnforcementActionView struct {
 	Attack string `json:"attack,omitempty"`
 	Auto   bool   `json:"auto,omitempty"`  // KYUU took the action by itself
 	Ended  string `json:"ended,omitempty"` // why it is over, as in core.EnforcementRecord
+	// HeldUntil is set on a request whose source is blocked until then, while it waits for a person.
+	HeldUntil string `json:"held_until,omitempty"`
+	Hold      bool   `json:"hold,omitempty"`  // the action is that short block
+	Decoy     bool   `json:"decoy,omitempty"` // the source sees the decoy site in place of the website
 	// PageRule is what a rule about one page does to its visitors.
 	PageRule *core.PageRule `json:"page_rule,omitempty"`
 }
@@ -166,6 +170,10 @@ type DefenseRuntimeSnapshot struct {
 	Answers []core.AttackAnswer
 	// PFSetup are the commands that make pf on a Mac read the rules of KYUU, and PFUndo those that undo them.
 	PFSetup, PFUndo []string
+	// Hold is how long KYUU blocks an attacker while it asks, such as 15m, or empty. HoldChoice is whether the console can
+	// switch that on.
+	Hold       string
+	HoldChoice bool
 	// ApproveBlocked returns the Code of what keeps actor from approving a pending action, or "".
 	ApproveBlocked func(rec core.EnforcementRecord, actor string) string
 }
@@ -433,6 +441,10 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		subject = strings.TrimSuffix(page.Page+" · "+page.Site, " · ")
 		page.Page, page.Site = escapeUntrustedField(page.Page, 140), escapeUntrustedField(page.Site, 120)
 	}
+	held := ""
+	if rec.Status == core.EnforcementPending && rec.HeldUntil != nil && s.now().Before(*rec.HeldUntil) {
+		held = timeOrNone(*rec.HeldUntil)
+	}
 	listed, count, sources := rec.Listed(), 0, []string(nil)
 	if rec.Kind == "block_sources" {
 		count, sources = len(listed), listed[:min(len(listed), maxShownSources)]
@@ -466,6 +478,9 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		Attack:        attack,
 		Auto:          rec.Auto,
 		Ended:         cleanSafeProse(rec.Ended),
+		HeldUntil:     held,
+		Hold:          rec.Hold != "",
+		Decoy:         rec.ToDecoy(),
 		PageRule:      page,
 	}
 }

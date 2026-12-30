@@ -281,12 +281,24 @@ func ClassifyDependencyReachability(targetID string, depFact core.Fact, eval cor
 		}
 	}
 
-	return core.Reachability{
+	reach := core.Reachability{
 		Level:    core.ReachInternalOnly,
 		Verified: false,
 		Sources:  []string{"repo_manifest"},
 		Detail:   manifestPath,
 	}
+	// A web shop is what visitors of the website meet. Of the packages that it brings along, nobody can tell.
+	if strVal(d["program"]) != "" {
+		for _, sf := range eval.TargetFacts(targetID, collectors.FactHostSocket) {
+			if port := intVal(sf.Data["port"]); port != 80 && port != 443 || strings.EqualFold(strVal(sf.Data["proto"]), "udp") {
+				continue
+			}
+			if at := ClassifySocketReachability(targetID, sf, eval); isHigherReachability(at, reach) {
+				reach = at
+			}
+		}
+	}
+	return reach
 }
 
 func isHigherReachability(cand, cur core.Reachability) bool {

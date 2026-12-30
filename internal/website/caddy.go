@@ -23,7 +23,7 @@ type caddySite struct {
 	hosts, roots, prefixes []string
 }
 
-func (s *Server) caddy() func(file string) []Site {
+func (s *Server) caddy() func(file string, run bool) []Site {
 	top := s.caddyFiles(s.Conf, 0)
 	snippets := map[string][]*directive{}
 	for _, d := range top {
@@ -42,7 +42,10 @@ func (s *Server) caddy() func(file string) []Site {
 		c.collect(c.block)
 		sites = append(sites, c)
 	}
-	return func(file string) []Site {
+	return func(file string, run bool) []Site {
+		if run {
+			return nil // nobody has looked at how Caddy starts scripts
+		}
 		var out []Site
 		for _, c := range sites {
 			site := c.site

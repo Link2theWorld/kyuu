@@ -1,6 +1,6 @@
 // The pages about protection: the score with its six areas, one area, the blocks and the reports.
 import { reports, reportsName, waitingReports } from './abuse.js';
-import { allowed, attack, automatic, comparison, firewall, owners, ownersName, requests } from './blocking.js';
+import { allowed, attack, automatic, comparison, firewall, hold, owners, ownersName, requests } from './blocking.js';
 import { badge, dial, fact, wheel } from './charts.js';
 import { html } from './html.js';
 import { icon } from './icons.js';
@@ -52,7 +52,7 @@ function first(k) {
   return html`<div class="grid">${asks.count ? html`<section class="card c12">${k.head('list', t('waiting'), 'protection/waiting', html`<b class="go-end num">${asks.count}</b>`)}<div class="acts">${asks.shown}</div>${k.more(asks.rest, 'protection/waiting')}</section>` : ''}
     <section class="card c12 shield"><div class="laws">${[0, 1, 2].map((i) => area(k, i))}</div>${wheel(parts, middle)}<div class="laws">${[3, 4, 5].map((i) => area(k, i))}</div></section>
     ${k.gapLine(true)}
-    <section class="card c12">${k.head('protection', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs modes">${k.modes().map(mode)}</div><p class="muted hint">${t(k.modeSub())}</p>${k.modeHint()}</section>
+    <section class="card c12">${k.head('protection', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs modes">${k.modes().map(mode)}</div><p class="muted hint">${t(k.modeSub())}</p>${hold(t, d)}${k.modeHint()}</section>
     <div class="facts-grid c12">${others.map(fact)}</div></div>`;
 }
 

@@ -470,8 +470,8 @@ func TestAllSixDFIRRulesAndMITRETags(t *testing.T) {
 	if err := RegisterAll(reg, nil, nil); err != nil {
 		t.Fatalf("RegisterAll: %v", err)
 	}
-	if len(reg.Rules()) != 20 {
-		t.Fatalf("expected 20 registered DFIR rules, got %d", len(reg.Rules()))
+	if len(reg.Rules()) != 21 {
+		t.Fatalf("expected 21 registered DFIR rules, got %d", len(reg.Rules()))
 	}
 }
 

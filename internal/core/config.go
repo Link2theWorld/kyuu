@@ -423,6 +423,8 @@ type IdPConfig struct {
 
 	// SignInLogs reads sign-in and audit logs of entra_id and okta (disabled by default; see IdPSignInLogsConfig for the cost).
 	SignInLogs IdPSignInLogsConfig `json:"sign_in_logs,omitzero" yaml:"sign_in_logs,omitempty"`
+	// AppInventory lists the applications of entra_id (disabled by default; see IdPAppInventoryConfig for the cost).
+	AppInventory IdPAppInventoryConfig `json:"app_inventory,omitzero" yaml:"app_inventory,omitempty"`
 }
 
 // K8sConfig configures read-only K3s / Kubernetes cluster collectors (v0.3).
@@ -701,6 +703,9 @@ func (c *Config) validateV2Sections() error {
 		}
 		if err := idp.validateSignInLogs(); err != nil {
 			return fmt.Errorf("core: cloud.idps[%d].%w", i, err)
+		}
+		if idp.AppInventory.Enabled && !strings.EqualFold(strings.TrimSpace(idp.Provider), "entra_id") {
+			return fmt.Errorf("core: cloud.idps[%d].app_inventory.enabled is available for entra_id only", i)
 		}
 	}
 	if act := strings.TrimSpace(c.Cloudflare.WAF.DefaultAction); act != "" && act != "managed_challenge" && act != "block" {

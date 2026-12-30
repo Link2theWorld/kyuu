@@ -17,11 +17,13 @@ const (
 	RuleProxyMissingSSLRejectHandshake = "proxy.missing_ssl_reject_handshake"
 	RuleProxyVersionShown              = "proxy.version_shown"
 	RuleProxyVisitorsHidden            = "proxy.visitors_hidden"
+	RuleProxyScriptsInUploads          = "proxy.scripts_in_uploads"
 )
 
 // IsWebServerRule reports whether ruleID is one of the rules about the web servers that run on a host.
 func IsWebServerRule(ruleID string) bool {
-	return ruleID == RuleProxyMissingSSLRejectHandshake || ruleID == RuleProxyVersionShown || ruleID == RuleProxyVisitorsHidden
+	return ruleID == RuleProxyMissingSSLRejectHandshake || ruleID == RuleProxyVersionShown || ruleID == RuleProxyVisitorsHidden ||
+		ruleID == RuleProxyScriptsInUploads
 }
 
 // publicWebServer is a web server that strangers reach.
@@ -179,6 +181,41 @@ func evaluateProxyVersionShown(eval core.EvalContext) ([]core.Finding, error) {
 			f.Evidence["version"] = w.Version
 		}
 		f.Remediation.TemplateID = remediation.TemplateProxyHideVersion
+		findings = append(findings, f)
+	}
+	sortFindingsByRuleAsset(findings)
+	return findings, nil
+}
+
+// evaluateProxyScriptsInUploads reports web servers that run scripts from the directory into which a shop or a blog puts
+// the files of its visitors. A hole that lets somebody leave a file there then lets him run programs.
+func evaluateProxyScriptsInUploads(eval core.EvalContext) ([]core.Finding, error) {
+	var findings []core.Finding
+	for _, w := range publicWebServers(eval) {
+		var dirs []string
+		var sites []map[string]any
+		var s socketCandidate
+		for _, d := range w.Scripts {
+			at, public := w.at(d.Port)
+			if !public {
+				continue
+			}
+			if len(sites) == 0 {
+				s = at
+			}
+			if !slices.Contains(dirs, d.Dir) {
+				dirs = append(dirs, d.Dir)
+			}
+			sites = append(sites, map[string]any{"program": d.Program, "path": d.Dir, "url": d.URL, "config_path": d.File, "line": d.Line, "rule": d.Rule})
+		}
+		if len(sites) == 0 {
+			continue
+		}
+		f := w.finding(eval, RuleProxyScriptsInUploads, "Scripts run in the upload directory of "+strVal(sites[0], "program"),
+			fmt.Sprintf("%s has PHP run the scripts in %s. Visitors can put files there if the program has a hole.", w.Kind, strings.Join(dirs, ", ")),
+			s, map[string]any{"zt_law": string(core.LawZT05), "port": s.port, "paths": dirs, "websites": sites})
+		f.Severity, f.Impact = core.RiskMedium, core.ImpactServiceCompromise
+		f.Remediation.TemplateID = remediation.TemplateProxyRefuseScripts
 		findings = append(findings, f)
 	}
 	sortFindingsByRuleAsset(findings)

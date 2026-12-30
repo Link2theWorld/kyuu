@@ -78,6 +78,7 @@ const RULES = {
 
   // Open to the internet
   'zt02.public_database': [['谁都能连上 {p} 数据库', 'Anyone can reach the {p} database', '누구나 {p} 데이터베이스에 접속할 수 있습니다', '誰でも {p} データベースに接続できます'], 'local'],
+  'zt02.private_cache': [['内网里谁都能读写 {p}，它没有密码', 'Anyone in the private network can read and change {p}, which has no password', '내부 네트워크의 누구나 비밀번호 없는 {p}을(를) 읽고 바꿀 수 있습니다', '社内ネットワークの誰でも、パスワードのない {p} を読み書きできます'], 'local'],
   'zt02.public_ssh': [['远程登录对全网开放', 'Remote login is open to the internet', '원격 로그인이 인터넷에 열려 있습니다', 'リモートログインが外部に公開されています'], 'inside'],
   'zt02.ssh_password_login': [['远程登录可以用密码，会被反复猜', 'Remote login accepts passwords, which attackers keep guessing', '원격 로그인에 비밀번호를 쓸 수 있어 계속 추측 공격을 받습니다', 'リモートログインがパスワードを受け付け、総当たりで狙われます'], 'keys'],
   'zt02.public_rdp': [['远程桌面对全网开放', 'Remote desktop is open to the internet', '원격 데스크톱이 인터넷에 열려 있습니다', 'リモートデスクトップが外部に公開されています'], 'inside'],
@@ -106,6 +107,7 @@ const RULES = {
   'idp.sign_in_after_spray': [['有人试了很多次，{u} 的密码对上了', 'After many guesses, the password of {u} was accepted', '여러 번 시도한 끝에 {u}의 비밀번호가 맞았습니다', '何度も試された後、{u} のパスワードが通りました'], 'pass'],
   'idp.service_principal_sign_in_after_failures': [['程序账号 {u} 失败几次后登录成功', 'The program account {u} signed in after failures', '프로그램 계정 {u}이(가) 몇 번 실패한 뒤 로그인했습니다', 'プログラムのアカウント {u} が何度か失敗した後にログインしました'], 'who'],
   'idp.service_principals_one_source': [['好几个程序账号从同一个地方登录', 'Several program accounts sign in from one place', '여러 프로그램 계정이 한 곳에서 로그인합니다', '複数のプログラム用アカウントが同じ場所からログインしています'], 'who'],
+  'idp.service_principal_new_network': [['程序账号 {u} 从没见过的网络登录', 'The program account {u} signed in from a new network', '프로그램 계정 {u}이(가) 처음 보는 네트워크에서 로그인했습니다', 'プログラムのアカウント {u} が初めてのネットワークからログインしました'], 'who'],
   'idp.app_credential_added': [['应用 {u} 多了一把密钥', 'The app {u} has a new key', '앱 {u}에 새 키가 추가되었습니다', 'アプリ {u} に新しいキーが追加されました'], 'who'],
   'org.admin_2fa_disabled': [['代码仓库管理员 {u} 没开两步验证', 'Code admin {u} has no two-step sign-in', '코드 저장소 관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', 'コード管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
   'org.member_2fa_disabled': [['代码仓库成员 {u} 没开两步验证', 'Code member {u} has no two-step sign-in', '코드 저장소 멤버 {u}이(가) 2단계 인증을 쓰지 않습니다', 'コードのメンバー {u} が 2 段階認証を使っていません'], 'mfa'],
@@ -147,6 +149,7 @@ const RULES = {
   'zt05.windows_rdp_without_nla': [['远程桌面少一道登录验证', 'Remote desktop skips a sign-in check', '원격 데스크톱에 로그인 확인 단계가 빠져 있습니다', 'リモートデスクトップのログイン確認が不足しています'], 'edit'],
   'zt05.windows_smb1_enabled': [['还在用不安全的旧版文件共享', 'An old, unsafe file sharing version is on', '안전하지 않은 옛 파일 공유가 켜져 있습니다', '安全でない古いファイル共有が有効です'], 'edit'],
   'proxy.visitors_hidden': [['网站日志里只有代理的地址，看不出访客是谁', 'The website log has only the address of a proxy, not of its visitors', '웹사이트 로그에 방문자가 아니라 프록시 주소만 남습니다', 'サイトのログに残るのがプロキシのアドレスだけで、訪問者が分かりません'], 'edit'],
+  'proxy.scripts_in_uploads': [['上传文件的目录里能运行脚本', 'Scripts run in the upload directory of a website', '웹사이트의 업로드 디렉터리에서 스크립트가 실행됩니다', 'サイトのアップロード用ディレクトリでスクリプトが実行されます'], 'edit'],
   'proxy.version_shown': [['网站告诉所有人它用的软件版本', 'The website tells everybody its software version', '웹사이트가 누구에게나 소프트웨어 버전을 알려 줍니다', 'サイトが使用中のソフトのバージョンを誰にでも伝えています'], 'edit'],
   'proxy.missing_ssl_reject_handshake': [['网站证书会暴露其他网址', 'The website certificate reveals other addresses', '웹사이트 인증서에 다른 주소가 드러납니다', 'サイトの証明書から別の URL が分かります'], 'edit'],
   'l0.tls_ip_cert_leak': [['网站证书会暴露其他网址', 'The website certificate reveals other addresses', '웹사이트 인증서에 다른 주소가 드러납니다', 'サイトの証明書から別の URL が分かります'], 'edit'],
@@ -178,7 +181,8 @@ const RULES = {
   'forensics.container_layer_tamper': [['容器 {p} 里的文件被改过', 'Files inside container {p} were changed', '컨테이너 {p} 안의 파일이 변경되었습니다', 'コンテナ {p} 内のファイルが変更されています'], 'isolate'],
   'forensics.webroot_script_suspicious': [['网站里有来历不明的脚本', 'The website holds a script of unknown origin', '웹사이트에 출처를 알 수 없는 스크립트가 있습니다', 'サイトに出所不明のスクリプトがあります'], 'isolate'],
   'forensics.windows_web_script': [['网站里有来历不明的脚本', 'The website holds a script of unknown origin', '웹사이트에 출처를 알 수 없는 스크립트가 있습니다', 'サイトに出所不明のスクリプトがあります'], 'isolate'],
-  'forensics.agent_probe_artifact': [['有文件或账号的名字和攻击程序留下的一样', 'A file or account has a name that an attack program leaves behind', '공격 프로그램이 남기는 이름의 파일이나 계정이 있습니다', '攻撃プログラムが残す名前のファイルかアカウントがあります'], 'isolate'],
+  'forensics.payment_page_script': [['付款页的代码往一个藏起来的地址发数据', 'The code of a payment page sends data to a hidden address', '결제 페이지의 코드가 숨겨진 주소로 데이터를 보냅니다', '支払いページのコードが隠されたアドレスにデータを送っています'], 'who'],
+  'forensics.agent_probe_artifact': [['有文件、账号或程序的名字和攻击程序用的一样', 'A file, account or program has a name that an attack program uses', '공격 프로그램이 쓰는 이름의 파일, 계정 또는 프로그램이 있습니다', '攻撃プログラムが使う名前のファイル、アカウント、またはプログラムがあります'], 'isolate'],
   'forensics.windows_probe_artifact': [['有文件或账号的名字和攻击程序留下的一样', 'A file or account has a name that an attack program leaves behind', '공격 프로그램이 남기는 이름의 파일이나 계정이 있습니다', '攻撃プログラムが残す名前のファイルかアカウントがあります'], 'isolate'],
   'forensics.database_log_in_webroot': [['数据库把日志写进了网站目录', 'The database writes its log into the website', '데이터베이스가 웹사이트 폴더에 로그를 씁니다', 'データベースがサイトのフォルダーにログを書き込んでいます'], 'edit'],
   'forensics.tunnel_tool': [['{p} 能让外面的人绕过防火墙进来', '{p} can let people in past the firewall', '{p}(으)로 외부에서 방화벽을 우회해 들어올 수 있습니다', '{p} は外部からファイアウォールを迂回して入る道になります'], 'who'],

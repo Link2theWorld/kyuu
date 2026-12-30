@@ -425,6 +425,10 @@ func (s *stubChat) SetBlockingMode(_ context.Context, mode, actor string) error 
 	s.log("blocking", mode, actor)
 	return nil
 }
+func (s *stubChat) SetHold(_ context.Context, value, actor string) error {
+	s.log("hold", value, actor)
+	return nil
+}
 func (s *stubChat) IntrusionSteps() map[string]dashboard.IntrusionProgress { return s.steps }
 func (s *stubChat) SetIntrusionStep(_ context.Context, id string, step int, done bool, _ string) error {
 	s.log("step", id)

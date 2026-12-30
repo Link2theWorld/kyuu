@@ -27,6 +27,7 @@ type DeceptionResponse struct {
 type TemplateCatalog struct {
 	key        []byte
 	site       site
+	look       *Look // of the website that this deployment stands next to, or nil
 	cursors    tokenCodec
 	challenges tokenCodec
 }
@@ -121,6 +122,11 @@ func (c *TemplateCatalog) MatchDeterministicLure(
 	norm := normalizeDetectorRoute(rawPath)
 	isRead := method == "" || strings.EqualFold(method, http.MethodGet) || strings.EqualFold(method, http.MethodHead)
 	s := &c.site
+	if isRead {
+		if page, ok := c.look.page(rawPath); ok {
+			return page, true
+		}
+	}
 
 	switch {
 	case norm == "/":
@@ -157,7 +163,7 @@ func (c *TemplateCatalog) MatchDeterministicLure(
 
 	case c.isLoginRoute(norm):
 		if isRead {
-			return c.RenderFakeAdminLoginHTML(), true
+			return c.renderSignIn(norm), true
 		}
 		return c.RenderMFAStepUpChallenge(1), true
 
@@ -183,6 +189,9 @@ func (c *TemplateCatalog) RenderNotFound(method, rawPath string) DeceptionRespon
 		m = http.MethodGet
 	}
 	contentType, body := c.site.fw.notFound(m, escapeRequestPath(rawPath))
+	if c.look != nil && c.look.Missing != nil {
+		contentType, body = c.look.Missing.ContentType, c.look.Missing.Body
+	}
 	return DeceptionResponse{StatusCode: http.StatusNotFound, ContentType: contentType, Body: body, TemplateID: "tarpit/not-found"}
 }
 
@@ -268,7 +277,7 @@ func (c *TemplateCatalog) RenderFallbackLure(method, rawPath string, queryParams
 // RenderRoot answers "/" with the sign-in page or a small API index, depending on the deployment.
 func (c *TemplateCatalog) RenderRoot() DeceptionResponse {
 	if c.num("root")%2 == 0 {
-		return c.RenderFakeAdminLoginHTML()
+		return c.renderSignIn("/")
 	}
 	return c.jsonResponse(http.StatusOK, "tarpit/api-index", obj{
 		{c.pick("index-name", "name", "service", "application", "app"), c.site.product + " API"},
@@ -563,6 +572,11 @@ func (c *TemplateCatalog) cssClass(role string) string {
 
 // RenderFakeAdminLoginHTML returns a self-contained sign-in page without external assets that posts to the session route.
 func (c *TemplateCatalog) RenderFakeAdminLoginHTML() DeceptionResponse {
+	return c.renderSignIn(c.site.sessionRoute)
+}
+
+// renderSignIn returns the sign-in page at route. The form token differs from route to route.
+func (c *TemplateCatalog) renderSignIn(route string) DeceptionResponse {
 	s := &c.site
 	title := c.signInTitle()
 	user := fmt.Sprintf("<label for=%q>%s</label>\n<input id=%q type=\"text\" name=%q autocomplete=\"username\">",
@@ -570,7 +584,7 @@ func (c *TemplateCatalog) RenderFakeAdminLoginHTML() DeceptionResponse {
 	pass := fmt.Sprintf("<label for=%q>%s</label>\n<input id=%q type=\"password\" name=%q autocomplete=\"current-password\">",
 		s.passField, c.pick("label-pass", "Password", "Passcode", "Your password", "Account password"), s.passField, s.passField)
 	fields := fmt.Sprintf("<input type=\"hidden\" name=%q value=%q>\n<div class=%q>\n%s\n</div>\n<div class=%q>\n%s\n</div>\n<button type=\"submit\">%s</button>",
-		s.fw.csrf, hex.EncodeToString(c.derive("admin-csrf"))[:32+c.num("csrf-len")%33], c.cssClass("row"), user, c.cssClass("row"), pass,
+		s.fw.csrf, hex.EncodeToString(c.derive("admin-csrf", route))[:32+c.num("csrf-len")%33], c.cssClass("row"), user, c.cssClass("row"), pass,
 		c.pick("login-button", "Sign in", "Log in", "Continue", "Login", "Next", "Submit"))
 	footer := fmt.Sprintf("<a href=%q>%s</a>", s.docsRoute, c.pick("login-docs", "API reference", "API docs", "Developers", "Documentation", "API"))
 

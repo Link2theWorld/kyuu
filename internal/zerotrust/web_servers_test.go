@@ -77,6 +77,13 @@ func TestWebServerRules(t *testing.T) {
 			"low " + certificate + " · web"},
 		"version": {[]core.Fact{socket("nginx", "0.0.0.0", 80, ""), server(func(w *website.WebServer) { w.VersionShown = true })},
 			"low proxy.version_shown: nginx sends its version with every answer · nginx"},
+		"scripts in uploads": {[]core.Fact{socket("nginx", "0.0.0.0", 80, ""), server(func(w *website.WebServer) {
+			w.Scripts = []website.ScriptDir{{Dir: "/var/www/wp/wp-content/uploads", Program: "WordPress", Port: 80}}
+		})},
+			"medium proxy.scripts_in_uploads: Scripts run in the upload directory of WordPress · nginx"},
+		"scripts in uploads, for the host only": {[]core.Fact{socket("nginx", "127.0.0.1", 80, ""), server(func(w *website.WebServer) {
+			w.Scripts = []website.ScriptDir{{Dir: "/var/www/wp/wp-content/uploads", Program: "WordPress", Port: 80}}
+		})}, ""},
 		"version for the host only": {[]core.Fact{socket("nginx", "127.0.0.1", 80, ""), server(func(w *website.WebServer) { w.VersionShown = true })}, ""},
 	} {
 		if got := strings.Join(webServerFindings(t, c.facts...), "\n"); got != c.want {

@@ -374,9 +374,10 @@ type Package struct {
 	Ecosystem     string
 	Name          string
 	Version       string
-	Source        string // source package
-	SourceVersion string // its version, when it is not Version
-	Module        string // module stream the rpm belongs to, "nginx:1.26"
+	Source        string   // source package
+	SourceVersion string   // its version, when it is not Version
+	Module        string   // module stream the rpm belongs to, "nginx:1.26"
+	Patched       []string // holes that a patch closed, without another version
 }
 
 // MatchPackage returns the known holes in p, one for each CVE. FixedVersion is empty when the publisher of the

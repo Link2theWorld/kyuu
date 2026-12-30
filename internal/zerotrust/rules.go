@@ -37,6 +37,13 @@ func DefaultRules() []core.Rule {
 			},
 		},
 		core.RuleFunc{
+			RuleID:     RuleZT02PrivateCache,
+			ModuleName: ModuleID,
+			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {
+				return evaluatePrivateCache(eval)
+			},
+		},
+		core.RuleFunc{
 			RuleID:     RuleZT02AIServiceConfig,
 			ModuleName: ModuleID,
 			Fn: func(_ context.Context, eval core.EvalContext) ([]core.Finding, error) {

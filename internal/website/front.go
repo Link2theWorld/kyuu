@@ -444,6 +444,8 @@ type WebServer struct {
 	Believes []string `json:"believes,omitempty"`
 	// Hidden is who is in its access log in place of the visitors.
 	Hidden *Proxy `json:"visitors_hidden,omitempty"`
+	// Scripts are directories for files of visitors in which PHP runs scripts.
+	Scripts []ScriptDir `json:"scripts_in_uploads,omitempty"`
 }
 
 // Line is a line of the settings that gives something a value.

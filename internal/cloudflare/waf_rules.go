@@ -20,7 +20,9 @@ import (
 const (
 	WAFActionJSChallenge WAFAction = "js_challenge"
 	WAFActionLog         WAFAction = "log"
-	WAFActionRateLimit   WAFAction = "rate_limit"
+	// WAFActionDecoy answers a client from the decoy site of LocalWAFConfig.Decoy. Only nginx and Caddy beside KYUU can.
+	WAFActionDecoy     WAFAction = "decoy"
+	WAFActionRateLimit WAFAction = "rate_limit"
 
 	WAFPhaseCustom    = "http_request_firewall_custom"
 	WAFPhaseRateLimit = "http_ratelimit"
@@ -214,6 +216,8 @@ type WAFRuleSpec struct {
 	Reason    string            `json:"reason,omitempty"`
 	AnomalyID string            `json:"anomaly_id,omitempty"`
 	Actor     string            `json:"actor,omitempty"`
+	// Decoy is where the decoy site of WAFActionDecoy listens. LocalWAFDriver sets it.
+	Decoy string `json:"-"`
 }
 
 // WAFRuleGuard carries immutable anti-lockout constraints applied during WAF rule validation and compilation.
@@ -281,11 +285,14 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 		}
 	}
 	switch action {
-	case WAFActionManagedChallenge, WAFActionJSChallenge, WAFActionBlock, WAFActionLog, WAFActionRateLimit:
+	case WAFActionManagedChallenge, WAFActionJSChallenge, WAFActionBlock, WAFActionLog, WAFActionRateLimit, WAFActionDecoy:
 	default:
 		return WAFRuleSpec{}, nil, fmt.Errorf("%w: unsupported WAF action %q", ErrInvalidWAFRuleSpec, spec.Action)
 	}
 	spec.Action = action
+	if action == WAFActionDecoy && (backend == WAFBackendCloudflare || spec.RateLimit != nil) {
+		return WAFRuleSpec{}, nil, fmt.Errorf("%w: only nginx or Caddy beside KYUU can send a client to the decoy site", ErrInvalidWAFRuleSpec)
+	}
 
 	// Validate rate-limit parameters when action is rate_limit or RateLimit is provided.
 	if spec.Action == WAFActionRateLimit && spec.RateLimit == nil && spec.Predicate.Crowd == nil {
@@ -600,6 +607,9 @@ func ValidateWAFRuleSpec(spec WAFRuleSpec, guard WAFRuleGuard) (WAFRuleSpec, []s
 	sort.Strings(pred.ExcludePaths)
 
 	spec.Predicate = pred
+	if spec.Action == WAFActionDecoy && !pred.oneClientEach() {
+		return WAFRuleSpec{}, nil, fmt.Errorf("%w: the action decoy takes the addresses of single clients and nothing else", ErrInvalidWAFRuleSpec)
+	}
 	local := spec.Backend == WAFBackendLocalNginx || spec.Backend == WAFBackendLocalCaddy
 	if local && spec.turnsEveryoneAway() {
 		return WAFRuleSpec{}, nil, fmt.Errorf("%w: %s can neither challenge nor count visitors, so this rule would turn away everyone who opens these pages; name source addresses or a user agent, or use the action block",
@@ -635,6 +645,25 @@ func (s WAFRuleSpec) turnsEveryoneAway() bool {
 	p := s.Predicate
 	return len(p.SourceCIDRs) == 0 && len(p.UserAgentContains) == 0 && len(p.HeaderMatches) == 0
 }
+
+// oneClientEach reports whether p is about all that some single clients ask a site for.
+func (p WAFRulePredicate) oneClientEach() bool {
+	return len(p.SourceCIDRs) > 0 && len(p.PathPrefixes)+len(p.PathContains)+len(p.Methods)+len(p.UserAgentContains)+len(p.HeaderMatches)+len(p.HeaderExists) == 0 &&
+		p.Behavior == nil && p.Crowd == nil && !slices.ContainsFunc(p.SourceCIDRs, func(c string) bool {
+		at, err := core.ParseAddrOrPrefix(c)
+		return err != nil || !core.OneClient(at)
+	})
+}
+
+// bans reports whether the rule turns a client away from every page. It then says for how long, so that programs which
+// read Retry-After stop asking.
+func (s WAFRuleSpec) bans() bool {
+	p := s.Predicate
+	return s.Action != WAFActionLog && s.Action != WAFActionRateLimit && s.Action != WAFActionDecoy && s.RateLimit == nil &&
+		p.Crowd == nil && len(p.PathPrefixes)+len(p.PathContains)+len(p.Methods) == 0
+}
+
+func (s WAFRuleSpec) retryAfter() int { return int(max(s.TTL, 10*time.Minute) / time.Second) }
 
 // matchesBrowsers reports whether ordinary browsers match p on every page.
 func (p WAFRulePredicate) matchesBrowsers() bool {
@@ -922,7 +951,7 @@ func CompileNginxWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 	}
 	safeID := localWAFIdent(ruleID)
 	varName := "$" + localWAFName(ruleID)
-	statusCode := nginxStatusForAction(spec.Action, spec.RateLimit != nil)
+	statusCode := spec.localStatus()
 	p := spec.Predicate
 
 	var b strings.Builder
@@ -1026,8 +1055,18 @@ func CompileNginxWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 	// The rule ends at its time also when KYUU does not run then.
 	fmt.Fprintf(&b, "if ($msec ~ \"%s\") {\n    set %s 0;\n}\n", nginxSince(expiresAt), varName)
 
-	// checkNginxRule refuses a rule that only logs.
-	if spec.Action != WAFActionLog {
+	// checkNginxRule refuses a rule that only logs. A header can only be added in a location: beside the locations, it would
+	// take away those of the http block.
+	page := "/" + localWAFName(ruleID)
+	switch {
+	case spec.Action == WAFActionLog:
+	case spec.Action == WAFActionDecoy:
+		fmt.Fprintf(&b, "if (%s = 1) {\n    rewrite ^ %s last;\n}\n", varName, page)
+		fmt.Fprintf(&b, "location = %s {\n    internal;\n    proxy_pass http://%s$request_uri;\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n}\n", page, firstCFString(spec.Decoy, core.DefaultDecoyAddress))
+	case spec.bans():
+		fmt.Fprintf(&b, "if (%s = 1) {\n    rewrite ^ %s last;\n}\n", varName, page)
+		fmt.Fprintf(&b, "location = %s {\n    internal;\n    add_header Retry-After %d always;\n    return %d;\n}\n", page, spec.retryAfter(), statusCode)
+	default:
 		fmt.Fprintf(&b, "if (%s = 1) {\n    return %d;\n}\n", varName, statusCode)
 	}
 	return b.String()
@@ -1061,7 +1100,7 @@ func CompileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time) s
 func compileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time, address string) string {
 	safeID := localWAFIdent(ruleID)
 	matcher := "@" + localWAFName(ruleID)
-	statusCode := nginxStatusForAction(spec.Action, spec.RateLimit != nil)
+	statusCode := spec.localStatus()
 	p := spec.Predicate
 
 	var b strings.Builder
@@ -1138,9 +1177,16 @@ func compileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time, a
 		fmt.Fprintf(&b, "    not path %s\n", strings.Join(wild, " "))
 	}
 	b.WriteString("}\n")
-	if spec.Action == WAFActionLog {
+	switch spec.Action {
+	case WAFActionLog:
 		fmt.Fprintf(&b, "header %s X-KYUU-WAF-Observe %s\n", matcher, sanitizeCleanLabel(ruleID, "rule"))
-	} else {
+	case WAFActionDecoy:
+		// Of the directives that can proxy, invoke is the only one that Caddy sorts before handle and route.
+		fmt.Fprintf(&b, "invoke %s %s\n", matcher, CaddyDecoyRoute)
+	default:
+		if spec.bans() {
+			fmt.Fprintf(&b, "header %s Retry-After %d\n", matcher, spec.retryAfter())
+		}
 		// In a site, Caddy sorts respond behind handle and route, where it is never reached. redir comes before them, and
 		// answers with any status that a placeholder holds.
 		name := localWAFName(ruleID)
@@ -1149,8 +1195,11 @@ func compileCaddyWAFRule(ruleID string, spec WAFRuleSpec, expiresAt time.Time, a
 	return b.String()
 }
 
-func nginxStatusForAction(action WAFAction, hasRateLimit bool) int {
-	if hasRateLimit || action == WAFActionRateLimit {
+// CaddyDecoyRoute is the named route of the Caddyfile that leads to the decoy site.
+const CaddyDecoyRoute = "kyuu_decoy"
+
+func (s WAFRuleSpec) localStatus() int {
+	if s.RateLimit != nil || s.Action == WAFActionRateLimit || s.bans() {
 		return 429
 	}
 	return 403

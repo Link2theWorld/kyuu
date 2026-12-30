@@ -563,6 +563,18 @@ func (c *dashboardChat) SetBlockingMode(ctx context.Context, mode, actor string)
 	}
 }
 
+// SetHold switches the short block on or off that KYUU makes while it asks.
+func (c *dashboardChat) SetHold(ctx context.Context, value, actor string) error {
+	enforcer := c.modeKeeper()
+	if enforcer == nil {
+		return &dashboard.CodedError{Code: dashboard.CodeNoRuntime, Err: fmt.Errorf("%w: enforcement is not enabled in kyuu.yaml", dashboard.ErrChatInvalid)}
+	}
+	if value != "on" && value != "off" {
+		return fmt.Errorf("%w: unknown value %q", dashboard.ErrChatInvalid, value)
+	}
+	return enforcer.SetHold(ctx, value == "on", actor)
+}
+
 // IntrusionSteps returns the response steps people marked done, by intrusion ID.
 func (c *dashboardChat) IntrusionSteps() map[string]dashboard.IntrusionProgress {
 	c.mu.Lock()

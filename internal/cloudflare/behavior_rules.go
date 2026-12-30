@@ -78,7 +78,7 @@ type behaviorTemplate struct {
 // only stop the recording. ssh_auth_success_after_failures and ssh_multi_account_attempt are not HTTP requests.
 // secret_files_taken stays with a source for two hours, so the request in the event can be for any page.
 var behaviorTemplates = []behaviorTemplate{
-	{signal: "offensive_tool_header", headers: []string{"x-artx-key", "x-implant-token"}},
+	{signal: "offensive_tool_header", headers: []string{"x-artx-key", "x-cairn-worker", "x-implant-token"}},
 	{signal: "artex_autonomous_probe"},
 	{signal: "artex_framework_ua"},
 	{signal: "known_scanner_signature"},

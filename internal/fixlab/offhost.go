@@ -67,6 +67,7 @@ var untried = []struct {
 	{"The plans hold no commands. They name the page of the provider and what to do there.", []string{
 		cloud.TemplateCloudEnforceConsoleMFA, cloud.TemplateOrgReviewCollaborator, cloud.TemplateIdPEnforceMFA, cloud.TemplateIdPContainSpray,
 		cloud.TemplateIdPResetAccount, cloud.TemplateIdPResetServiceAccount, cloud.TemplateIdPReviewAppCredential,
+		cloud.TemplateIdPReplaceAppKey,
 	}},
 	{"The lab has no Windows. `internal/fixlab/windows.ps1` holds the checks, and the workflow `Fix lab for Windows` has not run yet.", []string{
 		remediation.TemplateWindowsFirewallOn, remediation.TemplateWindowsRDPNLA, remediation.TemplateWindowsSMB1Off,
