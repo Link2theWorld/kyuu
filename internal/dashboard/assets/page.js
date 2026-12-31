@@ -4,7 +4,7 @@ import { noteCopy } from './notes.js';
 import { html } from './html.js';
 import { icon } from './icons.js';
 
-const q = new URLSearchParams(location.search);
+const q = new URLSearchParams(globalThis.location?.search);
 export const pick = (v, list, d) => (list.includes(v) ? v : d);
 
 // A browser can block storage. The choice then lasts until the page closes.
