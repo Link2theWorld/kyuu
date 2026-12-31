@@ -364,7 +364,7 @@ func (s *Server) handleAPIChats(w http.ResponseWriter, r *http.Request) {
 // takesAPIKey reports whether this page may enter an API key: it crosses no network. The vault of the sample data has
 // a public passphrase.
 func (s *Server) takesAPIKey(r *http.Request) bool {
-	return s.chatEnabled() && !s.cfg.Sample && onThisComputer(r)
+	return s.chatEnabled() && !s.cfg.Sample && OnThisComputer(r)
 }
 
 func (s *Server) handleAPIKey(w http.ResponseWriter, r *http.Request) {

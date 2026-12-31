@@ -34,6 +34,8 @@ const (
 	CodeNoAnswer        = "no_answer"   // the AI provider did not answer the test question
 	CodeBadName         = "bad_name"    // a name that the leaderboard does not take
 	CodeSignIn          = "sign_in"
+	CodeWrongToken      = "wrong_token"      // the access token of the console is another one
+	CodeWait            = "wait"             // too many wrong tokens
 	CodeNoFolder        = "folder"           // no folder with source code
 	CodeCFToken         = "cf_refused"       // Cloudflare did not accept the token
 	CodeCFWriteToken    = "cf_write_token"   // the read token can also write

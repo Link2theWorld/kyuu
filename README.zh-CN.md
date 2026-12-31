@@ -219,6 +219,32 @@ KYUU 装在另一台机器上时，先在自己的电脑上运行这条命令（
 ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 ```
 
+没设访问令牌时，控制台只能在装 KYUU 的那台电脑上打开（`127.0.0.1` 或 `localhost`），或者用上面的命令连过去。要用域名打开，先设访问令牌：
+
+```sh
+./kyuu vault set console_token
+```
+
+```yaml
+dashboard:
+    auth_token_vault_ref: console_token
+```
+
+下次启动后，浏览器打开控制台要先输入令牌登录；KYUU 重启后要重新登录。反向代理要用 HTTPS，并把主机名原样传过来：
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+}
+```
+
+`kyuu.yaml` 里填了公网的 `serve.canary_callback_url`（或 Slack、Discord 按钮的签名密钥、公钥）、又没设令牌时，原来的端口只收诱饵和按钮的请求，控制台换到旁边的空端口（比如 `127.0.0.1:8788`），启动时会打印出来。想固定端口，填 `dashboard.listen_addr`。用 `ssh -L` 连接的，端口也要跟着改。
+
 ### 7. 照看 KYUU 自己
 
 加上 `--dashboard-interactive` 后，控制台左侧的「设置」可以每天查新版本、每天把服务器上的软件和已知漏洞比对一次，也可以做加密备份、从备份恢复。每天的两件事都要你先选，页面写明会发出什么。在终端里备份：

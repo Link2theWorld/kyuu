@@ -49,18 +49,13 @@ type ConnectedServer struct {
 	Address string `json:"address"` // with the port, unless that is 22
 }
 
-// onThisComputer reports whether the page is open on the computer of KYUU, or through a tunnel to it. What a server
-// needs is prepared there, and a passphrase crosses no network.
-func onThisComputer(r *http.Request) bool {
-	return isDirectLoopbackRequest(r) && isLoopbackHostHeader(r.Host)
-}
-
-// handleAPIServers connects a server, POST /api/v1/servers, or removes one, POST /api/v1/servers/remove.
+// handleAPIServers connects a server, POST /api/v1/servers, or removes one, POST /api/v1/servers/remove. What a server
+// needs is prepared on the computer of KYUU, and a passphrase crosses no network.
 func (s *Server) handleAPIServers(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
 	}
-	if s.cfg.Servers == nil || !onThisComputer(r) {
+	if s.cfg.Servers == nil || !OnThisComputer(r) {
 		s.writeJSONError(w, http.StatusForbidden, "Servers are connected on the computer that runs KYUU")
 		return
 	}

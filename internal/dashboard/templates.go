@@ -10,6 +10,7 @@ type shellData struct {
 	AccentStyle string
 	Open        string // alert to open, from /findings/{id}
 	Missing     string // "page" or "alert" when the URL matches nothing
+	SignIn      string // "token", or "none" when no token is set
 }
 
 var shellTemplate = template.Must(template.New("shell").Parse(`<!DOCTYPE html>
@@ -33,6 +34,25 @@ var shellTemplate = template.Must(template.New("shell").Parse(`<!DOCTYPE html>
   </div>
   <div class="tip" id="tip" role="status" hidden></div>
   <dialog id="ask"></dialog>
+</body>
+</html>
+`))
+
+// signInTemplate stands in for every page until the visitor has a session.
+var signInTemplate = template.Must(template.New("signin").Parse(`<!DOCTYPE html>
+<html lang="en" data-theme="{{.Theme}}" data-accent="{{.Accent}}" data-accent-style="{{.AccentStyle}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>KYUU</title>
+  <link rel="icon" type="image/png" href="/assets/kyuu-mark.png">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script type="module" src="/assets/signin.js"></script>
+</head>
+<body class="signin" data-locale="{{.Lang}}" data-sign-in="{{.SignIn}}">
+  <div class="sky" aria-hidden="true"></div>
+  <header class="top" id="top"></header>
+  <main id="page"><noscript>KYUU needs JavaScript.</noscript></main>
 </body>
 </html>
 `))

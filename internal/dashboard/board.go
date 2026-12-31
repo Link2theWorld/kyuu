@@ -137,7 +137,7 @@ func (s *Server) handlePostBoard(w http.ResponseWriter, r *http.Request) {
 		s.writeJSONError(w, http.StatusForbidden, "Cross-origin write request rejected")
 		return
 	}
-	if !onThisComputer(r) {
+	if !OnThisComputer(r) {
 		s.writeJSONError(w, http.StatusForbidden, "Board submissions are prepared on the computer that runs KYUU")
 		return
 	}

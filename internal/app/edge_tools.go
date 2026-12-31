@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/toolbridge"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 const (
@@ -63,7 +66,7 @@ func edgeTools(
 		tools = append(tools, cloudflareBlockTool(cfg, enforcer, redactor, opts))
 	}
 	if cfg != nil && cfg.Cloudflare.WAF.Enabled && cfg.Cloudflare.WAF.UnderAttack.Enabled && wafGate != nil {
-		tools = append(tools, cloudflareUnderAttackTool(cfg, wafGate, cmp.Or(opts.Approver, opts.Actor), nowFn))
+		tools = append(tools, cloudflareUnderAttackTool(cfg, st, wafGate, cmp.Or(opts.Approver, opts.Actor), opts.Lang, nowFn))
 	}
 	return tools
 }
@@ -408,11 +411,27 @@ func cloudflareBlockTool(cfg *core.Config, enforcer *containment.Enforcer, redac
 	}
 }
 
-func cloudflareUnderAttackTool(cfg *core.Config, wafGate *cloudflare.WAFApprovalGate, actor string, nowFn func() time.Time) toolbridge.Tool {
+func cloudflareUnderAttackTool(cfg *core.Config, st *store.Store, wafGate *cloudflare.WAFApprovalGate, actor, lang string, nowFn func() time.Time) toolbridge.Tool {
 	return toolbridge.Tool{
 		Name:        "cloudflare_under_attack",
 		Act:         core.ActChange,
 		Description: "Enable Cloudflare Under Attack mode for the configured WAF zone through the WAF gate, automatically restoring the previous level at expiry.",
+		About: func(ctx context.Context, args map[string]any) string {
+			about := strings.TrimSpace(cfg.Cloudflare.WAF.ZoneID)
+			if st != nil {
+				zones, _ := st.ListCloudflareZones(ctx)
+				for _, z := range zones {
+					if z.ZoneID == about && z.ZoneName != "" {
+						about = z.ZoneName
+						break
+					}
+				}
+			}
+			if ttl, err := parseFlexibleDuration(toolWord(args, "lifetime")); err == nil && ttl > 0 {
+				about += " · " + lasts(ttl, lang)
+			}
+			return about
+		},
 		Schema: map[string]any{
 			"type":     "object",
 			"required": []string{"lifetime"},
@@ -464,6 +483,14 @@ func cloudflareUnderAttackTool(cfg *core.Config, wafGate *cloudflare.WAFApproval
 			}, nil
 		},
 	}
+}
+
+func lasts(d time.Duration, lang string) string {
+	key, n := "minutes", math.Ceil(d.Minutes())
+	if d%time.Hour == 0 {
+		key, n = "hours", d.Hours()
+	}
+	return wording.Of(lang).Console(key, wording.Vars{"n": strconv.Itoa(int(n))})
 }
 
 func filterEdgeZones(cfg *core.Config, stored []store.CloudflareZoneStatus, filter string) []store.CloudflareZoneStatus {

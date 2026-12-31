@@ -1507,7 +1507,23 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 
 	separateDashboard := enableDashboard && dashboardAddr != "" && dashboardAddr != cfg.Serve.ListenAddr
+	var dLn net.Listener
+	if separateDashboard {
+		if dLn, err = net.Listen("tcp", dashboardAddr); err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("app: listen dashboard on %s: %w", dashboardAddr, err)
+		}
+	} else if enableDashboard && strangersCall(cfg, chatRuntime != nil) && strings.TrimSpace(cfg.Dashboard.AuthTokenVaultRef) == "" {
+		if dLn, err = listenBeside(ln.Addr()); err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("app: the console needs a port that nobody calls from the internet, set dashboard.listen_addr: %w", err)
+		}
+		separateDashboard = true
+	}
 	primaryHandler := buildServeHTTPHandler(receiver, dashSrv, !separateDashboard, chatRuntime, autoDefSvc)
+	if separateDashboard && strangersCall(cfg, chatRuntime != nil) && isLoopbackRemoteAddr(dLn.Addr().String()) {
+		primaryHandler = leadToConsole(dLn.Addr().String(), primaryHandler)
+	}
 
 	httpSrv := &http.Server{
 		Handler:           primaryHandler,
@@ -1534,11 +1550,6 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		activeDashAddr = boundAddr
 		httpSrv.RegisterOnShutdown(dashSrv.CloseStreams)
 		if separateDashboard {
-			dLn, dErr := net.Listen("tcp", dashboardAddr)
-			if dErr != nil {
-				_ = ln.Close()
-				return fmt.Errorf("app: listen dashboard on %s: %w", dashboardAddr, dErr)
-			}
 			activeDashAddr = dLn.Addr().String()
 			dashHTTPSrv = &http.Server{
 				Handler:           dashSrv.Handler(),
@@ -1768,6 +1779,50 @@ func serveAuditErrorLines(err error) []string {
 
 func serveSourceFailedLine(f core.SourceFailure) string {
 	return " KYUU serve · source failed · " + ui.SanitizeCopy(f.Label()) + " · " + ui.SanitizeCopy(core.SourceErrorText(f.Error))
+}
+
+// strangersCall reports whether decoys on servers, or the buttons of Slack and Discord, call kyuu serve itself. A proxy or
+// a forwarded port then leads from the internet to its address, and it can make every visitor look like somebody on this
+// computer.
+func strangersCall(cfg *core.Config, chat bool) bool {
+	d := cfg.ChatOps.Discord
+	if chat && cmp.Or(cfg.ChatOps.Slack.SigningSecretVaultRef, d.PublicKeyHex, d.PublicKeyVaultRef) != "" {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(cfg.Serve.CanaryCallbackURL))
+	return err == nil && u.Hostname() != "" && !isLoopbackRemoteAddr(u.Hostname()) && !strings.EqualFold(u.Hostname(), "localhost")
+}
+
+// listenBeside takes the first free port after that of addr, on this computer only.
+func listenBeside(addr net.Addr) (net.Listener, error) {
+	_, port, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return nil, err
+	}
+	first, err := strconv.Atoi(port)
+	if err != nil {
+		return nil, err
+	}
+	var ln net.Listener
+	for n := first + 1; n <= first+10; n++ {
+		if ln, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(n))); err == nil {
+			return ln, nil
+		}
+	}
+	return nil, err
+}
+
+// leadToConsole sends the browser of this computer on to the console, which had this address before it got its own.
+func leadToConsole(console string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Path == "/" || r.URL.Path == "/levels" || strings.HasPrefix(r.URL.Path, "/findings/")
+		if page && r.Method == http.MethodGet && dashboard.OnThisComputer(r) {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, "http://"+console+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mountDashboard bool, chatRuntime *chatopsRuntime, autoDefSvc *AutoDefenseService) http.Handler {

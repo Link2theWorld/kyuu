@@ -103,14 +103,18 @@ final class Server {
     var log: URL { folder.appendingPathComponent("kyuu.log") }
     // The page keeps its language and the finished levels per address, so the port stays the same where it can.
     let port: Int
-    var page: URL { URL(string: "http://127.0.0.1:\(port)/")! }
+    // Where the console answers. When decoys call this address from the internet, KYUU gives the console another port and
+    // sends the first request there.
+    var page: URL
     private let shell = Process()
     private let input = Pipe()
 
     // A restart keeps its port; isFree allows binding one that is still in TIME_WAIT.
     init(_ shows: Shows, port: Int? = nil) {
         self.shows = shows
-        self.port = port ?? (47878...47887).first(where: Self.isFree) ?? 47878
+        let own = port ?? (47878...47887).first(where: Self.isFree) ?? 47878
+        self.port = own
+        page = URL(string: "http://127.0.0.1:\(own)/")!
     }
 
     func start(ended: @escaping () -> Void) throws {
@@ -451,7 +455,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         URLSession.shared.dataTask(with: URLRequest(url: server.page, timeoutInterval: 2)) { [weak self] _, answer, _ in
             DispatchQueue.main.async { [weak self] in
                 guard let self, gen == self.generation, !self.terminating else { return }
-                if (answer as? HTTPURLResponse)?.statusCode == 200 {
+                // 401 is the page to sign in, once the person has set a token.
+                if let answer = answer as? HTTPURLResponse, [200, 401].contains(answer.statusCode) {
+                    if let at = answer.url, at.host == "127.0.0.1" { self.server.page = at }
                     self.helperRunning = true
                     self.starting = false
                     self.updateStatusItem()

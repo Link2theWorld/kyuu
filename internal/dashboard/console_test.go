@@ -563,8 +563,8 @@ func TestInteractiveRequiresLedgerAndRejectsLoopbackDNSRebinding(t *testing.T) {
 	rebindReq.Header.Set("X-Kyuu-Action", "1")
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, rebindReq)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("DNS-rebinding Host expected 403 Forbidden, got %d (body=%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("DNS-rebinding Host expected 401 Unauthorized, got %d (body=%s)", rec.Code, rec.Body.String())
 	}
 
 	// 3. Legitimate loopback Host headers (127.0.0.1, localhost, [::1]) succeed cleanly.

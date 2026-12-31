@@ -24,6 +24,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -1249,7 +1250,7 @@ func (s *AutoDefenseService) handleStatus(w http.ResponseWriter, r *http.Request
 			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
-	} else if !isLoopbackRemoteAddr(r.RemoteAddr) || hasForwardingProxyHeader(r) {
+	} else if !dashboard.OnThisComputer(r) {
 		writeJSONError(w, http.StatusForbidden, "status endpoint restricted to direct loopback when no webhook secret is configured")
 		return
 	}
@@ -1263,15 +1264,6 @@ func (s *AutoDefenseService) handleStatus(w http.ResponseWriter, r *http.Request
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(status)
-}
-
-func hasForwardingProxyHeader(r *http.Request) bool {
-	for _, hdr := range []string{"X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP"} {
-		if strings.TrimSpace(r.Header.Get(hdr)) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 func writeJSONError(w http.ResponseWriter, code int, msg string) {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
@@ -59,10 +61,13 @@ var (
 	reCVE                 = regexp.MustCompile(`(?i)\bCVE-\d{4}-\d{4,}\b`)
 	reBracketIPv6         = regexp.MustCompile(`\[([0-9a-fA-F:]+)\]`)
 	reIPv4Candidate       = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	reUnixPath            = regexp.MustCompile(`(?:^|[\s'"(=])((?:~|/(?:etc|home|root|var|srv|data|opt|usr|tmp|run|mnt|app|workspace|Users|private|volumes))(?:/[A-Za-z0-9._@-]+)+/?)`)
+	reUnixPath            = regexp.MustCompile(`(?:^|file://|[^\w./~%-])((?:~|/(?:etc|home\d*|root|var|srv|data|opt|usr|tmp|run|mnt|app|apps|workspace|Users|private|volumes|Volumes|volume(?:USB)?\d+|www|wwwroot|web|sites|vhosts|alidata|share|media|export|backup|docker))(?:/[\p{L}\p{M}\p{N}._@+~%-]+)+/?)`)
+	reWindowsPath         = regexp.MustCompile(`\b[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]{1,64}\\)*[^\\/:*?"<>|\s,;)]*`)
 	reUserAtHost          = regexp.MustCompile(`\b([a-z_][a-z0-9_-]{1,31})@([a-zA-Z0-9][a-zA-Z0-9.-]{1,63})\b`)
 	reDomainCandidate     = regexp.MustCompile(`\b([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+)\b`)
 	reHostLabelCandidate  = regexp.MustCompile(`\b(host-\d{1,4}|(?:prod|stg|staging|dev|vps|node|srv|db|web|worker|edge)-[a-zA-Z0-9-]{1,32})\b`)
+	reForeignDomain       = regexp.MustCompile(`[\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)+`)
+	reForeignTLD          = regexp.MustCompile(`^(?:中国|中國|公司|网络|網絡|网址|网店|网站|在线|商城|商店|集团|中文网|手机|移动|香港|台湾|台灣|澳门|澳門|新加坡|政务|公益|企业|娱乐|购物|我爱你|みんな|ストア|コム|クラウド|한국|닷컴|닷넷|рф|рус|онлайн|сайт|дети|москва|бел|укр|срб|бг|ею|ευ|ελ)`)
 )
 
 // nonDomainFileExtensions prevents filenames like "compose.yml", "docker.sock", or "redis.conf" from being misclassified as domains.
@@ -78,6 +83,9 @@ var nonDomainFileExtensions = map[string]bool{
 	"gz": true, "tgz": true, "zip": true,
 }
 
+// countryFileExtensions are extensions of files and domains of countries. With two dots or more it is a domain.
+var countryFileExtensions = map[string]bool{"md": true, "sh": true, "py": true}
+
 // recognizedDomainTLDs identifies internal and public domain suffixes.
 var recognizedDomainTLDs = map[string]bool{
 	"internal": true, "local": true, "lan": true, "corp": true, "intranet": true,
@@ -88,7 +96,7 @@ var recognizedDomainTLDs = map[string]bool{
 	"xyz": true, "uk": true, "de": true, "fr": true, "jp": true, "cn": true,
 	"au": true, "ca": true, "edu": true, "gov": true, "mil": true, "us": true,
 	"eu": true, "ch": true, "nl": true, "se": true, "no": true, "fi": true,
-	"gg": true, "sh": false, // ".sh" is almost always shell script unless multi-label host; handled carefully below
+	"gg": true,
 }
 
 // rawBlobForbiddenKeys are evidence keys that might hold raw logs, file contents, or configs (Layer 1 exclusion).
@@ -375,10 +383,12 @@ func (r *Redactor) RedactText(text string) string {
 		if len(sub) < 2 {
 			return match
 		}
-		pathPart := sub[1]
-		prefix := match[:len(match)-len(pathPart)]
-		return prefix + r.RedactPath(pathPart)
+		prefix := match[:len(match)-len(sub[1])]
+		name := strings.LastIndexByte(sub[1], '/') + 1
+		end := name + proseAfter(sub[1][name:])
+		return prefix + r.RedactPath(sub[1][:end]) + sub[1][end:]
 	})
+	working = reWindowsPath.ReplaceAllStringFunc(working, r.RedactPath)
 
 	// Step 2: Replace already-registered exact values (longest first, word-bounded for short tokens).
 	working = r.replaceKnownOriginals(working)
@@ -418,7 +428,8 @@ func (r *Redactor) RedactText(text string) string {
 	// Step 6: Replace IPv4 addresses (skipping v1.2.3.4 software versions).
 	working = replaceIPv4InText(working, r)
 
-	// Step 7: Replace domain names (skipping filenames like compose.yml and numeric versions like 2.441).
+	// Step 7: Replace domain names, those in other scripts first (skipping filenames like compose.yml and numeric versions like 2.441).
+	working = reForeignDomain.ReplaceAllStringFunc(working, r.redactForeignDomain)
 	working = reDomainCandidate.ReplaceAllStringFunc(working, func(candidate string) string {
 		if looksLikeDomain(candidate) {
 			return r.RedactDomain(candidate)
@@ -436,6 +447,54 @@ func (r *Redactor) RedactText(text string) string {
 		working = strings.ReplaceAll(working, guards[i].marker, guards[i].orig)
 	}
 	return working
+}
+
+// writtenTogether reports whether c belongs to a script without spaces between words, or with endings on foreign names.
+func writtenTogether(c rune) bool {
+	return unicode.In(c, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
+// proseAfter returns where the sentence goes on after a name in Latin letters, as in "example.com有没有问题".
+func proseAfter(name string) int {
+	for i, c := range name {
+		if i > 0 && writtenTogether(c) && name[i-1] < utf8.RuneSelf {
+			return i
+		}
+	}
+	return len(name)
+}
+
+// redactForeignDomain masks names such as 商城.中国 and münchen.de. The next step finds those in ASCII.
+func (r *Redactor) redactForeignDomain(text string) string {
+	labels := strings.Split(text, ".")
+	for n := len(labels); n > 1; n-- { // a sentence can go on after its full stop
+		top := labels[n-1]
+		end := proseAfter(top)
+		if writtenTogether([]rune(top)[0]) || strings.IndexFunc(top[:end], func(c rune) bool { return c >= utf8.RuneSelf }) >= 0 {
+			if end = len(reForeignTLD.FindString(strings.ToLower(top))); end == 0 {
+				continue
+			}
+		} else if !looksLikeDomain("x." + top[:end]) {
+			continue
+		}
+		start := 0 // the word before the name, as in "看看example.com"
+		for i, c := range labels[0] {
+			if i > 0 && c < utf8.RuneSelf {
+				if last, _ := utf8.DecodeLastRuneInString(labels[0][:i]); writtenTogether(last) {
+					start = i
+				}
+			}
+		}
+		size := end
+		for _, l := range labels[:n-1] {
+			size += len(l) + 1
+		}
+		if name := text[start:size]; strings.IndexFunc(name, func(c rune) bool { return c >= utf8.RuneSelf }) >= 0 {
+			return text[:start] + r.RedactDomain(name) + text[size:]
+		}
+		return text
+	}
+	return text
 }
 
 func replaceIPv4InText(s string, r *Redactor) string {
@@ -653,7 +712,7 @@ func looksLikeDomain(s string) bool {
 	}
 	tld := parts[len(parts)-1]
 	if nonDomainFileExtensions[tld] {
-		return false
+		return countryFileExtensions[tld] && len(parts) > 2
 	}
 	if strings.HasSuffix(strings.ToLower(s), ".ts.net") || strings.HasSuffix(strings.ToLower(s), ".home.arpa") {
 		return true

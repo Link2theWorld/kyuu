@@ -83,6 +83,7 @@ type Server struct {
 	boardCache  *cachedBoard
 	reverseMu   sync.Mutex
 	reverse     map[string]string // the provider of an address, empty until it is known
+	guesses     guesses
 }
 
 // NewServer validates configuration (including strict accent constraints) and constructs a Dashboard Server.
@@ -148,6 +149,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isAsset := strings.HasPrefix(r.URL.Path, "/assets/")
 	applySecurityHeaders(w, isAsset)
 
+	if r.URL.Path == signInPath {
+		s.handleSignIn(w, r)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		if r.Method != http.MethodPost || !isWriteRoute(r.URL.Path) || !s.interactiveEnabled() {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -156,11 +161,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if !s.checkAuthorized(w, r) {
+	// The page to sign in needs the assets. They are the same in every KYUU.
+	ok, wait := s.checkAuthorized(w, r)
+	switch {
+	case wait > 0:
+		s.writeWait(w, wait)
+		return
+	case !ok && !isAsset:
 		s.writeUnauthorized(w, r)
 		return
 	}
-	if addr := directAddr(r); addr.IsValid() && s.cfg.OnUse != nil {
+	if addr := directAddr(r); ok && addr.IsValid() && s.cfg.OnUse != nil {
 		s.cfg.OnUse(addr)
 	}
 

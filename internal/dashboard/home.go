@@ -238,11 +238,11 @@ func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
 		return
 	}
-	if s.chatEnabled() && s.cfg.Servers != nil && onThisComputer(r) {
+	if s.chatEnabled() && s.cfg.Servers != nil && OnThisComputer(r) {
 		setup := s.cfg.Servers.ServerSetup()
 		home.Setup = &setup
 	}
-	if s.chatEnabled() && s.cfg.Cloudflare != nil && onThisComputer(r) {
+	if s.chatEnabled() && s.cfg.Cloudflare != nil && OnThisComputer(r) {
 		cfSetup := s.cfg.Cloudflare.CloudflareSetup()
 		if cfSetup.ReadURL == "" {
 			cfSetup.ReadURL = CloudflareReadTokenURL()
@@ -254,11 +254,11 @@ func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 	}
 	if s.chatEnabled() && s.cfg.Upkeep != nil {
 		upkeep := s.cfg.Upkeep.UpkeepState()
-		upkeep.Here = onThisComputer(r)
+		upkeep.Here = OnThisComputer(r)
 		home.Upkeep = &upkeep
 	}
 	home.TakesKey = s.takesAPIKey(r) && slices.ContainsFunc(home.Engines, func(e ChatEngine) bool { return e.ID == "api" })
-	home.TakesSite = s.chatEnabled() && s.cfg.Sites != nil && !s.cfg.Sample && onThisComputer(r)
+	home.TakesSite = s.chatEnabled() && s.cfg.Sites != nil && !s.cfg.Sample && OnThisComputer(r)
 	home.TakesCode = s.takesAPIKey(r) && (home.Engine == "claude-code" || home.Engine == "codex") // see llm.CanUseTools
 	s.writeJSON(w, status, home)
 }

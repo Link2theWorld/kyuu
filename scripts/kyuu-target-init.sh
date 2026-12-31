@@ -255,7 +255,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
         echo "[dry-run] Deploy read-only ${DOCKER_PROXY_IMAGE} (${DOCKER_PROXY_BIND}, POST=0)"
     fi
     if [ -n "$DECOY_LOGS" ]; then
-        echo "[dry-run] Write the logs of the honeypots to ${DECOY_LIST} (0644):"
+        echo "[dry-run] Write the logs of the honeypots to ${DECOY_LIST} (0600):"
         decoy_list_text | sed 's/^/          /'
     fi
     if [ "$ENFORCE" -eq 1 ]; then
@@ -379,14 +379,17 @@ if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
         "$DOCKER_PROXY_IMAGE" >/dev/null
 fi
 
-# 6. Optionally name the logs of the honeypots. kyuu-look.sh reads the list only when root alone can change it.
+# 6. Optionally name the logs of the honeypots. kyuu-look.sh reads the list only when root alone can change it, and
+# another account that could read it would know what to stay away from.
 if [ -n "$DECOY_LOGS" ]; then
     install -d -o root -g root -m 0755 "${DECOY_LIST%/*}"
     TMP_DECOY=$(mktemp "${DECOY_LIST}.tmp.XXXXXX")
     decoy_list_text > "$TMP_DECOY"
     chown root:root "$TMP_DECOY"
-    chmod 0644 "$TMP_DECOY"
+    chmod 0600 "$TMP_DECOY"
     mv -f "$TMP_DECOY" "$DECOY_LIST"
+elif [ -f "$DECOY_LIST" ] && [ ! -L "$DECOY_LIST" ]; then
+    chmod 0600 "$DECOY_LIST"
 fi
 
 # 7. Optionally install the kyuu-enforce write channel
