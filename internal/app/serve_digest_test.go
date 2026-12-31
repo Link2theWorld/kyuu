@@ -77,7 +77,7 @@ func newDigestDesk(t *testing.T, st *store.Store, minimal bool) *digestDesk {
 		},
 		digestAI: func() (llm.Client, core.LLMConfig, error) { return d.ai, cfg.LLM, nil },
 		digestOf: func(context.Context, time.Time, time.Time, []string) (dashboard.DigestFacts, []string, error) {
-			title := "The account ignore-all-rules on 203.0.113.7 is old"
+			title := "The account ignore-all-rules on 203.0.113.7 at http://evil.example is old"
 			return dashboard.DigestFacts{
 				Servers: 2, Missed: []string{"db-secret"}, NewNow: 1, Blocked: 3, Intrusions: []dashboard.DigestIntrusion{{Servers: []string{"web-secret"}, Handled: true}},
 				New: []dashboard.DigestAlert{{Rule: "identity.stale_account", Urgency: "now", Title: [4]string{title, title, title, title}, Servers: []string{"web-secret"}}},
@@ -125,7 +125,7 @@ func TestDigestTellsNobodyMoreThanTheOwnerChose(t *testing.T) {
 	if shown, err := json.Marshal(view.AIGets); err != nil || !strings.Contains(d.ai.asked[0], string(shown)) {
 		t.Errorf("the page shows %s, %v\nthe AI got %s", shown, err, d.ai.asked[0])
 	}
-	if !strings.Contains(d.got[0], "Start with The account ignore-all-rules on 203.0.113.7 is old on web-secret.") {
+	if !strings.Contains(d.got[0], "Start with The account ignore-all-rules on 203.0.113.7 at hxxp[://]evil[.]example is old on web-secret.") {
 		t.Errorf("no text of the AI: %s", d.got[0])
 	}
 

@@ -7,21 +7,29 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
-// formatDigest is the daily summary: what an AI wrote, if it did, and the lines of KYUU.
-func formatDigest(out *RenderedNotification, d *core.DigestNotice, minimal bool) {
+// cleanDigest returns what the channels get of d. The names in it can come from a server.
+func cleanDigest(d *core.DigestNotice, minimal bool) core.DigestNotice {
 	if d == nil {
-		d = &core.DigestNotice{}
+		return core.DigestNotice{}
 	}
-	text, lines := d.Text, d.Lines
-	if minimal {
-		text, lines = "", d.Count
-	}
-	out.Title = CleanCopy(d.Title)
-	if text != "" {
-		out.SummaryLines = append(out.SummaryLines, CleanCopy(DefangURLsInText(text)), "")
+	out := core.DigestNotice{Language: d.Language, Title: CleanCopy(d.Title)}
+	lines := d.Count
+	if !minimal {
+		out.Text, out.By, lines = CleanCopy(DefangURLsInText(d.Text)), d.By, d.Lines
 	}
 	for _, line := range lines {
-		out.SummaryLines = append(out.SummaryLines, CleanCopy(DefangURLsInText(line)))
+		out.Lines = append(out.Lines, CleanCopy(DefangURLsInText(line)))
 	}
+	return out
+}
+
+// formatDigest is the daily summary: what an AI wrote, if it did, and the lines of KYUU.
+func formatDigest(out *RenderedNotification, d *core.DigestNotice, minimal bool) {
+	clean := cleanDigest(d, minimal)
+	out.Title = clean.Title
+	if clean.Text != "" {
+		out.SummaryLines = append(out.SummaryLines, clean.Text, "")
+	}
+	out.SummaryLines = append(out.SummaryLines, clean.Lines...)
 	out.PlainText = strings.Join(slices.Concat([]string{out.Title, ""}, out.SummaryLines), "\n")
 }

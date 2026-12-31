@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -168,7 +169,7 @@ func (s *Server) Digest(ctx context.Context, since, until time.Time, open []stri
 	}
 	names := make(map[string]string, len(home.Servers))
 	for _, x := range home.Servers {
-		names[x.ID] = core.SanitizeUntrustedText(firstNonEmpty(x.Name, x.ID), 64)
+		names[x.ID] = plainLine(core.SanitizeUntrustedText(firstNonEmpty(x.Name, x.ID), 64))
 	}
 	named := func(id string) string { return firstNonEmpty(names[id], id) }
 
@@ -328,9 +329,22 @@ func digestRows(findings []core.Finding, named func(string) string) []DigestAler
 		}
 		at[key] = append(at[key], len(rows))
 		rows = append(rows, DigestAlert{Rule: f.RuleID, Urgency: urgencyOf(f.Severity), Servers: []string{host},
-			Title: wording.Every(func(l wording.Lang) string { title, _ := l.Alert(f); return title })})
+			Title: wording.Every(func(l wording.Lang) string { title, _ := l.Alert(f); return plainLine(title) })})
 	}
 	return rows
+}
+
+// plainLine keeps a name that an attacker chose from beginning a line of its own, or from turning the words around it.
+func plainLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.In(r, unicode.Zl, unicode.Zp):
+			return ' '
+		case unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r):
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // Tone is the sign of a summary on the page.

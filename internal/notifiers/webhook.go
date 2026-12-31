@@ -69,7 +69,7 @@ func (n *WebhookNotifier) Notify(ctx context.Context, ev core.NotificationEvent)
 		payload["upkeep"] = ev.Upkeep
 	}
 	if ev.Digest != nil && !r.Minimal {
-		payload["digest"] = ev.Digest
+		payload["digest"] = cleanDigest(ev.Digest, false)
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
