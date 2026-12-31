@@ -144,6 +144,8 @@ type DefenseResponse struct {
 	Missions       []MissionJobView        `json:"missions"`
 	RecentEvents   []StreamEvent           `json:"recent_events"`
 	KnownTargets   []string                `json:"known_targets"`
+
+	blockOf func(core.IntrusionAlert) AddressBlock
 }
 
 // DefenseRuntimeSnapshot is supplied by an attached ConsoleController from kyuu serve.
@@ -176,6 +178,8 @@ type DefenseRuntimeSnapshot struct {
 	HoldChoice bool
 	// ApproveBlocked returns the Code of what keeps actor from approving a pending action, or "".
 	ApproveBlocked func(rec core.EnforcementRecord, actor string) string
+	// BlockOf says what can be done about the address of an intrusion.
+	BlockOf func(core.IntrusionAlert) AddressBlock
 }
 
 // EnforcementToggleResult reports the outcome of emergency kill-switch off/on.
@@ -282,6 +286,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 	var recentWakes []WakeSummaryView
 	var missions []MissionJobView
 	var approveBlocked func(core.EnforcementRecord, string) string
+	var blockOf func(core.IntrusionAlert) AddressBlock
 	blocking := homeBlocking(DefenseRuntimeSnapshot{})
 	limitMode := ""
 	if s.cfg.Console != nil {
@@ -304,7 +309,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 		adView = sanitizeAutoDefenseView(snap.AutoDefense)
 		recentWakes = sanitizeWakeSummaries(snap.RecentWakes)
 		missions = sanitizeMissionJobs(snap.Missions)
-		approveBlocked = snap.ApproveBlocked
+		approveBlocked, blockOf = snap.ApproveBlocked, snap.BlockOf
 		blocking = homeBlocking(snap)
 	}
 	blocking.Enabled, blocking.Mode, blocking.Limit = caps.EnforcementEnabled, effectiveMode, firstNonEmpty(limitMode, configuredMode)
@@ -371,6 +376,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 		Missions:       missions,
 		RecentEvents:   revEvents,
 		KnownTargets:   targets,
+		blockOf:        blockOf,
 	}, nil
 }
 

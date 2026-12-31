@@ -13,12 +13,13 @@ import { icon, mark } from './icons.js';
 import { doneCount, intrusionsPage, intrusionsTrail } from './intrusions.js';
 import { QUESTION } from './keys.js';
 import { createLabels, renameButton } from './labels.js';
+import { askIgnore } from './ignore.js';
 import { morph, still, turnTheme, watchFocus, zoom } from './motion.js';
 import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, inOrder, isNew, keepFocus, languages, menu as choices, missed, missedTitle, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
 import { protectionPage, protectionTrail } from './protection.js';
 import { addSite, createSearch, forgetSite } from './search.js';
 import { createSettings, settingsPage, settingsTrail, upkeepAsks, upkeepNews } from './settings.js';
-import { addButton, createServers, samplePill, toMine, toSample, toShell } from './servers.js';
+import { addButton, createServers, removeButton, samplePill, toMine, toSample, toShell } from './servers.js';
 import { askPictures } from './sites.js';
 
 const $ = (id) => document.getElementById(id);
@@ -40,6 +41,9 @@ const ui = {
   path: [], // what of the page is open: a server and one group of things on it, for example
   urgency: 'all',
   span: 'hours', // of the probes
+  find: '', // what a long list is searched for
+  only: '', // the servers in this state
+  host: '', // the alerts of this server
   open: null, // the attack whose requests are shown
   missing: boot.missing,
   menu: null,
@@ -291,9 +295,15 @@ const decoy = (k) => html`<li class="thing${k.used ? ' intr' : ''}">${badge(DECO
 // The levels are for quiet times.
 const levelsLink = (cls = '') => (d.intrusion ? '' : html`<a class="${cls}" href="/levels">${icon('flag', 21)}<span>${t('levels')}</span></a>`);
 
-// What to say without an intrusion. Nothing could show one before there is a server or a decoy.
-const blind = () => !d.servers.length && !d.decoys.length;
-const calm = () => (!blind() ? 'noIntrusion' : d.locked ? 'locked' : { running: 'firstCheck', failed: 'firstCheckFailed' }[d.audit] || 'noServers');
+// What to say without an intrusion. Only a decoy, or a server that KYUU could read, can show one.
+const blind = () => !d.decoys.length && !d.servers.some((s) => !s.why || s.why === 'ports');
+const calm = () => {
+  const lost = missed(d).length ? missedTitle(t, d) : '';
+  if (blind()) return lost || t(d.locked ? 'locked' : { running: 'firstCheck', failed: 'firstCheckFailed' }[d.audit] || 'noServers');
+  return [t('noIntrusion'), lost].filter(Boolean).join(' · ');
+};
+// The same for a page where intrusions are only one part.
+const handled = () => html`<a href="#intrusions">${t('handledN', { n: d.intrusions.length })} · ${when(d.intrusions[0].at)}</a>`;
 const count = (n) => n || (unsure(d) ? '–' : 0);
 // A number that runs up as the page arrives.
 const num = (n) => (typeof n === 'number' ? html`<span data-n="${n}">${n}</span>` : n);
@@ -310,7 +320,7 @@ function hero() {
   if (urgent) {
     const c = countBy(rows);
     const go = d.interactive ? handOff('fix', t('askAI'), '') : html`<a class="btn" href="#alerts">${t('seeAlerts')}</a>`;
-    return html`<section class="card hero risk c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('heroRisk', { n: urgent })}</h2></div><p>${t('heroRiskSub')}</p></div>
+    return html`<section class="card hero risk c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('heroRisk', { n: urgent })}</h2></div><p>${d.intrusions.length ? handled() : blind() ? calm() : t('heroRiskSub')}</p></div>
       <div>${split(c)}</div><div class="hero-foot">${splitLegend(c)}${go}</div></section>`;
   }
   if (d.audit === 'running') return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2, 'beat')}<h2>${t('firstCheck')}</h2></div></section>`;
@@ -324,7 +334,7 @@ function hero() {
       <div><h3>${icon('assets', 22)}${t('connect')}</h3><p>${t('connectSub')}</p>${addButton(t, d, 'btn') || command(t, 'init', d.commands.init)}</div>
       <div><h3>${icon('flag', 22)}${t('levels')}</h3><p>${t('levelsSub')}</p><a class="btn quiet" href="/levels">${t('play')}</a></div></div>${toSample(t, d)}` : command(t, 'audit', d.commands.audit)}</section>`;
   }
-  return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('okRing', 40, 2)}<h2>${t('heroSafe')}</h2></div><p>${t(d.alerts.length ? 'heroRiskSub' : 'heroSafeSub')}</p></div>
+  return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('okRing', 40, 2)}<h2>${t('heroSafe')}</h2></div><p>${d.intrusions.length ? handled() : t(d.alerts.length ? 'heroRiskSub' : 'heroSafeSub')}</p></div>
     <div class="tiles">${serverTiles()}</div></section>`;
 }
 // Servers with the worst problem first.
@@ -354,12 +364,13 @@ function missedHero() {
 // One line with what the numbers above it leave out. The status card names the misses unless it has something urgent.
 function gapLine(names) {
   const hosts = nameList(t, missed(d));
-  const partly = d.servers.filter((s) => s.unread.length).length;
+  const partly = d.servers.filter((s) => s.unread.length);
   const text = [
     names && (d.audit === 'failed' ? t('firstCheckFailed') : hosts && t('uMissed', { hosts })),
-    partly && t('unreadOn', { n: partly }),
+    partly.length && t('unreadOn', { n: partly.length }),
   ].filter(Boolean).join(' · ');
-  return text ? html`<a class="gaps c12" href="#assets">${text}${icon('chev', 16)}</a>` : '';
+  const to = partly.length === 1 && !(names && hosts) ? `/${encodeURIComponent(partly[0].id)}/unread` : '';
+  return text ? html`<a class="gaps c12" href="#assets${to}">${text}${icon('chev', 16)}</a>` : '';
 }
 
 /* ---------- Pages ---------- */
@@ -384,7 +395,7 @@ const VIEWS = {
     return html`<div class="grid">${hero()}
       <a class="card c4" href="#protection"><div class="score">${gauge()}<b>${t('score')}</b>${scorePill()}</div></a>
       ${gapLine(d.intrusion || d.alerts.some((a) => a.u !== 'later'))}${upkeepNews(kit)}${upkeepAsks(kit)}
-      <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${num(d.intrusions.length)}<small>${recent ? when(recent.at) : t(blind() ? 'notChecked' : 'noIntrusion')}</small></p><br>${hours()}</section>
+      <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', probeLegend())}<p class="big">${num(d.intrusions.length)}<small>${recent ? `${when(recent.at)}${d.intrusion ? '' : ` · ${t('settled')}`}` : blind() ? t('notChecked') : `${t('noIntrusion')}${missed(d).length ? ` · ${t('partly')}` : ''}`}</small></p><br>${hours()}</section>
       <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${num(count(rows.length))}</p><br>${rows.length ? html`${split(c)}<br>${splitLegend(c)}` : unsure(d) ? html`<span class="pill">${t(unsure(d))}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
       <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${num(serverCount())}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
       <section class="card c7">${head('list', t('todo'), 'alerts')}${rows.length ? html`<ul class="rows">${rows.slice(0, 4).map(kit.alertRow)}</ul>${more(rows.length - 4, 'alerts')}` : noAlerts()}</section>
@@ -441,7 +452,10 @@ async function change(b, k) {
     if (!sent) return;
     await api(`enforcement/${encodeURIComponent(k.id)}/${k.verb}`, sent);
     await load();
-  } else if (k.step) setHome(await api(`intrusions/${k.of}/steps/${k.step}`, { done: b.ariaPressed !== 'true' }));
+  } else if (k.block) {
+    setHome(await api(`intrusions/${k.block}/block`, {}));
+  } else if (k.restore) setHome(await api('alerts/restore', { ids: k.restore.split(' ') }));
+  else if (k.step) setHome(await api(`intrusions/${k.of}/steps/${k.step}`, { done: b.ariaPressed !== 'true' }));
   else if (k.apart) setHome(await api(`intrusions/${k.apart}/apart`, { done: k.on === '1' }));
   else if (k.mine) await claim(k.mine);
   else if (k.upkeep) await settings.click(k.upkeep);
@@ -462,7 +476,7 @@ function addControl() {
     const open = assetOpen(d, ui.path);
     if (open) {
       const site = open[0] === 'site' && d.sites.find((x) => x.id === open[1]);
-      return html`${renameButton(t, d, ...open)}${site ? forgetSite(t, d, site) : ''}`;
+      return html`${renameButton(t, d, ...open)}${site ? forgetSite(t, d, site) : removeButton(t, d, open[1])}`;
     }
     if (trail().length) return '';
     const items = [];
@@ -525,6 +539,15 @@ function draw() {
 }
 // Redraws after new data without moving the focus or the text being typed.
 function repaint(from) {
+  const box = document.activeElement;
+  if (box?.id === 'find') {
+    if (composing) return undefined; // the end of it redraws
+    const caret = box.selectionStart;
+    render();
+    $('find')?.focus({ preventScroll: true });
+    $('find')?.setSelectionRange(caret, caret);
+    return undefined;
+  }
   if (ui.page !== 'chat' || !d.interactive) return keepFocus(render, from);
   return morph(() => keepFocus(() => {
     chat.bind(t, d);
@@ -587,6 +610,20 @@ document.addEventListener('click', async (e) => {
     if (wasOpen) repaint();
     servers.open(t, d, k.server);
     return;
+  } else if (k.leave) {
+    if (wasOpen) repaint();
+    servers.remove(t, d, k.leave);
+    return;
+  } else if (k.ignore) {
+    if (wasOpen) repaint();
+    askIgnore(t, $('ask'), k.ignore.split(' '), {
+      send: async (body) => {
+        setHome(await api('alerts/ignore', body));
+        repaint();
+      },
+      words: (code) => reason(code),
+    });
+    return;
   } else if (k.label) {
     if (wasOpen) repaint();
     labels.open(t, d, k.label, k.id);
@@ -619,7 +656,9 @@ document.addEventListener('click', async (e) => {
   else if (k.foreign) ui.foreign.delete(k.foreign) || ui.foreign.add(k.foreign);
   else if (k.urgency) ui.urgency = ui.urgency === k.urgency ? 'all' : k.urgency;
   else if (k.span) ui.span = k.span;
-  else if (k.mode || k.engine || 'model' in k || k.verb || k.step || k.apart || k.abuse || k.mine || k.upkeep || k.hold || 'audit' in k || 'owner' in k) {
+  else if ('only' in k) ui.only = ui.only === k.only ? '' : k.only;
+  else if (k.host) ui.host = ui.host === k.host ? '' : k.host;
+  else if (k.mode || k.engine || 'model' in k || k.verb || k.step || k.block || k.restore || k.apart || k.abuse || k.mine || k.upkeep || k.hold || 'audit' in k || 'owner' in k) {
     if (b.ariaDisabled === 'true' || !(await act(b, () => change(b, k)))) return;
   }
   else if (k.copy) {
@@ -646,9 +685,17 @@ document.addEventListener('keydown', async (e) => {
 });
 document.addEventListener('input', (e) => {
   if (e.target.id === 'saybox') chat.write(e.target.value.slice(stale), $);
+  if (e.target.id === 'find') {
+    ui.find = e.target.value;
+    repaint();
+  }
 });
 document.addEventListener('compositionstart', () => { composing = true; });
-document.addEventListener('compositionend', () => { composing = false; setTimeout(dropStale); });
+document.addEventListener('compositionend', (e) => {
+  composing = false;
+  if (e.target.id === 'find') repaint();
+  else setTimeout(dropStale);
+});
 
 showTips();
 watchFocus();
@@ -657,11 +704,12 @@ document.addEventListener('kyuupicture', refresh);
 // Going up shows the page where the person left it.
 const tops = new Map();
 addEventListener('hashchange', () => {
-  const from = onShow;
+  const from = onShow || ''; // the data can still be on its way
   const to = location.hash.slice(1);
   tops.set(from, globalThis.scrollY || 0);
   ui.open = null;
   ui.missing = '';
+  if (from.split('/')[0] !== to.split('/')[0]) ui.find = ui.only = ui.host = '';
   zoom(from, to, () => {
     render();
     scrollTo(0, from.startsWith(`${to}/`) ? tops.get(to) || 0 : 0);

@@ -52,7 +52,9 @@ export const toSample = (t, d) => (d.sample || !shell ? '' : html`<button class=
 export const addButton = (t, d, cls) => (d.setup ? html`<button class="${cls}" data-server="" aria-label="${say(t, 'add')}">${icon('plus', 19)}<span>${say(t, 'add')}</span></button>` : '');
 // Servers with this reason get their setup again.
 export const SETUP = ['no_key', 'login', 'host_key', 'host_key_changed'];
-export const againButton = (t, d, id) => (d.setup?.connected.some((s) => s.id === id) ? html`<button class="btn small" data-server="${id}">${say(t, 'again')}</button>` : '');
+const connected = (d, id) => d.setup?.connected.some((s) => s.id === id);
+export const removeButton = (t, d, id) => (connected(d, id) ? html`<button class="round" data-leave="${id}" aria-label="${say(t, 'remove')}">${icon('bin', 19)}<span>${say(t, 'remove')}</span></button>` : '');
+export const againButton = (t, d, id) => (connected(d, id) ? html`<button class="btn small" data-server="${id}">${say(t, 'again')}</button>` : '');
 
 // The dialog. send posts a change, shows the new data on the page and returns it. words says why something failed.
 export function createServers(box, { send, words }) {
@@ -62,6 +64,7 @@ export function createServers(box, { send, words }) {
   let typed = {};
   let failed = '';
   let leaving; // the server that is to be removed
+  let direct; // whether the question about it came without the form
 
   const input = (name, label, rest = '') => html`<label><span>${say(t, label)}</span><input name="${name}" value="${typed[name] || ''}" autocomplete="off" autocapitalize="off" spellcheck="false" ${rest}></label>`;
   const secret = (name, label) => html`<label><span>${say(t, label)}</span><input name="${name}" type="password" autocomplete="off" required></label>`;
@@ -90,7 +93,7 @@ export function createServers(box, { send, words }) {
         <div>${quiet('back', say(t, 'change'))}${quiet('close', t('cancel'))}</div></form>`;
     },
     remove: () => html`<form><h2>${say(t, 'removeAsk', { id: nameOf(leaving) })}</h2><p>${say(t, 'removeSub')}</p>${trouble()}
-      <div><button class="btn">${say(t, 'remove')}</button>${quiet('back', t('cancel'))}</div></form>`,
+      <div><button class="btn">${say(t, 'remove')}</button>${quiet(direct ? 'close' : 'back', t('cancel'))}</div></form>`,
   };
   function show(next, why = '') {
     view = next;
@@ -134,7 +137,7 @@ export function createServers(box, { send, words }) {
     else if (b.dataset.act === 'back') show('form');
     else if (b.dataset.act === 'terminal') toShell('terminal');
     else if (b.dataset.act === 'ask') {
-      leaving = b.dataset.id;
+      [leaving, direct] = [b.dataset.id, false];
       show('remove');
     } else if ('copy' in b.dataset) {
       const text = b.parentElement.querySelector('pre');
@@ -155,6 +158,10 @@ export function createServers(box, { send, words }) {
       const server = d.setup.connected.find((s) => s.id === id);
       if (server) typed = { host: server.address };
       show(d.setup.pending && !server ? 'command' : 'form');
+    },
+    remove(nextT, nextD, id) {
+      [t, d, leaving, direct] = [nextT, nextD, id, true];
+      show('remove');
     },
     // New data for the page: the command may be done.
     update(nextT, nextD) {

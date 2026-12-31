@@ -122,6 +122,7 @@ type dashboardChat struct {
 	saveErr  error
 	saveMu   sync.Mutex
 	flushMu  sync.Mutex
+	blockMu  sync.Mutex    // two clicks make one request
 	news     chan struct{} // see watch
 	unwatch  func()
 }

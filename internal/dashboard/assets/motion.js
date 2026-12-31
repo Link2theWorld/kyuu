@@ -125,7 +125,7 @@ export function morph(work, arriving = false) {
   for (const [k, from] of old.sizes) resize(k, from);
   fold(old.lines);
   for (const el of all('[data-step][aria-pressed="true"]')) {
-    if (!old.done.has(`${el.dataset.of} ${el.dataset.step}`)) run(el.querySelector('i path'), [{ strokeDasharray: '0 40' }, { strokeDasharray: '40 40' }], 420);
+    if (!old.done.has(`${el.dataset.of} ${el.dataset.step}`)) run(el.querySelector('path'), [{ strokeDasharray: '0 40' }, { strokeDasharray: '40 40' }], 420);
   }
   const { of, said } = talk();
   if (said.length > old.talk.said.length && (of === old.talk.of || !old.talk.of)) {
