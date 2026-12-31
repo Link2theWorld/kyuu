@@ -8,7 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,22 +21,18 @@ import (
 // What an audit finds is stored and sent before an AI is asked about it. The explanations come when there are some, and go
 // when the facts change.
 func TestNoResultWaitsForTheAI(t *testing.T) {
-	var mu sync.Mutex
-	hangs, asked, told := true, 0, 0
+	var answers atomic.Bool
+	var asked, told atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
-		mu.Lock()
 		if r.URL.Path == "/kyuu" {
-			told++
-			mu.Unlock()
+			told.Add(1)
 			return
 		}
-		if asked++; told == 0 {
+		if asked.Add(1); told.Load() == 0 {
 			t.Error("the AI is asked before the message is out")
 		}
-		wait := hangs
-		mu.Unlock()
-		if wait {
+		if !answers.Load() {
 			<-r.Context().Done()
 			return
 		}
@@ -61,10 +57,10 @@ func TestNoResultWaitsForTheAI(t *testing.T) {
 		return rep
 	}
 
-	if rep := audit(AuditOptions{}); told != 1 || asked != 2 || len(rep.Findings) < 5 {
-		t.Fatalf("%d messages, the AI was asked %d times about %d findings", told, asked, len(rep.Findings))
+	if rep := audit(AuditOptions{}); told.Load() != 1 || asked.Load() != 2 || len(rep.Findings) < 5 {
+		t.Fatalf("%d messages, the AI was asked %d times about %d findings", told.Load(), asked.Load(), len(rep.Findings))
 	}
-	if audit(AuditOptions{Unexplained: true}); asked != 2 {
+	if audit(AuditOptions{Unexplained: true}); asked.Load() != 2 {
 		t.Error("the audits of kyuu serve wait for the AI")
 	}
 
@@ -73,7 +69,7 @@ func TestNoResultWaitsForTheAI(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	hangs = false
+	answers.Store(true)
 	client, err := llm.NewClient(cfg.LLM, nil, g.HTTPClient)
 	if err != nil {
 		t.Fatal(err)
@@ -99,12 +95,12 @@ func TestNoResultWaitsForTheAI(t *testing.T) {
 	if all < 5 || changed != 1 {
 		t.Fatalf("%d findings are explained, %d changes", all, changed)
 	}
-	before := asked
+	before := asked.Load()
 	audit(AuditOptions{Unexplained: true})
 	later.start()
 	later.wait()
-	if asked != before || explained() != all {
-		t.Errorf("the AI was asked again %d times about the same facts, %d of %d are explained", asked-before, explained(), all)
+	if asked.Load() != before || explained() != all {
+		t.Errorf("the AI was asked again %d times about the same facts, %d of %d are explained", asked.Load()-before, explained(), all)
 	}
 
 	found, err := st.ListFindings(t.Context(), store.FindingFilter{ActiveOnly: true})
