@@ -338,11 +338,33 @@ type PruneStats struct {
 	FactsDeleted         int64
 	FixedFindingsDeleted int64
 	TokenUsageDeleted    int64
+	BlocksDeleted        int64
+	OtherDeleted         int64 // alerts about servers that are gone, what honeypots reported, and the hours of Cloudflare
 }
 
 // PruneRetention enforces KYUU's data retention policy (default 90 days),
 // removing aged trap events, redaction maps, stale facts, old fixed findings, and aged token usage rows.
 func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.Time) (PruneStats, error) {
+	return s.prune(ctx, retentionDays, now, true)
+}
+
+// WouldPrune returns what PruneRetention would delete now, and deletes nothing.
+func (s *Store) WouldPrune(ctx context.Context, retentionDays int, now time.Time) (PruneStats, error) {
+	return s.prune(ctx, retentionDays, now, false)
+}
+
+// OldestRecord returns the time of the oldest one that PruneRetention deletes some day, or zero.
+func (s *Store) OldestRecord(ctx context.Context) (time.Time, error) {
+	var raw sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT MIN(at) FROM (
+SELECT MIN(triggered_at) AS at FROM trap_events UNION ALL SELECT MIN(updated_at) FROM facts UNION ALL SELECT MIN(last_seen_at) FROM findings WHERE status = ?)`,
+		string(core.StatusFixed)).Scan(&raw); err != nil {
+		return time.Time{}, err
+	}
+	return parseTime(raw.String)
+}
+
+func (s *Store) prune(ctx context.Context, retentionDays int, now time.Time, really bool) (PruneStats, error) {
 	if retentionDays <= 0 {
 		retentionDays = core.DefaultRetentionDays
 	}
@@ -368,60 +390,38 @@ func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.
 		return stats, err
 	}
 
-	res, err := tx.ExecContext(ctx, `DELETE FROM trap_events WHERE triggered_at < ?`, cutoffStr)
-	if err != nil {
+	for _, x := range []struct {
+		count *int64
+		query string
+		args  []any
+	}{
+		{&stats.TrapEventsDeleted, `DELETE FROM trap_events WHERE triggered_at < ?`, []any{cutoffStr}},
+		{&stats.RedactionMapsDeleted, `DELETE FROM redaction_maps WHERE created_at < ? OR (expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?)`, []any{cutoffStr, nowStr}},
+		{&stats.FactsDeleted, `DELETE FROM facts WHERE updated_at < ?`, []any{cutoffStr}},
+		{&stats.FixedFindingsDeleted, `DELETE FROM findings WHERE status = ? AND last_seen_at < ?`, []any{string(core.StatusFixed), cutoffStr}},
+		{&stats.OtherDeleted, `DELETE FROM findings WHERE asset_host IN (SELECT target_id FROM uncovered_targets) AND last_seen_at < ?`, []any{cutoffStr}},
+		{nil, `DELETE FROM finding_runs WHERE fingerprint NOT IN (SELECT fingerprint FROM findings)`, nil},
+		{&stats.TokenUsageDeleted, `DELETE FROM token_usage WHERE usage_date < ?`, []any{cutoffDate}},
+		{nil, `DELETE FROM unsent_alerts WHERE used_at < ?`, []any{formatTime(now.Add(-unsentAlertsKept))}},
+		{&stats.OtherDeleted, `DELETE FROM honeypots WHERE read_at < ?`, []any{cutoffStr}},
+		{&stats.OtherDeleted, `DELETE FROM cloudflare_edge_hours WHERE hour_utc < ?`, []any{cutoffStr}},
+		{nil, `DELETE FROM cloudflare_edge_seen WHERE event_at < ?`, []any{cutoffStr}},
+		{nil, `DELETE FROM cloudflare_zones WHERE updated_at < ?`, []any{cutoffStr}},
+	} {
+		res, err := tx.ExecContext(ctx, x.query, x.args...)
+		if err != nil {
+			return stats, err
+		}
+		if x.count != nil {
+			n, _ := res.RowsAffected()
+			*x.count += n
+		}
+	}
+	if stats.BlocksDeleted, err = pruneEnforcementTx(ctx, tx, cutoff, now); err != nil {
 		return stats, err
 	}
-	stats.TrapEventsDeleted, _ = res.RowsAffected()
-
-	res, err = tx.ExecContext(ctx, `DELETE FROM redaction_maps WHERE created_at < ? OR (expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?)`, cutoffStr, nowStr)
-	if err != nil {
-		return stats, err
-	}
-	stats.RedactionMapsDeleted, _ = res.RowsAffected()
-
-	res, err = tx.ExecContext(ctx, `DELETE FROM facts WHERE updated_at < ?`, cutoffStr)
-	if err != nil {
-		return stats, err
-	}
-	stats.FactsDeleted, _ = res.RowsAffected()
-
-	res, err = tx.ExecContext(ctx, `DELETE FROM findings WHERE status = ? AND last_seen_at < ?`, string(core.StatusFixed), cutoffStr)
-	if err != nil {
-		return stats, err
-	}
-	stats.FixedFindingsDeleted, _ = res.RowsAffected()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE asset_host IN (SELECT target_id FROM uncovered_targets) AND last_seen_at < ?`, cutoffStr); err != nil {
-		return stats, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM finding_runs WHERE fingerprint NOT IN (SELECT fingerprint FROM findings)`); err != nil {
-		return stats, err
-	}
-
-	res, err = tx.ExecContext(ctx, `DELETE FROM token_usage WHERE usage_date < ?`, cutoffDate)
-	if err != nil {
-		return stats, err
-	}
-	stats.TokenUsageDeleted, _ = res.RowsAffected()
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM unsent_alerts WHERE used_at < ?`, formatTime(now.Add(-unsentAlertsKept))); err != nil {
-		return stats, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM honeypots WHERE read_at < ?`, cutoffStr); err != nil {
-		return stats, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM cloudflare_edge_hours WHERE hour_utc < ?`, cutoffStr); err != nil {
-		return stats, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM cloudflare_edge_seen WHERE event_at < ?`, cutoffStr); err != nil {
-		return stats, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM cloudflare_zones WHERE updated_at < ?`, cutoffStr); err != nil {
-		return stats, err
-	}
-
-	if err := pruneEnforcementTx(ctx, tx, cutoff, now); err != nil {
-		return stats, err
+	if !really {
+		return stats, nil
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -431,15 +431,10 @@ func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.
 	return stats, nil
 }
 
-// shrink gives the disk back what was deleted, once that is a third of the file. Nothing is lost when it fails: it needs
-// room for a second copy.
+// shrink gives the disk back what was deleted, once that is a third of the file. Nothing is lost when it fails.
 func (s *Store) shrink(ctx context.Context) {
-	var pages, free int64
-	if s.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages) != nil || s.db.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&free) != nil {
-		return
-	}
-	if free > 1000 && free*3 > pages {
-		_, _ = s.db.ExecContext(ctx, `VACUUM`)
+	if pages, free, _, err := s.pages(ctx); err == nil && free > 1000 && free*3 > pages {
+		_, _ = s.Compact(ctx)
 	}
 }
 

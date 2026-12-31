@@ -29,16 +29,19 @@ func (s *Store) DropEdgeEvents(ctx context.Context) error {
 
 // pruneEnforcementTx deletes what ended before cutoff. The last action of each key stays, and so does what counts against a
 // source that comes back.
-func pruneEnforcementTx(ctx context.Context, tx *sql.Tx, cutoff, now time.Time) error {
+func pruneEnforcementTx(ctx context.Context, tx *sql.Tx, cutoff, now time.Time) (int64, error) {
 	if counts := now.Add(-core.RememberBlocks); counts.Before(cutoff) {
 		cutoff = counts
 	}
-	_, err := tx.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 DELETE FROM enforcement_actions
 WHERE updated_at < ?1 AND (expires_at IS NULL OR expires_at < ?1) AND status IN (?2, ?3, ?4, ?5, ?6, ?7)
 AND EXISTS (SELECT 1 FROM enforcement_actions AS newer WHERE newer.action_key = enforcement_actions.action_key
 	AND (newer.created_at > enforcement_actions.created_at OR newer.created_at = enforcement_actions.created_at AND newer.id > enforcement_actions.id))`,
 		formatTime(cutoff), string(core.EnforcementSimulated), string(core.EnforcementRefused), string(core.EnforcementRejected),
 		string(core.EnforcementApprovalExpired), string(core.EnforcementExpired), string(core.EnforcementRolledBack))
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
