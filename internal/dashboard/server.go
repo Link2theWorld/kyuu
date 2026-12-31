@@ -56,6 +56,8 @@ type Config struct {
 	// Coverage says what the last audit read. The default is that of Store, which does not know the servers
 	// in kyuu.yaml that were never audited.
 	Coverage func(context.Context) (core.Coverage, error)
+	// LoginDecoys returns the fake logins on the servers and whether KYUU sees their use, also for a read-only page.
+	LoginDecoys func(context.Context) ([]HomeLoginDecoy, error)
 	// OnUse is called for each request of somebody who signed in, with their address. Behind a proxy it is not known.
 	OnUse func(netip.Addr)
 	// Command returns a KYUU command for the config file of this process, ready to paste into a shell.

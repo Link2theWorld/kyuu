@@ -73,6 +73,7 @@ const (
 	CodeNoAlert         = "no_alert"         // no alert has this number
 	CodeFilesChanged    = "files_changed"    // the source code is no longer the one that the AI began with
 	CodeWorkChanged     = "work_changed"     // the AI did something else since the person looked
+	CodeTriedLately     = "tried_lately"     // a decoy that points to the same server was tried a moment ago
 )
 
 // CodedError is a failure that the page can explain. Err stays the text for API clients.

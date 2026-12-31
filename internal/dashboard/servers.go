@@ -21,6 +21,12 @@ type ServerDesk interface {
 	// KYUU blocks something there it fails with CodeHasBlocks. When KYUU cannot undo that, it fails with CodeBlocksStay or
 	// CodeNoFirewall, and works with Anyway.
 	RemoveServer(ctx context.Context, req ServerRemoval) (ServerCleanup, error)
+	// PlaceDecoys prepares a fake login on each of the named servers, or takes it away. It works like ConnectServer: the
+	// person runs the command of ServerSetup.Decoys. A server that has a decoy gets another one.
+	PlaceDecoys(ctx context.Context, req DecoyRequest) error
+	// TestDecoy tries a made-up name at the server that the decoy points to, and sees whether KYUU notices. It fails with
+	// CodeTriedLately soon after another try there: a server may shut out an address whose logins fail.
+	TestDecoy(ctx context.Context, id string) (DecoyTest, error)
 }
 
 // ServerRequest is the form of the page.
@@ -55,11 +61,61 @@ type ServerCleanup struct {
 	Script  string `json:"script"` // what it runs on the server
 }
 
-// ServerSetup is what the page says about the server that is being connected.
+// DecoyRequest names the servers that get a decoy, or lose it.
+type DecoyRequest struct {
+	IDs        []string              `json:"ids"`
+	Off        bool                  `json:"off"`
+	Ways       map[string]DecoyLogin `json:"ways"`       // what the person changed, by the ID of the server
+	Passphrase string                `json:"passphrase"` // see ServerSetup.Passphrase
+	Lang       string                `json:"lang"`
+}
+
+// DecoyLogin is how the person logs in to a server.
+type DecoyLogin struct {
+	Login   string `json:"login"`
+	KeyFile string `json:"key_file"` // empty for a password or the usual keys
+}
+
+// DecoyTest is what became of a try. Why is "no_log", "old_script", "unreachable", "login", "locked", "gone" or "not_seen".
+type DecoyTest struct {
+	Seen    bool   `json:"seen"`
+	Seconds int    `json:"seconds"` // until KYUU saw it
+	From    string `json:"from"`    // the address that the server saw
+	Why     string `json:"why"`     // empty when KYUU saw it
+}
+
+// ServerSetup is what the page says about the server that is being connected, and about decoys.
 type ServerSetup struct {
 	Passphrase string            `json:"passphrase"` // what the form asks for: "new" for a new vault, "old" for a locked one, or ""
 	Pending    *PendingServer    `json:"pending"`
 	Connected  []ConnectedServer `json:"connected"`
+	Ways       []DecoyWay        `json:"ways"`
+	Decoys     *PendingDecoys    `json:"decoys"` // null without a command for decoys
+}
+
+// DecoyWay is how KYUU thinks that the person logs in to a server, for a decoy there.
+type DecoyWay struct {
+	ID string `json:"id"`
+	DecoyLogin
+	Sure bool   `json:"sure"` // false for the default
+	No   string `json:"no"`   // why the server can get no decoy: "windows", "account", or ""
+}
+
+// PendingDecoys waits for the command that places or removes decoys. It stays for a while after its end.
+type PendingDecoys struct {
+	Off      bool        `json:"off"`
+	Command  string      `json:"command"`
+	Script   string      `json:"script"` // what the command runs, without what is in the files
+	Finished bool        `json:"finished"`
+	Servers  []DecoyStep `json:"servers"`
+}
+
+// DecoyStep is how far the command is with one server.
+type DecoyStep struct {
+	ID    string `json:"id"`
+	Step  string `json:"step"` // "wait", "run", "done" or "failed"
+	Why   string `json:"why"`  // why it failed: a name as in PendingServer.Why, or "taken"
+	Login string `json:"login"`
 }
 
 // PendingServer waits for its command.
@@ -82,7 +138,8 @@ type ConnectedServer struct {
 }
 
 // handleAPIServers connects a server, POST /api/v1/servers, lets KYUU block there, POST /api/v1/servers/blocking, changes
-// its address, POST /api/v1/servers/move, or removes it, POST /api/v1/servers/remove.
+// its address, POST /api/v1/servers/move, or removes it, POST /api/v1/servers/remove. It also places and removes decoys,
+// POST /api/v1/servers/decoys, and tries one, POST /api/v1/servers/decoys/test.
 func (s *Server) handleAPIServers(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
@@ -133,6 +190,42 @@ func (s *Server) handleAPIServers(w http.ResponseWriter, r *http.Request) {
 		var cleanup ServerCleanup
 		if cleanup, err = s.cfg.Servers.RemoveServer(r.Context(), req); err == nil {
 			s.writeJSON(w, http.StatusOK, cleanup)
+			return
+		}
+	case "/decoys":
+		var req DecoyRequest
+		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if len(req.IDs) == 0 {
+			s.writeJSONError(w, http.StatusBadRequest, "No server is chosen")
+			return
+		}
+		do := "place"
+		if req.Off {
+			do = "remove"
+		}
+		if err := s.recordConsoleLedger("dashboard.server.decoys", strings.Join(req.IDs, ", "), actor, map[string]string{"do": do}); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		err = s.cfg.Servers.PlaceDecoys(r.Context(), req)
+	case "/decoys/test":
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.recordConsoleLedger("dashboard.server.decoys.test", req.ID, actor, nil); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		var test DecoyTest
+		if test, err = s.cfg.Servers.TestDecoy(r.Context(), req.ID); err == nil {
+			s.writeJSON(w, http.StatusOK, test)
 			return
 		}
 	default:

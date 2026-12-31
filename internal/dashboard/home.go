@@ -87,6 +87,7 @@ type HomeResponse struct {
 	Sources     []HomeSource            `json:"sources"`
 	Events      []HomeEvent             `json:"events"`
 	Decoys      []HomeDecoy             `json:"decoys"`
+	LoginDecoys []HomeLoginDecoy        `json:"login_decoys"`
 	Honeypots   *HomeHoneypots          `json:"honeypots,omitempty"` // missing when no server has honeypots
 	Blocking    HomeBlocking            `json:"blocking"`
 	Actions     []EnforcementActionView `json:"actions"`
@@ -139,6 +140,10 @@ type HomeIntrusion struct {
 	Steps    []bool `json:"steps"`
 	Incident string `json:"incident"`
 	Apart    bool   `json:"apart,omitempty"` // a person took it out of its incident
+
+	// Of the latest use of a fake login, whose decoy is on Host.
+	SeenOn     string `json:"seen_on"`     // the server that it was tried on
+	FromServer string `json:"from_server"` // the server that it was tried from, when IP is the address of one
 
 	Block   string       `json:"block,omitempty"`    // the action that blocks the address, or that waits for an answer
 	NoBlock string       `json:"no_block,omitempty"` // see AddressBlock.Code
@@ -240,10 +245,26 @@ type HomeEvent struct {
 
 // HomeDecoy is one deployed decoy.
 type HomeDecoy struct {
-	Kind string `json:"n"` // "dEnv" | "dDoc" | "dWeb" | "dKey"
+	Kind string `json:"n"` // "dEnv" | "dDoc" | "dWeb" | "dKey" | "dLogin"
 	Host string `json:"host"`
 	Used bool   `json:"used"`
 	Hits int    `json:"hits"`
+}
+
+// HomeLoginDecoy is a file on Server with a fake login for PointsTo. KYUU sees its use in the login log of PointsTo.
+type HomeLoginDecoy struct {
+	ID       string `json:"id"`
+	Server   string `json:"server"`
+	PointsTo string `json:"points_to"`
+	File     string `json:"file"`
+	State    string `json:"state"` // "on", "checking" before the first look or long after the last one, or "blind"
+	// Why is "no_log", "old_script", "unreachable", "login", "locked" or "gone" for "blind", and "cut" for "on" when a part of
+	// the log may be missing.
+	Why      string `json:"why"`
+	Alone    bool   `json:"alone"` // it points to its own server, as there is no other
+	PlacedAt string `json:"placed_at"`
+	ReadAt   string `json:"read_at"` // when KYUU last read the log
+	Used     bool   `json:"used"`
 }
 
 func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
@@ -402,6 +423,8 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		Blocking: defense.Blocking,
 		Engine:   "rules",
 		Engines:  []ChatEngine{},
+
+		LoginDecoys: []HomeLoginDecoy{},
 	}
 	if s.cfg.Audits != nil {
 		out.Audits = &HomeAudits{Running: audits.Requested}
@@ -448,6 +471,13 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		return HomeResponse{}, err
 	}
 	used := s.fillDecoyActivity(&out, decoys, events, verified, steps, defense.blockOf, now)
+	if s.cfg.LoginDecoys != nil {
+		placed, err := s.cfg.LoginDecoys(ctx)
+		if err != nil {
+			return HomeResponse{}, err
+		}
+		out.LoginDecoys = append(out.LoginDecoys, placed...)
+	}
 	var names []string
 	out.Servers, names = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
@@ -919,6 +949,8 @@ func decoyKind(pluginID string) string {
 		return "dWeb"
 	case strings.TrimPrefix(traps.PluginIDAWSCanary, "trap."):
 		return "dKey"
+	case strings.TrimPrefix(traps.PluginIDLogin, "trap."):
+		return "dLogin"
 	default:
 		return "dEnv"
 	}
