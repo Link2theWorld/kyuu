@@ -922,11 +922,14 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 	}
 
 	for _, x := range attacks[:min(len(attacks), maxToldAttacks)] {
-		lure := "uLure"
-		if x.Decoy == "dEnv" {
-			lure = "uDecoy"
+		text := copyText("uLure", "ip", x.IP)
+		switch {
+		case x.FromServer != "":
+			text = attackText("iFirst", x)
+		case x.Decoy == "dEnv":
+			text = copyText("uDecoy", "ip", x.IP, "file", x.File)
 		}
-		r.say(copyText(lure, "ip", x.IP, "file", x.File), "")
+		r.say(text, "")
 	}
 
 	// Evidence comes before any block. The accounts of the server matter once somebody was on it.

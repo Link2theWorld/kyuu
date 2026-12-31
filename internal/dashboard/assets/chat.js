@@ -11,7 +11,7 @@ const ICON = { surface: 'globe', identity: 'person', deception: 'file', forensic
 const STATUS = { idle: ['sIdle', ''], work: ['sWork', 'work'], done: ['sDone', 'good'], ask: ['sAsk', 'soon'], fail: ['sFail', 'soon'], todo: ['waits', 'intr'] };
 const GROUPS = ['incident', 'fix', 'check', 'talk'];
 // What the server adds to the conversation of an incident by itself.
-const NEWS = ['iFirst', 'iJoined', 'iJoinedMany', 'iAgain'];
+const NEWS = ['iFirst', 'iFirstOwn', 'iJoined', 'iJoinedOwn', 'iJoinedMany', 'iAgain', 'iAgainOwn'];
 const QUESTIONS = { q1: 'check', q2: 'top', q3: 'intrusion', q4: 'fix' };
 const LINK = { alerts: 'seeAlerts', assets: 'seeFix', intrusions: 'steps', protection: 'protection' };
 const ACT = {
@@ -47,7 +47,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     return { id: '', title: '', running: false, agents: {}, messages: [] };
   }
   const actionById = (id) => d.actions.find((a) => a.id === id);
-  const vars = (v) => (v?.links ? { ...v, links: v.links.split(',').map((w) => t(`y:${w}`)).join(' · ') } : v);
+  const vars = (v) => ({ ...v, ...(v?.links && { links: v.links.split(',').map((w) => t(`y:${w}`)).join(' · ') }), ...(v?.from && { from: nameOf(v.from), on: nameOf(v.on) }) });
   const line = (x) => x.raw ?? t(x.k, COPY_KEYS.includes(`w:${x.vars?.code}`) ? { ...x.vars, why: t(`w:${x.vars.code}`) } : vars(x.vars));
 
   c.bind = (nextT, nextD) => { t = nextT; d = nextD; };

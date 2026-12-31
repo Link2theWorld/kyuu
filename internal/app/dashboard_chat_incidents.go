@@ -100,14 +100,23 @@ func (c *dashboardChat) incidentChatsLocked(incidents []dashboard.HomeIncident) 
 	return of
 }
 
+// attackText says what x is. The address of another server of the owner got into nothing: from there somebody tried the fake
+// login that lay on x.Host.
+func attackText(key string, x dashboard.HomeIntrusion, more ...string) *dashboard.ChatText {
+	if x.FromServer != "" {
+		return copyText(key+"Own", append(more, "host", x.Host, "on", x.SeenOn, "from", x.FromServer)...)
+	}
+	return copyText(key, append(more, "ip", x.IP, "host", x.Host)...)
+}
+
 // tellLocked adds what is new about an incident to its conversation.
 func (c *dashboardChat) tellLocked(ch *dashboard.Chat, in dashboard.HomeIncident, attacks map[string]dashboard.HomeIntrusion) {
 	if topic, title := incidentTopic+in.ID, chatTitle(strings.Join(in.Hosts, ", ")); ch.Topic != topic || ch.Title != title {
 		ch.Topic, ch.Title = topic, title
 		c.touchLocked(ch.ID)
 	}
-	say := func(key string, vars ...string) {
-		c.addLocked(ch, dashboard.ChatMessage{Kind: dashboard.ChatKindLead, Text: copyText(key, vars...)})
+	say := func(text *dashboard.ChatText) {
+		c.addLocked(ch, dashboard.ChatMessage{Kind: dashboard.ChatKindLead, Text: text})
 		ch.Archived, ch.Kept = false, false
 		c.promoteLocked(ch)
 	}
@@ -121,16 +130,16 @@ func (c *dashboardChat) tellLocked(ch *dashboard.Chat, in dashboard.HomeIncident
 	}
 	if len(ch.Attacks) == 0 && len(joined) > 0 {
 		x := joined[0]
-		say("iFirst", "ip", x.IP, "host", x.Host)
+		say(attackText("iFirst", x))
 		ch.Attacks, joined = append(ch.Attacks, x.ID), joined[1:]
 	}
 	links := strings.Join(in.Why, ",")
 	switch len(joined) {
 	case 0:
 	case 1:
-		say("iJoined", "ip", joined[0].IP, "host", joined[0].Host, "links", links)
+		say(attackText("iJoined", joined[0], "links", links))
 	default:
-		say("iJoinedMany", "n", strconv.Itoa(len(joined)), "links", links)
+		say(copyText("iJoinedMany", "n", strconv.Itoa(len(joined)), "links", links))
 	}
 	for _, x := range joined {
 		ch.Attacks = append(ch.Attacks, x.ID)
@@ -147,7 +156,7 @@ func (c *dashboardChat) tellLocked(ch *dashboard.Chat, in dashboard.HomeIncident
 	// The steps of an attack start over when its decoy is used again.
 	for _, id := range in.Intrusions {
 		if x := attacks[id]; len(joined) == 0 && !slices.Contains(x.Steps, true) {
-			say("iAgain", "ip", x.IP, "host", x.Host)
+			say(attackText("iAgain", x))
 			return
 		}
 	}

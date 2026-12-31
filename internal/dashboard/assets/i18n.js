@@ -466,9 +466,12 @@ const T = {
   archive: ['归档', 'Archive', '보관', 'アーカイブ'],
   unarchive: ['移出归档', 'Move out of the archive', '보관 해제', 'アーカイブから戻す'],
   iFirst: ['{ip} 进了 {host}。', '{ip} got into {host}.', '{ip}에서 {host}에 침입했습니다.', '{ip} が {host} に侵入しました。'],
+  iFirstOwn: ['有人用了 {host} 上的假登录信息，从 {from} 试着登录 {on}。', 'Someone on {from} tried the fake login from {host} on {on}.', '누군가 {from}에서 {host}의 가짜 로그인 정보로 {on}에 로그인을 시도했습니다.', '{from} から、{host} の偽ログイン情報で {on} へのログインが試みられました。'],
   iJoined: ['又来一次：{ip} 进了 {host}。疑似同一伙：{links}。', 'Again: {ip} got into {host}. Probably the same people: {links}.', '또 침입: {ip}에서 {host}에 들어왔습니다. 같은 일당으로 추정: {links}.', 'また侵入：{ip} が {host} に入りました。同一グループの疑い：{links}。'],
+  iJoinedOwn: ['又来一次：有人用了 {host} 上的假登录信息，从 {from} 试着登录 {on}。疑似同一伙：{links}。', 'Again: someone on {from} tried the fake login from {host} on {on}. Probably the same people: {links}.', '또 시도: 누군가 {from}에서 {host}의 가짜 로그인 정보로 {on}에 로그인을 시도했습니다. 같은 일당으로 추정: {links}.', 'また試行：{from} から、{host} の偽ログイン情報で {on} へのログインが試みられました。同一グループの疑い：{links}。'],
   iJoinedMany: ['又来 {n} 次。疑似同一伙：{links}。', '{n} more attack{s}. Probably the same people: {links}.', '공격 {n}건이 더 있습니다. 같은 일당으로 추정: {links}.', 'さらに {n} 件の攻撃。同一グループの疑い：{links}。'],
   iAgain: ['{ip} 又动了 {host}。', '{ip} is back on {host}.', '{ip}에서 {host}에 다시 들어왔습니다.', '{ip} が {host} に戻ってきました。'],
+  iAgainOwn: ['又有人从 {from} 用 {host} 上的假登录信息，试着登录 {on}。', 'Someone on {from} tried the fake login from {host} on {on} again.', '누군가 {from}에서 {host}의 가짜 로그인 정보로 {on}에 다시 로그인을 시도했습니다.', '{from} から、{host} の偽ログイン情報で {on} へのログインがまた試みられました。'],
   iMerged: ['疑似同一伙，已并入另一段对话。', 'Probably the same people. Merged into another conversation.', '같은 일당으로 추정되어 다른 대화에 합쳤습니다.', '同一グループの疑いがあり、別の会話にまとめました。'],
   iHandled: ['这件事已经处理完了。', 'This has been dealt with.', '이미 처리한 건입니다.', 'この件は対応済みです。'],
 
