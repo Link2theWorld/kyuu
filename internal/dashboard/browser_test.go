@@ -30,6 +30,11 @@ func TestDashboardBrowser(t *testing.T) {
 			break
 		}
 	}
+	if mac := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; chrome == "" {
+		if _, err := os.Stat(mac); err == nil {
+			chrome = mac
+		}
+	}
 	if chrome == "" {
 		t.Skip("Chrome or Chromium is not installed")
 	}
@@ -138,7 +143,7 @@ func TestDashboardBrowser(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking",
-				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
+				"--disable-extensions", "--no-first-run", "--use-mock-keychain", "--user-data-dir="+t.TempDir(),
 				fmt.Sprintf("--window-size=%d,1024", tc.width),
 				"--virtual-time-budget=20000", "--dump-dom", srv.URL+"/"+tc.page+"?"+tc.query)
 			out, err := cmd.CombinedOutput()
@@ -177,7 +182,7 @@ func TestDashboardBrowser(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			path := filepath.Join(dir, "dashboard-"+theme+".png")
 			cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking",
-				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
+				"--disable-extensions", "--no-first-run", "--use-mock-keychain", "--user-data-dir="+t.TempDir(),
 				"--window-size=1360,1010", "--hide-scrollbars", "--virtual-time-budget=4000", "--screenshot="+path, preview.URL+"/?lang=en&theme="+theme)
 			out, err := cmd.CombinedOutput()
 			cancel()
