@@ -186,6 +186,7 @@ func TestRestoreKnowsTheDecoysOfToday(t *testing.T) {
 	g, cfg := backupHome(t, "a passphrase", "web", "secret")
 	opts := BackupOptions{File: filepath.Join(t.TempDir(), "kyuu.backup"), Password: backupTestPassword}
 	now := time.Now().UTC().Truncate(time.Second)
+	later := now.Add(7 * 24 * time.Hour)
 	with := func(do func(st *store.Store) error) {
 		t.Helper()
 		st, err := store.Open(cfg.Storage.DBPath)
@@ -220,7 +221,12 @@ func TestRestoreKnowsTheDecoysOfToday(t *testing.T) {
 	}
 	with(func(st *store.Store) error {
 		return errors.Join(st.SetLoginDecoyState(t.Context(), "old", core.LoginDecoyRetired, now), place(st, "new", "shop", "db"), place(st, "far", "db", "shop"),
-			st.WatchLogins(t.Context(), "shop"), st.SaveLoginRead(t.Context(), core.LoginWatch{Server: "shop", ReadUntil: now, ReadAt: now}), st.MarkLoginUse(t.Context(), "far", "shop", "198.51.100.9", now))
+			st.WatchLogins(t.Context(), "shop"), st.SaveLoginRead(t.Context(), core.LoginWatch{Server: "shop", ReadUntil: now, ReadAt: now}), st.MarkLoginUse(t.Context(), "far", "shop", "198.51.100.9", now),
+			// Of this one KYUU told, and a person let go of the address.
+			st.RecordTrapEvent(t.Context(), core.TrapTriggerEvent{ID: "ev-told", TrapID: "new", TokenID: "token-new", Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion, Host: "shop", SourceIP: "198.51.100.10", TriggeredAt: now, Headers: map[string]string{core.LoginSeenOnHeader: "shop"}}),
+			st.MarkLoginUse(t.Context(), "new", "shop", "198.51.100.10", now),
+			st.PutEnforcementRecord(t.Context(), core.EnforcementRecord{ID: "enf_1", Key: "block_source|shop|198.51.100.10", Kind: "block_source", TargetID: "shop", Subject: "198.51.100.10", Status: core.EnforcementRolledBack, Actor: "dashboard:alice",
+				Candidate: `{"key":"block_source|shop|198.51.100.10","kind":"block_source","target_id":"shop","block":{"target_id":"shop","source":"198.51.100.10"}}`, CreatedAt: now, UpdatedAt: now.Add(time.Minute), ExpiresAt: &later}))
 	})
 	if _, err := RunBackupRestore(t.Context(), g, opts); err != nil {
 		t.Fatal(err)
@@ -254,7 +260,12 @@ func TestRestoreKnowsTheDecoysOfToday(t *testing.T) {
 		if told {
 			t.Error("KYUU will not tell again of a use that the backup does not know")
 		}
-		return errors.Join(err, seenErr)
+		told, toldErr := st.SeenLoginUse(t.Context(), "new", "web", "198.51.100.10", now)
+		recs, recErr := st.ListEnforcementRecords(t.Context(), core.EnforcementFilter{Key: "block_source|web|198.51.100.10"})
+		if !told || len(recs) != 1 || recs[0].Status != core.EnforcementRolledBack || recs[0].TargetID != "web" {
+			t.Errorf("the restore forgot what a person decided: told %v, %+v", told, recs)
+		}
+		return errors.Join(err, seenErr, toldErr, recErr)
 	})
 	if there(waits) {
 		t.Error("KYUU still waits for the command from before the restore")

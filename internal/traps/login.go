@@ -110,7 +110,7 @@ func (r *Receiver) LoginTried(ctx context.Context, trap core.IssuedTrap, use Log
 	if use.Logged.IsZero() {
 		use.Logged = use.At
 	}
-	id := "ev_" + core.ComputeFingerprint(trap.ID, use.Source, strconv.FormatInt(use.Logged.Unix(), 10))[:16]
+	id := "ev_" + core.ComputeFingerprint(trap.ID, use.SeenOn+" "+use.Source, strconv.FormatInt(use.Logged.Unix(), 10))[:16]
 	if r.cfg.Store != nil {
 		known, _ := r.cfg.Store.ListTrapEvents(ctx, store.TrapEventFilter{TrapID: trap.ID})
 		if i := slices.IndexFunc(known, func(ev core.TrapTriggerEvent) bool { return ev.ID == id }); i >= 0 {

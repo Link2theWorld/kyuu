@@ -95,6 +95,7 @@ func (e *Enforcer) hold(ctx context.Context, req *core.EnforcementRecord, c Cand
 		return err
 	}
 	rec.Key, rec.Hold, rec.Auto, rec.Actor, rec.Channels = holdKey+c.Key, req.ID, true, e.cfg.Actor, legs
+	rec.Joint = req.Joint
 	rec.Status, rec.ExpiresAt, rec.RuleTTL, rec.Trial = core.EnforcementApplying, timePtr(now.Add(life)), life, &core.EnforcementTrial{}
 	if err := e.ledger(LedgerEnforcementDispatched, rec.Actor, rec, map[string]string{"op": "apply", "channels": strings.Join(legs, ","), "hold": req.ID}); err != nil {
 		return err

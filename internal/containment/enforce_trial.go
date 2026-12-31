@@ -127,7 +127,10 @@ func worse(before, after map[string]string) string {
 // carries out the action. When the action would hit the owner it becomes a request for approval.
 func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, c Candidate) error {
 	ck := e.lastCheck(ctx, rec.TargetID)
+	elsewhere := make(chan []core.Owner, 1)
+	go func() { elsewhere <- e.loggedInElsewhere(ctx, *rec) }()
 	s := e.look(ctx, *rec, c, func(ctx context.Context) (EnforceReceipt, error) { return e.readServer(ctx, &ck) })
+	there := <-elsewhere
 	if s.err != nil {
 		return s.err
 	}
@@ -137,7 +140,9 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 		unread = append(unread, lookLogins)
 	}
 	if c.Kind == ActionBlockSource {
-		owners, err := e.ownersAt(ctx, ck)
+		seen := ck
+		seen.LoggedIn = append(slices.Clone(ck.LoggedIn), there...)
+		owners, err := e.ownersAt(ctx, seen)
 		if err != nil {
 			return err
 		}

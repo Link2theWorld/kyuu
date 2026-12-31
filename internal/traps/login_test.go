@@ -62,4 +62,13 @@ func TestLoginTriedIsAnIntrusion(t *testing.T) {
 	if err != nil || len(stored) != 1 || stored[0].Kind != core.TrapEventIntrusion || stored[0].Headers[core.LoginSeenOnHeader] != "paris" {
 		t.Errorf("stored %+v, %v", stored, err)
 	}
+
+	// KYUU reads the log again, and later finds the login in that of another server.
+	time.Sleep(time.Millisecond)
+	r.LoginTried(context.Background(), trap, LoginUse{Source: "203.0.113.9", SeenOn: "paris", At: at.Add(time.Second), Logged: at})
+	r.LoginTried(context.Background(), trap, LoginUse{Source: "203.0.113.9", SeenOn: "oslo", At: at})
+	if noticed := func(i int) string { return got[i].Event.Headers[core.LoginNoticedHeader] }; len(got) != 3 || got[1].Event.ID != ev.ID || noticed(1) != noticed(0) ||
+		got[2].Event.ID == ev.ID || noticed(2) == noticed(0) {
+		t.Errorf("the same use is news: %+v", got)
+	}
 }

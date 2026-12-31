@@ -119,6 +119,31 @@ func Moved(rec core.EnforcementRecord, named func(string) string) (core.Enforcem
 	return rec, err == nil
 }
 
+// loggedInElsewhere asks the other servers of a question who is logged in, and who logged in with a key. The owner can be known
+// on one of them only. One that gives no answer is left out.
+func (e *Enforcer) loggedInElsewhere(ctx context.Context, rec core.EnforcementRecord) []core.Owner {
+	if rec.Joint == "" || e.cfg.Host == nil {
+		return nil
+	}
+	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: rec.Kind, Subject: rec.Subject})
+	if err != nil {
+		return nil
+	}
+	var out []core.Owner
+	asked := map[string]bool{rec.TargetID: true, "": true}
+	for _, r := range recs {
+		if r.Joint != rec.Joint || asked[r.TargetID] || !e.cfg.Host.Available(r.TargetID) {
+			continue
+		}
+		asked[r.TargetID] = true
+		ck := e.lastCheck(ctx, r.TargetID)
+		if _, err := e.readServer(ctx, &ck); err == nil {
+			out = append(out, ck.LoggedIn...)
+		}
+	}
+	return out
+}
+
 type done struct {
 	rec core.EnforcementRecord
 	err error
