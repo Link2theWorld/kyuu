@@ -131,6 +131,8 @@ const T = {
   replaceSub: ['KYUU 会重新启动。现在的数据会挪到旁边的文件夹，不会删。', 'KYUU starts again. The data of today moves to a folder next to it and is not deleted.', 'KYUU가 다시 시작됩니다. 지금 데이터는 옆 폴더로 옮겨지며 삭제되지 않습니다.', 'KYUU が再起動します。今のデータは隣のフォルダーに移り、削除されません。'],
   restored: ['已恢复', 'Restored', '복원했습니다', '復元しました'],
   restoredSub: ['换下来的数据在这里', 'The data from before is here', '이전 데이터 위치', '以前のデータの場所'],
+  sameMode: ['工作模式还是“{mode}”', 'The working mode is still {mode}', '작업 모드는 그대로 ‘{mode}’입니다', '動作モードは「{mode}」のままです'],
+  asksFirst: ['还是先问你再拦', 'KYUU still asks you before it blocks', '여전히 먼저 물어본 뒤 차단합니다', '今まで通り、確認してからブロックします'],
   notRestored: ['没恢复成，数据没有变', 'Not restored. The data did not change', '복원하지 못했습니다. 데이터는 그대로입니다', '復元できませんでした。データは変わっていません'],
 
   window: ['关掉窗口后继续防护', 'Keep protecting after the window closes', '창을 닫아도 계속 보호', 'ウインドウを閉じても防御を続ける'],
@@ -217,6 +219,8 @@ const pace = (k, what, now) => pick(k, what, now, [60, 360, 1440].map((n) => [n,
 const shellToggle = (k, what) => html`<div class="segs">${['on', 'off'].map((v) => html`<button class="seg" data-shell="${what}-${v}" aria-pressed="${shell()[what] === v}">${say(k.t, v)}</button>`)}</div>`;
 export const line = (ic, title, sub, right, tone = '') => html`<section class="card c12 setting">${badge(ic, tone)}<div><h2>${title}</h2>${sub}</div>${right}</section>`;
 export const muted = (text) => (text ? html`<p class="muted">${text}</p>` : '');
+// What a restore left as it was, because the backup lets KYUU do more by itself.
+const stays = (k, r) => html`${muted(r.mode && say(k.t, 'sameMode', { mode: k.t(k.modes().find((m) => m.mode === r.mode)?.key || 'mWatch') }))}${muted(r.asks_first && say(k.t, 'asksFirst'))}`;
 export const act = (k, what, label, cls = 'btn small', busy = false) => (k.d.upkeep.here ? html`<button class="${cls}" data-upkeep="${what}" aria-disabled="${busy}">${label}</button>` : '');
 
 const DRAW = {
@@ -254,7 +258,7 @@ const DRAW = {
   backup(k) {
     const { t, d: { upkeep: u } } = k;
     const back = u.restored && line(u.restored.kept ? 'check' : 'warn', say(t, u.restored.kept ? 'restored' : 'notRestored'),
-      u.restored.kept ? html`${muted(say(t, 'restoredSub'))}<pre class="mono">${u.restored.kept}</pre>` : '', '', u.restored.kept ? 'good' : 'soon');
+      u.restored.kept ? html`${stays(k, u.restored)}${muted(say(t, 'restoredSub'))}<pre class="mono">${u.restored.kept}</pre>` : '', '', u.restored.kept ? 'good' : 'soon');
     const [tone, text, at] = STATE.backup(k, u);
     const wait = waits(u) && line('archive', text, muted(say(t, 'until', { time: clock(t, u.backup.until) })), u.here && fetchIt(t, u.backup), tone);
     return html`${back || ''}${wait || line('archive', at ? `${text} · ${at}` : text, muted(say(t, 'makeSub')), act(k, 'backup', say(t, 'make'), 'btn'), tone)}

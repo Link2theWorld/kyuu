@@ -264,20 +264,20 @@ func (e *Enforcer) EffectiveMode(ctx context.Context) (Mode, error) {
 	if e.unstored.Load() != nil {
 		return ModeObserve, nil
 	}
-	return runtimeMode(ctx, e.cfg.Store, e.cfg.Mode, e.cfg.Limit)
+	return StoredMode(ctx, e.cfg.Store, e.cfg.Mode, e.cfg.Limit)
 }
 
 // RuntimeMode returns the runtime mode set by Off or SetMode when it is stricter than base, else base.
 func RuntimeMode(ctx context.Context, st modeStore, base Mode) (Mode, error) {
-	return runtimeMode(ctx, st, base, base)
+	return StoredMode(ctx, st, base, base)
 }
 
 type modeStore interface {
 	EnforcementState(ctx context.Context, key string) (string, error)
 }
 
-// runtimeMode returns the mode that a person chose, as long as limit allows it, else base.
-func runtimeMode(ctx context.Context, st modeStore, base, limit Mode) (Mode, error) {
+// StoredMode returns the mode that a person chose, as long as limit allows it, else base.
+func StoredMode(ctx context.Context, st modeStore, base, limit Mode) (Mode, error) {
 	v, err := st.EnforcementState(ctx, EnforcementStateModeOverride)
 	if err != nil {
 		return ModeObserve, err

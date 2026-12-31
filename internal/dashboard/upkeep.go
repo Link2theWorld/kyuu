@@ -175,6 +175,9 @@ type HomeRestored struct {
 	At   string `json:"at"`
 	Made string `json:"made"`
 	Kept string `json:"kept"` // the folder with the data from before; empty when the restore failed
+	// The working mode of before, when the backup has a stronger one, and that KYUU still asks before it blocks.
+	Mode      string `json:"mode,omitempty"`
+	AsksFirst bool   `json:"asks_first,omitempty"`
 }
 
 const maxBackupUpload = 8 << 30

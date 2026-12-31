@@ -95,26 +95,48 @@ func Moved(rec core.EnforcementRecord, named func(string) string) (core.Enforcem
 	if was == "" || was == LegEdge {
 		return rec, true
 	}
-	if rec.TargetID = named(was); rec.TargetID == "" || rec.TargetID == was {
-		return rec, rec.TargetID != ""
-	}
+	began := rec.Began
 	if rec.Began != "" {
 		rec.Began = firstNonEmpty(named(rec.Began), rec.Began)
 	}
-	move := func(key string) string { return strings.Replace(key, "|"+was, "|"+rec.TargetID, 1) }
+	if rec.TargetID = named(was); rec.TargetID == "" || rec.TargetID == was && rec.Began == began {
+		return rec, rec.TargetID != ""
+	}
+	move := func(key string) string { // that of a list ends with its attack
+		return strings.Replace(strings.Replace(key, "|"+was, "|"+rec.TargetID, 1), "|"+core.AttackID(was, rec.Deed), "|"+core.AttackID(rec.TargetID, rec.Deed), 1)
+	}
 	rec.Key = move(rec.Key)
-	var c Candidate
-	if err := json.Unmarshal([]byte(rec.Candidate), &c); err != nil {
+	var spec any // each kind of action has its own
+	in := json.NewDecoder(strings.NewReader(rec.Candidate))
+	in.UseNumber()
+	if in.Decode(&spec) != nil {
 		return rec, false
 	}
-	c.Key, c.TargetID, c.Began = move(c.Key), rec.TargetID, rec.Began
-	if c.Block != nil && c.Block.TargetID == was {
-		c.Block.TargetID = rec.TargetID
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, x := range v {
+				walk(x)
+			}
+		case map[string]any:
+			for name, x := range v {
+				text, _ := x.(string)
+				switch {
+				case name == "target_id" && text == was:
+					v[name] = rec.TargetID
+				case name == "began" && text != "":
+					v[name] = rec.Began
+				case name == "key":
+					v[name] = move(text)
+				default:
+					walk(x)
+				}
+			}
+		}
 	}
-	if c.List != nil && c.List.TargetID == was {
-		c.List.TargetID = rec.TargetID
-	}
-	raw, err := json.Marshal(c)
+	walk(spec)
+	raw, err := json.Marshal(spec)
 	rec.Candidate = string(raw)
 	return rec, err == nil
 }
