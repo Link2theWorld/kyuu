@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/notifiers"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 // DefaultConfigPath is the default configuration file path for the KYUU CLI.
@@ -34,6 +36,9 @@ const DefaultVersion = "0.14.0"
 
 // The vault holds the login keys of the servers. One that exists opens with whatever passphrase it has.
 var errShortPassphrase = fmt.Errorf("app: the passphrase of a new vault has at least %d characters", minBackupPassword)
+
+// passphraseTries is how often the terminal asks for the passphrase of a vault.
+const passphraseTries = 3
 
 // GlobalOptions holds cross-command CLI flags and injectable runtime dependencies.
 type GlobalOptions struct {
@@ -157,13 +162,15 @@ func masterKeyFallbackPath(vaultPath string) string {
 // 3. Existing local 0600 headless master.key (when created in non-interactive/non-TTY mode)
 // 4. Interactive TTY prompt on stderr
 // 5. Generated 0600 headless master.key when running non-interactively without TTY
-func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bool) (string, error) {
+//
+// l is the language of the prompt.
+func ResolvePassphrase(g GlobalOptions, l wording.Lang, vaultPath string, allowHeadlessCreate bool) (string, error) {
 	if p := knownPassphrase(g, vaultPath); p != "" {
 		return p, nil
 	}
 
-	if !g.NonInteractive && !g.JSON && isReaderTTY(g.stdin()) {
-		return askPassphrase(g, allowHeadlessCreate)
+	if g.asks() {
+		return askPassphrase(g, l, allowHeadlessCreate)
 	}
 
 	if allowHeadlessCreate {
@@ -184,6 +191,11 @@ func ResolvePassphrase(g GlobalOptions, vaultPath string, allowHeadlessCreate bo
 	return "", errors.New("app: vault passphrase required (pass --passphrase or set KYUU_PASSPHRASE)")
 }
 
+// asks reports whether there is a terminal to ask for a secret.
+func (g GlobalOptions) asks() bool {
+	return !g.NonInteractive && !g.JSON && isReaderTTY(g.stdin())
+}
+
 // knownPassphrase returns the passphrase from the first three of these places, or "".
 func knownPassphrase(g GlobalOptions, vaultPath string) string {
 	raw, _ := os.ReadFile(masterKeyFallbackPath(vaultPath))
@@ -192,24 +204,34 @@ func knownPassphrase(g GlobalOptions, vaultPath string) string {
 
 // askPassphrase asks for the vault passphrase on the terminal. Nobody can recover the passphrase, so a new vault asks for it
 // twice.
-func askPassphrase(g GlobalOptions, newVault bool) (string, error) {
+func askPassphrase(g GlobalOptions, l wording.Lang, newVault bool) (string, error) {
 	if newVault {
-		return askHidden(g, fmt.Sprintf("New vault passphrase, %d characters or more: ", minBackupPassword), "The same passphrase again: ", minBackupPassword)
+		return askHidden(g, l, "newPass", "samePass", minBackupPassword)
 	}
-	return askHidden(g, "Vault passphrase: ", "", 0)
+	return askHidden(g, l, "oldPass", "", 0)
 }
 
-// askHidden asks for a secret on the terminal, which does not show it, and with again for the same one a second time. It
-// takes no secret with fewer characters than least.
-func askHidden(g GlobalOptions, first, again string, least int) (string, error) {
+// terminalLang is the language of what the terminal asks: that of the messages, of the console or of the system, the first
+// that is set.
+func terminalLang(cfg *core.Config) wording.Lang {
+	system := cmp.Or(os.Getenv("LC_ALL"), os.Getenv("LC_MESSAGES"), os.Getenv("LANG")) // like zh_CN.UTF-8
+	if i := strings.IndexAny(system, "_-.@"); i >= 0 {
+		system = system[:i]
+	}
+	return wording.Of(cmp.Or(cfg.Notifiers.Language, cfg.Dashboard.Locale, system))
+}
+
+// askHidden asks for a secret on the terminal after hideTyping, and with again for the same one a second time. first and
+// again are keys of the messages. It takes no secret with fewer characters than least.
+func askHidden(g GlobalOptions, l wording.Lang, first, again string, least int) (string, error) {
 	lines := bufio.NewReader(g.stdin())
-	ask := func(prompt string) (string, error) {
+	ask := func(key string) (string, error) {
 		for {
-			_, _ = fmt.Fprint(g.stderr(), prompt)
+			_, _ = fmt.Fprint(g.stderr(), l.Label(l.Say(key, wording.Vars{"n": least}), ""))
 			var line []byte
 			var err error
 			if f, ok := g.stdin().(*os.File); ok {
-				line, err = readHidden(f)
+				line, err = term.ReadPassword(int(f.Fd()))
 			} else {
 				line, err = lines.ReadBytes('\n')
 			}
@@ -228,7 +250,7 @@ func askHidden(g GlobalOptions, first, again string, least int) (string, error) 
 	for {
 		pass, err := ask(first)
 		if err == nil && utf8.RuneCountInString(pass) < least {
-			_, _ = fmt.Fprintln(g.stderr(), "Too short.")
+			_, _ = fmt.Fprintln(g.stderr(), l.Say("shortPass", nil))
 			continue
 		}
 		if err != nil || again == "" {
@@ -241,27 +263,36 @@ func askHidden(g GlobalOptions, first, again string, least int) (string, error) 
 		if second == pass {
 			return pass, nil
 		}
-		_, _ = fmt.Fprintln(g.stderr(), "The two differ.")
+		_, _ = fmt.Fprintln(g.stderr(), l.Say("differ", nil))
 	}
 }
 
-// readHidden reads a line from a terminal that does not show it. Ctrl+C ends KYUU and leaves the terminal as it was.
-func readHidden(f *os.File) ([]byte, error) {
+// hideTyping keeps the terminal from showing what is typed, also before the prompt and between two, until show runs. Ctrl+C
+// ends KYUU and leaves the terminal as it was.
+func hideTyping(g GlobalOptions) (show func()) {
+	f, ok := g.stdin().(*os.File)
+	if !ok {
+		return func() {}
+	}
 	fd := int(f.Fd())
 	state, err := term.GetState(fd)
 	if err != nil {
-		return nil, err
+		return func() {}
 	}
 	interrupted := make(chan os.Signal, 1)
 	signal.Notify(interrupted, os.Interrupt, syscall.SIGTERM)
-	defer func() { signal.Stop(interrupted); close(interrupted) }()
 	go func() {
 		if _, ok := <-interrupted; ok {
 			_ = term.Restore(fd, state)
 			os.Exit(130)
 		}
 	}()
-	return term.ReadPassword(fd)
+	_ = echoOff(fd) // term.ReadPassword does so too
+	return func() {
+		_ = term.Restore(fd, state)
+		signal.Stop(interrupted)
+		close(interrupted)
+	}
 }
 
 // OpenVaultIfNeeded unlocks the encrypted Vault when it exists on disk, when secrets must be read,
@@ -311,16 +342,28 @@ func openVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*se
 		return nil, "", nil
 	}
 
-	pass, err := ResolvePassphrase(g, vaultPath, !vaultExists)
-	if err != nil {
-		return nil, "", err
+	l := terminalLang(cfg)
+	typed := knownPassphrase(g, vaultPath) == "" && g.asks()
+	if typed {
+		defer hideTyping(g)()
 	}
-	if !vaultExists && utf8.RuneCountInString(pass) < minBackupPassword {
-		return nil, "", errShortPassphrase
-	}
-	v, err := security.OpenVault(vaultPath, pass)
-	if err != nil {
-		return nil, "", err
+	var v *security.Vault
+	var pass string
+	for try := 1; ; try++ {
+		var err error
+		if pass, err = ResolvePassphrase(g, l, vaultPath, !vaultExists); err != nil {
+			return nil, "", err
+		}
+		if !vaultExists && utf8.RuneCountInString(pass) < minBackupPassword {
+			return nil, "", errShortPassphrase
+		}
+		if v, err = security.OpenVault(vaultPath, pass); err == nil {
+			break
+		}
+		if !typed || try == passphraseTries || !errors.Is(err, security.ErrVaultDecryptFailed) {
+			return nil, "", err
+		}
+		_, _ = fmt.Fprintln(g.stderr(), l.Console("wrongPassphrase", nil))
 	}
 	if !vaultExists && forceCreate {
 		if err := v.Save(); err != nil {

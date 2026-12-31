@@ -585,7 +585,7 @@ Open "Intrusions", choose "Place decoys", pick the servers, and type their passw
 ./kyuu init
 ```
 
-Enter the address of the server after `Target SSH host` (`203.0.113.10:2222` when SSH uses another port), press Enter at the other questions, and choose a passphrase at `New vault passphrase`, which does not show what you type. KYUU asks for it again at each start unless `KYUU_PASSPHRASE` is set. To add a server later, run `kyuu init` again; the other settings stay.
+Enter the address of the server after `Target SSH host` (`203.0.113.10:2222` when SSH uses another port), press Enter at the other questions, and choose a passphrase for the vault, which the terminal does not show. KYUU asks for it again at each start unless `KYUU_PASSPHRASE` is set. To add a server later, run `kyuu init` again; the other settings stay.
 
 KYUU creates an SSH key pair: the private key goes into the encrypted vault, the public key into `.kyuu/kyuu_ro.pub`. To use a key of your own, enter its path at the key question. At the end, `kyuu init` prints the commands of steps 3 to 5 with your address, port, and public key filled in.
 

@@ -119,5 +119,5 @@ func unlock(g GlobalOptions, cfg *core.Config, say func(string), asks func(bool)
 // background that reads from its terminal.
 func canAsk(g GlobalOptions) bool {
 	f, isFile := g.stdin().(*os.File)
-	return !g.NonInteractive && !g.JSON && isReaderTTY(g.stdin()) && (!isFile || inForeground(f))
+	return g.asks() && (!isFile || inForeground(f))
 }

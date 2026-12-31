@@ -244,6 +244,15 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		"da:open":       {"{n} 条以前的告警", "{n} earlier alert{s}", "이전 경고 {n}건", "以前のアラート {n} 件"},
 		"da:upgrade":    {"升级到修好的版本", "Upgrade to a fixed version", "수정된 버전으로 업그레이드", "修正版に更新"},
 
+		// What the terminal asks for
+		"newPass":        {"给 KYUU 设一个口令（至少 {n} 个字符）", "New vault passphrase, {n} characters or more", "KYUU 암호 정하기 ({n}자 이상)", "KYUU のパスフレーズを決める（{n} 文字以上）"},
+		"samePass":       {"再输一遍", "The same passphrase again", "암호 다시 입력", "もう一度入力"},
+		"oldPass":        {"KYUU 的口令", "Vault passphrase", "KYUU 암호", "KYUU のパスフレーズ"},
+		"shortPass":      {"太短了。", "Too short.", "너무 짧습니다.", "短すぎます。"},
+		"differ":         {"两次输入的不一样。", "The two differ.", "두 입력이 서로 다릅니다.", "2 つの入力が一致しません。"},
+		"backupPass":     {"备份的口令", "Password of the backup", "백업 암호", "バックアップのパスワード"},
+		"sameBackupPass": {"再输一遍", "The same password again", "암호 다시 입력", "もう一度入力"},
+
 		// Commands in a chat
 		"badCommand":   {"KYUU 不认识这个命令", "Unsupported command", "KYUU가 모르는 명령입니다", "KYUU の知らないコマンドです"},
 		"badSub":       {"可用的子命令：status、trap", "Unknown subcommand · supported: status, trap", "사용할 수 있는 하위 명령: status, trap", "使えるサブコマンド: status、trap"},
