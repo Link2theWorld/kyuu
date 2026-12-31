@@ -143,9 +143,7 @@ func (e *StatusError) Error() string {
 
 // NewAPIClient constructs a client for a model API with a key that is not in the vault yet.
 func NewAPIClient(cfg core.LLMConfig, apiKey string, httpClient *http.Client) (Client, error) {
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
-	}
+	httpClient = core.SameServer(httpClient, defaultHTTPTimeout)
 	provider := NormalizeProvider(cfg.Provider)
 	if provider == ProviderAuto {
 		detected, err := DetectProvider(apiKey)
@@ -256,9 +254,7 @@ func NewOpenAIClient(baseURL, model, apiKey string, httpClient *http.Client) *Op
 	if auto {
 		model = defaultOpenAIModel
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
-	}
+	httpClient = core.SameServer(httpClient, defaultHTTPTimeout)
 	return &OpenAIClient{
 		provider: "openai",
 		endpoint: resolveOpenAIEndpoint(baseURL),
@@ -571,9 +567,7 @@ func NewOllamaClient(baseURL, model string, httpClient *http.Client) *OllamaClie
 	if strings.TrimSpace(model) == "" {
 		model = defaultOllamaModel
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
-	}
+	httpClient = core.SameServer(httpClient, defaultHTTPTimeout)
 	return &OllamaClient{
 		endpoint: resolveOllamaEndpoint(baseURL),
 		model:    model,

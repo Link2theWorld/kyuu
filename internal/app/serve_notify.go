@@ -138,6 +138,14 @@ func (c *ownChannel) register(extra func(*core.Registry) error) func(*core.Regis
 
 func (c *ownChannel) ID() string { return ownChannelID }
 
+// Narrow is for core.Says.
+func (c *ownChannel) Narrow(ev core.NotificationEvent) (core.NotificationEvent, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ev, wanted := notifiers.Narrow(&c.only, ev)
+	return ev, wanted && c.to != nil
+}
+
 func (c *ownChannel) Notify(ctx context.Context, ev core.NotificationEvent) error {
 	c.mu.Lock()
 	to, now := c.to, c.now()
@@ -150,13 +158,23 @@ func (c *ownChannel) Notify(ctx context.Context, ev core.NotificationEvent) erro
 			wanted = wanted && now.Sub(c.told[id]) >= sameIntrusion
 		}
 	}
-	c.mu.Unlock()
 	if to == nil || !wanted {
+		c.mu.Unlock()
 		return nil
 	}
+	if same != "" { // before the message is out, as another decoy can have an alert about it at the same time
+		if len(c.told) >= forgetToldFrom {
+			clear(c.told)
+		}
+		c.told[same] = now
+	}
+	c.mu.Unlock()
 	err := to.Notify(ctx, ev)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err != nil && same != "" {
+		delete(c.told, same)
+	}
 	if c.to != to {
 		return err
 	}
@@ -164,12 +182,6 @@ func (c *ownChannel) Notify(ctx context.Context, ev core.NotificationEvent) erro
 		return err
 	}
 	c.sent = now
-	if same != "" {
-		if len(c.told) >= forgetToldFrom {
-			clear(c.told)
-		}
-		c.told[same] = now
-	}
 	return nil
 }
 

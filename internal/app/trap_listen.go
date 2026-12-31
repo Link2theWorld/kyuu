@@ -102,16 +102,11 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 		_, _ = fmt.Fprintln(g.stdout(), line)
 	}
 	receiver, err := traps.NewReceiver(traps.ReceiverConfig{
-		Store:    st,
-		Registry: reg,
-		Notifiers: []core.Notifier{&intrusionEnrichingNotifier{
-			explainer: explainer,
-			renderer:  NewRenderer(g, false),
-			out:       writeOut,
-			inner:     reg.Notifiers(),
-			nowFn:     g.Now,
-			ending:    ctx.Done(),
-		}},
+		Store:         st,
+		Registry:      reg,
+		Notifiers:     reg.Notifiers(),
+		Explain:       (&intrusionExplainer{explainer: explainer, renderer: NewRenderer(g, false), out: writeOut, nowFn: g.Now, ending: ctx.Done()}).explain,
+		OnNotSent:     func(err error) { writeOut(notSentLine(err)) },
 		MinimalDetail: cfg.Notifiers.MinimalDetail,
 		HMACSecret:    hmacSecret,
 		Now:           g.Now,
@@ -138,6 +133,7 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 	defer wg.Wait()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	go sendUnsent(ctx, receiver)
 
 	errCh := make(chan error, 2)
 	decoys.serve(ctx, &wg, listener, errCh)
@@ -164,10 +160,24 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 	}
 }
 
-// sendAlerts waits, for a while, until the alerts of receiver are on their way.
+// sendUnsent sends the alerts that no channel took, also those from before KYUU started, once one does.
+func sendUnsent(ctx context.Context, receiver *traps.Receiver) {
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		receiver.SendUnsent(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+// sendAlerts ends receiver, and waits, for a while, until its alerts are on their way.
 func sendAlerts(receiver *traps.Receiver) {
 	sent := make(chan struct{})
-	go func() { receiver.Wait(); close(sent) }()
+	go func() { receiver.Close(); close(sent) }()
 	select {
 	case <-sent:
 	case <-time.After(alertsAtEnd):

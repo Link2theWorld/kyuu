@@ -3,11 +3,13 @@ package app
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -137,6 +139,16 @@ func TestOwnChannelSaysWhatItMay(t *testing.T) {
 		if strings.Join(got, " ") != want {
 			t.Errorf("%+v: %q, want %q", only, got, want)
 		}
+	}
+
+	var pool []core.Finding
+	for i := range 9 { // which the channel leaves out, so they stay new
+		pool = append(pool, core.Finding{Fingerprint: fmt.Sprint("high", i), Severity: core.RiskHigh, Status: core.StatusNew, Reachability: core.Reachability{Level: core.ReachPublicVerified}})
+	}
+	pool = append(pool, core.Finding{Fingerprint: "critical", Severity: core.RiskCritical, Status: core.StatusNew})
+	push := withWanted(core.SelectTopPushFindings(pool), pool, []core.Notifier{&ownChannel{only: core.NotifyOnly{Urgent: true}, to: &heard{}}})
+	if len(push) != 6 || !slices.ContainsFunc(push, func(f core.Finding) bool { return f.Fingerprint == "critical" }) {
+		t.Errorf("a critical finding waits behind what the channel leaves out: %v", push)
 	}
 
 	sink := &heard{}

@@ -9,6 +9,8 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 const (
@@ -46,9 +48,7 @@ func NewAnthropicClient(baseURL, model, apiKey string, httpClient *http.Client) 
 	if auto {
 		model = defaultAnthropicModel
 	}
-	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
-	}
+	httpClient = core.SameServer(httpClient, defaultHTTPTimeout)
 	opts := []option.RequestOption{option.WithHTTPClient(httpClient)}
 	if key := strings.TrimSpace(apiKey); key != "" {
 		opts = append(opts, option.WithAPIKey(key))

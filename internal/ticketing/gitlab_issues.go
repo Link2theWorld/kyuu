@@ -197,11 +197,7 @@ func (c *GitLabIssuesClient) doJSON(ctx context.Context, token, method, targetUR
 	}
 	req.Header.Set("User-Agent", "kyuu/0.3")
 
-	client := c.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: defaultTicketTimeout}
-	}
-	resp, err := client.Do(req)
+	resp, err := core.SameServer(c.HTTPClient, defaultTicketTimeout).Do(req)
 	if err != nil {
 		var uerr *url.Error
 		if errors.As(err, &uerr) && uerr.Err != nil {

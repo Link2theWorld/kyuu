@@ -394,6 +394,9 @@ func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.
 	}
 	stats.TokenUsageDeleted, _ = res.RowsAffected()
 
+	if _, err := tx.ExecContext(ctx, `DELETE FROM unsent_alerts WHERE used_at < ?`, formatTime(now.Add(-unsentAlertsKept))); err != nil {
+		return stats, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM honeypots WHERE read_at < ?`, cutoffStr); err != nil {
 		return stats, err
 	}

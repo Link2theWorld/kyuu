@@ -42,8 +42,25 @@ func TestOneSourceCannotFillTheDiskOrThePhone(t *testing.T) {
 		t.Error("a visit in the next minute does not count")
 	}
 
+	// What a source did before does not hide that it got further.
+	const thief = "198.51.100.9"
+	private := func(decoy string, kind core.TrapEventKind) core.TrapTriggerEvent {
+		return core.TrapTriggerEvent{TrapID: decoy, Tier: core.TrapTierInternal, Kind: kind, SourceIP: thief, TriggeredAt: now}
+	}
+	kept(2*keptPerSource, func(i int) core.TrapTriggerEvent { return touch(core.TrapTierExternal, thief, fmt.Sprint("/", i), now) })
+	if n := kept(2*keptPerSource, func(int) core.TrapTriggerEvent { return private("a", core.TrapEventPublicLeak) }); n != keptPerSource {
+		t.Errorf("one private decoy counts %d times in a minute", n)
+	}
+	if !p.keep(private("a", core.TrapEventIntrusion)) || !p.keep(private("b", core.TrapEventIntrusion)) {
+		t.Error("a scan hid the use of a private decoy")
+	}
+
 	use := func(source string, at time.Time) bool { return p.alert(touch(core.TrapTierInternal, source, "", at)) }
 	if !use("203.0.113.5", now) || use("203.0.113.5", now.Add(time.Minute)) || !use("203.0.113.6", now.Add(time.Minute)) || !use("203.0.113.5", now.Add(time.Hour)) {
 		t.Error("a source has to alert once in an hour, and each source for itself")
+	}
+	madeUp := touch(core.TrapTierInternal, "203.0.113.5", "", now.Add(time.Hour))
+	if madeUp.TokenID = "made-up"; p.alert(madeUp) {
+		t.Error("a made-up token makes the same decoy news again")
 	}
 }
