@@ -21,6 +21,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/target"
 	"github.com/Link2theWorld/kyuu/internal/tarpit"
+	"github.com/Link2theWorld/kyuu/internal/traps"
 )
 
 // EnforcementAIAppDriverFactory builds the Open WebUI / LiteLLM driver for enforcement.ai_apps. backupDir
@@ -330,11 +331,19 @@ func (r *enforcementRuntime) processFindings(ctx context.Context, findings []cor
 
 // processIntrusion handles one decoy event.
 func (r *enforcementRuntime) processIntrusion(ctx context.Context, alert core.IntrusionAlert) (containment.EnforcementReport, error) {
-	c, ok := containment.CandidateFromIntrusion(alert, r.candidateContext(ctx))
-	if !ok {
-		return containment.EnforcementReport{}, nil
+	cands := containment.CandidatesFromIntrusion(alert, r.candidateContext(ctx))
+	if len(cands) > 0 && alert.Trap.PluginID != traps.PluginIDLogin {
+		at := alert.Event.TriggeredAt
+		before, err := r.store.ListTrapEvents(ctx, store.TrapEventFilter{TrapID: alert.Trap.ID, Since: at.Add(-containment.OneUse), Until: at, Brief: true})
+		if err == nil && slices.ContainsFunc(before, func(ev core.TrapTriggerEvent) bool {
+			return ev.SourceIP == alert.Event.SourceIP && ev.ID != alert.Event.ID
+		}) {
+			for i := range cands {
+				cands[i].Used = time.Time{}
+			}
+		}
 	}
-	return r.enforcer.Process(ctx, []containment.Candidate{c})
+	return r.enforcer.Process(ctx, cands)
 }
 
 // sweep expires due actions, then processes the active findings of the latest audit. Port and egress

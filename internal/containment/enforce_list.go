@@ -541,16 +541,27 @@ func (e *Enforcer) Release(ctx context.Context, address, actor, reason string) (
 		case rec.Kind == string(ActionBlockSources):
 			err = e.release(ctx, &rec, source, actor, endedWhy(reason))
 		case rec.Open():
-			rec, err = e.Rollback(ctx, rec.ID, actor, reason)
+			rec, err = e.alone(ctx, rec.ID, func(r core.EnforcementRecord) (core.EnforcementRecord, error) {
+				return e.rollback(ctx, r, actor, reason)
+			})
 			if errors.Is(err, ErrEnforcementNotActive) && rec.Status == core.EnforcementRolledBack {
 				err = nil // it ended with another block of the address
 			}
 		default:
-			rec, err = e.Reject(ctx, rec.ID, actor, "")
+			rec, err = e.alone(ctx, rec.ID, func(r core.EnforcementRecord) (core.EnforcementRecord, error) { return e.reject(ctx, r, actor, "") })
 		}
 		out, errs = append(out, rec), append(errs, err)
 	}
 	return out, errors.Join(errs...)
+}
+
+// alone does something to one action, and not to those that belong to it.
+func (e *Enforcer) alone(ctx context.Context, id string, do func(core.EnforcementRecord) (core.EnforcementRecord, error)) (core.EnforcementRecord, error) {
+	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, id)
+	if err != nil {
+		return core.EnforcementRecord{}, err
+	}
+	return do(rec)
 }
 
 // release takes a source off a list. A record of its own says so, as if it had had a block of its own that was undone.

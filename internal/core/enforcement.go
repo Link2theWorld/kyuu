@@ -432,6 +432,10 @@ type EnforcementRecord struct {
 	EdgeBy string `json:"edge_by,omitempty"`
 	// EdgeEnds is set until Cloudflare has let go of the source. The action goes on elsewhere.
 	EdgeEnds bool `json:"edge_ends,omitempty"`
+	// Began is the server with the decoy, when the source tried the login in it on another one. Joint is the same for the blocks
+	// of the source on both, see Question.
+	Began string `json:"began,omitempty"`
+	Joint string `json:"joint,omitempty"`
 }
 
 // Why an action that was wrong is over.
@@ -441,8 +445,28 @@ const (
 	EndedWorse   = "worse"   // the server or a site stopped answering
 )
 
+// Question names what one answer decides, and one undo takes back: the action, or with Joint the blocks of its source on every
+// server that the source went to. The short blocks before the answer go together too.
+func (r EnforcementRecord) Question() string {
+	if r.Joint == "" {
+		return r.ID
+	}
+	if r.Hold != "" {
+		return "hold " + r.Joint
+	}
+	return r.Joint
+}
+
 // Attack names the attack that the action is part of, or is empty.
-func (r EnforcementRecord) Attack() string { return AttackID(r.TargetID, r.Deed) }
+func (r EnforcementRecord) Attack() string { return AttackID(r.AttackOn(), r.Deed) }
+
+// AttackOn is the server of the attack. Whoever uses a decoy attacks the server with the decoy, wherever KYUU blocks them.
+func (r EnforcementRecord) AttackOn() string {
+	if r.Began != "" && r.Deed == DeedDecoy {
+		return r.Began
+	}
+	return r.TargetID
+}
 
 // WaitsWithAttack reports whether the request only waits because KYUU asks about everything, or because the log does not
 // say which server the attack is on. One answer does for all of those of its attack.
@@ -569,6 +593,12 @@ type EnforcementNotice struct {
 	// HeldUntil is until when KYUU blocks the source, or all of the sources, while it waits for the answer.
 	HeldUntil *time.Time `json:"held_until,omitempty"`
 	OnPage    bool       `json:"on_page,omitempty"` // a person can answer in the console too
+	// Question is the one of the action. Servers is set when the notice is about several, and Unable names those among the
+	// servers of the source on which KYUU could not block it.
+	Question string   `json:"-"`
+	AttackOn string   `json:"-"`
+	Servers  []string `json:"servers,omitempty"`
+	Unable   []string `json:"unable,omitempty"`
 }
 
 // MaxNoticeSubjects is how many a notice names.
@@ -577,11 +607,12 @@ const MaxNoticeSubjects = 5
 // JoinNotices makes one notice of those about actions that belong together. A block of an address says more than the
 // website rule that comes with it.
 func JoinNotices(ns []EnforcementNotice) EnforcementNotice {
+	ns = joinServers(ns)
 	out := ns[max(0, slices.IndexFunc(ns, func(n EnforcementNotice) bool { return n.Kind == "block_source" }))]
 	if len(ns) == 1 {
 		return out
 	}
-	out.ActionID, out.Owner, out.ExpiresAt, out.Subjects = "", nil, nil, nil
+	out.ActionID, out.Question, out.Owner, out.ExpiresAt, out.Subjects, out.Servers, out.Unable = "", "", nil, nil, nil, nil, nil
 	seen, unnamed := make(map[string]bool), 0
 	for _, n := range ns {
 		out.Decoy = out.Decoy && n.Decoy
@@ -612,6 +643,45 @@ func JoinNotices(ns []EnforcementNotice) EnforcementNotice {
 	}
 	out.Count = len(seen) + unnamed
 	return out
+}
+
+// joinServers makes one notice of those that are one question. Any of its actions stands for all of them.
+func joinServers(ns []EnforcementNotice) []EnforcementNotice {
+	var out []EnforcementNotice
+	at := make(map[string]int)
+	for _, n := range ns {
+		i, known := at[n.Question]
+		if n.Question == "" || !known {
+			at[n.Question] = len(out)
+			out = append(out, n)
+			continue
+		}
+		one := &out[i]
+		if len(one.Servers) == 0 {
+			one.Servers = addServers(nil, one.TargetID)
+		}
+		one.Servers = addServers(one.Servers, append(slices.Clone(n.Servers), n.TargetID)...)
+		one.Unable = addServers(one.Unable, n.Unable...)
+		if n.Attack == "" && one.Attack != "" { // this one waits for a reason of its own
+			one.Attack, one.Owner, one.Reason = "", n.Owner, n.Reason
+		}
+		if n.HeldUntil == nil || one.HeldUntil != nil && n.HeldUntil.Before(*one.HeldUntil) {
+			one.HeldUntil = n.HeldUntil
+		}
+		if n.ExpiresAt != nil && (one.ExpiresAt == nil || n.ExpiresAt.Before(*one.ExpiresAt)) {
+			one.ExpiresAt = n.ExpiresAt
+		}
+	}
+	return out
+}
+
+func addServers(list []string, more ...string) []string {
+	for _, s := range more {
+		if s != "" && !slices.Contains(list, s) {
+			list = append(slices.Clip(list), s)
+		}
+	}
+	return list
 }
 
 // AnswerID is what a person names to approve or deny what the notice is about, or empty where that takes several answers.

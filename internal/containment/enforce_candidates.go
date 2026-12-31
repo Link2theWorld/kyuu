@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
@@ -371,12 +373,92 @@ func CandidateFromIntrusion(alert core.IntrusionAlert, cc CandidateContext) (Can
 		Summary:   "Internal decoy used",
 		Confirmed: alert.Event.SourceVerified,
 		Deed:      core.DeedDecoy,
+		Used:      noticed(alert.Event),
 		Block:     &SourceBlockSpec{TargetID: target, Source: src, Edge: edge},
 	}
 	if c.Validate() != nil {
 		return Candidate{}, false
 	}
 	return c, true
+}
+
+// noticed returns when KYUU learned of the use of a decoy. A server tells about a login minutes to days later.
+func noticed(ev core.TrapTriggerEvent) time.Time {
+	if at, err := time.Parse(time.RFC3339Nano, ev.Headers[core.LoginNoticedHeader]); err == nil {
+		return at.UTC()
+	}
+	return ev.TriggeredAt.UTC()
+}
+
+// OneUse is how soon after a request for a decoy another one from the same source counts as the same use. A program that goes
+// on asking is no news to whoever let go of its address meanwhile.
+const OneUse = 2 * time.Minute
+
+// CandidatesFromUses converts all uses of decoys, which come newest first. The newest one of a source speaks for each server,
+// unless an earlier one ties it to another server.
+func CandidatesFromUses(alerts []core.IntrusionAlert, cc CandidateContext) []Candidate {
+	goesOn := make([]bool, len(alerts))
+	last := make(map[string]time.Time)
+	for i, alert := range slices.Backward(alerts) {
+		ev := alert.Event
+		id := ev.TrapID + " " + ev.SourceIP
+		before, known := last[id]
+		goesOn[i], last[id] = known && ev.Headers[core.LoginNoticedHeader] == "" && ev.TriggeredAt.Sub(before) <= OneUse, ev.TriggeredAt
+	}
+	var out []Candidate
+	at := make(map[string]int)
+	for n, alert := range alerts {
+		for _, c := range CandidatesFromIntrusion(alert, cc) {
+			if goesOn[n] {
+				c.Used = time.Time{}
+			}
+			i, known := at[c.Key]
+			if !known {
+				at[c.Key] = len(out)
+				out = append(out, c)
+				continue
+			}
+			used := out[i].Used
+			if c.Used.After(used) {
+				used = c.Used
+			}
+			if out[i].Began == "" && c.Began != "" {
+				out[i] = c
+			}
+			out[i].Used = used
+		}
+	}
+	return out
+}
+
+// CandidatesFromIntrusion derives the blocks that the use of an internal decoy calls for. A fake login concerns two servers:
+// the thief was on the one with the decoy, and tried to get in to the other. At Cloudflare one block does for both. One for
+// a server where KYUU cannot block is part of it too, and says so.
+func CandidatesFromIntrusion(alert core.IntrusionAlert, cc CandidateContext) []Candidate {
+	lay, tried := strings.TrimSpace(alert.Trap.TargetID), alert.Event.Headers[core.LoginSeenOnHeader]
+	if lay == "" || tried == "" || tried == lay {
+		if c, ok := CandidateFromIntrusion(alert, cc); ok {
+			return []Candidate{c}
+		}
+		return nil
+	}
+	var out []Candidate
+	for _, server := range []string{lay, tried} {
+		alert.Trap.TargetID = server
+		c, ok := CandidateFromIntrusion(alert, cc)
+		if ok {
+			c.Began = lay
+			out = append(out, c)
+		}
+		if cc.EdgeEnabled = false; ok && c.TargetID == server {
+			continue
+		}
+		if c, ok = CandidateFromIntrusion(alert, CandidateContext{}); ok && c.TargetID == server {
+			c.Began, c.NoFirewall = lay, true
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // BlocksAtEdge reports whether the use of a decoy is reason enough to block its public source at Cloudflare.

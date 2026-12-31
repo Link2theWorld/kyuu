@@ -99,7 +99,7 @@ func (e *Enforcer) modeFor(ctx context.Context, mode Mode, c Candidate) (Mode, e
 	if mode != ModeApproveOnly {
 		return mode, nil
 	}
-	a, err := e.allowed(ctx, c.TargetID, c.Deed)
+	a, err := e.allowed(ctx, c.attackOn(), c.Deed)
 	if a != nil {
 		mode = ModeAuto
 	}
@@ -120,7 +120,7 @@ func (e *Enforcer) AnswerAttack(ctx context.Context, id string, block bool, acto
 	}
 	switch {
 	case len(waiting) > 0:
-		a.Server, a.Deed = waiting[0].TargetID, waiting[0].Deed
+		a.Server, a.Deed = waiting[0].AttackOn(), waiting[0].Deed
 	case before != nil:
 		a.Server, a.Deed = before.Server, before.Deed
 	default:
@@ -283,7 +283,7 @@ func (e *Enforcer) blockWaiting(ctx context.Context, rec core.EnforcementRecord)
 	if err != nil {
 		return rec, err
 	}
-	c.Deed = rec.Deed
+	c.Deed, c.Began = rec.Deed, rec.Began
 	e.mu.Lock()
 	if c.Kind == ActionBlockSources { // it can have grown since
 		if now, gerr := e.cfg.Store.GetEnforcementRecord(ctx, rec.ID); gerr == nil && now.Status == core.EnforcementPending {

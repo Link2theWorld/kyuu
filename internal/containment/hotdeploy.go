@@ -155,9 +155,10 @@ type FirewallHotDeployRequest struct {
 	AnomalyID    string         `json:"anomaly_id,omitempty"`
 	Actor        string         `json:"actor,omitempty"`
 	ModeOverride Mode           `json:"mode_override,omitempty"`
-	// Deed and Ask are those of a Candidate.
-	Deed core.Deed      `json:"deed,omitempty"`
-	Ask  core.AskReason `json:"ask,omitempty"`
+	// Deed, Ask and Began are those of a Candidate.
+	Deed  core.Deed      `json:"deed,omitempty"`
+	Ask   core.AskReason `json:"ask,omitempty"`
+	Began string         `json:"began,omitempty"`
 }
 
 // FirewallHotDeployResult reports the structured outcome of HotDeployFirewallRule.
@@ -849,7 +850,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 	}
 
 	cand, err := buildFirewallCandidate(req)
-	cand.Deed, cand.Ask = req.Deed, req.Ask
+	cand.Deed, cand.Ask, cand.Began = req.Deed, req.Ask, req.Began
 	if err != nil {
 		return FirewallHotDeployResult{
 			TargetID:      req.TargetID,

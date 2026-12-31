@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -180,6 +181,13 @@ type Candidate struct {
 	Deed core.Deed `json:"deed,omitempty"`
 	// Ask is why a person decides on the action, whatever the mode is.
 	Ask core.AskReason `json:"ask,omitempty"`
+	// Began is that of a core.EnforcementRecord.
+	Began string `json:"began,omitempty"`
+	// NoFirewall marks a server whose firewall KYUU cannot change, whatever channel there is.
+	NoFirewall bool `json:"no_firewall,omitempty"`
+	// Used is when KYUU learned that the source used a decoy. After a person let go of the source, a later use makes KYUU ask
+	// again. It is zero for what goes on since before.
+	Used time.Time `json:"used,omitzero"`
 
 	Port       *ServicePortSpec   `json:"port,omitempty"`
 	RateLimit  *RateLimitPortSpec `json:"rate_limit,omitempty"`
