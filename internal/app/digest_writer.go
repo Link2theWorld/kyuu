@@ -58,6 +58,9 @@ func digestPrompt(f dashboard.DigestFacts, l wording.Lang) (ask *dashboard.Diges
 		if what == "" || len(ask.Alerts) == maxDigestAsk {
 			continue
 		}
+		if a.Upgrade {
+			do = l.Say("da:upgrade", nil)
+		}
 		mark := "A" + strconv.Itoa(len(ask.Alerts)+1)
 		alert := dashboard.DigestAskAlert{Mark: mark, What: oneSpace(what), Do: oneSpace(do)}
 		for _, name := range a.Servers {

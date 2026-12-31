@@ -155,6 +155,7 @@ type DigestAlert struct {
 	Urgency string    `json:"u"`
 	Title   [4]string `json:"title"`
 	Servers []string  `json:"on"`
+	Upgrade bool      `json:"upgrade,omitempty"` // a version without the flaw is out
 }
 
 // Digest sums up the time from since to until. open is what the last summary returned, and nil for the first one.
@@ -328,7 +329,7 @@ func digestRows(findings []core.Finding, named func(string) string) []DigestAler
 			continue
 		}
 		at[key] = append(at[key], len(rows))
-		rows = append(rows, DigestAlert{Rule: f.RuleID, Urgency: urgencyOf(f.Severity), Servers: []string{host},
+		rows = append(rows, DigestAlert{Rule: f.RuleID, Urgency: urgencyOf(f.Severity), Servers: []string{host}, Upgrade: f.Vuln != nil && f.Vuln.FixedVersion != "",
 			Title: wording.Every(func(l wording.Lang) string { title, _ := l.Alert(f); return plainLine(title) })})
 	}
 	return rows

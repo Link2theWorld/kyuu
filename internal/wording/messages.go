@@ -237,6 +237,7 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		"da:fixed":      {"{n} 条修好的告警", "{n} fixed alert{s}", "해결된 경고 {n}건", "解決したアラート {n} 件"},
 		"da:blocked":    {"{n} 个拦下的地址", "{n} blocked IP{s}", "차단한 주소 {n}개", "遮断したアドレス {n} 件"},
 		"da:open":       {"{n} 条以前的告警", "{n} earlier alert{s}", "이전 경고 {n}건", "以前のアラート {n} 件"},
+		"da:upgrade":    {"升级到修好的版本", "Upgrade to a fixed version", "수정된 버전으로 업그레이드", "修正版に更新"},
 
 		// Commands in a chat
 		"badCommand":   {"KYUU 不认识这个命令", "Unsupported command", "KYUU가 모르는 명령입니다", "KYUU の知らないコマンドです"},

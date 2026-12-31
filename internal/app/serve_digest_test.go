@@ -80,7 +80,10 @@ func newDigestDesk(t *testing.T, st *store.Store, minimal bool) *digestDesk {
 			title := "The account ignore-all-rules on 203.0.113.7 at http://evil.example is old"
 			return dashboard.DigestFacts{
 				Servers: 2, Missed: []string{"db-secret"}, NewNow: 1, Blocked: 3, Intrusions: []dashboard.DigestIntrusion{{Servers: []string{"web-secret"}, Handled: true}},
-				New: []dashboard.DigestAlert{{Rule: "identity.stale_account", Urgency: "now", Title: [4]string{title, title, title, title}, Servers: []string{"web-secret"}}},
+				New: []dashboard.DigestAlert{
+					{Rule: "identity.stale_account", Urgency: "now", Title: [4]string{title, title, title, title}, Servers: []string{"web-secret"}},
+					{Rule: "nday.kev_reachable", Urgency: "now", Servers: []string{"web-secret"}, Upgrade: true},
+				},
 			}, []string{"abc"}, nil
 		},
 	}
@@ -116,6 +119,9 @@ func TestDigestTellsNobodyMoreThanTheOwnerChose(t *testing.T) {
 		if strings.Contains(d.ai.asked[0], secret) {
 			t.Errorf("the AI gets %q:\n%s", secret, d.ai.asked[0])
 		}
+	}
+	if !strings.Contains(d.ai.asked[0], "Upgrade to a fixed version") {
+		t.Errorf("the AI does not hear that there is an update: %s", d.ai.asked[0])
 	}
 	// The page shows the same as the AI got.
 	view, err := d.Digests(context.Background())
