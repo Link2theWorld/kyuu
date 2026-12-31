@@ -591,7 +591,9 @@ function addControl() {
     if (d.takes_site) items.push(addSite(t));
     return items.length ? menu('add', html`${icon('plus', 19)}<span>${t('add')}</span>`, t('add'), items) : '';
   }
-  return ui.page === 'overview' && d.servers.length ? addButton(t, d, 'round') : '';
+  // Without a server the overview has a card for it, and the other pages have nothing to show.
+  const empty = !d.servers.length && ['intrusions', 'alerts', 'protection'].includes(ui.page) && !trail().length;
+  return empty || ui.page === 'overview' && d.servers.length ? addButton(t, d, 'round') : '';
 }
 // The way back leads one level up.
 function back(names) {
