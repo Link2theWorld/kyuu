@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard/assets"
@@ -109,7 +110,12 @@ func (l Lang) Note(n core.PlanNote) string {
 	if row == "" {
 		return n.Text
 	}
-	return fill(row, func(name string) string { return n.Args[name] })
+	return fill(row, func(name string) string {
+		if at, err := time.Parse(time.RFC3339, n.Args[name]); err == nil && name == "time" {
+			return core.ClockTime(at)
+		}
+		return n.Args[name]
+	})
 }
 
 func (l Lang) from(file, name, key string, v Vars) string {

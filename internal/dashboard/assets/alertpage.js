@@ -5,7 +5,7 @@ import { fill, nameOf } from './i18n.js';
 import { icon } from './icons.js';
 import { ignoreButton } from './ignore.js';
 import { asksWhose, claims, whose } from './keys.js';
-import { MANY, auditButton, canAudit, findBox, groups, matches, nameList, plan, undo } from './page.js';
+import { MANY, auditButton, canAudit, findBox, groups, matches, nameList, planOn, undo } from './page.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
@@ -38,7 +38,7 @@ export function alertRow({ t, copy }, { u, alerts }) {
 }
 
 /* ---------- One ---------- */
-const ladder = (t, d, a) => html`<ol class="ladder">${plan(t, a, d.servers.some((s) => s.id === a.host) ? t('fixOn', { host: a.host }) : t('fix'), canAudit(d)).filter(Boolean).map((x) => html`<li>${x}</li>`)}</ol>${undo(t, a)}`;
+const ladder = (t, d, a) => html`<ol class="ladder">${planOn(t, d, a, d.servers.some((s) => s.id === a.host) ? '' : t('fix')).filter(Boolean).map((x) => html`<li>${x}</li>`)}</ol>${undo(t, a)}`;
 const about = (t, a) => html`${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}<div class="facts"><span>${t('rawName')} <b>${a.raw}</b></span><span>${t('number')} <b class="mono">${a.id}</b></span>${a.ticket ? html`<a href="${a.ticket}" target="_blank" rel="noreferrer">${t('ticket')}</a>` : ''}</div>`;
 // An AI does it when asked. Without one, or on a page that may change nothing, the person does it by hand.
 const byHand = ({ t, d, withAI }, x, again = '') => html`<details class="more" data-fold="by hand ${x.id}"${d.interactive && withAI() ? '' : ' open'}><summary>${t('byHand')}</summary>${ladder(t, d, x)}${again}${about(t, x)}</details>`;

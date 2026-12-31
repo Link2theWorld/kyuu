@@ -428,7 +428,7 @@ var chatDecoys = map[string]string{"dEnv": "settings file with a key", "dDoc": "
 // chatTime writes a time the way the person reads it.
 func chatTime(at string) string {
 	if when, err := time.Parse(time.RFC3339, at); err == nil {
-		return when.Local().Format("2006-01-02 15:04 MST")
+		return core.ClockTime(when)
 	}
 	return at
 }

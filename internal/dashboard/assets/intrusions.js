@@ -6,7 +6,7 @@ import { honeypotPage, honeypotTrail, honeypots } from './honeypots.js';
 import { html } from './html.js';
 import { fill, nameOf } from './i18n.js';
 import { icon } from './icons.js';
-import { command, incidentOf, missed, missedTitle, story, undo } from './page.js';
+import { command, incidentOf, loginTo, missed, missedTitle, story, undo, wayTo } from './page.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
@@ -14,7 +14,6 @@ const T = {
   block: ['封锁', 'Block', '차단', 'ブロック'],
   blockOn: ['在 {host} 上封锁', 'Block on {host}', '{host}에서 차단', '{host} でブロック'],
   command: ['命令', 'Command', '명령', 'コマンド'],
-  run: ['登录 {host} 后运行', 'Log in to {host}, then run', '{host}에 로그인한 뒤 실행', '{host} にログインして実行'],
   runDirect: ['用公网地址或服务商的网页终端登录 {host} 后运行', 'Log in to {host} at its public address or in the web console of its provider, then run', '공인 주소나 호스팅 업체의 웹 터미널로 {host}에 로그인한 뒤 실행', '公開アドレスか事業者の Web ターミナルで {host} にログインして実行'],
   keep: ['确认能重新登录后运行，保留隔离。5 分钟内不确认就自动恢复', 'Run after you can log in again, to keep it isolated. Otherwise it is undone in 5 minutes', '다시 로그인되는지 확인한 뒤 실행하면 격리가 유지됩니다. 5분 안에 확인하지 않으면 원래대로 돌아갑니다', '再ログインできることを確認してから実行すると、隔離が続きます。5 分以内に確認しないと元へ戻ります'],
   triedFrom: ['从 {host} 上试的', 'Tried from {host}', '{host}에서 시도함', '{host} から試行'],
@@ -59,15 +58,21 @@ function step(k, x, name, i) {
   const isOpen = ui.open === id;
   // The block of an address can concern two servers. What is left is where nothing blocks it yet.
   const left = i === BLOCK && action ? x.block_on || [] : [];
-  const onto = (i === BLOCK && x.hand_on || [x.host]).map(nameOf).join(' + ');
+  const onto = i === BLOCK && x.hand_on || [x.host];
   const does = action && (x.steps[i] || !left.length && !x.hand_on) ? ''
     : i === BLOCK && !x.steps[i] && d.interactive && !x.no_block && x.keep !== 'owner' && (!action || left.length) ? html`<button class="btn small" data-block="${x.id}">${icon('block', 18)}${left.length ? say(t, 'blockOn', { host: left.map(nameOf).join(' + ') }) : say(t, 'block')}</button>`
       : hand ? html`<button class="btn small quiet" data-open="${id}" aria-expanded="${isOpen}">${icon('code', 18)}${say(t, 'command')}</button>` : '';
+  const byHand = () => {
+    // Whoever is logged in through a tunnel would be cut off too.
+    const [way, over] = hand.confirm && !loginTo(d, x.host)?.direct ? ['', say(t, 'runDirect', { host: x.host })]
+      : onto.length < 2 ? wayTo(t, d, onto[0], id) : [onto.map((h) => wayTo(t, d, h, `${id} ${h}`)[0]), t('fixOn', { host: onto.map(nameOf).join(' + ') })];
+    return html`<div class="by-hand">${way}${command(t, id, hand.cmd.join('\n'), over)}${hand.confirm ? command(t, `${id} keep`, hand.confirm.join('\n'), say(t, 'keep')) : ''}${undo(t, { id, undo: hand.undo })}${why}</div>`;
+  };
   const why = i === BLOCK && !keep && x.no_block && x.no_block !== 'no_channel' ? html`<p class="muted">${k.reason(x.no_block, { target_id: x.host })}</p>` : '';
   return html`<li><div class="do">${d.interactive
     ? html`<button class="tick" data-step="${i}" data-of="${x.id}" aria-pressed="${x.steps[i]}" aria-label="${say(t, 'done', { step: name })}"${action && x.steps[i] ? ' disabled' : ''}>${icon('check', 17, 2.4)}</button>`
     : html`<i class="tick at">${i + 1}</i>`}<span class="grow"><b>${name}</b>${keep ? html`<span class="sub">${keep}</span>` : i === 0 && hand && !x.steps[i] ? html`<span class="sub">${say(t, 'cut')}</span>` : ''}</span>${does}</div>
-    ${action ? k.action(action) : ''}${hand && isOpen && does ? html`<div class="by-hand">${command(t, id, hand.cmd.join('\n'), say(t, hand.confirm ? 'runDirect' : 'run', { host: onto }))}${hand.confirm ? command(t, `${id} keep`, hand.confirm.join('\n'), say(t, 'keep')) : ''}${undo(t, { id, undo: hand.undo })}${why}</div>` : ''}</li>`;
+    ${action ? k.action(action) : ''}${hand && isOpen && does ? byHand() : ''}</li>`;
 }
 
 function open(k, x) {

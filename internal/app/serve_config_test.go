@@ -14,7 +14,10 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
 
-func init() { configPoll = 50 * time.Millisecond }
+func init() {
+	configPoll = 50 * time.Millisecond
+	_ = os.Setenv("LC_ALL", "C") // the terminal asks in English
+}
 
 // setUp runs kyuu init without questions.
 func setUp(t *testing.T, g GlobalOptions, opts InitOptions) {

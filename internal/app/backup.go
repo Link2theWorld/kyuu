@@ -24,6 +24,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/upkeep"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 // A backup is one encrypted file with everything that KYUU knows and could not find out again. The synced advisories are not
@@ -531,7 +532,7 @@ func RunBackupCreate(ctx context.Context, g GlobalOptions, opts BackupOptions) (
 	if err != nil {
 		return nil, err
 	}
-	if opts.Password, err = backupPassword(g, opts.Password, true); err != nil {
+	if opts.Password, err = backupPassword(g, terminalLang(cfg), opts.Password, true); err != nil {
 		return nil, err
 	}
 	out, err := os.OpenFile(opts.File, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -572,7 +573,7 @@ func RunBackupRestore(ctx context.Context, g GlobalOptions, opts BackupOptions) 
 			return nil, err
 		}
 	}
-	if opts.Password, err = backupPassword(g, opts.Password, false); err != nil {
+	if opts.Password, err = backupPassword(g, terminalLang(cfg), opts.Password, false); err != nil {
 		return nil, err
 	}
 	b, err := openBackup(ctx, cfg, opts.Password, in)
@@ -601,17 +602,18 @@ func RunBackupRestore(ctx context.Context, g GlobalOptions, opts BackupOptions) 
 }
 
 // backupPassword returns the password of a backup: the one that was given, that of the environment, or one from the terminal.
-func backupPassword(g GlobalOptions, given string, making bool) (password string, err error) {
+func backupPassword(g GlobalOptions, l wording.Lang, given string, making bool) (password string, err error) {
 	password = firstNonEmpty(given, os.Getenv("KYUU_BACKUP_PASSWORD"))
 	if password == "" {
-		if g.NonInteractive || g.JSON || !isReaderTTY(g.stdin()) {
+		if !g.asks() {
 			return "", errors.New("app: set KYUU_BACKUP_PASSWORD to the password of the backup")
 		}
+		defer hideTyping(g)()
 		again := ""
 		if making {
-			again = "The same password again: "
+			again = "sameBackupPass"
 		}
-		if password, err = askHidden(g, "Password of the backup: ", again, 0); err != nil {
+		if password, err = askHidden(g, l, "backupPass", again, 0); err != nil {
 			return "", err
 		}
 	}

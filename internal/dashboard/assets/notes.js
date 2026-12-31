@@ -1,5 +1,7 @@
 // What to do before a fix, or why there is none, keyed by the codes of internal/remediation/notes.go.
 // Each entry is [zh, en, ko, ja]. An unknown code keeps the English text of the server.
+import { LANGS } from './i18n.js';
+
 const NOTES = {
   no_access: ['命令要看服务器的情况。先用 kyuu init 把它加进来，再运行 kyuu audit。', 'The commands depend on the host. Add it with kyuu init, then run kyuu audit.', '명령은 서버 상태에 따라 달라집니다. kyuu init으로 서버를 추가한 뒤 kyuu audit을 실행하세요.', 'コマンドはサーバーの状態によって変わります。kyuu init で追加してから kyuu audit を実行してください。'],
   need_systemd: ['这些命令需要 systemd，这台服务器没有。', 'The commands need systemd, which this host does not run.', '이 명령에는 systemd가 필요하지만 이 서버에는 없습니다.', 'これらのコマンドには systemd が必要ですが、このサーバーにはありません。'],
@@ -459,12 +461,14 @@ const CHECK = [
   [[/kyuu audit[을를] (다시 )?실행/g, '다시 점검'], [/kyuu audit에/g, '점검 결과에'], [/kyuu audit/g, '점검']],
   [[/ ?(もう一度 )?kyuu audit を(もう一度|再)?実行/g, 'もう一度点検'], [/ ?kyuu audit に/g, '点検結果に'], [/ ?kyuu audit /g, '点検']],
 ];
-const filled = (text, n) => text.replace(/\{(\w+)\}/g, (_, k) => n.args?.[k] ?? '');
+// A time comes in UTC. The person reads it by their own clock.
+const clock = (at, i) => (Number.isNaN(Date.parse(at)) ? at : new Intl.DateTimeFormat(LANGS[i].tag, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(at)));
+const filled = (text, n, i) => text.replace(/\{(\w+)\}/g, (_, k) => (k === 'time' && n.args?.time ? clock(n.args.time, i) : n.args?.[k] ?? ''));
 // Returns what a note of an alert says: a sentence, and a command with what comes after it where it names one. i is the
 // language column, and checks is whether the page can have KYUU audit.
 export function noteParts(n, i, checks = false) {
   if (!NOTES[n.code]) return [n.text];
   const text = checks ? CHECK[i].reduce((all, [from, to]) => all.replace(from, to), NOTES[n.code][i]) : NOTES[n.code][i];
   const [, before, name, after] = /^(.*?)\s*\{(command|login)\}[.。]?\s*(.*)$/s.exec(text) || [];
-  return n.args?.[name] ? [filled(before, n), n.args[name], filled(after, n)] : [filled(text, n)];
+  return n.args?.[name] ? [filled(before, n, i), n.args[name], filled(after, n, i)] : [filled(text, n, i)];
 }

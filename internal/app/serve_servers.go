@@ -174,6 +174,9 @@ func (d *serverDesk) ServerSetup() dashboard.ServerSetup {
 	defer d.mu.Unlock()
 	out := dashboard.ServerSetup{Passphrase: d.key.asks(d.cfg.Storage.VaultPath), Connected: []dashboard.ConnectedServer{}, Ways: []dashboard.DecoyWay{}}
 	for _, t := range d.cfg.Targets {
+		if t.Type == core.TargetTypeLocal && isHere(t.LocalRoot) {
+			out.Here = append(out.Here, t.ID)
+		}
 		if t.Type != core.TargetTypeSSH || isWindowsTarget(t) {
 			continue
 		}

@@ -122,6 +122,24 @@ export const command = (t, id, text, heading, notes) =>
   html`<div class="cmd">${heading ? html`<h3>${heading}</h3>` : ''}${notes}<pre class="mono">${text}</pre><button type="button" data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>`;
 // Software of these servers that nobody looked up. The command sends the list of it away.
 export const lookUp = (t, d, servers) => (servers.some((s) => s.sync) ? html`<p class="muted">${t('lookUp')}</p>${command(t, 'sync', d.commands.sync)}` : '');
+// How the person gets to a server to run something there: a box with the login that KYUU knows, or '', and what stands over
+// the commands. id is that of the commands.
+export const loginTo = (d, host) => d.setup?.ways?.find((w) => w.id === host && w.ssh);
+export function wayTo(t, d, host, id) {
+  if (d.setup?.here?.includes(host)) return ['', t('runHere')];
+  const way = loginTo(d, host);
+  return way ? [command(t, `${id} ssh`, way.ssh, t('logIn', { host })), t('thenRun')] : ['', t('fixOn', { host })];
+}
+// The parts of a fix on a server, or with title somewhere else.
+export function planOn(t, d, a, title) {
+  const first = a.before || [];
+  // A fix that names a login needs that one, mostly of another account.
+  const known = !title && a.cmd?.length && !first.some((n) => n.args?.login);
+  const [way, over] = known ? wayTo(t, d, a.host, a.id) : ['', title || t('fixOn', { host: a.host })];
+  const [before, ...rest] = plan(t, a, over, canAudit(d));
+  // What comes first can need the login too. Only a tunnel starts on the computer of the person.
+  return first.some((n) => n.args?.command && !n.args.command.startsWith('ssh ')) ? [way, before, ...rest] : [before, way, ...rest];
+}
 // The parts of a fix in the order they are used, up to its undo. checks is whether the page can have KYUU audit.
 export function plan(t, a, title = t('fix'), checks = false) {
   const line = (n, id) => {

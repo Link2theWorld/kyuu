@@ -17,6 +17,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
 // Somebody places decoys on the page, where one of the servers takes its file only at the second try. What is in the files
@@ -203,5 +204,31 @@ func TestCleanupKeepsChangedDecoys(t *testing.T) {
 	left, _ := filepath.Glob(filepath.Join(dir, "*"))
 	if len(left) != 2 || filepath.Base(left[0]) != "changed" || filepath.Base(left[1]) != "theirs" {
 		t.Errorf("left: %v", left)
+	}
+}
+
+// A person pastes this command into a shell. Nothing in it may run anything else, and a login that the server no longer takes
+// is not offered.
+func TestTheLoginCommandRunsNothingElse(t *testing.T) {
+	server := core.TargetConfig{Host: "203.0.113.10"}
+	closed := &remediation.Host{SSHD: &remediation.HostSSHD{RootLogin: "no"}, Accounts: []remediation.HostAccount{{Name: "root"}, {Name: "old", Expired: true}}}
+	for name, tc := range map[string]struct {
+		t    core.TargetConfig
+		way  dashboard.DecoyLogin
+		h    *remediation.Host
+		want string
+	}{
+		"plain":             {t: server, way: dashboard.DecoyLogin{Login: "root"}, want: "ssh root@203.0.113.10"},
+		"port and key":      {t: core.TargetConfig{Host: "web.example.com", SSHPort: 2222}, way: dashboard.DecoyLogin{Login: "deploy", KeyFile: "/home/me/.ssh/web"}, want: "ssh -p 2222 -o IdentitiesOnly=yes -i /home/me/.ssh/web deploy@web.example.com"},
+		"key with a space":  {t: server, way: dashboard.DecoyLogin{Login: "root", KeyFile: "/Users/me/My Keys/it's $(id);`id`"}, want: `ssh -o IdentitiesOnly=yes -i '/Users/me/My Keys/it'\''s $(id);` + "`id`' root@203.0.113.10"},
+		"account":           {t: server, way: dashboard.DecoyLogin{Login: "-oProxyCommand=id"}},
+		"address":           {t: core.TargetConfig{Host: "web;id"}, way: dashboard.DecoyLogin{Login: "root"}},
+		"zone":              {t: core.TargetConfig{Host: "fe80::1%$(id)"}, way: dashboard.DecoyLogin{Login: "root"}, want: "ssh 'root@fe80::1%$(id)'"},
+		"no login for root": {t: server, way: dashboard.DecoyLogin{Login: "root"}, h: closed},
+		"expired":           {t: server, way: dashboard.DecoyLogin{Login: "old"}, h: closed},
+	} {
+		if got := sshCommand(tc.t, tc.way, tc.h); got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
 	}
 }

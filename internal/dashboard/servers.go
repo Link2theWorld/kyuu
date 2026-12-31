@@ -90,7 +90,8 @@ type ServerSetup struct {
 	Pending    *PendingServer    `json:"pending"`
 	Connected  []ConnectedServer `json:"connected"`
 	Ways       []DecoyWay        `json:"ways"`
-	Decoys     *PendingDecoys    `json:"decoys"` // null without a command for decoys
+	Here       []string          `json:"here,omitempty"` // the servers that are the computer that runs KYUU
+	Decoys     *PendingDecoys    `json:"decoys"`         // null without a command for decoys
 }
 
 // DecoyWay is how KYUU thinks that the person logs in to a server, for a decoy there.
@@ -100,6 +101,9 @@ type DecoyWay struct {
 	Sure bool   `json:"sure"` // false for the default
 	Read bool   `json:"read"` // KYUU reads who logs in there, so a decoy elsewhere can point to it
 	No   string `json:"no"`   // why the server can get no decoy: "windows", "account", or ""
+
+	SSH    string `json:"ssh,omitempty"`    // the command that logs in there, or "" without a login that KYUU knows
+	Direct bool   `json:"direct,omitempty"` // it goes to an address on the internet, not through a tunnel
 }
 
 // PendingDecoys waits for the command that places or removes decoys. It stays for a while after its end.
