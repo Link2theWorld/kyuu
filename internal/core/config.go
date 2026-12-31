@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -879,6 +880,7 @@ func (c *Config) ApplyDefaults() {
 	if c.Storage.RetentionDays <= 0 {
 		c.Storage.RetentionDays = DefaultRetentionDays
 	}
+	c.Targets = slices.Clone(c.Targets) // c can be a copy of a configuration that others read
 	for i := range c.Targets {
 		if c.Targets[i].Type == "" {
 			if c.Targets[i].FixturePath != "" {
