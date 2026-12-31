@@ -312,6 +312,8 @@ type Receiver struct {
 	unstoredMu sync.Mutex
 	unstored   []core.TrapTriggerEvent // the store was busy or its disk full
 	sending    sync.WaitGroup          // alerts on their way
+
+	repeats repeats
 }
 
 // NewReceiver creates a passive canary callback Receiver with all two-tier guardrails active.
@@ -782,6 +784,9 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 		ev.Headers[core.InferenceEventHeader] = ec.inference
 	}
 
+	if !r.repeats.keep(*ev) {
+		return
+	}
 	if r.cfg.Store != nil {
 		r.record(ctx, *ev)
 	}
@@ -813,6 +818,9 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 
 	alert := buildIntrusionAlert(trapForAlert, *ev, r.collectUseIntel(ctx, trapForAlert, *ev, ec))
 	r.mu.Lock()
+	if len(r.activeIntrusions) == intrusionsKept {
+		r.activeIntrusions = r.activeIntrusions[1:]
+	}
 	r.activeIntrusions = append(r.activeIntrusions, alert)
 	r.mu.Unlock()
 
@@ -820,7 +828,7 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 		r.cfg.OnIntrusion(alert)
 	}
 
-	if len(r.cfg.Notifiers) > 0 {
+	if len(r.cfg.Notifiers) > 0 && r.repeats.alert(*ev) {
 		notifyEv := core.NotificationEvent{
 			Kind:          core.NotifyIntrusionAlert,
 			MinimalDetail: r.cfg.MinimalDetail,
@@ -840,9 +848,11 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 }
 
 const (
-	alertTimeout  = 2 * time.Minute
-	unstoredMax   = 1000
-	unstoredRetry = 2 * time.Second
+	alertTimeout = 2 * time.Minute
+	unstoredMax  = 1000
+
+	intrusionsKept = 100
+	unstoredRetry  = 2 * time.Second
 )
 
 // Wait returns when the alerts so far are sent.

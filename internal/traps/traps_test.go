@@ -930,12 +930,14 @@ func TestReceiver_WorkerHMAC_FalsePositiveControls_TwoTierRouting_AndReconDigest
 		asn   int
 		org   string
 		route string
+		verb  string
 	}
 	samples := []extSample{
-		{"ext-1", "192.0.2.11", 14061, "DigitalOcean, LLC", "/.env"},
-		{"ext-2", "192.0.2.11", 14061, "DigitalOcean, LLC", "/.env"},
-		{"ext-3", "192.0.2.12", 14061, "DigitalOcean, LLC", "/admin-backup"},
-		{"ext-4", "198.51.100.99", 16509, "Amazon.com, Inc.", "/.git/config"},
+		{"ext-1", "192.0.2.11", 14061, "DigitalOcean, LLC", "/.env", "GET"},
+		{"ext-again", "192.0.2.11", 14061, "DigitalOcean, LLC", "/.env", "GET"}, // within the minute, so it does not count
+		{"ext-2", "192.0.2.11", 14061, "DigitalOcean, LLC", "/.env", "HEAD"},
+		{"ext-3", "192.0.2.12", 14061, "DigitalOcean, LLC", "/admin-backup", "GET"},
+		{"ext-4", "198.51.100.99", 16509, "Amazon.com, Inc.", "/.git/config", "GET"},
 	}
 	for _, s := range samples {
 		body := []byte(`{
@@ -948,7 +950,7 @@ func TestReceiver_WorkerHMAC_FalsePositiveControls_TwoTierRouting_AndReconDigest
 			"self_test":false,
 			"source":{"ip":"` + s.ip + `","asn":` + strconv.Itoa(s.asn) + `,"as_organization":"` + s.org + `","country":"US"},
 			"user_agent":"masscan/1.3",
-			"request_summary":{"method":"GET","path":"/canary/external/` + externalTrap.TokenID + `","host":"app.acme.example"}
+			"request_summary":{"method":"` + s.verb + `","path":"/canary/external/` + externalTrap.TokenID + `","host":"app.acme.example"}
 		}`)
 		rExt, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/traps/callback", bytes.NewReader(body))
 		rExt.Header.Set("X-Kyuu-Timestamp", tsSec)

@@ -328,8 +328,8 @@ func TestPerSourceRoutes_ServeOnlyWithRouteKey_DeterministicPerNetwork(t *testin
 			}
 		}
 	}
-	if served != 7 {
-		t.Errorf("served reads = %d, want 7", served)
+	if served != 6 { // the one that came twice counts once
+		t.Errorf("served reads = %d, want 6", served)
 	}
 }
 

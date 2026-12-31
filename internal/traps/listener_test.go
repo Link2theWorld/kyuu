@@ -474,8 +474,8 @@ func TestProtocolListener_PostgresWrongPasswordNonDecoyAndForgedSelfTest(t *test
 	if strings.Contains(eventJSON(t, recon[0]), "example-nondecoy-password") {
 		t.Fatal("non-decoy password stored")
 	}
-	if n := len(f.notif.list()); n != 3 {
-		t.Fatalf("notifications = %d, want 3 (none for the non-decoy login)", n)
+	if n := len(f.notif.list()); n != 1 {
+		t.Fatalf("notifications = %d, want 1 (one source, and none for the non-decoy login)", n)
 	}
 }
 

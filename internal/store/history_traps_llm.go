@@ -381,6 +381,7 @@ type TrapEventFilter struct {
 	ExcludeSelfTest bool
 	Since           time.Time
 	Until           time.Time
+	Brief           bool // what was sent is left out, except for private decoys
 }
 
 // RecordTrapEvent sanitizes untrusted attacker strings (User-Agent, request summary, route path)
@@ -445,10 +446,16 @@ INSERT INTO trap_events (
 // ListTrapEvents queries stored canary trigger events ordered newest-first. It leaves SourceVerified unset, so that a
 // block for a stored event always waits for a person. See VerifiedTrapEvents.
 func (s *Store) ListTrapEvents(ctx context.Context, filter TrapEventFilter) ([]core.TrapTriggerEvent, error) {
+	agent, summary, headers := "user_agent", "request_summary", "headers_json"
+	if filter.Brief {
+		agent = "CASE tier WHEN 'internal' THEN user_agent ELSE '' END"
+		summary = "CASE tier WHEN 'internal' THEN request_summary ELSE '' END"
+		headers = "CASE tier WHEN 'internal' THEN headers_json ELSE '' END"
+	}
 	query := `
 SELECT id, trap_id, token_id, tier, kind, host, source_ip, asn, country,
-       user_agent, credential_used, route_path, request_summary,
-       self_test, public_scanner, headers_json, triggered_at
+       ` + agent + `, credential_used, route_path, ` + summary + `,
+       self_test, public_scanner, ` + headers + `, triggered_at
 FROM trap_events WHERE 1=1`
 	var args []any
 

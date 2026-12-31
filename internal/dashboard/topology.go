@@ -45,23 +45,27 @@ func (s *Server) buildTopology(ctx context.Context, opts topology.FilterOptions)
 	if err != nil {
 		return TopologyResponse{}, err
 	}
-	return s.topologyOf(ctx, facts, findings, opts)
+	return s.topologyOf(ctx, facts, findings, opts, true)
 }
 
-// topologyOf draws the assets of facts and findings, with the stored decoys, events, and enforcement.
-func (s *Server) topologyOf(ctx context.Context, facts []core.Fact, findings []core.Finding, opts topology.FilterOptions) (TopologyResponse, error) {
+// topologyOf draws the assets of facts and findings, with the stored enforcement, and with the decoys and who touched them.
+func (s *Server) topologyOf(ctx context.Context, facts []core.Fact, findings []core.Finding, opts topology.FilterOptions, withDecoys bool) (TopologyResponse, error) {
 	now := s.now()
-	issuedTraps, err := s.cfg.Store.ListTraps(ctx, "", false)
-	if err != nil {
-		return TopologyResponse{}, err
-	}
-	trapEvents, err := s.cfg.Store.ListTrapEvents(ctx, store.TrapEventFilter{
-		ExcludeSelfTest: true,
-		Since:           now.Add(-14 * 24 * time.Hour),
-		Until:           now,
-	})
-	if err != nil {
-		return TopologyResponse{}, err
+	var issuedTraps []core.IssuedTrap
+	var trapEvents []core.TrapTriggerEvent
+	if withDecoys {
+		var err error
+		if issuedTraps, err = s.cfg.Store.ListTraps(ctx, "", false); err != nil {
+			return TopologyResponse{}, err
+		}
+		if trapEvents, err = s.cfg.Store.ListTrapEvents(ctx, store.TrapEventFilter{
+			ExcludeSelfTest: true,
+			Brief:           true,
+			Since:           now.Add(-14 * 24 * time.Hour),
+			Until:           now,
+		}); err != nil {
+			return TopologyResponse{}, err
+		}
 	}
 	enforcementRecs, err := s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: 200})
 	if err != nil {

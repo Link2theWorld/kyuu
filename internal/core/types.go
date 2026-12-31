@@ -372,38 +372,47 @@ var (
 	uriWithCredsPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)(@)`)
 )
 
+var safeSecretKeys = map[string]bool{
+	"secret_type":        true,
+	"secret_kind":        true,
+	"secret_hash":        true,
+	"secret_fingerprint": true,
+	"secret_age_days":    true,
+	"secret_var":         true,
+	"secret_key_name":    true,
+	"key_fingerprint":    true,
+	"pubkey_fingerprint": true,
+	"public_key":         true,
+	"ssh_public_key":     true,
+	"fingerprint":        true,
+	"token_id":           true,
+	"decoy_token_id":     true,
+	"token_type":         true,
+	"password_auth":      true,
+	"nopasswd":           true,
+	"has_password":       true,
+	"empty_password":     true,
+}
+
+var safeSecretSuffixes = []string{
+	"_fingerprint", "_hash", "_sha256", "_type", "_kind",
+	"_location", "_path", "_file", "_line", "_age_days",
+	"_name", "_var", "_count", "_enabled", "_id",
+}
+
+var secretKeyWords = []string{
+	"secret", "password", "passwd", "pwd",
+	"private_key", "privkey", "api_key", "apikey",
+	"access_key", "client_secret", "token", "credential",
+	"plaintext", "raw_value",
+}
+
 // isSafeSecretMetadataKey returns true for metadata keys describing a secret without holding its value.
 func isSafeSecretMetadataKey(lowerKey string) bool {
-	safeExact := map[string]bool{
-		"secret_type":        true,
-		"secret_kind":        true,
-		"secret_hash":        true,
-		"secret_fingerprint": true,
-		"secret_age_days":    true,
-		"secret_var":         true,
-		"secret_key_name":    true,
-		"key_fingerprint":    true,
-		"pubkey_fingerprint": true,
-		"public_key":         true,
-		"ssh_public_key":     true,
-		"fingerprint":        true,
-		"token_id":           true,
-		"decoy_token_id":     true,
-		"token_type":         true,
-		"password_auth":      true,
-		"nopasswd":           true,
-		"has_password":       true,
-		"empty_password":     true,
-	}
-	if safeExact[lowerKey] {
+	if safeSecretKeys[lowerKey] {
 		return true
 	}
-	safeSuffixes := []string{
-		"_fingerprint", "_hash", "_sha256", "_type", "_kind",
-		"_location", "_path", "_file", "_line", "_age_days",
-		"_name", "_var", "_count", "_enabled", "_id",
-	}
-	for _, suf := range safeSuffixes {
+	for _, suf := range safeSecretSuffixes {
 		if strings.HasSuffix(lowerKey, suf) {
 			return true
 		}
@@ -417,13 +426,7 @@ func isForbiddenSecretValueKey(key string) bool {
 	if isSafeSecretMetadataKey(lower) {
 		return false
 	}
-	forbiddenTokens := []string{
-		"secret", "password", "passwd", "pwd",
-		"private_key", "privkey", "api_key", "apikey",
-		"access_key", "client_secret", "token", "credential",
-		"plaintext", "raw_value",
-	}
-	for _, tok := range forbiddenTokens {
+	for _, tok := range secretKeyWords {
 		if lower == tok || strings.Contains(lower, tok) {
 			return true
 		}

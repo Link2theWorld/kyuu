@@ -330,11 +330,11 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	if err != nil {
 		return HomeResponse{}, err
 	}
-	events, err := s.cfg.Store.ListTrapEvents(ctx, store.TrapEventFilter{ExcludeSelfTest: true})
+	events, err := s.cfg.Store.ListTrapEvents(ctx, store.TrapEventFilter{ExcludeSelfTest: true, Brief: true})
 	if err != nil {
 		return HomeResponse{}, err
 	}
-	topo, err := s.topologyOf(ctx, facts, findings, topology.FilterOptions{})
+	topo, err := s.topologyOf(ctx, facts, findings, topology.FilterOptions{}, false)
 	if err != nil {
 		return HomeResponse{}, err
 	}
@@ -957,11 +957,26 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 			continue
 		}
 		cc := countryCode(ev.Country)
-		at := ev.TriggeredAt.UTC().Format(time.RFC3339)
 		if trap.ID != "" {
 			hits[trap.ID]++
 		}
+		if probe {
+			probes[ev.SourceIP]++
+			age := now.Sub(ev.TriggeredAt)
+			if h := int(age / time.Hour); h < 24 {
+				out.Hours[23-h]++
+				out.Probes++
+				countries[cc]++
+			}
+			if d := int(age / (24 * time.Hour)); d < 7 {
+				out.Days[6-d]++
+			}
+			if len(out.Events) == maxHomeEvents {
+				continue
+			}
+		}
 
+		at := ev.TriggeredAt.UTC().Format(time.RFC3339)
 		view := HomeEvent{ID: escapeUntrustedField(ev.ID, 64), At: at, Kind: "probe", Decoy: decoyKind(trap.PluginID), IP: escapeUntrustedField(ev.SourceIP, 64), Country: cc, Path: escapeUntrustedField(core.DefangURL(firstNonEmpty(ev.RoutePath, "/")), 80)}
 		if intrusion {
 			used[trap.ID] = true
@@ -995,17 +1010,6 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 					File:    escapeUntrustedField(path.Base(strings.ReplaceAll(trap.Location, `\`, "/")), 80),
 					Steps:   done,
 				})
-			}
-		} else {
-			probes[view.IP]++
-			age := now.Sub(ev.TriggeredAt)
-			if h := int(age / time.Hour); h < 24 {
-				out.Hours[23-h]++
-				out.Probes++
-				countries[cc]++
-			}
-			if d := int(age / (24 * time.Hour)); d < 7 {
-				out.Days[6-d]++
 			}
 		}
 		if len(out.Events) < maxHomeEvents {

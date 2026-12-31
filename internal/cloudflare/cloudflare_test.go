@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -455,7 +456,8 @@ func TestApprovedWAFActionDefaultOffTokenSeparationApproversAndLedgerOrder(t *te
 			if payload.Action != "managed_challenge" {
 				t.Errorf("expected default action managed_challenge, got %q", payload.Action)
 			}
-			if payload.Expression != "(ip.src eq 198.51.100.42)" {
+			_, _, end := ParseKYUUWAFDescription(payload.Description)
+			if end == nil || payload.Expression != fmt.Sprintf("((ip.src eq 198.51.100.42)) and http.request.timestamp.sec lt %d", end.Unix()) {
 				t.Errorf("unexpected expression: %q", payload.Expression)
 			}
 

@@ -3,9 +3,11 @@ package cloudflare
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -43,7 +45,40 @@ func (g *WAFApprovalGate) fetchRulesetByPhase(ctx context.Context, token, zoneID
 	if isNotFound(err) {
 		return cfDetailedRuleset{}, false, nil
 	}
+	for i := range rs.Rules {
+		if managed, _, _ := ParseKYUUWAFDescription(rs.Rules[i].Description); managed {
+			rs.Rules[i].Expression = withoutEnd(rs.Rules[i].Expression)
+		}
+	}
 	return rs, err == nil, err
+}
+
+const endClause = ") and http.request.timestamp.sec lt "
+
+// withEnd makes a custom rule stop at the expiry in its description, also while KYUU is off. KYUU deletes it when it runs.
+// The rate limiting rules of most plans cannot read the time.
+// https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/http.request.timestamp.sec/
+func withEnd(rule cfCustomRulePayload, phase string) cfCustomRulePayload {
+	_, _, end := ParseKYUUWAFDescription(rule.Description)
+	if phase != WAFPhaseCustom || end == nil {
+		return rule
+	}
+	if expr := fmt.Sprintf("(%s%s%d", rule.Expression, endClause, end.Unix()); len(expr) <= maxCloudflareExprBytes {
+		rule.Expression = expr
+	}
+	return rule
+}
+
+// withoutEnd returns the expression that withEnd got.
+func withoutEnd(expr string) string {
+	i := strings.LastIndex(expr, endClause)
+	if i < 1 || expr[0] != '(' {
+		return expr
+	}
+	if _, err := strconv.ParseInt(expr[i+len(endClause):], 10, 64); err != nil {
+		return expr
+	}
+	return expr[1:i]
 }
 
 func isNotFound(err error) bool {
@@ -75,18 +110,27 @@ func (g *WAFApprovalGate) addRule(ctx context.Context, token, zoneID, phase stri
 	if err != nil {
 		return "", "", err
 	}
-	path, body := rulesetsPath(zoneID), any(cfNewRuleset{Name: "default", Kind: "zone", Phase: phase, Rules: []cfCustomRulePayload{rule}})
 	if found {
-		path, body = rulesetsPath(zoneID, rs.ID, "rules"), rule
+		return g.writeRule(ctx, token, http.MethodPost, rulesetsPath(zoneID, rs.ID, "rules"), zoneID, phase, rule, nil)
 	}
-	return g.writeRule(ctx, token, http.MethodPost, path, zoneID, phase, body, rule.Description)
+	return g.writeRule(ctx, token, http.MethodPost, rulesetsPath(zoneID), zoneID, phase, rule, func(rule cfCustomRulePayload) any {
+		return cfNewRuleset{Name: "default", Kind: "zone", Phase: phase, Rules: []cfCustomRulePayload{rule}}
+	})
 }
 
-// writeRule sends a write that leaves a rule with this description in the phase, and returns the IDs of that rule. When
-// the answer is lost, the rules of the zone tell whether the write arrived.
-func (g *WAFApprovalGate) writeRule(ctx context.Context, token, verb, path, zoneID, phase string, body any, description string) (rulesetID, ruleID string, err error) {
+// writeRule sends a write that leaves the rule in the phase, and returns the IDs of that rule. When the answer is lost, the
+// rules of the zone tell whether the write arrived. inside puts the rule in the body to send, nil when it is the body.
+func (g *WAFApprovalGate) writeRule(ctx context.Context, token, verb, path, zoneID, phase string, rule cfCustomRulePayload, inside func(cfCustomRulePayload) any) (rulesetID, ruleID string, err error) {
+	if inside == nil {
+		inside = func(rule cfCustomRulePayload) any { return rule }
+	}
 	var after cfDetailedRuleset
-	err = g.changeRuleset(ctx, token, verb, path, body, &after)
+	timed := withEnd(rule, phase)
+	err = g.changeRuleset(ctx, token, verb, path, inside(timed), &after)
+	var api *edgeAPIError
+	if timed.Expression != rule.Expression && errors.As(err, &api) && api.status == http.StatusBadRequest {
+		err = g.changeRuleset(ctx, token, verb, path, inside(rule), &after) // a zone that does not know the clause
+	}
 	var unconfirmed *WAFWriteError
 	if errors.As(err, &unconfirmed) {
 		look, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -98,7 +142,7 @@ func (g *WAFApprovalGate) writeRule(ctx context.Context, token, verb, path, zone
 	} else if err != nil {
 		return "", "", err
 	}
-	if i := slices.IndexFunc(after.Rules, func(r cfDetailedRule) bool { return r.Description == description }); i >= 0 {
+	if i := slices.IndexFunc(after.Rules, func(r cfDetailedRule) bool { return r.Description == rule.Description }); i >= 0 {
 		return after.ID, after.Rules[i].ID, nil
 	}
 	if err == nil {
@@ -139,13 +183,13 @@ func (g *WAFApprovalGate) removeRule(ctx context.Context, token string, rule WAF
 		return err
 	}
 	if rule.WasUpdated && strings.TrimSpace(rule.PreviousExpression) != "" {
-		err = g.changeRuleset(ctx, token, http.MethodPatch, path, cfCustomRulePayload{
+		err = g.changeRuleset(ctx, token, http.MethodPatch, path, withEnd(cfCustomRulePayload{
 			Action:      firstCFString(string(rule.PreviousAction), string(WAFActionManagedChallenge)),
 			Expression:  rule.PreviousExpression,
 			Description: rule.PreviousDescription,
 			Enabled:     rule.PreviousEnabled == nil || *rule.PreviousEnabled,
 			RateLimit:   toCFRateLimitPayload(rule.PreviousRateLimit),
-		}, nil)
+		}, firstCFString(rule.Phase, WAFPhaseCustom)), nil)
 	} else {
 		err = g.changeRuleset(ctx, token, http.MethodDelete, path, nil, nil)
 	}

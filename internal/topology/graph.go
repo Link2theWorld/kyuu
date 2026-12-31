@@ -903,10 +903,17 @@ func BuildAssetGraphFromInput(in GraphInput) AssetGraph {
 	}
 
 	// Pass 4: Trap Trigger Events (excluding self-test) & Anomalies -> attacker_ip + attacks edges.
+	type touch struct{ source, trap, host, tier, kind string }
+	touched := make(map[touch]bool)
 	for _, ev := range in.TrapEvents {
 		if ev.SelfTest {
 			continue
 		}
+		t := touch{ev.SourceIP, ev.TrapID, ev.Host, string(ev.Tier), string(ev.Kind)}
+		if touched[t] {
+			continue
+		}
+		touched[t] = true
 		srcIP := normalizeIPToken(ev.SourceIP)
 		if srcIP == "" {
 			continue

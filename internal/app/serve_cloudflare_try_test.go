@@ -312,7 +312,7 @@ func TestTryCloudflareLeavesNothingBehind(t *testing.T) {
 				if len(rulesLeft) != 0 {
 					t.Fatalf("rules left on Cloudflare: %v", rulesLeft)
 				}
-				if sawExpr != "(ip.src eq 192.0.2.1)" || sawAction != "block" {
+				if !strings.HasPrefix(sawExpr, "((ip.src eq 192.0.2.1)) and ") || sawAction != "block" {
 					t.Fatalf("trial rule expr=%q action=%q, want fixed block of 192.0.2.1", sawExpr, sawAction)
 				}
 				if sawExpires.After(start.Add(cloudflareTryTTL+5*time.Second)) || sawExpires.Before(start.Add(time.Minute)) {

@@ -287,7 +287,7 @@ func TestCloudflareEdgeAdapterPolicyApproverAndRevoke(t *testing.T) {
 	if rc.Metadata["status"] != "applied" || rc.Metadata["rule_id"] != "cf_rule_9" || rc.Metadata["ruleset_id"] != "rs_custom_1" || rc.Metadata["action"] != "block" {
 		t.Fatalf("receipt: %+v", rc.Metadata)
 	}
-	if len(posted) != 1 || posted[0].Action != "block" || posted[0].Expression != "(ip.src eq 203.0.113.7)" {
+	if len(posted) != 1 || posted[0].Action != "block" || !strings.HasPrefix(posted[0].Expression, "((ip.src eq 203.0.113.7)) and ") {
 		t.Fatalf("posted rules: %+v", posted)
 	}
 	if len(applied) != 1 || applied[0].RuleID != "cf_rule_9" || applied[0].SourceIP != "203.0.113.7" {

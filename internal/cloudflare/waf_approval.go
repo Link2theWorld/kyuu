@@ -1025,7 +1025,7 @@ func (g *WAFApprovalGate) UpsertCustomRule(
 
 	if norm.RuleID != "" {
 		applied.RulesetID, applied.RuleID, err = g.writeRule(ctx, token, http.MethodPatch,
-			rulesetsPath(zid, existingRulesetID, "rules", norm.RuleID), zid, phase, payload, desc)
+			rulesetsPath(zid, existingRulesetID, "rules", norm.RuleID), zid, phase, payload, nil)
 		if err != nil {
 			return WAFAppliedRule{}, err
 		}
