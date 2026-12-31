@@ -81,5 +81,6 @@ func (n *EmailNotifier) Notify(ctx context.Context, ev core.NotificationEvent) e
 			return err
 		}
 	}
-	return n.submit(ctx, ep, pass, buildRFC5322Message(n.From, n.To, rendered.EmailSubject, rendered.PlainText))
+	msg := buildRFC5322Message(n.From, n.To, rendered.EmailSubject, rendered.PlainText)
+	return onceMore.settle(ep, msg, n.submit(ctx, ep, pass, msg))
 }

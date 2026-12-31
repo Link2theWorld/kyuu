@@ -349,8 +349,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev core.NotificationEvent) er
 	return err
 }
 
-// deliverWithin limits how long one that does not answer holds up whoever tells them.
-var deliverWithin = 30 * time.Second
+// deliverWithin limits how long one that does not answer holds up whoever tells them. A mail server may look through a letter
+// before it says that it has it: abuse.Mailer gives it 90 seconds, and 10 for the connection.
+var deliverWithin = 100 * time.Second
 
 // Deliver is Dispatch, and returns what got through, one event for each Notifier that said something. An error is about
 // the others. None waits for another one.

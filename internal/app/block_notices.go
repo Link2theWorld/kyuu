@@ -274,11 +274,17 @@ func (b *blockBoard) send(ctx context.Context, g *blockGroup, to []core.Notifier
 	for i := range errs {
 		errs[i] = context.DeadlineExceeded
 	}
-	for range to {
+	end := sendCtx.Done()
+	var over <-chan time.Time
+	for left := len(to); left > 0; {
 		select {
 		case r := <-results:
 			errs[r.i] = r.err
-		case <-sendCtx.Done():
+			left--
+		case <-end:
+			end, over = nil, time.After(time.Second) // for a mail server that has the letter
+		case <-over:
+			left = 0
 		}
 	}
 	g.owed = nil

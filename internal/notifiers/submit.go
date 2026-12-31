@@ -2,10 +2,13 @@ package notifiers
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"net"
 	"net/mail"
 	"net/smtp"
 	"slices"
+	"sync"
 
 	"github.com/Link2theWorld/kyuu/internal/abuse"
 )
@@ -42,4 +45,30 @@ func hangUpWith(ctx context.Context) func(context.Context, string, string) (net.
 		}
 		return conn, err
 	}
+}
+
+// onceMore knows the last letter of each mail server that took it and did not say so. Such a server gets a letter twice at
+// most. KYUU would send it with every check otherwise.
+var onceMore = unsureLetters{last: make(map[string][sha256.Size]byte)}
+
+type unsureLetters struct {
+	mu   sync.Mutex
+	last map[string][sha256.Size]byte // by mail server
+}
+
+// settle returns err, which came from handing msg to server, or nil when the server took msg for the second time.
+func (u *unsureLetters) settle(server string, msg []byte, err error) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	sum := sha256.Sum256(msg)
+	switch {
+	case err == nil:
+		delete(u.last, server)
+	case errors.Is(err, abuse.ErrUnsure):
+		if u.last[server] == sum {
+			return nil
+		}
+		u.last[server] = sum
+	}
+	return err
 }

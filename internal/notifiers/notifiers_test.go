@@ -522,34 +522,48 @@ func TestEmailResendAndRealMockSMTP(t *testing.T) {
 	}
 }
 
-// A mail server took the letter and says nothing any more. It may have arrived, and KYUU can end.
+// A mail server took the letter and says nothing any more. It may have arrived, and KYUU can end. It gets the letter once more
+// and not with every check.
 func TestMailWithoutAnAnswer(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	ctx, cancel := context.WithCancel(t.Context())
+	end := make(chan struct{}, 1)
 	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		_, _ = io.WriteString(conn, "220 localhost\r\n")
-		for lines := bufio.NewScanner(conn); lines.Scan(); {
-			switch line := lines.Text(); {
-			case line == "DATA":
-				_, _ = io.WriteString(conn, "354 go\r\n")
-			case line == ".":
-				cancel()
-			case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "MAIL"), strings.HasPrefix(line, "RCPT"):
-				_, _ = io.WriteString(conn, "250 ok\r\n")
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.WriteString(conn, "220 localhost\r\n")
+			for lines := bufio.NewScanner(conn); lines.Scan(); {
+				switch line := lines.Text(); {
+				case line == "DATA":
+					_, _ = io.WriteString(conn, "354 go\r\n")
+				case line == ".":
+					end <- struct{}{}
+				case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "MAIL"), strings.HasPrefix(line, "RCPT"):
+					_, _ = io.WriteString(conn, "250 ok\r\n")
+				}
 			}
 		}
 	}()
 	n := &EmailNotifier{Provider: "smtp", Endpoint: ln.Addr().String(), From: "kyuu@example.com", To: []string{"owner@example.com"}}
-	if err := n.Notify(ctx, core.NotificationEvent{Kind: core.NotifyDigest, Digest: &core.DigestNotice{Language: "en", Title: "Summary"}}); !errors.Is(err, abuse.ErrUnsure) {
-		t.Errorf("Notify = %v", err)
+	send := func(title string) error {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() { <-end; cancel() }()
+		return n.Notify(ctx, core.NotificationEvent{Kind: core.NotifyDigest, Digest: &core.DigestNotice{Language: "en", Title: title}})
+	}
+	for _, try := range []struct {
+		title  string
+		unsure bool
+	}{{"Summary", true}, {"Summary", false}, {"Another", true}} {
+		if err := send(try.title); errors.Is(err, abuse.ErrUnsure) != try.unsure || !try.unsure && err != nil {
+			t.Errorf("%s: %v", try.title, err)
+		}
 	}
 }
 
