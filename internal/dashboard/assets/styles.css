@@ -575,7 +575,7 @@ details.more { padding: 0; }
 .trouble button { display: grid; place-items: center; flex: none; width: 32px; height: 32px; margin: -6px -4px -6px 0; border-radius: 99px; }
 .trouble button:hover { background: var(--hover); }
 
-.tip { position: fixed; z-index: 50; padding: 8px 12px; border-radius: 12px; background: var(--button); color: var(--on-button); font-size: 13px; line-height: 1.4; pointer-events: none; white-space: pre-line; }
+.tip { position: fixed; z-index: 50; padding: 8px 12px; border-radius: 12px; background: var(--button); color: var(--on-button); font-size: 13px; line-height: 1.4; pointer-events: none; white-space: pre-line; max-width: calc(100vw - 16px); overflow-wrap: anywhere; }
 
 /* Notes, links and one-line notices */
 summary { width: fit-content; padding: 8px 0; font-size: 13px; font-weight: 600; color: var(--muted); cursor: pointer; }
@@ -991,6 +991,8 @@ a.row:active::before { background: var(--chosen); }
 .gates details { margin-top: 4px; }
 .gate.good { background: var(--good-soft); color: var(--on-good-soft); }
 .gate.now { background: var(--warn-soft); color: var(--on-warn-soft); }
+.path { display: block; max-width: min(100%, 420px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part > .chips { width: 100%; min-width: 0; }
 .urgency { margin: 20px 0 2px; font-size: 14px; font-weight: 600; color: var(--muted); }
 .when { font-size: 14px; font-weight: 400; }
 .site-work { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; }

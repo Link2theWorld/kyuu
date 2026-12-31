@@ -44,6 +44,7 @@ type SiteSearch struct {
 	Report   *seo.Report `json:"report,omitempty"`
 	Folder   string      `json:"folder,omitempty"` // with the source code, as the person chose it
 	Fix      *SiteFix    `json:"fix,omitempty"`
+	Undo     bool        `json:"undo,omitempty"` // KYUU keeps files as they were before it wrote to the folder
 }
 
 // SiteFix is the work of an AI on the source code of a site.
@@ -56,7 +57,7 @@ type SiteFix struct {
 	Added   int        `json:"added"`
 	Removed int        `json:"removed"`
 	Said    string     `json:"said,omitempty"` // by the AI, at the end
-	Why     string     `json:"why,omitempty"`  // of FixFailed: "stopped" by the person, "late", or "ai" when that did not work
+	Why     string     `json:"why,omitempty"`  // it did not finish: "stopped" by the person, "late", "restart", or "ai" when that did not work
 	Left    []string   `json:"left,omitempty"`
 }
 

@@ -18,12 +18,12 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
-// siteCoder stands for Claude Code: it calls one tool of KYUU and says that it is done.
-type siteCoder struct{}
+// siteCoder stands for Claude Code: it calls one tool of KYUU and says that it is done, or ends with fails.
+type siteCoder struct{ fails error }
 
 func (siteCoder) Provider() string { return "claude-code" }
 func (siteCoder) Model() string    { return "" }
-func (siteCoder) Complete(ctx context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
+func (c siteCoder) Complete(ctx context.Context, req llm.CompletionRequest) (llm.CompletionResponse, error) {
 	raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{
 		"name": "replace_code", "arguments": map[string]any{"file": "index.html", "old": "Vite App", "new": "Shop"}}})
 	call, err := http.NewRequestWithContext(ctx, http.MethodPost, req.Tools.URL, bytes.NewReader(raw))
@@ -37,13 +37,16 @@ func (siteCoder) Complete(ctx context.Context, req llm.CompletionRequest) (llm.C
 	if err != nil {
 		return llm.CompletionResponse{}, err
 	}
+	if c.fails != nil {
+		return llm.CompletionResponse{}, errors.Join(c.fails, resp.Body.Close())
+	}
 	return llm.CompletionResponse{Content: "The title says what the page is."}, resp.Body.Close()
 }
 
 func TestAnAIChangesASiteOnlyAfterTheYes(t *testing.T) {
 	dir, folder := t.TempDir(), t.TempDir()
 	page := filepath.Join(folder, "index.html")
-	const before = "<title>Vite App</title>"
+	const before = "<title>Vite App</title>首页"
 	if err := os.WriteFile(page, []byte(before), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +64,7 @@ func TestAnAIChangesASiteOnlyAfterTheYes(t *testing.T) {
 		d := &siteDesk{ctx: t.Context(), st: st, ledger: ledger, dir: filepath.Join(dir, "sites"), now: time.Now, changed: func() {},
 			coder: func(string) (llm.Client, error) { return siteCoder{}, nil },
 			check: func(context.Context, string) (*seo.Report, error) {
-				return &seo.Report{Site: site, At: time.Now().UTC(), Address: "https://shop.example/", Items: []seo.Item{{ID: "title_left", State: seo.Now}}}, nil
+				return &seo.Report{Site: site, At: time.Now().UTC(), Address: "https://shop.example/", Title: "首页 - 阿明木工坊", Items: []seo.Item{{ID: "title_left", State: seo.Now}}}, nil
 			}}
 		if err := d.load(t.Context()); err != nil {
 			t.Fatal(err)
@@ -78,7 +81,7 @@ func TestAnAIChangesASiteOnlyAfterTheYes(t *testing.T) {
 	}
 	d.wg.Wait()
 
-	// A folder that does not name the site is likely the wrong one.
+	// A folder that does not name the site is likely the wrong one. What stands in every title is no name.
 	req := dashboard.SiteFixRequest{Site: site, Folder: folder, Engine: "claude-code", Lang: "en"}
 	var coded *dashboard.CodedError
 	if err := d.FixSite(t.Context(), req); !errors.As(err, &coded) || coded.Code != dashboard.CodeOtherSite {
@@ -110,7 +113,7 @@ func TestAnAIChangesASiteOnlyAfterTheYes(t *testing.T) {
 			t.Fatalf("%+v: applied %v, page %q", c, err, now())
 		}
 	}
-	if err := d.ApplySite(t.Context(), site, work.Seal, []string{"index.html"}, "me"); err != nil || now() != "<title>Shop</title>" {
+	if err := d.ApplySite(t.Context(), site, work.Seal, []string{"index.html"}, "me"); err != nil || now() != "<title>Shop</title>首页" {
 		t.Fatalf("applied %v, page %q", err, now())
 	}
 
@@ -119,6 +122,21 @@ func TestAnAIChangesASiteOnlyAfterTheYes(t *testing.T) {
 	d = start()
 	if err := d.UndoSite(t.Context(), site, "me"); err != nil || now() != before {
 		t.Fatalf("undone %v, page %q", err, now())
+	}
+
+	// What an AI did before it broke off is there to look at, and says so, also after a restart.
+	d.coder = func(string) (llm.Client, error) { return siteCoder{errors.New("used up")}, nil }
+	if err := d.FixSite(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	d.wg.Wait()
+	d.Close()
+	d = start()
+	if work, err = d.Work(site); err != nil || work.Fix.State != dashboard.FixReady || work.Fix.Why != "ai" || len(work.Changes) != 1 {
+		t.Fatalf("broken off %+v, %v", work.Fix, err)
+	}
+	if err := d.DropSite(site); err != nil || d.Sites()[site].Fix != nil || now() != before {
+		t.Fatalf("dropped %v, page %q", err, now())
 	}
 	d.Close()
 }

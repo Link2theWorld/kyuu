@@ -55,6 +55,9 @@ func same(pages []*read, text func(*page) string) []string {
 // Titles that the usual starters come with.
 var leftTitle = regexp.MustCompile(`(?i)^(home|index|untitled|document|new tab|(vite|react|next|nuxt|vue|svelte|angular)[ +a-z.]* app|create next app|首页|主页|无标题|网站标题)$`)
 
+// LeftTitle reports whether a title is one that says nothing about its site.
+func LeftTitle(title string) bool { return leftTitle.MatchString(title) }
+
 func (s *site) judgePages() {
 	pages := s.all()
 	s.when(hidden(pages[0]), "noindex_home", GroupFind, Now)
