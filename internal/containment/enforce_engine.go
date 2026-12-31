@@ -793,7 +793,9 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		}
 	}
 	if !same {
-		err = e.cfg.Store.PutEnforcementRecord(ctx, rec)
+		if err = e.cfg.Store.PutEnforcementRecord(ctx, rec); err == nil && (rec.Status == core.EnforcementPending || rec.Open()) {
+			err = e.tieUnable(ctx, rec)
+		}
 	} else {
 		taken := *w.waiting
 		if err = e.change(ctx, &taken, func(r *core.EnforcementRecord) { *r = rec }); errors.Is(err, errRecordChanged) {

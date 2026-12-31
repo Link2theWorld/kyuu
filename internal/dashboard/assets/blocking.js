@@ -203,7 +203,7 @@ export const because = (t, a) => {
   const deed = about(t, 'd', a.deed);
   if (a.owner && a.owner.how !== 'visitors') return join([say(t, GUESS.includes(a.owner.how) ? 'y:maybe_owner' : 'y:owner_address'), sign(t, a.owner), deed]);
   const tried = a.status === 'pending' && a.failure && failure(t, a.failure, a.target_id);
-  return join([tried, deed, a.owner ? say(t, 'y:visitors_address') : !(deed && LESS.includes(a.reason)) && about(t, 'y', a.reason)]);
+  return join([tried, deed, a.owner ? say(t, 'y:visitors_address') : !(deed && LESS.includes(a.reason) || a.status === 'pending' && a.reason === 'by_hand') && about(t, 'y', a.reason)]);
 };
 // The requests of a page: each attack with several of them or with a list that grows, and the others one by one.
 export function requests(d) {

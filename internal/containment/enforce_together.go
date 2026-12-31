@@ -61,6 +61,24 @@ func (e *Enforcer) tie(ctx context.Context, rec *core.EnforcementRecord, c Candi
 	return nil
 }
 
+// tieUnable makes the servers where KYUU could not block the source part of a new question about it. Nothing is tried there
+// again for a while, and the question has to say so.
+func (e *Enforcer) tieUnable(ctx context.Context, rec core.EnforcementRecord) error {
+	if rec.Joint == "" {
+		return nil
+	}
+	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: rec.Kind, Subject: rec.Subject, Statuses: []core.EnforcementStatus{core.EnforcementDrafted, core.EnforcementFailed}})
+	for _, r := range recs {
+		if r.Began != rec.Began || r.TargetID == rec.TargetID || r.Joint == rec.Joint || r.Hold != "" || !before(r.ExpiresAt, e.now()) || r.Status == core.EnforcementDrafted && r.Error != core.NoEnforcementChannel {
+			continue
+		}
+		if cerr := e.change(ctx, &r, func(r *core.EnforcementRecord) { r.Joint = rec.Joint }); !errors.Is(cerr, errRecordChanged) {
+			err = errors.Join(err, cerr)
+		}
+	}
+	return err
+}
+
 // Tie makes the open action or the request with the key of c part of the same question as c, and reports whether there is one.
 func (e *Enforcer) Tie(ctx context.Context, c Candidate) (bool, error) {
 	e.mu.Lock()

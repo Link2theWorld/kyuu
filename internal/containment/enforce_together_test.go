@@ -111,6 +111,20 @@ func TestOneServerThatCannotBlockDoesNotStopTheOther(t *testing.T) {
 	}
 }
 
+// Nothing is tried again on a server that could not block. A later question still says that it is open there.
+func TestALaterQuestionNamesTheServerThatCannotBlock(t *testing.T) {
+	h := newEnforceHarness(t, ModeApproveOnly, core.EnforcementRules{}, "db-1")
+	h.process(h.stolen()...)
+	if _, err := h.e.Reject(context.Background(), h.on("db-1").ID, "cli:alice", "cli"); err != nil {
+		t.Fatal(err)
+	}
+	h.wait(time.Hour)
+	h.process(h.stolen()...)
+	if asked, unable := h.on("db-1"), h.on("web-1"); asked.Status != core.EnforcementPending || unable.Error != core.NoEnforcementChannel || unable.Question() != asked.Question() {
+		t.Errorf("asked %+v\nunable %+v", asked, unable)
+	}
+}
+
 // The owner tried the fake login. Their address is only known on one of the servers.
 func TestTheOwnerIsBlockedOnNeitherServer(t *testing.T) {
 	for _, server := range []string{"web-1", "db-1"} {
