@@ -404,10 +404,20 @@ func (f DigestFacts) Title(l wording.Lang) string {
 		return l.Say("dgHandled", number(len(f.Intrusions)))
 	case f.NewAlerts() > 0:
 		return l.Say("dgNew", number(f.NewAlerts()))
+	case f.Off >= time.Hour:
+		return l.Say("dgOff", wording.Vars{"long": f.offFor(l)})
 	case f.Unread > 0:
 		return l.Say("dgUnread", number(f.Unread))
 	}
 	return l.Say("dgNone", nil)
+}
+
+// offFor says how long KYUU did not run.
+func (f DigestFacts) offFor(l wording.Lang) string {
+	if m := int(f.Off.Round(time.Minute).Minutes()); m < 90 {
+		return l.Console("minutes", number(m))
+	}
+	return l.Console("hours", number(int(f.Off.Round(time.Hour).Hours())))
 }
 
 // Lines are the facts in words, with the clock of a place. Without names they have numbers only.
@@ -455,11 +465,7 @@ func (f DigestFacts) Lines(l wording.Lang, clock *time.Location, names bool) (ou
 	}
 	say("dlDecoy", f.Decoys)
 	say("dlDecoyUsed", f.DecoysUsed)
-	if m := int(f.Off.Round(time.Minute).Minutes()); m >= 90 {
-		say("dlOff", 1, "long", l.Console("hours", number(int(f.Off.Round(time.Hour).Hours()))))
-	} else {
-		say("dlOff", m, "long", l.Console("minutes", number(m)))
-	}
+	say("dlOff", int(f.Off.Round(time.Minute).Minutes()), "long", f.offFor(l))
 	if !f.News() && !f.Stale && f.Unread == 0 {
 		say("dlNone", f.Servers)
 	}

@@ -69,6 +69,9 @@ func TestDigestOfWhatWasNotReadIsNotGoodNews(t *testing.T) {
 	if f.Off = 8 * time.Hour; f.Tone() == "good" {
 		t.Error("a night in which KYUU was off gets the sign of a good one")
 	}
+	if title := f.Title(wording.Chinese); title != "小结：KYUU 停了 8 小时" {
+		t.Errorf("after a night in which KYUU was off: %s", title)
+	}
 }
 
 // An intrusion comes first and stays until somebody deals with it. A block that waited in the last summary began since.

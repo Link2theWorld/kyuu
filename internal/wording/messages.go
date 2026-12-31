@@ -210,6 +210,7 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		"dgHandled":   {"小结：{n} 起入侵，已处理", "Summary: {n} intrusion{s}, handled", "요약: 침입 {n}건, 처리함", "まとめ: 侵入 {n} 件、対応済み"},
 		"dgNew":       {"小结：{n} 条新告警", "Summary: {n} new alert{s}", "요약: 새 경고 {n}건", "まとめ: 新しいアラート {n} 件"},
 		"dgUnread":    {"小结：没有新告警，{n} 项没读到", "Summary: no new alerts, {n} item{s} not read", "요약: 새 경고 없음, 읽지 못한 항목 {n}개", "まとめ: 新しいアラートなし、読み取れなかった項目 {n} 件"},
+		"dgOff":       {"小结：KYUU 停了 {long}", "Summary: KYUU was off for {long}", "요약: KYUU가 {long} 동안 멈춤", "まとめ: KYUU は{long}停止"},
 		"dgNone":      {"小结：没有发现新问题", "Summary: nothing new found", "요약: 새로 발견된 문제 없음", "まとめ: 新しい問題は見つかりませんでした"},
 		"dgAlso":      {"，{n} 台没查到", ", {n} server{s} not checked", ", 점검 못 한 서버 {n}대", "、未確認のサーバー {n} 台"},
 		"dlStale":     {"上次查成是 {time}", "Last finished check: {time}", "마지막으로 마친 점검: {time}", "最後に完了した点検: {time}"},
