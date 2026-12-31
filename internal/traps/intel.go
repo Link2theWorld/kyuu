@@ -27,6 +27,7 @@ type eventContext struct {
 	external  *externalUse
 	served    bool   // the request was a route read answered with per-source values
 	inference string // stage of a decoy inference request (core.InferenceStage*), empty for other hits
+	login     *LoginUse
 }
 
 // collectUseIntel computes network and timing context for an internal decoy use from stored events.
@@ -123,9 +124,13 @@ func buildIntelBrief(trap core.IssuedTrap, ev core.TrapTriggerEvent, intel useIn
 		}
 	}
 
+	decoy := fmt.Sprintf("%s · %s · %s", sanitizeCopyText(pluginID), sanitizeCopyText(location), sanitizeCopyText(decoyTarget))
+	if on := ev.Headers[core.LoginSeenOnHeader]; on != "" {
+		decoy = "fake SSH login · tried on " + sanitizeCopyText(on)
+	}
 	lines := []string{
 		fmt.Sprintf("Time: %s · Host: %s", ts.Format(time.RFC3339), sanitizeCopyText(host)),
-		fmt.Sprintf("Decoy: %s · %s · %s", sanitizeCopyText(pluginID), sanitizeCopyText(location), sanitizeCopyText(decoyTarget)),
+		"Decoy: " + decoy,
 		fmt.Sprintf("Used by: %s · %s · ASN: %s · Country: %s", sanitizeCopyText(srcIP), useNetwork, sanitizeCopyText(asn), sanitizeCopyText(country)),
 		readLine,
 		fmt.Sprintf("Credential: %s · User-Agent: %s · Request: %s", sanitizeCopyText(cred), sanitizeCopyText(ua), sanitizeCopyText(reqSummary)),

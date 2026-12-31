@@ -579,6 +579,12 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 		unknown,
 	))
 
+	// A fake login is known by its name alone, which goes nowhere.
+	on := alert.Event.Headers[core.LoginSeenOnHeader]
+	if on != "" {
+		decoyVal = l.Say("decoyLogin", wording.Vars{"host": CleanCopy(on)})
+	}
+
 	out.Fields = []RenderedField{
 		{Name: l.Say("time", nil), Value: usedAt(l, alert), Inline: true},
 		{Name: l.Say("host", nil), Value: host, Inline: true},
@@ -588,8 +594,9 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 		{Name: l.Say("credential", nil), Value: credVal, Inline: true},
 		{Name: "User-Agent", Value: uaVal},
 	}
-
-	if strings.TrimSpace(alert.Event.RequestSummary) != "" {
+	if on != "" {
+		out.Fields = out.Fields[:5]
+	} else if strings.TrimSpace(alert.Event.RequestSummary) != "" {
 		reqVal := "`" + core.SanitizeUntrustedText(DefangURLsInText(alert.Event.RequestSummary), 200) + "`"
 		out.Fields = append(out.Fields, RenderedField{Name: l.Say("request", nil), Value: reqVal})
 	}

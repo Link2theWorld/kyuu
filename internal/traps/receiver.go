@@ -790,6 +790,12 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 		}
 		ev.Headers[core.InferenceEventHeader] = ec.inference
 	}
+	if ec.login != nil {
+		ev.Headers = map[string]string{core.LoginSeenOnHeader: ec.login.SeenOn}
+		if ec.login.FromServer != "" {
+			ev.Headers[core.LoginFromServerHeader] = ec.login.FromServer
+		}
+	}
 
 	if !r.repeats.keep(*ev) {
 		return

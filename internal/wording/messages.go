@@ -58,6 +58,7 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		"intrusion":  {"KYUU 发现入侵", "KYUU intrusion alert", "KYUU 침입 감지", "KYUU 侵入を検知"},
 		"decoy":      page("decoys", "Decoy"),
 		"sourceIP":   {"来源地址", "Source IP", "출처 주소", "送信元アドレス"},
+		"decoyLogin": {"假登录信息 · 在 {host} 上试的", "Fake login · tried on {host}", "가짜 로그인 정보 · {host}에 시도함", "偽のログイン情報 · {host} で試行"},
 		"credential": {"用到的密码或密钥", "Credential used", "사용한 비밀번호나 키", "使われたパスワードやキー"},
 
 		// Probes
@@ -297,12 +298,18 @@ var briefWords = map[string][4]string{
 	"User-Agent":           {"客户端", "User-Agent", "클라이언트", "クライアント"},
 }
 
-var briefLabel = regexp.MustCompile(`(^|\n|· )([A-Z][A-Za-z -]*): `)
+var (
+	briefLabel = regexp.MustCompile(`(^|\n|· )([A-Z][A-Za-z -]*): `)
+	briefLogin = regexp.MustCompile(`fake SSH login · tried on (.*)`)
+)
 
-// Brief translates the labels of the stored intel brief of an intrusion. The values stay.
+// Brief translates the labels of the stored intel brief of an intrusion. The values stay, except what KYUU calls a fake login.
 func (l Lang) Brief(text string) string {
 	if l == English {
 		return text
+	}
+	if m := briefLogin.FindStringSubmatch(text); m != nil {
+		text = strings.Replace(text, m[0], l.Say("decoyLogin", Vars{"host": m[1]}), 1)
 	}
 	return briefLabel.ReplaceAllStringFunc(text, func(m string) string {
 		p := briefLabel.FindStringSubmatch(m)
