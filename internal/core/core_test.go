@@ -161,6 +161,9 @@ func TestSecretsWrittenInOtherLanguages(t *testing.T) {
 		"パスワードは Sup3rS3cret!42 です":        "パスワードは [REDACTED] です",
 		"비밀번호는 Sup3rS3cret!42 입니다":        "비밀번호는 [REDACTED] 입니다",
 		"数据库密码：password: Sup3rS3cret!42":  "数据库密码：[REDACTED]",
+		"数据库密码：password：Sup3rS3cret!42":   "数据库密码：[REDACTED]",
+		"数据库密码：root / Sup3rS3cret!42":     "数据库密码：[REDACTED]",
+		"重置密码：Linux：sudo passwd root":     "重置密码：[REDACTED]：sudo passwd root",
 		// The name of a command can be the password, and an address can hold what resets one.
 		"数据库密码：mysql user root":                      "数据库密码：[REDACTED] user root",
 		"密码：sudo，还是不行":                               "密码：[REDACTED]，还是不行",
@@ -180,7 +183,7 @@ func TestSecretsWrittenInOtherLanguages(t *testing.T) {
 		"密码是什么", "密码为空", "密码: 为什么登不上", "password：是什么意思", "密码：8-16 位", "泄露的密钥是 GitHub 的，怎么办", "密码是 SHA-512 加密的",
 		"登录密钥：SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefg", "密钥是 ~/.ssh/id_ed25519", "パスワードは何ですか", "비밀번호가 뭐예요",
 		"重置密码：sudo passwd root 报错了怎么办", "修改 root 密码：`passwd root`", "设置访问令牌：./kyuu vault set console_token", "生成新密钥：ssh-keygen -t ed25519",
-		"修改密码：mysql -u root -p", "重置密码：`./reset.sh`，再重启", "重置密码：https://shop.example/account/reset-password。",
+		"修改密码：mysql -u root -p", "重置密码：`./reset.sh`，再重启", "重置密码：https://shop.example/account/reset-password。", "重置密码：Mac：sudo passwd root",
 	} {
 		if got := redactSecretPatternsInString(text); got != text {
 			t.Errorf("%s: %s", text, got)

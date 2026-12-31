@@ -123,6 +123,7 @@ func TestPasswordsAreMasked(t *testing.T) {
 		// Words can be a password too.
 		{"a.py", `password = "correct horse battery staple"`}, {"a.py", `password = "this is my password"`}, {"a.js", `mnemonic: "legal winner thank year wave sausage"`}, {"a.js", `mnemonic: "请 一 是 在 不 了"`},
 		{"a.js", `auth.login("google", "swordfish")`}, {"a.php", `$ftp->login($user, 'admin');`}, {"a.php", `$redis->auth('admin');`},
+		{"a.js", `auth.login("google", { key: "swordfish" })`}, {"zh.json", `"passwordHint": "请用 swordfish 密码登录"`},
 	} {
 		if out, n := mask(c[0], []byte(strings.ReplaceAll(c[1], "PW", "abcd efgh ijkl mnop"))); n != 1 {
 			t.Errorf("%s: %s", c[0], out)
@@ -151,6 +152,8 @@ func TestPasswordsAreMasked(t *testing.T) {
 		{"a.js", "const url = `postgres://${user}:${pass}@${host}/shop`"}, {"a.js", `const fields = ['username', 'password', 'email']`}, {"index.html", `<label>密码：<input type="password"></label>`},
 		{"zh.json", `"password": "请输入密码", "passwordHint": "密码长度为 6-20 位"`}, {"en.json", `"forgotPassword": "Forgot your password?", "showPassword": "Show"`},
 		{"a.js", `passwordHint: 'At least 8 characters'`}, {"a.php", `$errors['password'] = 'Please enter a password';`},
+		{"locales/en.json", "\"password\": \"Password\",\n\"username\": \"User name\",\n\"expired\": \"Your password has expired\""}, {"zh.json", `"password": "请输入 MySQL 密码"`},
+		{"login.jsx", `<button onClick={() => auth.login("google", { redirectTo: "/home" })}>`},
 		{"a.vue", `<button @click="$auth.login('github')" class="btn">GitHub</button>`}, {"a.php", `Auth::login($user, 'web');`}, {"a.js", `firebase.auth().signInWithPopup(p).then(() => alert("welcome"))`},
 		{"index.html", `<meta name="keywords" content="desk lamp sofa beds">`}, {"index.html", `<path d="M12.04 0C5.408-.02.005 5.37.005 11.992h4.638c0-4.923 4.882-8.731"/>`},
 	} {

@@ -47,8 +47,11 @@ const (
 	services = `google|github|gitlab|bitbucket|facebook|twitter|x|apple|microsoft|azure|linkedin|discord|slack|twitch|spotify|wechat|weixin|qq|weibo|alipay|dingtalk|feishu|line|kakao|naver`
 	guards   = `web|api|admin|user|member|customer`
 
+	// What such a button can say besides, none of which is a password.
+	option = `\s*(?:scopes?|redirect\w*|callback\w*|return\w*|prompt|popup|display|remember)\s*:\s*(?:[\w.]+|"[^"]*"|'[^']*'|\[[^][{}]*\])\s*,?`
+
 	// How long a password has to be.
-	number = `(?:\d{1,3}|\{+\w+\}+|:(?:min|max)|%d)`
+	number = `(?:\b\d{1,3}|\{+\w+\}+|:(?:min|max)|%d)`
 )
 
 var (
@@ -81,7 +84,7 @@ var (
 	login = regexp.MustCompile(`(?i)` + connects + `.*(["'][^"'$]*["']|'[^']+')|` + signsIn + `(?:[^{"']|""|'')*["'][^"']|\bgetConnection\s*\([^{,]*,[^{]*["'][^"']`)
 	calls = regexp.MustCompile(`(?i)` + connects + `|` + signsIn + `|\bgetConnection\s*\(`)
 	// A button that signs in with another service, and the part of a site that a person gets into, have no password.
-	plainLogin = regexp.MustCompile(`(?i)^(?:(?:auth(?:\(\))?)?(?:->|::|\.)login\s*\(\s*["'](?:(?:` + services + `)["']\s*(?:,\s*\{[^{}]*\}\s*)?|(?:` + guards + `)["']\s*)|auth(?:\(\))?(?:->|::)login\s*\(\s*\$[\w>()-]+\s*,\s*["'](?:` + guards + `)["']\s*)\)$`)
+	plainLogin = regexp.MustCompile(`(?i)^(?:(?:auth(?:\(\))?)?(?:->|::|\.)login\s*\(\s*["'](?:(?:` + services + `)["']\s*(?:,\s*\{(?:` + option + `)*\s*\}\s*)?|(?:` + guards + `)["']\s*)|auth(?:\(\))?(?:->|::)login\s*\(\s*\$[\w>()-]+\s*,\s*["'](?:` + guards + `)["']\s*)\)$`)
 	// The end of a line after which the value of a password comes.
 	waits = regexp.MustCompile("(?i)(?:pass|psw|pw|secret|mnemonic|phrase|token|api[-_]?key)[\\w-]*[\"'`\\])]*\\s*(?::=|=>|" + orElse + "|[:=(,])(?:[^\"'`,;]*(?:" + orElse + "|\\((?:\\s*[\"'][^\"']*[\"']\\s*,)?))?\\s*$")
 	// What its form gives away: a password in an address, in a header or in a command, and the address of a webhook.
@@ -106,9 +109,11 @@ var (
 	hints = strings.Fields("pass psw pw mima secret token key credential bearer auth sign mnemonic phrase login connect mysql pdo smtp imap_open ldap_bind :// @tcp( @unix( curl lftp wget 密码 密碼 口令 授权码 授權碼 パスワード 비밀번호 암호")
 	// Values that are no secret: words of a language, and what a program puts there when it runs.
 	noValue = regexp.MustCompile("(?i)^([\"'`]?(true|false|null|nil|none|undefined|required|optional|string|text|boolean|password|passwd|passed|pass)[\"'`,;)]*$|[\"'`]?(\\$\\{|\\{\\{|<%|%[a-z(]|\\$[a-z_]+[\"'`]?$)|[$<{@%*]|[\\w.]+\\(|(process|os|env|config|cfg|this|self|req|request|form|props|settings|app|import|params|input|options|opts)[.\\[])")
+	// After a comma, a text with one of these behind it is the name of what comes next.
+	colon = regexp.MustCompile(`^\s*(?::|=>)`)
 	// Texts of a page about passwords, and what in one of them may be in ASCII.
-	cjkLabel = regexp.MustCompile(`密码|密碼|口令|输入|輸入|不能|必须|必須|至少|为空|為空|一致|错误|錯誤|忘记|忘記|请|請|填|长度|長度|字符|字元|登录|登入|重置|设置|パスワード|入力|文字|ください|비밀번호|암호|입력|세요`)
-	cjkNames = regexp.MustCompile(`[A-Za-z]+\s?(?:密码|密碼|口令|授权码|授權碼|令牌|密钥|パスワード|비밀번호|암호)|\.{3,}`)
+	cjkLabel = regexp.MustCompile(`密码|密碼|口令|输入|輸入|不能|必须|必須|至少|为空|為空|一致|成功|失败|失敗|确认|確認|修改|过期|過期|错误|錯誤|忘记|忘記|[请請填]\p{Han}|长度|長度|字符|字元|登录|登入|重置|设置|パスワード|入力|文字|ください|비밀번호|암호|입력|세요`)
+	cjkNames = regexp.MustCompile(`(?i)\b(?:` + services + `|` + guards + `|root|app|db|database|mysql|mariadb|postgres(?:ql)?|redis|mongodb|ssh|s?ftp|smtp|imap|e?mail|gmail|wi-?fi|vpn|wordpress|windows|mac|linux)\s?(?:密码|密碼|口令|授权码|授權碼|令牌|密钥|パスワード|비밀번호|암호)|\.{3,}`)
 	lengths  = regexp.MustCompile(`(?i)(?:` + number + `\s?(?:[-–~～〜至到]|to|and)\s?)?` + number + `\+?\s?(?:characters|letters|digits|numbers|symbols|位|个|個|字|文字|桁|자|글자)`)
 	ascii    = regexp.MustCompile(`[!-~]{3,}`)
 	label    = regexp.MustCompile(`^\(?([a-z'-]+)\)?(?:\.{3}|[.,!?:…])?$`)
@@ -116,10 +121,10 @@ var (
 	topics   = strings.Fields("password passwords passcode passphrase characters credentials")
 	labels   = strings.Fields(`a account again all an and any are as at be been below between blank both by can can't cannot case change changed character check
 		choose click confirm confirmation contain contains continue correct create current different digit do does doesn't don't email emailed empty enter
-		entered field for forget forgot forgotten from has have here hide if in incorrect invalid is it keep least leave letter link long longer lost
+		entered expired expires field for forget forgot forgotten from has have here hide if in incorrect invalid is it keep least leave letter link log login long longer lost
 		lowercase match matches matching minimum missing more must need needed needs new not number of old on one only optional or our please provided
-		re-enter reenter remember repeat required reset retype same save sent set short should show special strength strong successfully symbol than that
-		the their them these this to too twice two type update updated uppercase use username was we weak were will with wrong you your`)
+		re-enter reenter remember repeat required reset retype same save saved sent set short should show sign special strength strong successfully symbol than that
+		the their them these this to too try twice two type update updated uppercase use username was we weak were will with wrong you your`)
 	settings = regexp.MustCompile(`(?i)(^|/)[^./]*$|\.(ya?ml|ini|conf|cfg|cnf|config|properties|toml|txt|xml|sh|bash|zsh|bat|cmd)$`)
 	random   = regexp.MustCompile("[\"'`=: ]([A-Za-z0-9+/_.-]{32,}={0,2})([\"'`,;\\s]|$)")
 	digits   = regexp.MustCompile(`[0-9].*[0-9].*[0-9]`)
@@ -356,17 +361,20 @@ func mask(name string, raw []byte) ([]byte, int) {
 }
 
 // wholeCall returns the call that begins at the place at of line i, up to its last bracket, and the line of that, which is
-// a few lines below at most.
+// a few lines below at most. A file can be one line, so it looks at no more than the beginning of a long call.
 func wholeCall(lines []string, i int, at []int) (string, int) {
 	last := min(i+9, len(lines)-1)
-	call := lines[i][at[0]:]
+	call, left := "", 2000
 	open, quote := 0, byte(0)
-	for j, from := i, at[1]-1; j <= last; j, from = j+1, 0 {
-		if j > i {
-			call += " " + lines[j]
+	for j := i; j <= last; j++ {
+		part, k := lines[j], 0
+		if j == i {
+			part, k = part[at[0]:], at[1]-1-at[0]
 		}
-		for k := from; k < len(lines[j]); k++ {
-			switch c := lines[j][k]; {
+		part = part[:min(len(part), left)]
+		left -= len(part)
+		for ; k < len(part); k++ {
+			switch c := part[k]; {
 			case c == '\\':
 				k++
 			case quote != 0:
@@ -379,10 +387,11 @@ func wholeCall(lines []string, i int, at []int) (string, int) {
 				open++
 			case c == ')':
 				if open--; open == 0 {
-					return call[:len(call)-len(lines[j])+k+1], j
+					return call + part[:k+1], j
 				}
 			}
 		}
+		call += part + " "
 	}
 	return call, last
 }
@@ -407,8 +416,9 @@ func holdsPair(name, line string) bool {
 			if m == nil {
 				break
 			}
-			value := strings.TrimSpace(rest[m[len(m)-2]:m[len(m)-1]])
-			if !noValue.MatchString(value) && (strings.ContainsAny(value[:1], "\"'`") || loose) && !isLabel(rest[m[0]:m[len(m)-2]], value) && !button.MatchString(rest[:m[len(m)-1]]) {
+			value, before := strings.TrimSpace(rest[m[len(m)-2]:m[len(m)-1]]), rest[m[0]:m[len(m)-2]]
+			nextName := strings.HasSuffix(strings.TrimSpace(before), ",") && colon.MatchString(rest[m[len(m)-1]:])
+			if !nextName && !noValue.MatchString(value) && (strings.ContainsAny(value[:1], "\"'`") || loose) && !isLabel(before, value) && !button.MatchString(rest[:m[len(m)-1]]) {
 				return true
 			}
 			rest = rest[m[len(m)-2]:] // the next name can be in what looks like the value
