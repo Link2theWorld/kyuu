@@ -2,10 +2,11 @@
 
 KYUU runs on your computer and has no server of its own. It sends the project no usage data and no crash reports. Results,
 settings and keys stay in the folder of `kyuu.yaml`, the keys encrypted. Records of attacks and old results are deleted
-after 90 days (`storage.retention_days`).
+after 90 days, unless you choose [another time](UPKEEP.md#disk-space--占用空间).
 
 KYUU 在你自己的电脑上运行，没有自己的服务器。它不向项目方发送使用数据，也不发崩溃报告。结果、设置和钥匙都存在 `kyuu.yaml`
-所在的文件夹里，钥匙是加密的。攻击记录和旧结果 90 天后自动删除（`storage.retention_days`）。
+所在的文件夹里，钥匙是加密的。攻击记录和旧结果默认 90 天后自动删除，
+[天数可以改](UPKEEP.md#disk-space--占用空间)。
 
 ## Always · 一定会有的连接
 

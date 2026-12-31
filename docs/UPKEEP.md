@@ -1,9 +1,9 @@
 # Keeping KYUU in order · 照看 KYUU 自己
 
 **Settings** in the console, on a page opened on the computer that runs `kyuu serve --dashboard --dashboard-interactive`.
-None of the four below happens until you turn it on.
+Nothing below leaves this computer until you turn it on.
 
-控制台左侧的 **设置**，要在运行 KYUU 的电脑上打开页面才能改。下面四项，你打开之前都不会发生。
+控制台左侧的 **设置**，要在运行 KYUU 的电脑上打开页面才能改。下面这些，你打开之前都不会发出去。
 
 | | What leaves this computer · 会发出什么 | Off by default · 默认 |
 |---|---|---|
@@ -11,6 +11,7 @@ None of the four below happens until you turn it on.
 | New versions · 新版本 | One request a day to `api.github.com`, which sees your network address · 每天问一次，对方看得到你的网络地址 | not chosen · 等你选 |
 | Known flaws · 已知漏洞 | Once a day, or as often as you choose, to `api.osv.dev`: the system version and the names and versions of the packages on your servers, and the package names of your repositories. To `api.osv.dev` and `api.first.org`: the numbers of the flaws found. `www.cisa.gov` only sends a list · 每天一次，或按你选的频率：服务器的系统版本、软件名和版本，以及你代码里用到的软件包名；查到的漏洞编号发给 `api.osv.dev` 和 `api.first.org`；从 `www.cisa.gov` 只下载一份名单 | not chosen · 等你选 |
 | Calls to a monitoring service · 向监测服务报到 | One request every 5 minutes to the address you enter, with nothing in it · 每 5 分钟访问一次你填的网址，不带内容 | off · 关 |
+| KYUU itself · KYUU 自己 | Nothing · 不外发 | keeps records for 90 days · 记录留 90 天 |
 
 KYUU never installs a version by itself. It names the version and links to its release.
 KYUU 不会自己装新版本，只告诉你有新版本，并给出下载页。
@@ -108,6 +109,34 @@ by hand.
 - A backup from a newer version needs that version.
 
 恢复时，原来的数据会移到 `.kyuu/upkeep/before-restore/<时间>`，不会删。新数据跑不起来，页面会换回原来的数据。KYUU 还拦着地址时不能恢复，先解除。
+
+## Disk space · 占用空间
+
+**Settings → KYUU itself** shows what KYUU keeps on this computer and how much room the disk has left.
+**设置 → KYUU 自己** 里能看到 KYUU 占了多少、磁盘还剩多少。
+
+**How long records are kept**: 30, 90, 180 or 365 days, 90 until you choose. After that KYUU deletes attack records, fixed
+alerts and check results. Open alerts, the audit ledger and the totals stay. When a shorter time deletes something now, the
+page says how much and asks first. Whatever is deleted cannot be brought back, except from a [backup](#backup--备份).
+
+**记录留多久**：30、90、180 或 365 天，没选就是 90 天。到期会删攻击记录、修好的告警和检查结果。打开的告警、账本和累计次数一直留着。
+改短时如果马上要删东西，页面会先告诉你删多少，你同意了才删。删掉的只能从[备份](#backup--备份)里找回。
+
+**Clean up** deletes · **清理** 会删：
+
+- temporary files of KYUU that nothing has touched for a day · 一天没人动过的临时文件
+- a backup made on the page, once you have downloaded it · 页面上做的、已经下载过的备份
+- old files of a website that no undo needs, after 7 days · 不能再撤销的网站旧文件，满 7 天才删
+- the previous log · 上一次的日志
+- empty space inside the file of the records · 记录文件里的空隙
+
+It does not touch evidence, abuse letters, undo files or records. The data from before a restore has its own button, which
+asks first. KYUU cannot shrink the file of the records while another program reads it, or when the disk has too little room.
+
+取证、举报信、还能撤销的文件和记录都不动。恢复前的旧数据另有按钮，删之前会问。有别的程序正在读记录，或者磁盘空间太少时，记录文件收缩不了。
+
+With less than 1 GB left on the disk, the overview says so: KYUU may be unable to record new attacks.
+磁盘剩不到 1 GB 时，总览会提醒：新的攻击可能记不下来。
 
 ## Upgrade · 升级
 
@@ -219,6 +248,8 @@ every message once it is back, with the time in which nobody watched the servers
 ## kyuu.yaml
 
 ```yaml
+storage:
+  retention_days: 90            # how long records are kept · 记录留多少天
 upkeep:
   check_releases: true          # missing: nobody has chosen, and KYUU does not ask · 没写就是还没选，不会去问
   compare_advisories: true

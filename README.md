@@ -917,7 +917,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 - **Notifications & Ticketing:** ntfy, Telegram, Email (SMTP / Resend), Discord, Slack (Webhook + Socket Mode), Generic HMAC Webhook, Microsoft Teams Workflows (Adaptive Cards v1.4), PagerDuty (intrusion-only paging), Linear (auto-sync & auto-close), GitHub Issues, GitLab Issues, Jira Cloud, CrowdSec signal sharing.
 - **Optional LLM Providers (`--no-llm` full parity):** Signed-in Claude Code, Codex or Antigravity CLI, Anthropic Claude, OpenAI, Google Gemini API, DeepSeek, local Ollama, or any OpenAI-compatible/vLLM endpoint (`provider: auto` detects the provider from key format).
 - **External View Modes (opt-in, default `none`):** Local socket/firewall inference by default; opt-in `shodan_internetdb`, self-hosted `external_probe`, or `both`. The same rule applies to other active or third-party checks: `ZT-04` east-west probes, RDAP domain lookups, and version requests to self-hosted AI services (`kyuu defend --enable-version-probe`) stay off until enabled.
-- **Data Retention & Privacy:** 90-day automatic default retention (`storage.retention_days: 90`) for `trap_events`, `redaction_maps`, stale `facts`, and tarpit telemetry to support GDPR and local privacy compliance.
+- **Data Retention & Privacy:** `trap_events`, `redaction_maps`, stale `facts`, and tarpit telemetry are deleted after 90 days by default to support GDPR and local privacy compliance. Change it under **Settings → KYUU itself** (`storage.retention_days`), and for the tarpit with `tarpit.retention_days`.
 
 </details>
 

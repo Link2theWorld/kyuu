@@ -386,7 +386,7 @@ The team scenario (`kyuu demo --team`) supplies Org, cloud IAM, IdP, east-west, 
 | `findings` | `fingerprint` | Ranked security findings, lifecycle status, remediation plans, ticket URLs, and expiration timestamps; `fixed` rows unseen for `retention_days` are pruned while active findings persist |
 | `login_history` | `(target_id, username)` | Accumulates observed account login spans across audits so hosts with short OS log rotation windows report factual spans such as `Last login: unknown · history 12 d` |
 | `traps` | `id` (`token_id` unique) | Metadata and defanged URLs for issued internal and external decoys |
-| `trap_events` | `id` | Sanitized canary trigger telemetry (`intrusion`, `recon`, `public_scanner_leak`, `self_test`); pruned after `retention_days` (default 90 days for GDPR / privacy compliance) |
+| `trap_events` | `id` | Sanitized canary trigger telemetry (`intrusion`, `recon`, `public_scanner_leak`, `self_test`); pruned after `retention_days` (default 90 days for GDPR / privacy compliance, can be changed on the settings page) |
 | `redaction_maps` | `session_id` | Vault-encrypted AES-256-GCM placeholder dictionaries for LLM and MCP sessions; pruned on `expires_at` (24h default) or `retention_days` |
 | `token_usage` | `(usage_date, provider, model)` | Daily and monthly prompt/completion token counters enforcing LLM cost caps; pruned after `retention_days` |
 
