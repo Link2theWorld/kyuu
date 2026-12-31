@@ -33,7 +33,7 @@ No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go bina
 
 | | Supported systems |
 |---|---|
-| Computer that runs KYUU | macOS 13 or later, Linux. There is no Windows version yet |
+| Computer that runs KYUU | macOS 13 or later, Linux. Windows 10 and 11 [through WSL](#on-windows) |
 | Servers that KYUU checks | Ubuntu, Debian, Rocky Linux, RHEL, Alpine and other Linux; Windows Server 2019 or later, Windows 10 and 11 ([connected in a terminal](#3b-onboard-windows-hosts-v05), no domain controllers) |
 
 [What leaves your computer](docs/PRIVACY.md) · [Always on, upgrade, backup](docs/UPKEEP.md) · [Uninstall](docs/UNINSTALL.md)
@@ -541,7 +541,7 @@ Run `kyuu ask` with `--json` to check `llm_used`. A true value means KYUU used t
 <details>
 <summary><strong>10-minute production onboarding (read-only SSH host, Windows host, vault, traps, continuous serve)</strong></summary>
 
-KYUU runs on your Mac or Linux computer and connects to the server over SSH. Replace `203.0.113.10` with the address of the server. If you do not log in there as `root`, replace `root` with an account that has `sudo`.
+KYUU runs on your Mac or Linux computer and connects to the server over SSH. On Windows, [start with WSL](#on-windows). Replace `203.0.113.10` with the address of the server. If you do not log in there as `root`, replace `root` with an account that has `sudo`.
 
 ### 1. Download KYUU
 
@@ -713,7 +713,9 @@ If KYUU runs on another machine, run this on your computer first, with the accou
 ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 ```
 
-Without a token, the console opens only on the computer of KYUU, at `127.0.0.1` or `localhost`, and through such a tunnel. The account of the tunnel has to be one that can log in to the system, not one with `nologin` as its shell. Before you put anything in front of it that passes on requests, such as nginx, Caddy, frp or a forwarded port, set a token of 16 characters or more. Otherwise strangers can get in:
+Without a token, the console opens only on the computer of KYUU, at `127.0.0.1` or `localhost`, and through such a tunnel. The account of the tunnel has to be one that can log in to the system, not one with `nologin` as its shell. Before you put anything in front of it that passes on requests, such as nginx, Caddy, frp or a forwarded port, set a token of 16 characters or more. Otherwise strangers can get in.
+
+Set a token as well when other people have accounts on this computer. Without one, any of those accounts can open the same address and see your servers and their problems, and with `--dashboard-interactive` change settings.
 
 ```sh
 ./kyuu vault set console_token
@@ -747,6 +749,25 @@ location / {
 ```
 
 [Keeping KYUU in order](docs/UPKEEP.md) also says how KYUU starts by itself and how to upgrade it. To take it off again, see [Remove KYUU](docs/UNINSTALL.md).
+
+### On Windows
+
+KYUU has no Windows version. It runs in WSL, the Linux that comes with Windows.
+
+1. Open PowerShell as administrator and run the command below. Restart when it asks, then open Ubuntu from the Start menu and choose an account and a password:
+
+   ```powershell
+   wsl --install
+   ```
+
+2. Run all other commands in the window of Ubuntu, with [the steps for Linux](#1-download-kyuu).
+3. Open <http://127.0.0.1:8787> in the browser of Windows. KYUU stops when the window of Ubuntu is closed.
+
+If the key file for your servers is in Windows, copy it first. Replace `you` with your Windows user name:
+
+```sh
+mkdir -p ~/.ssh && cp /mnt/c/Users/you/.ssh/id_ed25519 ~/.ssh/ && chmod 600 ~/.ssh/id_ed25519
+```
 
 ### 8. Deploy traps and ChatOps
 

@@ -36,7 +36,7 @@
 
 | | 支持的系统 |
 |---|---|
-| 运行 KYUU 的电脑 | macOS 13 或更新，Linux。目前没有 Windows 版 |
+| 运行 KYUU 的电脑 | macOS 13 或更新，Linux。Windows 10 和 11 用 [WSL](#在-windows-上用) |
 | 被检查的服务器 | Ubuntu、Debian、Rocky Linux、RHEL、Alpine 等 Linux；Windows Server 2019 或更新、Windows 10 和 11（在[命令行里接入](README.md#3b-onboard-windows-hosts-v05)，不支持域控制器） |
 
 修复命令在 Ubuntu 22.04、24.04、26.04，Debian 12、13 和 Rocky Linux 8、9、10 上[逐条试过](docs/FIXES.md)。
@@ -130,7 +130,7 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 
 ## 从安装到第一次体检
 
-在自己的 Mac 或 Linux 电脑上接入一台 Linux 服务器。把 `203.0.113.10` 换成服务器的地址。登录服务器用的不是 `root` 时，把 `root` 换成那个账号；它要有 `sudo` 权限。
+在自己的 Mac 或 Linux 电脑上接入一台 Linux 服务器。用 Windows 的，先看[在 Windows 上用](#在-windows-上用)。把 `203.0.113.10` 换成服务器的地址。登录服务器用的不是 `root` 时，把 `root` 换成那个账号；它要有 `sudo` 权限。
 
 ### 1. 下载 KYUU
 
@@ -238,7 +238,9 @@ KYUU 装在另一台机器上时，先在自己的电脑上运行这条命令（
 ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 ```
 
-没设访问令牌时，控制台只能在装 KYUU 的那台电脑上打开（`127.0.0.1` 或 `localhost`），或者用上面的命令连过去。连过去的账号要能登录系统，登录程序是 `nologin` 的账号不行。前面要放 nginx、Caddy、frp、端口转发这类任何转发，都要先设访问令牌（至少 16 个字符），否则外人可能直接进来：
+没设访问令牌时，控制台只能在装 KYUU 的那台电脑上打开（`127.0.0.1` 或 `localhost`），或者用上面的命令连过去。连过去的账号要能登录系统，登录程序是 `nologin` 的账号不行。前面要放 nginx、Caddy、frp、端口转发这类任何转发，都要先设访问令牌（至少 16 个字符），否则外人可能直接进来。
+
+这台电脑还有别人的账号时，也要先设访问令牌。没有令牌，别的账号打开同一个网址就能看到你的服务器和问题；加了 `--dashboard-interactive`，还能改设置。
 
 ```sh
 ./kyuu vault set console_token
@@ -275,7 +277,26 @@ location / {
 
 开机自动启动、升级也在 [照看 KYUU 自己](docs/UPKEEP.md) 里。不想用了，看 [卸载](docs/UNINSTALL.md)。
 
-Windows 服务器、诱饵、告警推送和其他选项见英文版 [Production quick start & reference](README.md#production-quick-start--reference)。
+### 在 Windows 上用
+
+KYUU 没有 Windows 版，用 Windows 自带的 WSL 运行，它相当于 Windows 里的一台 Linux。
+
+1. 用管理员身份打开 PowerShell，运行下面这条命令，按提示重启电脑，再从开始菜单打开 Ubuntu，设一个账号和密码：
+
+   ```powershell
+   wsl --install
+   ```
+
+2. 后面的命令都在 Ubuntu 的窗口里运行，照 [Linux 的步骤](#1-下载-kyuu)做。
+3. 在 Windows 的浏览器里打开 <http://127.0.0.1:8787>。Ubuntu 的窗口关了，KYUU 也会停。
+
+登录服务器的密钥文件如果在 Windows 里，先复制过来（把 `你的用户名` 换成 Windows 的用户名）：
+
+```sh
+mkdir -p ~/.ssh && cp /mnt/c/Users/你的用户名/.ssh/id_ed25519 ~/.ssh/ && chmod 600 ~/.ssh/id_ed25519
+```
+
+要检查的是 Windows 服务器、诱饵、告警推送和其他选项，见英文版 [Production quick start & reference](README.md#production-quick-start--reference)。
 
 ---
 
