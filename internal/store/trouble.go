@@ -10,6 +10,9 @@ import (
 
 const sqliteFull = 13
 
+// Disk is what a disk has left for this user, and its size, in bytes.
+type Disk struct{ Free, Total int64 }
+
 // Passing reports whether err may go away by itself: another process writes to the store, or the disk is full.
 func Passing(err error) bool {
 	return isBusy(err) || isCode(err, sqliteFull)

@@ -1,18 +1,22 @@
-// The pages about KYUU itself: messages, news about versions, known flaws, backups, and staying on.
+// The pages about KYUU itself: messages, the daily summary, news about versions, known flaws, backups, staying on, and the disk.
 import { badge } from './charts.js';
+import { digestButtons, digestPart, digestState } from './digest.js';
 import { sameDialog, showDialog } from './dialog.js';
 import { html, put } from './html.js';
 import { fill } from './i18n.js';
 import { icon } from './icons.js';
 import { toShell } from './servers.js';
+import { diskLow, spaceButtons, spacePart, spaceState } from './space.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
   notify: ['通知', 'Notifications', '알림', '通知'],
+  digest: ['每日小结', 'Daily summary', '매일 요약', '毎日のまとめ'],
   release: ['新版本', 'New versions', '새 버전', '新しいバージョン'],
   compare: ['已知漏洞', 'Known flaws', '알려진 취약점', '既知の脆弱性'],
   backup: ['备份', 'Backup', '백업', 'バックアップ'],
   alive: ['一直开着', 'Staying on', '계속 켜 두기', '動かし続ける'],
+  space: ['KYUU 自己', 'KYUU itself', 'KYUU 자체', 'KYUU 自体'],
 
   on: ['开', 'On', '켬', 'オン'],
   off: ['关', 'Off', '끔', 'オフ'],
@@ -161,8 +165,11 @@ function long(t, { from, to }) {
   const [size, unit] = min < 90 ? [1, 'minute'] : min < 2880 ? [60, 'hour'] : [1440, 'day'];
   return new Intl.NumberFormat(t.lang.tag, { style: 'unit', unit, unitDisplay: 'long' }).format(Math.round(min / size));
 }
-const size = (t, n) => new Intl.NumberFormat(t.lang.tag, { style: 'unit', unit: n < 1e6 ? 'kilobyte' : 'megabyte', maximumFractionDigits: n < 1e7 ? 1 : 0 }).format(n / (n < 1e6 ? 1e3 : 1e6));
-const day = (t, at) => new Intl.DateTimeFormat(t.lang.tag, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(at));
+export function size(t, n) {
+  const [by, unit] = n < 1e6 ? [1e3, 'kilobyte'] : n < 1e9 ? [1e6, 'megabyte'] : [1e9, 'gigabyte'];
+  return new Intl.NumberFormat(t.lang.tag, { style: 'unit', unit, maximumFractionDigits: n / by < 10 ? 1 : 0 }).format(n / by);
+}
+export const day = (t, at) => new Intl.DateTimeFormat(t.lang.tag, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(at));
 
 const clock = (t, at) => new Intl.DateTimeFormat(t.lang.tag, { timeStyle: 'short' }).format(new Date(at));
 // The window of the Mac app asks where the file goes: it says itself when that is done.
@@ -173,13 +180,14 @@ const fetchIt = (t, b) => html`<a class="btn" href="/api/v1/upkeep/backup/${b.id
 const KINDS = ['intrusions', 'urgent', 'approvals'];
 const CHANNELS = { ntfy: 'ntfy', telegram: 'Telegram', discord: 'Discord', slack: 'Slack', teams: 'Teams', email: '' };
 const channel = (t, kind) => (kind === 'email' ? say(t, 'email') : CHANNELS[kind] || kind);
-const pill = (tone, text, turning) => html`<span class="pill ${tone}">${turning ? icon('again', 14, 2.2, 'turn') : ''}${text}</span>`;
+export const pill = (tone, text, turning) => html`<span class="pill ${tone}">${turning ? icon('again', 14, 2.2, 'turn') : ''}${text}</span>`;
 // What a part says about itself in one mark and a few words.
 const STATE = {
   notify: ({ t, when }, { notify: n }) => (n.failed ? ['soon', say(t, 'notSent')]
     : !n.kind && !n.others.length ? ['', say(t, 'noNotify')]
       : n.kind && !KINDS.some((x) => n[x]) ? ['', say(t, 'nothing')]
         : ['good', say(t, 'to', { where: [n.kind, ...n.others].filter(Boolean).map((x) => channel(t, x)).join(', ') }), n.at && when(n.at)]),
+  digest: digestState,
   release: ({ t, when }, u) => (u.release ? ['soon', say(t, 'newer', { v: u.release.version })]
     : u.releases === null ? ['', say(t, 'unset')]
       : !u.releases ? ['', say(t, 'off')]
@@ -194,9 +202,10 @@ const STATE = {
     : u.ping_failed ? ['soon', say(t, 'pingFailed')]
       : u.ping ? ['good', say(t, 'pingOk')]
         : ['', say(t, 'noPing')]),
+  space: spaceState,
 };
 const waits = (u) => u.backup && !u.backup.taken;
-const SIGNS = { notify: 'alerts', release: 'up', compare: 'box', backup: 'archive', alive: 'power' };
+const SIGNS = { notify: 'alerts', digest: 'mail', release: 'up', compare: 'box', backup: 'archive', alive: 'power', space: 'db' };
 const spot = (k, part) => {
   const [tone, text, at] = STATE[part](k, k.d.upkeep);
   return html`<a class="spot" href="#settings/${part}"><span class="spot-top">${badge(SIGNS[part], tone)}${icon('chev', 18, 2, 'chev')}</span><b>${say(k.t, part)}</b><span class="muted">${[text, at].filter(Boolean).join(' · ')}</span></a>`;
@@ -206,9 +215,9 @@ const pick = (k, what, now, values) => html`<div class="segs">${values.map(([v, 
 const toggle = (k, what, on) => pick(k, what, on, [['1', true, 'on'], ['0', false, 'off']]);
 const pace = (k, what, now) => pick(k, what, now, [60, 360, 1440].map((n) => [n, n, `e${n}`]));
 const shellToggle = (k, what) => html`<div class="segs">${['on', 'off'].map((v) => html`<button class="seg" data-shell="${what}-${v}" aria-pressed="${shell()[what] === v}">${say(k.t, v)}</button>`)}</div>`;
-const line = (ic, title, sub, right, tone = '') => html`<section class="card c12 setting">${badge(ic, tone)}<div><h2>${title}</h2>${sub}</div>${right}</section>`;
-const muted = (text) => (text ? html`<p class="muted">${text}</p>` : '');
-const act = (k, what, label, cls = 'btn small', busy = false) => (k.d.upkeep.here ? html`<button class="${cls}" data-upkeep="${what}" aria-disabled="${busy}">${label}</button>` : '');
+export const line = (ic, title, sub, right, tone = '') => html`<section class="card c12 setting">${badge(ic, tone)}<div><h2>${title}</h2>${sub}</div>${right}</section>`;
+export const muted = (text) => (text ? html`<p class="muted">${text}</p>` : '');
+export const act = (k, what, label, cls = 'btn small', busy = false) => (k.d.upkeep.here ? html`<button class="${cls}" data-upkeep="${what}" aria-disabled="${busy}">${label}</button>` : '');
 
 const DRAW = {
   notify(k) {
@@ -223,6 +232,7 @@ const DRAW = {
     const mac = inApp() && line('web', say(t, 'onMac'), muted(say(t, 'onMacSub')), shellToggle(k, 'notices'));
     return html`${now || ''}${others || ''}${about || ''}${ways || ''}${mac || ''}`;
   },
+  digest: digestPart,
   release(k) {
     const { t, d: { upkeep: u } } = k;
     const news = u.release;
@@ -257,13 +267,14 @@ const DRAW = {
     const state = u.ping ? html`<p>${u.ping_failed ? pill('soon', say(t, 'pingFailed')) : pill('good', [say(t, 'pingOk'), u.ping_at && k.when(u.ping_at)].filter(Boolean).join(' · '))}</p>` : '';
     return html`${gap || ''}${app || ''}${line('bolt', say(t, 'ping'), html`${muted(say(t, 'pingSub'))}${state}`, u.ping ? act(k, 'unping', say(t, 'pingEnd'), 'btn small quiet') : act(k, 'ping', say(t, 'pingSet')))}`;
   },
+  space: spacePart,
 };
 const PARTS = Object.keys(DRAW);
 export const settingsTrail = ({ t }, [part]) => (PARTS.includes(part) ? [say(t, part)] : []);
-export function settingsPage(k, [part]) {
+export function settingsPage(k, [part], words) {
   const { t, d } = k;
   const far = d.upkeep.here ? '' : html`<p class="muted c12">${say(t, 'elsewhere')}</p>`;
-  return PARTS.includes(part) ? html`<div class="grid">${far}${DRAW[part](k)}</div>` : html`<div class="grid">${far}<div class="spots c12">${PARTS.map((p) => spot(k, p))}</div></div>`;
+  return PARTS.includes(part) ? html`<div class="grid">${far}${DRAW[part](k, words)}</div>` : html`<div class="grid">${far}<div class="spots c12">${PARTS.map((p) => spot(k, p))}</div></div>`;
 }
 
 /* ---------- On other pages ---------- */
@@ -286,6 +297,7 @@ export function upkeepNews(k) {
   const u = d.upkeep;
   if (!u) return '';
   const news = [
+    u.disk_low && ['space', [diskLow(t)]],
     u.notify.failed && ['notify', [say(t, 'notify'), say(t, 'notSent')]],
     u.release && ['release', [say(t, 'newer', { v: u.release.version }), u.release.security && say(t, 'security')]],
     u.pause && ['alive', [say(t, `p:${u.pause.why}`, { long: long(t, u.pause) }), k.when(u.pause.to)]],
@@ -306,8 +318,9 @@ export function compareHere(t, d) {
 export const comparing = (what) => (what === 'compare' ? ['upkeep/compare', {}] : ['upkeep/choose', { compare: true }]);
 
 /* ---------- What the buttons do ---------- */
-// send posts a change and shows the new data on the page. words says why something failed.
-export function createSettings(box, { send, words }) {
+// send posts a change and shows the new data on the page. show draws the page, with new data when there is some. words says
+// why something failed.
+export function createSettings(box, { send, show: redraw, words }) {
   let t;
   let d;
   let view = ''; // a key of FORM, or '' while the dialog is closed or belongs to a question
@@ -422,6 +435,7 @@ export function createSettings(box, { send, words }) {
   });
 
   const post = (path, body) => send(`upkeep/${path}`, body);
+  const more = { ...spaceButtons(box, { send, show: redraw }), ...digestButtons({ send, show: redraw }) };
   const NOW = {
     releases: (v) => post('choose', { releases: v === '1' }),
     compared: (v) => post('choose', { compare: v === '1' }),
@@ -443,6 +457,7 @@ export function createSettings(box, { send, words }) {
     async click(what) {
       const [name, value] = what.split(':');
       if (NOW[name]) await NOW[name](value);
+      else if (more[name]) await more[name](value, t, d);
       else {
         if (name === 'notify') kind = value;
         show(name);

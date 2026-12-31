@@ -25,9 +25,11 @@ const rest = () => {
 // The mark of the chosen item slides over from the one chosen before.
 const CHOSEN = { '.nav a[aria-current]': ['::before', '::after'], '.segs .seg[aria-pressed="true"]': ['::before'] };
 const slides = new Map();
+// Counted from the first item, so that it stays put when the whole row moves.
 const place = (sel) => {
   const el = document.querySelector(sel);
-  return el && { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth };
+  const first = el?.parentElement.firstElementChild;
+  return el && { x: el.offsetLeft - first.offsetLeft, y: el.offsetTop - first.offsetTop, w: el.offsetWidth };
 };
 function slide(sel, from) {
   const to = place(sel);

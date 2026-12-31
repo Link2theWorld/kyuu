@@ -3,6 +3,7 @@ package notifiers
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -88,6 +89,8 @@ func EffectiveKind(ev core.NotificationEvent) core.NotificationKind {
 		return core.NotifyLiveFinding
 	case ev.Upkeep != nil:
 		return core.NotifyUpkeep
+	case ev.Digest != nil:
+		return core.NotifyDigest
 	default:
 		return core.NotifyAuditSummary
 	}
@@ -106,6 +109,8 @@ func DominantRisk(ev core.NotificationEvent) core.RiskLevel {
 		return liveRisk(ev.Finding)
 	case core.NotifyUpkeep:
 		return upkeepRisk(ev.Upkeep)
+	case core.NotifyDigest:
+		return core.RiskLow
 	case core.NotifyAuditSummary:
 		if ev.Report == nil {
 			return core.RiskPass
@@ -147,9 +152,9 @@ func DominantRisk(ev core.NotificationEvent) core.RiskLevel {
 }
 
 // NtfyPriority returns the ntfy Priority header value:
-// INTRUSION: 5, CRITICAL: 4, HIGH & audit summary: 3, recon digest: 2.
+// INTRUSION: 5, CRITICAL: 4, HIGH & audit summary: 3, recon digest and daily summary: 2.
 func NtfyPriority(ev core.NotificationEvent) string {
-	if EffectiveKind(ev) == core.NotifyReconDigest {
+	if kind := EffectiveKind(ev); kind == core.NotifyReconDigest || kind == core.NotifyDigest {
 		return "2"
 	}
 	switch DominantRisk(ev) {
@@ -169,7 +174,7 @@ func EmailSubjectPrefix(ev core.NotificationEvent) string {
 	switch risk := DominantRisk(ev); {
 	case EffectiveKind(ev) == core.NotifyEnforcement:
 		tag = l.Say("tagBlock", nil)
-	case EffectiveKind(ev) == core.NotifyLiveFinding || EffectiveKind(ev) == core.NotifyUpkeep:
+	case slices.Contains([]core.NotificationKind{core.NotifyLiveFinding, core.NotifyUpkeep, core.NotifyDigest}, EffectiveKind(ev)):
 		tag = l.Say("tagLive", nil)
 	case risk == core.RiskIntrusion || risk == core.RiskCritical || risk == core.RiskHigh || risk == core.RiskRecon:
 		tag = l.Level(risk)
@@ -305,6 +310,9 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 	}
 	minimal := ev.MinimalDetail || channelMinimal
 	kind := EffectiveKind(ev)
+	if kind == core.NotifyDigest && ev.Digest != nil {
+		ev.Language = ev.Digest.Language
+	}
 	prefix := EmailSubjectPrefix(ev)
 	lang := wording.Of(ev.Language)
 	inEnglish := labelFn
@@ -335,6 +343,8 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 		formatLiveFinding(&out, ev.Finding, minimal, labelFn)
 	case core.NotifyUpkeep:
 		formatUpkeep(&out, ev.Upkeep, minimal, labelFn)
+	case core.NotifyDigest:
+		formatDigest(&out, ev.Digest, minimal)
 	default:
 		formatAuditSummary(&out, ev.Report, minimal, labelFn)
 	}

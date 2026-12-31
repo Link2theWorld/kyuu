@@ -63,6 +63,7 @@ const (
 	CodePingFailed      = "ping_failed"      // the monitoring service did not answer
 	CodeNotifyBad       = "notify_bad"       // what was entered is no notification channel
 	CodeNotifyFailed    = "notify_failed"    // the test message did not arrive
+	CodeNotifyNone      = "notify_none"      // no notification channel would take the message
 	CodeNoRelease       = "no_release"       // GitHub did not answer
 	CodeBadLabel        = "bad_label"        // a name for a server or a site that KYUU does not take
 	CodeNameTaken       = "name_taken"       // another server or site has this name
@@ -74,6 +75,9 @@ const (
 	CodeFilesChanged    = "files_changed"    // the source code is no longer the one that the AI began with
 	CodeWorkChanged     = "work_changed"     // the AI did something else since the person looked
 	CodeTriedLately     = "tried_lately"     // a decoy that points to the same server was tried a moment ago
+	CodeNoRoom          = "no_room"          // the disk has no room to make the database smaller
+	CodeDBInUse         = "db_in_use"        // an audit or another process reads the database
+	CodeClockAhead      = "clock_ahead"      // the clock of this computer may be wrong
 )
 
 // CodedError is a failure that the page can explain. Err stays the text for API clients.

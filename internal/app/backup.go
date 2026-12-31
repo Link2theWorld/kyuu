@@ -496,7 +496,9 @@ func RunBackupRestore(ctx context.Context, g GlobalOptions, opts BackupOptions) 
 	if err != nil {
 		return nil, err
 	}
-	if err := noteRestored(cfg, wafActor(opts.Actor), b); err != nil {
+	notes := readUpkeepNotes(cfg)
+	notes.digestsFrom(g.nowUTC())
+	if err := errors.Join(noteRestored(cfg, wafActor(opts.Actor), b), notes.save(cfg)); err != nil {
 		return nil, err
 	}
 	rep := &BackupReport{File: opts.File, Made: b.Made, Servers: b.Servers, Kept: kept}

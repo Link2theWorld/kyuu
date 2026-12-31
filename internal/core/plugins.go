@@ -125,9 +125,10 @@ const (
 	NotifyEnforcement    NotificationKind = "enforcement"
 	NotifyLiveFinding    NotificationKind = "live_finding" // what the logs show, see Finding.Live
 	NotifyUpkeep         NotificationKind = "upkeep"
+	NotifyDigest         NotificationKind = "digest"
 )
 
-// NotificationEvent wraps an audit summary, immediate intrusion alert, daily recon digest, enforcement notice, live finding or upkeep notice.
+// NotificationEvent wraps an audit summary, immediate intrusion alert, daily recon digest, enforcement notice, live finding, upkeep notice or daily summary.
 type NotificationEvent struct {
 	Kind          NotificationKind `json:"kind"`
 	MinimalDetail bool             `json:"minimal_detail,omitempty"`
@@ -140,6 +141,17 @@ type NotificationEvent struct {
 	Enforcement *EnforcementNotice `json:"enforcement,omitempty"`
 	Finding     *Finding           `json:"finding,omitempty"` // of NotifyLiveFinding
 	Upkeep      *UpkeepNotice      `json:"upkeep,omitempty"`  // of NotifyUpkeep
+	Digest      *DigestNotice      `json:"digest,omitempty"`  // of NotifyDigest
+}
+
+// DigestNotice is a daily summary, in the language that its owner reads on the page.
+type DigestNotice struct {
+	Language string   `json:"language"` // one of MessageLanguages
+	Title    string   `json:"title"`    // with numbers and no names, like Count
+	Text     string   `json:"text,omitempty"`
+	By       string   `json:"by,omitempty"` // the AI that wrote Text
+	Lines    []string `json:"lines"`
+	Count    []string `json:"-"` // Lines for a channel with MinimalDetail
 }
 
 // UpkeepNotice is about KYUU itself: a new version is out, KYUU did not run for a while, or a channel is tried out.

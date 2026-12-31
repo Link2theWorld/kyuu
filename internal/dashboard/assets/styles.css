@@ -260,7 +260,7 @@ svg { display: block; flex: none; }
 .axis.days > span { flex: 1; text-align: center; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: 7px; }
-.legend b { color: var(--ink); font-weight: 600; }
+.legend b { color: var(--ink); font-weight: 600; white-space: nowrap; }
 .head .legend, .head .go-end { margin-left: auto; }
 .head .legend { font-weight: 400; }
 .head .legend + .go { margin-left: 0; }
@@ -270,6 +270,31 @@ svg { display: block; flex: none; }
 .split i { min-width: 6px; border-radius: 4px; }
 .split .now, .stack .now { background: var(--now); } .split .soon, .stack .soon { background: var(--soon); } .split .later, .stack .later { background: var(--later); }
 .split .probe { background: var(--probe); } .split .work { background: var(--accent); } .split .good { background: var(--good); }
+/* What KYUU itself takes on the disk. Gray is what it never deletes by itself. */
+.space .head { flex-wrap: wrap; justify-content: space-between; }
+.space .head .legend { margin-left: 0; }
+.space h2 { font-size: 18px; line-height: 1.35; font-weight: 600; color: var(--ink); }
+.space > p { margin-bottom: 14px; }
+.space ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 10px 32px; margin-top: 18px; }
+.space li { display: flex; align-items: center; gap: 10px; }
+.space li b { margin-left: auto; white-space: nowrap; }
+.space i.records { background: var(--accent); }
+.space i.evidence { background: var(--probe); }
+.space i.sites { background: var(--good); }
+.space i.intel { background: color-mix(in srgb, var(--probe) 50%, var(--card)); }
+.space i.backups { background: color-mix(in srgb, var(--accent) 55%, var(--card)); }
+.space i.logs { background: color-mix(in srgb, var(--good) 50%, var(--card)); }
+.space i.temp { background: color-mix(in srgb, var(--accent) 28%, var(--card)); }
+.space i.keys { background: var(--later); }
+.space i.before { background: color-mix(in srgb, var(--later) 55%, var(--card)); }
+.digest .head { flex-wrap: wrap; }
+.digest h2 { font-size: 18px; line-height: 1.35; font-weight: 600; color: var(--ink); }
+.digest .note { display: grid; gap: 6px; }
+.digest .note .wrote { padding-bottom: 6px; }
+.digest .note + p { margin-top: 10px; }
+.digest li details { padding-bottom: 12px; }
+.digest li details:not([open]) { padding: 0; }
+.aside { padding: 0 6px; font-size: 14px; }
 .stackrow { display: grid; grid-template-columns: minmax(74px, 130px) minmax(0, 1fr) 24px; align-items: center; gap: 12px; width: calc(100% + 20px); margin-inline: -10px; padding: 7px 10px; border-radius: 12px; text-align: left; }
 .stackrow:hover { background: var(--hover); }
 .stackrow[aria-pressed="true"] { background: var(--accent-soft); color: var(--on-accent-soft); }
@@ -321,6 +346,12 @@ summary.row::-webkit-details-marker { display: none; }
 .setting p { font-size: 15px; }
 .setting pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .setting > :is(.segs, .btn, .pill) { flex: none; flex-wrap: nowrap; }
+.setting .pick > button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 12px; border-radius: 99px; background: var(--block); font-size: 15px; font-weight: 600; }
+.setting .pick > button:hover { background: var(--inset); }
+.setting .menu { right: auto; left: 0; top: 40px; }
+.setting details { width: 100%; }
+.setting details pre { max-height: 40vh; overflow: auto; padding: 14px 16px; border-radius: var(--r-block); background: var(--block); font-size: 12px; line-height: 1.6; }
+.down { transform: rotate(90deg); }
 .ask-once { display: grid; gap: 16px; }
 .ask-once h2 { font-size: 20px; font-weight: 700; }
 .ask-once .acts-line { margin-top: 10px; }
@@ -859,7 +890,8 @@ dialog .abuse-letter { max-height: 32vh; overflow: auto; padding: 14px 16px; bor
   .nav a:is([href="/levels"], .to-settings) { display: none; }
   .top .to-settings { display: inline-flex; }
   .setting { flex-wrap: wrap; }
-  .setting > .segs { flex-wrap: wrap; }
+  a.setting { flex-wrap: nowrap; }
+  .setting > .segs { flex: 0 1 auto; flex-wrap: wrap; }
   .setting > div:not(.segs) { flex-basis: calc(100% - 66px); }
   .more-link[href="/levels"] { display: flex; gap: 10px; min-height: 48px; }
   .ways { grid-template-columns: minmax(0, 1fr); }

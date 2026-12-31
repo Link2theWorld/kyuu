@@ -390,7 +390,7 @@ The team scenario (`kyuu demo --team`) supplies Org, cloud IAM, IdP, east-west, 
 | `login_decoys` | `trap_id` | Where the page placed a fake login, and SHA-256 of its name and file. After its removal KYUU still looks for the name for 90 days |
 | `login_watch` | `server` | How the owner logs in to a server, up to when KYUU read its login log, why it could not, and the last test |
 | `login_uses` | `(trap_id, seen_on, source)` | The last use of a fake login that KYUU told about; pruned after 30 days |
-| `trap_events` | `id` | Sanitized canary trigger telemetry (`intrusion`, `recon`, `public_scanner_leak`, `self_test`); pruned after `retention_days` (default 90 days for GDPR / privacy compliance) |
+| `trap_events` | `id` | Sanitized canary trigger telemetry (`intrusion`, `recon`, `public_scanner_leak`, `self_test`); pruned after `retention_days` (default 90 days for GDPR / privacy compliance, can be changed on the settings page) |
 | `redaction_maps` | `session_id` | Vault-encrypted AES-256-GCM placeholder dictionaries for LLM and MCP sessions; pruned on `expires_at` (24h default) or `retention_days` |
 | `token_usage` | `(usage_date, provider, model)` | Daily and monthly prompt/completion token counters enforcing LLM cost caps; pruned after `retention_days` |
 
