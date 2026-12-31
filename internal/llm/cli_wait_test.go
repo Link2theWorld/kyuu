@@ -26,7 +26,7 @@ func TestAHangingCLIHoldsUpNothing(t *testing.T) {
 			return err
 		},
 	} {
-		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second) // enough for the script to start the other one
 		began := time.Now()
 		if err := ask(ctx); err == nil || time.Since(began) > 10*time.Second {
 			t.Errorf("%s: %v after %v", name, err, time.Since(began))
