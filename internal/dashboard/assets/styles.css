@@ -797,7 +797,7 @@ dialog .abuse-letter { max-height: 32vh; overflow: auto; padding: 14px 16px; bor
 .need p { overflow-wrap: anywhere; }
 .need div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
 .need .btn { min-height: 44px; white-space: nowrap; }
-.need .quiet { color: inherit; background: color-mix(in srgb, currentColor 12%, transparent); }
+.need .quiet, .need > .btn { color: inherit; background: color-mix(in srgb, currentColor 12%, transparent); }
 .did { display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-radius: 18px; background: var(--good-soft); color: var(--on-good-soft); }
 .did > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .did b { display: block; font-weight: 600; }
