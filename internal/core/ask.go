@@ -59,7 +59,7 @@ var askReasons = map[AskReason]string{
 	AskNonCoreHost:     "the server is not marked as important",
 	AskIrreversible:    "it cannot be undone",
 	AskUnknownKind:     "KYUU does not know this kind of action",
-	AskUndoneBefore:    "the last block was undone",
+	AskUndoneBefore:    "the last block was refused or undone",
 	AskWorseBefore:     "after the last block the server or a site did not answer",
 	AskLoginsUnread:    "KYUU could not read who signs in to the server",
 	AskNoExpiry:        "on a Mac KYUU asks before every action",

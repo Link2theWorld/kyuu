@@ -105,7 +105,7 @@ const T = {
   'y:by_hand': ['手动执行', 'Started by a person', '사람이 직접 실행함', '人が実行しました'],
   'y:owner_address': ['这是你的地址', 'This is your address', '내 주소', 'あなたのアドレスです'],
   'y:visitors_address': ['很多访客共用这个地址', 'Many visitors share this address', '여러 방문자가 함께 쓰는 주소', '多くの訪問者が共用するアドレスです'],
-  'y:undone_before': ['上次拦截被撤回了', 'The last block was undone', '지난번 차단은 되돌려짐', '前回のブロックは取り消されました'],
+  'y:undone_before': ['上次的拦截被拒绝或撤回了', 'The last block was refused or undone', '지난번 차단은 거절되었거나 되돌려짐', '前回のブロックは拒否または取り消されました'],
   'y:worse_before': ['上次拦截后，服务器或网站打不开', 'After the last block the server or a site did not answer', '지난번 차단 뒤 서버나 사이트가 응답하지 않음', '前回のブロック後、サーバーかサイトが応答しませんでした'],
   'y:logins_unread': ['读不到这台服务器的登录记录', 'KYUU could not read who signs in to the server', '이 서버의 로그인 기록을 읽을 수 없음', 'このサーバーのログイン記録を読み取れません'],
   'y:unsure_server': ['日志没写是哪台服务器', 'The log does not say which server it is about', '로그에 어느 서버인지 적혀 있지 않음', 'ログにどのサーバーか書かれていません'],

@@ -349,7 +349,7 @@ for (const [more, shown, never] of [
   [{ status: 'applying', state: 'trial', not_checked: ['sites', 'logins'] }, ['On trial. It stays if the server and its sites still answer', 'Not checked during the trial: the sites, who is logged in'], ['did soon', 'did off']],
   [{ status: 'pending', reason: 'approve_only_mode', owner: { how: 'key', server: 'web-1' } }, ['This is your address · Logged in to web-1 with a key'], []],
   [{ status: 'pending', reason: 'visitors_address', owner: { how: 'visitors', server: '' } }, ['Many visitors share this address'], ['This is your address']],
-  [{ status: 'pending', reason: 'undone_before' }, ['The last block was undone', t('canUndo')], []],
+  [{ status: 'pending', reason: 'undone_before' }, ['The last block was refused or undone', t('canUndo')], []],
   [{ status: 'pending', reason: 'irreversible' }, ['Cannot be undone'], [t('canUndo')]],
   [{ status: 'pending', reason: 'approve_only_mode' }, [t('canUndo')], ['approve_only']],
   [{ reason: 'Blocks the scanner on /login' }, [], ['scanner']],
