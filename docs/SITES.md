@@ -22,10 +22,11 @@ eight more pages. It opens no page behind a login, and no address inside your ne
 
 | | |
 |---|---|
-| What leaves this computer · 会发出什么 | The source code that the AI reads, to the company of the AI. Files such as `.env` and keys are left out, and other passwords are masked · AI 读到的源代码会发给它的公司。`.env`、密钥这类文件不给，其他密码先抹掉 |
+| What leaves this computer · 会发出什么 | The source code that the AI reads, to the company of the AI. Files such as `.env` and keys are left out, and lines with a password that KYUU recognizes are masked. One in an unusual form can stay · AI 读到的源代码会发给它的公司。`.env`、密钥这类文件不给，认得出密码的行先抹掉，写法特殊的可能漏掉 |
 | Where it works · 在哪改 | On a copy. It has five tools: list, search, read, replace and make a file. It cannot run a program or go online · 在副本上改。只能列、搜、读、改、新建文件，不能运行程序，也不能上网 |
-| What it cannot change · 不能改什么 | `package.json`, lock files, build and deployment files, scripts, and files that hold a secret · `package.json`、锁定文件、构建和部署文件、脚本，以及含有密码的文件 |
-| When your folder changes · 什么时候动你的文件夹 | After you have seen the changes and chosen the files. **Undo** brings the old files back, except those you changed since · 你看过并勾选之后。**撤回** 会还原，后来又改过的文件除外 |
+| What it cannot change · 不能改什么 | `package.json`, lock files, deployment files, scripts, notes for AI tools such as `CLAUDE.md`, the masked lines, and files that are not in UTF-8 · `package.json`、锁定文件、部署文件、脚本、`CLAUDE.md` 这类给 AI 工具看的文件、抹掉的那些行，以及不是 UTF-8 编码的文件 |
+| What is not chosen for you · 哪些不会先勾上 | Changes that name another site, add code that runs, touch a file that runs when the site is built, or are too long to show · 提到别的网站、加了会运行的代码、动了构建时会运行的文件，或太长没显示全的改动 |
+| When your folder changes · 什么时候动你的文件夹 | After you have seen the changes and chosen the files. Until then the changes wait, also when KYUU restarts. **Undo** brings the old files back, except those you changed since · 你看过并勾选之后。在那之前改动一直留着，重启 KYUU 也在。**撤回** 会还原，后来又改过的文件除外 |
 
 KYUU does not publish the site. Do that as usual, then check again.
 KYUU 不负责发布网站。照平常那样发布，再检查一次。

@@ -133,7 +133,7 @@ func (s *site) judgePages() {
 
 // scripted reports that a page has its text only after its script ran.
 func scripted(p *page) bool {
-	return p.scripts > 0 && p.text < thin && p.emptyRoot || p.scripts > 0 && p.text < thin/8
+	return p.scripts > 0 && (p.emptyRoot && p.text < thin || p.headings == 0 && !p.para && p.text < thin/8)
 }
 
 func (s *site) judgeAI() {
@@ -182,7 +182,7 @@ func (s *site) code(item *Item) string {
 	if item.State == Good || item.State == Unread {
 		return ""
 	}
-	host := s.home.at.Scheme + "://" + s.home.at.Host
+	host := s.home.at.Scheme + "://" + s.counts()
 	page := host + "/"
 	if len(item.Pages) > 0 {
 		page = host + item.Pages[0]

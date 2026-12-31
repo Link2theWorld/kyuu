@@ -12,8 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/secrets"
@@ -24,8 +27,12 @@ const (
 	maxTotal = 40 << 20
 	maxFiles = 8000
 	maxSeen  = 200_000 // entries looked at, for a folder that is no project
-	masked   = "[KYUU left out a secret here]"
 )
+
+// A line that lost a secret. The number tells one from the other when a draft goes back.
+func masked(n int) string { return fmt.Sprintf("[KYUU left out secret %d here]", n) }
+
+var maskedLine = regexp.MustCompile(`\[KYUU left out secret \d+ here\]`)
 
 var (
 	// ErrNotProject says that the folder is not one to hand to an AI.
@@ -38,10 +45,22 @@ var (
 	privateKey = []byte("PRIVATE KEY-----")
 	// In the code of a program a secret has more forms than in its settings. A line too many does no harm here: the AI
 	// still learns that there is a secret in it.
-	inCode  = regexp.MustCompile("(?i)(passw(or)?d|passphrase|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|auth[-_]?key|credential|bearer|authorization)[\\w-]*[\"'`\\]]*\\s*(:=|=>|\\|\\||\\?\\?|[:=(,]|\\s)\\s*(\\w+\\s*\\(\\s*)?[bru]?[\"'`][^\"'`\\s]{6,}[\"'`]")
-	random  = regexp.MustCompile("[\"'`=: ]([A-Za-z0-9+/_.-]{32,}={0,2})([\"'`,;\\s]|$)")
-	digits  = regexp.MustCompile(`[0-9].*[0-9].*[0-9]`)
-	comment = regexp.MustCompile(`(?m)^[ \t]*(#+|//+|--|;+|\*+|/\*+|<!--)[ \t]*`)
+	// The same names in short, in XML and in one string with the address of a database come after it. The last group is the
+	// value, which holdsPair looks at.
+	pairs = []*regexp.Regexp{
+		regexp.MustCompile("(?i)(passw(or)?d|passphrase|passwd|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|auth[-_]?key|credential|bearer|authorization)[\\w-]*[\"'`\\]]*\\s*(:=|=>|\\|\\||\\?\\?|[:=(,]|\\s)\\s*(\\w+\\s*\\(\\s*)?[bru]?([\"'`][^\"'`\\s]{6,}[\"'`])"),
+		regexp.MustCompile("(?i)(?:^|[^a-z])(?:[a-z0-9_-]*[_-])?(?:db|sql|my|mysql|smtp|mail|email|ftp|redis|mongo|user|admin|root|app)?(?:pass|passw|psw)[\"'`\\])]*\\s*(?:=>|:=|[:=,])\\s*([\"'`]?[^\\s\"'`]{4,}[\"'`]?)"),
+		regexp.MustCompile(`(?i)(?:passw(?:or)?d|passwd|pwd|pass|secret|token|api[-_]?key)[\w-]*["']\s+value\s*=\s*(["'][^"']{4,}["'])`),
+		regexp.MustCompile(`(?i)<[\w:-]*(?:passw(?:or)?d|passwd|pwd|secret|token|api[-_]?key)[\w-]*>\s*([^<\s]{4,})\s*</`),
+	}
+	// A call or an address that takes a password, with a text in it.
+	login = regexp.MustCompile(`(?i)\b(mysqli?_p?connect|mysqli_real_connect|new\s+(mysqli|pdo)|pg_p?connect|ftp_login|imap_open|ldap_bind|ssh2_auth_password|pymysql\.connect|psycopg2?\.connect)\s*\(.*["'][^"'$]*["']|[;"'?&](password|pwd)\s*=\s*[^;"'&\s{$<%]{4,}|["'][\w.-]+:[^\s:@"'/{$]{4,}@(tcp|unix)\(|https?://[^\s"'<>]*(hook|/bot\d)[^\s"'<>]*[a-z0-9_-]{20,}`)
+	// Values that are no secret: words of a language, and what a program puts there when it runs.
+	noValue  = regexp.MustCompile("(?i)^([\"'`]?(true|false|null|nil|none|undefined|required|optional|string|text|boolean|password|passwd|passed|pass)[\"'`,;)]*$|[\"'`]?(\\$\\{|\\{\\{|<%|%[a-z(]|\\$[a-z_]+[\"'`]?$)|[$<{@%*]|[\\w.]+\\(|(process|os|env|config|cfg|this|self|req|request|form|props|settings|app|import|params|input|options|opts)[.\\[])")
+	settings = regexp.MustCompile(`(?i)(^|/)[^./]*$|\.(ya?ml|ini|conf|cfg|cnf|config|properties|toml|txt|xml)$`)
+	random   = regexp.MustCompile("[\"'`=: ]([A-Za-z0-9+/_.-]{32,}={0,2})([\"'`,;\\s]|$)")
+	digits   = regexp.MustCompile(`[0-9].*[0-9].*[0-9]`)
+	comment  = regexp.MustCompile(`(?m)^[ \t]*(#+|//+|--|;+|\*+|/\*+|<!--)[ \t]*`)
 )
 
 // Copy is a folder that is deleted with Close.
@@ -62,7 +81,7 @@ func Make(ctx context.Context, folder string) (*Copy, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir, err := os.MkdirTemp("", "kyuu-code-*") // 0700
+	dir, err := os.MkdirTemp("", fmt.Sprintf("kyuu-code-%d-*", os.Getpid())) // 0700
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +95,26 @@ func Make(ctx context.Context, folder string) (*Copy, error) {
 		return nil, ErrNotProject
 	}
 	return c, nil
+}
+
+// Sweep deletes the copies of runs of KYUU that were killed.
+func Sweep() {
+	left, _ := filepath.Glob(filepath.Join(os.TempDir(), "kyuu-code-*"))
+	for _, dir := range left {
+		pid, _, _ := strings.Cut(strings.TrimPrefix(filepath.Base(dir), "kyuu-code-"), "-")
+		if n, err := strconv.Atoi(pid); err != nil || !alive(n) {
+			_ = os.RemoveAll(dir)
+		}
+	}
+}
+
+func alive(pid int) bool {
+	p, err := os.FindProcess(pid)
+	if err != nil || runtime.GOOS == "windows" {
+		return err == nil
+	}
+	err = p.Signal(syscall.Signal(0))
+	return err == nil || errors.Is(err, os.ErrPermission)
 }
 
 // Check returns the folder without links in its path. It refuses the folders that hold a person's whole life or a whole system.
@@ -94,18 +133,39 @@ func Check(folder string) (string, error) {
 	if !info.IsDir() || filepath.Dir(root) == root {
 		return "", ErrNotProject
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		if home, err = filepath.EvalSymlinks(home); err == nil {
-			rel, err := filepath.Rel(root, home)
-			above := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-			rel, err = filepath.Rel(home, root)
-			hidden := err == nil && strings.HasPrefix(rel, ".") && rel != "." && !strings.HasPrefix(rel, "..")
-			if above || hidden || slices.Contains([]string{"Desktop", "Documents", "Downloads", "Library"}, rel) {
-				return "", ErrNotProject
-			}
-		}
+	if home, err := os.UserHomeDir(); err == nil && tooWide(root, home) {
+		return "", ErrNotProject
 	}
 	return root, nil
+}
+
+// tooWide reports whether root is home, a folder above it, one of its hidden folders, or one that holds everything. It
+// asks the disk and not the names: on a Mac ~/documents and ~/Documents are the same.
+func tooWide(root, home string) bool {
+	is := func(a, b string) bool {
+		x, errX := os.Stat(a)
+		y, errY := os.Stat(b)
+		return errX == nil && errY == nil && os.SameFile(x, y)
+	}
+	for at := home; ; at = filepath.Dir(at) {
+		if is(root, at) {
+			return true
+		}
+		if filepath.Dir(at) == at {
+			break
+		}
+	}
+	for _, all := range []string{"Desktop", "Documents", "Downloads", "Library"} {
+		if is(root, filepath.Join(home, all)) {
+			return true
+		}
+	}
+	for at := root; filepath.Dir(at) != at; at = filepath.Dir(at) {
+		if strings.HasPrefix(filepath.Base(at), ".") && is(filepath.Dir(at), home) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Copy) fill(ctx context.Context, root string) error {
@@ -171,24 +231,55 @@ func mask(name string, raw []byte) ([]byte, int) {
 	}
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		if inCode.MatchString(line) || looksRandom(line) {
+		if holdsPair(name, line) || looksRandom(line) {
 			hit[i] = true
 		}
 	}
 	if len(hit) == 0 {
 		return []byte(text), 0
 	}
-	for i := range hit {
-		if i >= 0 && i < len(lines) {
-			lines[i] = masked
+	n := 0
+	for i := range lines {
+		if hit[i] {
+			n++
+			lines[i] = masked(n)
 		}
 	}
-	return []byte(strings.Join(lines, "\n")), len(hit)
+	return []byte(strings.Join(lines, "\n")), n
+}
+
+// holdsPair reports whether line gives a password its value. In the code of a program a value without quotes is a name.
+func holdsPair(name, line string) bool {
+	for _, form := range pairs {
+		for _, m := range form.FindAllStringSubmatch(line, 8) {
+			if value := m[len(m)-1]; !noValue.MatchString(value) && (strings.ContainsAny(value[:1], "\"'`") || settings.MatchString(name)) {
+				return true
+			}
+		}
+	}
+	return login.MatchString(line)
+}
+
+var (
+	// What every visitor of a site can read is no secret, however random it looks: the hash of a file, the mark by which a
+	// search engine knows the owner, and the address of a picture.
+	public  = regexp.MustCompile(`(?i)sha(256|384|512)-[a-z0-9+/=]+|[\w-]*(site-verification|msvalidate\.01|domain-verification)["'][^>]*`)
+	address = regexp.MustCompile("(?i)https?://[^\\s\"'`<>)]+")
+	keyed   = regexp.MustCompile(`(?i)token|key|sig|secret|pass|pwd|auth|hook|credential|bearer|/bot\d|@`)
+)
+
+func withoutPublic(line string) string {
+	return address.ReplaceAllStringFunc(public.ReplaceAllString(line, " "), func(at string) string {
+		if keyed.MatchString(at) {
+			return at
+		}
+		return " "
+	})
 }
 
 // looksRandom reports whether line holds a long word of letters of both kinds and digits, as keys are.
 func looksRandom(line string) bool {
-	for _, m := range random.FindAllStringSubmatch(line, 8) {
+	for _, m := range random.FindAllStringSubmatch(withoutPublic(line), 8) {
 		if w := m[1]; digits.MatchString(w) && strings.ToLower(w) != w && strings.ToUpper(w) != w && strings.Count(w, "/") < 3 {
 			return true
 		}

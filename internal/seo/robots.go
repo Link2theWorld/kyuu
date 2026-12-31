@@ -1,8 +1,15 @@
 package seo
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 )
+
+const maxRobots = 500 << 10 // what Google reads of the file
+
+// A name in a line for an agent, without the version that some write after it.
+var agentName = regexp.MustCompile(`^(\*|[a-z_-]+)`)
 
 // robots is a robots.txt, as RFC 9309 reads it.
 type robots struct {
@@ -24,6 +31,7 @@ type robotsRule struct {
 }
 
 func parseRobots(raw string) *robots {
+	raw = raw[:min(len(raw), maxRobots)]
 	out := &robots{signals: map[string]string{}}
 	for _, mark := range []string{"cloudflare managed content", "cloudflare bot preference sync"} {
 		out.cloudflare = out.cloudflare || strings.Contains(strings.ToLower(raw), mark)
@@ -43,16 +51,17 @@ func parseRobots(raw string) *robots {
 				out.groups = append(out.groups, robotsGroup{})
 				now = &out.groups[len(out.groups)-1]
 			}
-			now.agents = append(now.agents, strings.ToLower(value))
+			if name := agentName.FindString(strings.ToLower(value)); name != "" && !slices.Contains(now.agents[max(0, len(now.agents)-100):], name) {
+				now.agents = append(now.agents, name)
+			}
 			open = true
-			continue
 		case "allow", "disallow":
 			if now != nil && value != "" {
 				now.rules = append(now.rules, robotsRule{key == "allow", value})
 			}
+			open = false // no other line ends the names
 		case "sitemap":
 			out.sitemaps = append(out.sitemaps, value)
-			continue // belongs to no group and ends none
 		case "content-signal":
 			for _, x := range strings.Split(value, ",") {
 				if k, v, ok := strings.Cut(x, "="); ok {
@@ -60,7 +69,6 @@ func parseRobots(raw string) *robots {
 				}
 			}
 		}
-		open = false
 	}
 	return out
 }
@@ -73,13 +81,11 @@ func (r *robots) allows(agent, path string) (ok, named bool) {
 	agent = strings.ToLower(agent)
 	var mine, all []robotsRule
 	for _, g := range r.groups {
-		for _, a := range g.agents {
-			switch a {
-			case agent:
-				mine, named = append(mine, g.rules...), true
-			case "*":
-				all = append(all, g.rules...)
-			}
+		if slices.Contains(g.agents, agent) {
+			mine, named = append(mine, g.rules...), true
+		}
+		if slices.Contains(g.agents, "*") {
+			all = append(all, g.rules...)
 		}
 	}
 	if !named && agent == "applebot" { // Apple reads the rules for Googlebot when there are none for it

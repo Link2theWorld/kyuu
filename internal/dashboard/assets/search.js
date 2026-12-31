@@ -44,7 +44,7 @@ const T = {
   folder: ['网站源代码在哪个文件夹', 'Folder with the source code of the site', '사이트 소스 코드 폴더', 'サイトのソースコードのフォルダー'],
   choose: ['选择', 'Choose', '선택', '選択'],
   who: ['交给谁', 'Who does it', '누구에게', '担当'],
-  cost: ['源代码会发给 {ai}，用你的额度。密码和密钥会先抹掉。', 'The source code goes to {ai} and uses your plan. Passwords and keys are masked first.', '소스 코드가 {ai}에 전송되고 내 요금제를 사용합니다. 비밀번호와 키는 먼저 가립니다.', 'ソースコードは {ai} に送られ、あなたの利用枠を使います。パスワードと鍵は先に伏せます。'],
+  cost: ['源代码会发给 {ai}，用你的额度。认得出的密码和密钥会先抹掉。', 'The source code goes to {ai} and uses your plan. Passwords and keys that KYUU recognizes are masked first.', '소스 코드가 {ai}에 전송되고 내 요금제를 사용합니다. KYUU가 알아본 비밀번호와 키는 먼저 가립니다.', 'ソースコードは {ai} に送られ、あなたの利用枠を使います。KYUU が見分けたパスワードと鍵は先に伏せます。'],
   copyFirst: ['它改的是副本，你看过才写进文件夹。', 'It works on a copy. Nothing reaches your folder before you have seen it.', '사본에서 작업합니다. 확인한 뒤에만 폴더에 반영됩니다.', '作業はコピー上で行い、確認するまでフォルダーには反映しません。'],
   noCoder: ['先装好 Claude Code 或 Codex', 'Install Claude Code or Codex first', '먼저 Claude Code나 Codex를 설치하세요', '先に Claude Code か Codex を入れてください'],
   start: ['开始改', 'Start', '시작', '始める'],
@@ -64,6 +64,7 @@ const T = {
   nothing: ['没有改任何东西', 'Nothing was changed', '바뀐 것이 없습니다', '変更はありません'],
   retry: ['再试一次', 'Try again', '다시 시도', 'もう一度'],
   'y:stopped': ['你停下了它', 'You stopped it', '직접 중지했습니다', '自分で停止しました'],
+  'y:restart': ['KYUU 重新启动了，没有改完', 'KYUU restarted before it was done', '끝나기 전에 KYUU가 다시 시작됐습니다', '終わる前に KYUU が再起動しました'],
   'y:late': ['时间用完了，一个文件都没改', 'Time ran out before a file was changed', '파일을 바꾸기 전에 시간이 다 됐습니다', 'ファイルを変更する前に時間切れになりました'],
   'y:ai': ['{ai} 没有做完。在终端里打开它一次，看看是不是要重新登录，或者额度用完了。', '{ai} did not finish. Open it in a terminal once: it may need a new login, or your plan is used up.', '{ai}가 끝내지 못했습니다. 터미널에서 한 번 열어 다시 로그인해야 하는지, 사용량이 다 됐는지 확인하세요.', '{ai} が完了できませんでした。ターミナルで一度開き、再ログインが必要か、利用枠を使い切っていないか確認してください。'],
   failed: ['没改成', 'Not done', '완료하지 못했습니다', '完了できませんでした'],
@@ -75,6 +76,11 @@ const T = {
   apply: ['写进文件夹', 'Write to the folder', '폴더에 반영', 'フォルダーに書き込む'],
   fresh: ['新文件', 'New', '새 파일', '新規'],
   'l:outside': ['提到了别的网站', 'Names another site', '다른 사이트가 언급됨', '別のサイトの記述あり'],
+  'l:runs': ['加了会运行的代码', 'Adds code that runs', '실행되는 코드 추가', '実行されるコードを追加'],
+  'l:builds': ['构建网站时会运行', 'Runs when the site is built', '사이트를 빌드할 때 실행됨', 'サイトのビルド時に実行'],
+  'l:hidden': ['有看不见的字符', 'Has invisible characters', '보이지 않는 문자 있음', '見えない文字あり'],
+  'l:secret': ['里面有密码', 'Holds a password', '비밀번호가 들어 있음', 'パスワードを含む'],
+  masked: ['这一行有密码，没给 AI', 'A password is on this line. The AI did not get it', '비밀번호가 있는 줄이라 AI에 보내지 않았습니다', 'パスワードのある行のため AI には渡していません'],
   'l:removes': ['删得多', 'Removes a lot', '많이 삭제함', '削除が多い'],
   'l:cut': ['太长，没显示全', 'Too long to show whole', '너무 길어 일부만 표시', '長いため一部のみ表示'],
 
@@ -187,7 +193,7 @@ export function createSearch(box, { send, words, redraw }) {
   const why = (text) => html`<p class="bad" role="alert" data-why${text ? '' : ' hidden'}>${text}</p>`;
   const inApp = () => document.documentElement.dataset.shell === 'mac';
 
-  const diff = (c) => html`<pre class="mono diff">${c.lines.map((l) => (l.kind === '…' ? html`<span class="gap">…</span>` : html`<span class="${l.kind === '+' ? 'plus' : l.kind === '-' ? 'minus' : ''}">${l.kind === ' ' ? ' ' : l.kind === '-' ? '−' : '+'} ${l.text ?? ''}</span>`))}</pre>`;
+  const diff = (c) => html`<pre class="mono diff">${c.lines.map((l) => (l.kind === '…' ? html`<span class="gap">…</span>` : html`<span class="${l.kind === '+' ? 'plus' : l.kind === '-' ? 'minus' : ''}">${l.kind === ' ' ? ' ' : l.kind === '-' ? '−' : '+'} ${/^\[KYUU left out secret \d+ here\]$/.test(l.text) ? say(t, 'masked') : l.text ?? ''}</span>`))}</pre>`;
   const FORM = {
     fix(failed = '') {
       const ai = coders(d);
@@ -229,7 +235,7 @@ export function createSearch(box, { send, words, redraw }) {
     let added;
     try {
       if (was === 'fix') await send({ do: 'fix', site: x.id, folder: typed.folder, engine: typed.engine, items: typed.items, lang: t.lang.id, sure });
-      else if (was === 'look') await send({ do: 'apply', site: x.id, files: typed.files });
+      else if (was === 'look') await send({ do: 'apply', site: x.id, files: typed.files, seal: found.seal });
       else if (was === 'add') {
         const before = new Set(d.sites.map((y) => y.id));
         const { sites } = await send({ do: 'check', site: typed.site });
@@ -239,6 +245,11 @@ export function createSearch(box, { send, words, redraw }) {
       console.warn(e);
       if (!same()) return;
       sure = was === 'fix' && e.code === 'other_site';
+      if (e.code === 'work_changed') {
+        found = await api(`sites/${encodeURIComponent(x.id)}`);
+        typed = {};
+        if (!same()) return;
+      }
       show(was, sure ? say(t, 'other', { site: x.id }) : words(e.code));
       return;
     }

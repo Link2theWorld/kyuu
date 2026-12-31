@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -22,6 +23,9 @@ func (s answers) RoundTrip(r *http.Request) (*http.Response, error) {
 	} else if !ok {
 		out.StatusCode, body = http.StatusNotFound, "<title>Not found</title>"
 	}
+	if code, _, busy := strings.Cut(body, "! "); busy {
+		out.StatusCode, _ = strconv.Atoi(code)
+	}
 	if strings.HasSuffix(r.URL.Path, ".txt") {
 		out.Header.Set("Content-Type", "text/plain")
 	}
@@ -29,7 +33,7 @@ func (s answers) RoundTrip(r *http.Request) (*http.Response, error) {
 	return out, nil
 }
 
-func check(t *testing.T, s answers) map[string]Item {
+func check(t *testing.T, s http.RoundTripper) map[string]Item {
 	t.Helper()
 	r, err := Check(context.Background(), "shop.example", &http.Client{Transport: s})
 	if err != nil || r.Failed != "" {
@@ -72,6 +76,79 @@ func TestWhatKeepsASiteOut(t *testing.T) {
 	}
 }
 
+// A site that is fine must not be told to change: an AI would do it.
+func TestWhatIsNoProblem(t *testing.T) {
+	page := func(title, canonical, body string) string {
+		return `<!doctype html><html lang="en"><head><title>` + title + `</title><meta name="viewport" content="width=device-width"><meta name="description" content="About ` + title + `."><link rel="canonical" href="` + canonical + `"></head><body><script src="/stats.js"></script>` + body + `</body></html>`
+	}
+	const at = "https://shop.example"
+	home := page("Shop", "https://www.shop.example/", `<div id="__next"><div class="glow"></div><main><h1>Shop</h1><p>Oak tables made to measure.</p><a href="/about">About</a> <a href="/account">Account</a> <a href="http://shop.example/">Home</a> <a href="/en">English</a> <a href="/contact">Contact</a></main></div>`)
+	site := answers{
+		at + "/":                          home,
+		at + "/en":                        home,
+		"https://www.shop.example/":       home,
+		"http://shop.example/":            "-> https://shop.example/",
+		at + "/robots.txt":                "User-agent: *\nDisallow: /cart\nSitemap: https://shop.example/sitemap.xml",
+		at + "/sitemap.xml":               `<urlset><url><loc>https://www.shop.example/</loc></url><url><loc>https://www.shop.example/about/</loc></url><url><loc>https://blog.shop.example/a</loc></url></urlset>`,
+		at + "/about":                     "-> https://shop.example/about/",
+		at + "/about/":                    page("About", "https://www.shop.example/about/", "<h1>About</h1><p>Our workshop is in the old town.</p>"),
+		"https://www.shop.example/about/": page("About", "https://www.shop.example/about/", "<h1>About</h1><p>Our workshop is in the old town.</p>"),
+		at + "/contact":                   page("Contact", "https://www.shop.example/contact", "<h1>Contact</h1>"),
+		at + "/account":                   "401! Log in",
+	}
+	got := check(t, site)
+	for _, id := range []string{"title_same", "description_same", "canonical_home", "canonical_away", "one_host", "links_dead", "sitemap_dead", "script_only"} {
+		if got[id].State != Good {
+			t.Errorf("%s = %+v, want good", id, got[id])
+		}
+	}
+	if i, ok := got["sitemap_host"]; ok {
+		t.Errorf("sitemap_host = %+v", i)
+	}
+
+	// The home page can lead to that of a language by itself.
+	site[at+"/"] = `<!doctype html><title>Redirecting to: /en</title><meta http-equiv="refresh" content="0;url=/en"><meta name="robots" content="noindex">`
+	for id, i := range check(t, site) {
+		if (id == "noindex_home" || id == "description" || id == "h1") && i.State != Good {
+			t.Errorf("%s = %+v, want good", id, i)
+		}
+	}
+}
+
+// The rules as Google reads them, RFC 9309.
+func TestRobots(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"User-agent: *\nCrawl-delay: 10\n\nUser-agent: AhrefsBot\nDisallow: /": false,
+		"User-agent: AhrefsBot\nDisallow: /\n\nUser-agent: *\nCrawl-delay: 10": true,
+		"User-agent: Googlebot/2.1\nDisallow: /":                               false,
+		"User-agent: Googlebot-Image\nDisallow: /":                             true,
+		"User-agent: *\nDisallow: /\nAllow: /tables":                           false,
+		"": true,
+	} {
+		if ok, _ := parseRobots(raw).allows("Googlebot", "/"); ok != want {
+			t.Errorf("%q: allowed %v, want %v", raw, ok, want)
+		}
+	}
+	// A file that names the same agent again and again must not cost more than its size.
+	r := parseRobots(strings.Repeat("User-agent: *\n", 2000) + strings.Repeat("Disallow: /a\n", 10000))
+	if n := testing.AllocsPerRun(1, func() { r.allows("Googlebot", "/") }); n > 30_000 {
+		t.Errorf("%.0f allocations", n)
+	}
+}
+
+// What a page in another encoding says is not shown broken.
+func TestAPageNotInUTF8(t *testing.T) {
+	r, err := Check(context.Background(), "shop.example", &http.Client{Transport: answers{"https://shop.example/": "<title>\xb1\xb1\xbe\xa9\xbc\xd2\xbe\xdf\xb3\xa7</title><h1>\xbc\xd2\xbe\xdf</h1>"}})
+	if err != nil || r.Title != "" {
+		t.Fatalf("title %q, %v", r.Title, err)
+	}
+	for _, i := range r.Items {
+		if i.ID == "title" && i.State != Good || strings.ContainsRune(i.Code, 0xfffd) || i.ID == "site_name" && !strings.Contains(i.Code, `"shop.example"`) {
+			t.Errorf("%+v", i)
+		}
+	}
+}
+
 // Whoever can name a site must not reach what is only inside the network of this computer.
 func TestInsideAddressesAreRefused(t *testing.T) {
 	for _, a := range []string{"127.0.0.1", "10.1.2.3", "192.168.1.1", "172.16.0.9", "169.254.169.254", "100.64.0.1", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1", "0.0.0.0"} {
@@ -81,6 +158,15 @@ func TestInsideAddressesAreRefused(t *testing.T) {
 	}
 	if !outside(netip.MustParseAddr("93.184.216.34")) {
 		t.Error("a public address is refused")
+	}
+	// A proxy would open any address, so the names are looked up before.
+	lookup := func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		return []netip.Addr{map[string]netip.Addr{"router.example": netip.MustParseAddr("192.168.1.1"), "shop.example": netip.MustParseAddr("93.184.216.34"), known: netip.MustParseAddr("93.184.216.34")}[host]}, nil
+	}
+	for host, ok := range map[string]bool{"192.168.1.1": false, "router": false, "router.example": false, "shop.example": true, "93.184.216.34": true} {
+		if err := outsideName(context.Background(), host, lookup); (err == nil) != ok {
+			t.Errorf("%s: %v", host, err)
+		}
 	}
 	r, err := Check(context.Background(), "127.0.0.1", nil)
 	if err == nil && r.Failed == "" {

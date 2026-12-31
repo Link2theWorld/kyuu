@@ -90,10 +90,46 @@ func TestNoSecretIsCopied(t *testing.T) {
 	}
 }
 
+// The forms in which sites of small companies hold their passwords.
+func TestPasswordsAreMasked(t *testing.T) {
+	const pw = "Horse-9f3-x"
+	for _, c := range [][2]string{
+		{"db.php", `$db_pass = 'PW';`}, {"db.php", `$dbpass="PW";`}, {"config.php", `define('DB_PASS', 'PW');`}, {"config.php", `'pass' => 'PW',`},
+		{"db.php", `$link = mysqli_connect('localhost', 'root', 'PW');`}, {"db.php", `new PDO('mysql:host=x', 'root', 'PW')`},
+		{"Web.config", `<add name="db" connectionString="Server=x;User Id=sa;Password=PW;"/>`}, {"a.cs", `var c = "Server=x;Uid=sa;Pwd=PW";`},
+		{"Web.config", `<add key="SmtpPassword" value="PW"/>`}, {"pom.xml", `<password>PW</password>`},
+		{"_config.yml", "smtp_pass: PW"}, {"_config.yml", "password: PW"}, {"mail.ini", "EMAIL_PASS=PW"},
+		{"mail.js", `auth: { user: 'me', pass: 'PW' }`}, {"db.go", `sql.Open("mysql", "root:PW@tcp(127.0.0.1)/shop")`}, {"db.py", `pymysql.connect("localhost", "root", "PW")`},
+		{"a.ts", `const password = "PW"`}, {"a.js", `const url = "https://hooks.example/services/T0/B0/` + `aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0"`},
+	} {
+		line := strings.ReplaceAll(c[1], "PW", pw)
+		if out, n := mask(c[0], []byte("a\n"+line+"\nb")); n != 1 || strings.Contains(string(out), pw) {
+			t.Errorf("%s: %s", c[0], out)
+		}
+	}
+	// What an AI has to see to work on a site.
+	for _, c := range [][2]string{
+		{"index.html", `<script src="https://cdn.example/app.js" integrity="sha384-aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0"></script>`},
+		{"index.html", `<meta name="google-site-verification" content="aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0aB3dE6gH9jK2">`},
+		{"index.html", `<img src="https://images.example/photo-aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0aB3d?w=800">`},
+		{"index.html", `<input type="password" name="password" placeholder="Password">`}, {"login.tsx", `const ok = check({ pass: password, user });`},
+		{"config.php", `$pass = $config['pass'];`}, {"mail.js", `auth: { user, pass: process.env.MAIL_PASS }`},
+		{"style.css", `.compass: hover { color: red }`}, {"page.md", `The first pass took 20 minutes.`},
+	} {
+		if out, n := mask(c[0], []byte(c[1])); n != 0 {
+			t.Errorf("%s lost %q: %s", c[0], c[1], out)
+		}
+	}
+}
+
 func TestNotEveryFolderIsAProject(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, dir := range []string{"/", home, filepath.Dir(home), filepath.Join(home, ".ssh"), filepath.Join(home, "Documents"), "relative"} {
+	dirs := []string{"/", home, filepath.Dir(home), filepath.Join(home, ".ssh", "old"), filepath.Join(home, "Documents"), "relative"}
+	if _, err := os.Stat(strings.ToUpper(home)); err == nil { // the names on a Mac have no case
+		dirs = append(dirs, strings.ToUpper(home), filepath.Join(home, "DOCUMENTS"))
+	}
+	for _, dir := range dirs {
 		if filepath.IsAbs(dir) {
 			_ = os.MkdirAll(dir, 0o755)
 		}

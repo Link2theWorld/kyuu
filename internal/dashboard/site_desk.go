@@ -20,7 +20,8 @@ type SiteDesk interface {
 	// FixSite has an AI change a copy of the source code. Nothing in the folder of the person changes before ApplySite.
 	FixSite(ctx context.Context, req SiteFixRequest) error
 	StopSite(site string) error
-	ApplySite(ctx context.Context, site string, files []string, actor string) error
+	// ApplySite writes the files into the folder. seal is that of the changes that the person saw.
+	ApplySite(ctx context.Context, site, seal string, files []string, actor string) error
 	DropSite(site string) error
 	UndoSite(ctx context.Context, site, actor string) error
 	// ForgetSite drops what is known about a site. Its source code stays as it is.
@@ -66,7 +67,9 @@ type SiteStep struct {
 }
 
 // SiteChange is a changed file. Look says why the person should look at it first: "outside" when it names another host,
-// "removes" when a lot is gone, "cut" when it is too long to be shown whole.
+// "runs" when it adds code that runs, "builds" when the file runs as the site is built, "hidden" when it has letters that
+// cannot be seen, "secret" when a password is in the file, "removes" when a lot is gone, "cut" when it is too long to be
+// shown whole.
 type SiteChange struct {
 	codecopy.Change
 	Look []string `json:"look,omitempty"`
@@ -76,6 +79,7 @@ type SiteChange struct {
 type SiteWork struct {
 	SiteSearch
 	Changes []SiteChange `json:"changes"`
+	Seal    string       `json:"seal,omitempty"`  // stands for exactly these changes
 	Brief   string       `json:"brief,omitempty"` // the task, for an AI that KYUU does not start
 }
 
@@ -93,6 +97,7 @@ type SiteFixRequest struct {
 type siteRequest struct {
 	Do    string   `json:"do"`
 	Files []string `json:"files"`
+	Seal  string   `json:"seal"`
 	SiteFixRequest
 }
 
@@ -128,7 +133,7 @@ func (s *Server) handleAPISites(w http.ResponseWriter, r *http.Request) {
 	case "stop":
 		err = s.cfg.Sites.StopSite(site)
 	case "apply":
-		err = s.cfg.Sites.ApplySite(r.Context(), site, req.Files, req.Actor)
+		err = s.cfg.Sites.ApplySite(r.Context(), site, req.Seal, req.Files, req.Actor)
 	case "drop":
 		err = s.cfg.Sites.DropSite(site)
 	case "undo":

@@ -236,6 +236,12 @@ func (s *site) open(ctx context.Context) bool {
 	if a == nil {
 		return s.fail(WhyUnreachable)
 	}
+	if to := leadsTo(a); to != nil {
+		if next, err := s.r.get(ctx, to); err == nil && next.ok() {
+			next.hops = append(a.hops, next.hops...)
+			a = next
+		}
+	}
 	s.home, s.report.Address, s.report.Status = a, a.at.String(), a.status
 	switch {
 	case bare(a.at.Hostname()) != bare(s.name) && !strings.HasSuffix(bare(a.at.Hostname()), "."+bare(s.name)):
@@ -248,10 +254,66 @@ func (s *site) open(ctx context.Context) bool {
 		return s.fail(WhyNotHTML)
 	}
 	s.report.Status = 0
-	s.page = parse(string(a.body), a.at)
-	s.report.Title = firstRunes(s.page.title, 200)
+	text, foreign := legible(a.body)
+	s.page = parse(text, a.at)
+	if !foreign {
+		s.report.Title = firstRunes(s.page.title, 200)
+	}
 	s.report.Pages = 1
 	return true
+}
+
+func pageOf(a *answer) *page {
+	text, _ := legible(a.body)
+	return parse(text, a.at)
+}
+
+// leadsTo returns where a page of the same site sends its visitors at once. Such a page stands for the other one, as the
+// home page of a site in several languages does.
+func leadsTo(a *answer) *url.URL {
+	if !a.ok() || !strings.Contains(a.kind(), "html") {
+		return nil
+	}
+	to, err := a.at.Parse(pageOf(a).refresh)
+	if err != nil || to.Scheme != "http" && to.Scheme != "https" || bare(to.Hostname()) != bare(a.at.Hostname()) || address(to) == address(a.at) {
+		return nil
+	}
+	to.Fragment = ""
+	return to
+}
+
+// address is what tells one page from another: not https, and not www.
+func address(u *url.URL) string {
+	out := bare(u.Host) + cmp.Or(u.EscapedPath(), "/")
+	if u.RawQuery != "" {
+		out += "?" + u.RawQuery
+	}
+	return out
+}
+
+// names returns the page that a page says is the one that counts, which can be itself.
+func (p *page) names() *url.URL {
+	if len(p.canonical) == 0 {
+		return nil
+	}
+	to, err := p.at.Parse(p.canonical[0])
+	if err != nil || to.Host == "" {
+		return nil
+	}
+	return to
+}
+
+// counts returns the host that the site says is the one that counts.
+func (s *site) counts() string {
+	if to := s.page.names(); to != nil && bare(to.Host) == bare(s.home.at.Host) {
+		return to.Host
+	}
+	return s.home.at.Host
+}
+
+// alike reports whether two addresses show the same page.
+func alike(a, b *page) bool {
+	return a.words == b.words || a.title != "" && a.title == b.title && 5*max(a.text, b.text) <= 6*min(a.text, b.text)
 }
 
 func challenged(a *answer) bool {
@@ -285,10 +347,8 @@ func (s *site) frontDoor(ctx context.Context) {
 	double := twin.ok() && strings.EqualFold(twin.at.Hostname(), other)
 	if double {
 		// Both answer. That is fine when the page names the one that counts.
-		if c := parse(string(twin.body), twin.at).canonical; len(c) == 1 {
-			if to, err := twin.at.Parse(c[0]); err == nil && strings.EqualFold(to.Hostname(), at.Hostname()) {
-				double = false
-			}
+		if to := pageOf(twin).names(); to != nil && strings.EqualFold(to.Host, s.counts()) {
+			double = false
 		}
 	}
 	s.when(double, "one_host", GroupFind, Soon, "host", at.Hostname(), "other", other)
@@ -313,7 +373,7 @@ func (s *site) readRobots(ctx context.Context) {
 		return
 	case !a.ok():
 		s.robots = parseRobots("")
-	case strings.Contains(a.kind(), "html") || strings.HasPrefix(strings.TrimSpace(strings.ToLower(string(a.body[:min(len(a.body), 200)]))), "<!doctype"):
+	case bytes.HasPrefix(bytes.TrimSpace(bytes.TrimPrefix(a.body, []byte("\ufeff"))), []byte("<")): // whatever its type says
 		s.robots = parseRobots("")
 		s.add("robots_page", GroupFind, Later)
 	default:
@@ -422,8 +482,12 @@ func (s *site) readSitemap(ctx context.Context) []*url.URL {
 	case len(found) > 0:
 		s.add("sitemap", GroupFind, Good)
 		s.when(!named, "sitemap_named", GroupFind, Later, "at", at.String())
-		if i := slices.IndexFunc(found, func(u *url.URL) bool { return !strings.EqualFold(u.Hostname(), s.home.at.Hostname()) }); i >= 0 {
-			s.add("sitemap_host", GroupFind, Soon, "found", found[i].Hostname(), "host", s.home.at.Hostname())
+		// The pages of a subdomain may be in it.
+		host := s.counts()
+		if i := slices.IndexFunc(found, func(u *url.URL) bool {
+			return !strings.EqualFold(u.Host, host) && (bare(u.Host) == bare(host) || !strings.HasSuffix(strings.ToLower(u.Host), "."+bare(host)))
+		}); i >= 0 {
+			s.add("sitemap_host", GroupFind, Soon, "found", found[i].Host, "host", host)
 		}
 	case bad:
 		s.add("sitemap_broken", GroupFind, Soon, "at", at.String())
@@ -450,13 +514,13 @@ var indexFile = regexp.MustCompile(`(?i)/(index|default)\.(html?|php|aspx)$`)
 
 // readPages reads a few pages: those of the sitemap from all over it, and those that the home page leads to.
 func (s *site) readPages(ctx context.Context, listed []*url.URL) {
-	seen := map[string]bool{s.home.at.String(): true, s.on("/").String(): true, s.on("").String(): true}
+	seen := map[string]bool{address(s.home.at): true, address(s.on("/")): true}
 	var next []*url.URL
 	add := func(u *url.URL) {
 		ext := strings.ToLower(path.Ext(u.Path))
 		page := ext == "" || slices.Contains([]string{".html", ".htm", ".php", ".aspx", ".jsp"}, ext) || strings.ContainsAny(ext, " -_")
-		if len(next) < maxPages && strings.EqualFold(u.Hostname(), s.home.at.Hostname()) && u.RawQuery == "" && page && !riskyLink.MatchString(u.Path) && !indexFile.MatchString(u.Path) && !seen[u.String()] {
-			seen[u.String()] = true
+		if len(next) < maxPages && bare(u.Host) == bare(s.home.at.Host) && u.RawQuery == "" && page && !riskyLink.MatchString(u.Path) && !indexFile.MatchString(u.Path) && !seen[strings.TrimSuffix(address(u), "/")] {
+			seen[strings.TrimSuffix(address(u), "/")] = true
 			next = append(next, u)
 		}
 	}
@@ -470,7 +534,7 @@ func (s *site) readPages(ctx context.Context, listed []*url.URL) {
 	}
 	got := make([]*read, len(next))
 	if real := slices.ContainsFunc(s.page.links, func(u *url.URL) bool {
-		return strings.EqualFold(u.Hostname(), s.home.at.Hostname()) && cmp.Or(u.Path, "/") != cmp.Or(s.home.at.Path, "/")
+		return bare(u.Host) == bare(s.home.at.Host) && cmp.Or(u.Path, "/") != cmp.Or(s.home.at.Path, "/")
 	}); len(listed) > 2 {
 		s.when(!real, "links_none", GroupFind, Now)
 	}
@@ -483,36 +547,61 @@ func (s *site) readPages(ctx context.Context, listed []*url.URL) {
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			if a, err := s.r.get(ctx, u); err == nil {
+			a, err := s.r.get(ctx, u)
+			if err == nil && busy(a) {
+				s.r.wait(ctx)
+				a, err = s.r.get(ctx, u)
+			}
+			if err == nil {
 				got[i] = &read{answer: a, listed: i < inMap}
 				if a.ok() && strings.Contains(a.kind(), "html") {
-					got[i].page = parse(string(a.body), a.at)
+					got[i].page = pageOf(a)
 				}
 			}
 		})
 	}
 	wg.Wait()
 	gone, dead := []string{}, []string{}
+	unread := map[bool]bool{} // by whether they are in the sitemap
 	for i, a := range got {
-		if a == nil || challenged(a.answer) {
+		switch {
+		case a == nil || challenged(a.answer) || busy(a.answer):
+			unread[i < inMap] = true
 			continue
-		}
-		if !a.ok() || i < inMap && len(a.hops) > 1 {
+		case a.status == http.StatusNotFound || a.status == http.StatusGone, i < inMap && a.ok() && len(a.hops) > 1:
 			if at := show(next[i]); i < inMap {
 				gone = append(gone, at)
 			} else {
 				dead = append(dead, at)
 			}
 		}
-		if a.page != nil {
+		if a.page != nil && a.page.refresh == "" && !s.known(a) {
 			s.pages = append(s.pages, a)
 		}
 	}
 	s.report.Pages += len(s.pages)
-	if inMap > 0 {
-		s.list("sitemap_dead", GroupFind, Soon, gone)
+	said := func(id string, pages []string, unread bool) {
+		if len(pages) == 0 && unread {
+			s.add(id, GroupFind, Unread)
+		} else {
+			s.list(id, GroupFind, Soon, pages)
+		}
 	}
-	s.list("links_dead", GroupFind, Soon, dead)
+	if inMap > 0 {
+		said("sitemap_dead", gone, unread[true])
+	}
+	said("links_dead", dead, unread[false])
+}
+
+// known reports whether a page is one of those that were read, under another address.
+func (s *site) known(r *read) bool {
+	return slices.ContainsFunc(s.all(), func(o *read) bool {
+		if address(o.at) == address(r.at) {
+			return true
+		}
+		a, b := cmp.Or(r.page.names(), r.at), cmp.Or(o.page.names(), o.at)
+		return address(a) == address(b) && alike(r.page, o.page)
+	})
 }
 
 func show(u *url.URL) string { return firstRunes(cmp.Or(u.EscapedPath(), "/"), 120) }

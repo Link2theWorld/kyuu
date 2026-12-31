@@ -9,9 +9,8 @@ const (
 	maxDiffRow = 400  // letters of one line
 )
 
-// compare returns the lines that differ between two texts, with a few around them.
-func compare(old, now string) (lines []Line, added, removed int, cut bool) {
-	a, b := split(old), split(now)
+// aligned returns the lines of both texts, each with what became of it.
+func aligned(a, b []string) []Line {
 	from := 0
 	for from < len(a) && from < len(b) && a[from] == b[from] {
 		from++
@@ -21,17 +20,20 @@ func compare(old, now string) (lines []Line, added, removed int, cut bool) {
 		endA--
 		endB--
 	}
-	all := make([]Line, 0, endA-from+endB-from+2*around)
-	for _, x := range a[max(0, from-around):from] {
+	all := make([]Line, 0, len(a)+endB-from)
+	for _, x := range a[:from] {
 		all = append(all, Line{" ", x})
 	}
 	all = append(all, middle(a[from:endA], b[from:endB])...)
-	for _, x := range a[endA:min(len(a), endA+around)] {
+	for _, x := range a[endA:] {
 		all = append(all, Line{" ", x})
 	}
-	if from > around {
-		lines = append(lines, Line{Kind: "…"})
-	}
+	return all
+}
+
+// compare returns the lines that differ between two texts, with a few around them.
+func compare(old, now string) (lines []Line, added, removed int, cut bool) {
+	all := aligned(split(old), split(now))
 	near := make([]bool, len(all))
 	for i, x := range all {
 		if x.Kind == " " {
@@ -64,7 +66,7 @@ func compare(old, now string) (lines []Line, added, removed int, cut bool) {
 		}
 		lines = append(lines, x)
 	}
-	if gap || endA+around < len(a) {
+	if gap {
 		lines = append(lines, Line{Kind: "…"})
 	}
 	return lines, added, removed, cut

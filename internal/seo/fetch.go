@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -143,6 +144,32 @@ func standIns(ctx context.Context, lookup func(context.Context, string, string) 
 	return out
 }
 
+// outsideName refuses a host that this computer knows to be inside. It is for requests that a proxy sends on, where the
+// address of the connection is that of the proxy.
+func outsideName(ctx context.Context, host string, lookup func(context.Context, string, string) ([]netip.Addr, error)) error {
+	addrs := []netip.Addr{}
+	if a, err := netip.ParseAddr(host); err == nil {
+		addrs = append(addrs, a)
+	} else if !strings.Contains(strings.TrimSuffix(host, "."), ".") {
+		return errInside
+	} else if addrs, err = lookup(ctx, "ip", host); err != nil {
+		return nil // only the proxy knows the name
+	}
+	var stands []netip.Prefix
+	for _, a := range addrs {
+		if a = a.Unmap(); outside(a) {
+			continue
+		}
+		if stands == nil {
+			stands = append(standIns(ctx, lookup), netip.Prefix{})
+		}
+		if !slices.ContainsFunc(stands, func(p netip.Prefix) bool { return p.Contains(a) }) {
+			return errInside
+		}
+	}
+	return nil
+}
+
 type proxiedKey struct{}
 
 func proxied(ctx context.Context) bool { on, _ := ctx.Value(proxiedKey{}).(bool); return on }
@@ -165,6 +192,9 @@ func (r *reader) get(ctx context.Context, at *url.URL) (*answer, error) {
 			return nil, err
 		}
 		if through, err := http.ProxyFromEnvironment(req); err == nil && through != nil {
+			if err := outsideName(ctx, out.at.Hostname(), net.DefaultResolver.LookupNetIP); err != nil {
+				return nil, err
+			}
 			req = req.WithContext(context.WithValue(ctx, proxiedKey{}, true))
 		}
 		req.Header.Set("User-Agent", userAgent)
@@ -190,6 +220,9 @@ func (r *reader) get(ctx context.Context, at *url.URL) (*answer, error) {
 		}
 		if out.cut = len(body) > maxBody; out.cut {
 			body = body[:maxBody]
+			for n := 0; n < utf8.UTFMax-1 && !utf8.Valid(body[len(body)-min(len(body), utf8.UTFMax):]); n++ {
+				body = body[:len(body)-1] // the cut went through a letter
+			}
 		}
 		out.status, out.header, out.body, out.took = resp.StatusCode, resp.Header, body, r.now().Sub(began)
 		return out, nil

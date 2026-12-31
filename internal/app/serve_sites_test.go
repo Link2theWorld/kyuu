@@ -96,7 +96,21 @@ func TestAnAIChangesASiteOnlyAfterTheYes(t *testing.T) {
 	if now() != before {
 		t.Fatal("the folder changed before the yes")
 	}
-	if err := d.ApplySite(t.Context(), site, []string{"index.html"}, "me"); err != nil || now() != "<title>Shop</title>" {
+	// The changes wait through a restart, and only what the person saw is written.
+	d.Close()
+	d = start()
+	if work, err = d.Work(site); err != nil || len(work.Changes) != 1 || work.Seal == "" {
+		t.Fatalf("after a restart %+v, %v", work, err)
+	}
+	for _, c := range []struct {
+		seal  string
+		files []string
+	}{{"", []string{"index.html"}}, {"other", []string{"index.html"}}, {work.Seal, nil}, {work.Seal, []string{"index.html", "more.html"}}} {
+		if err := d.ApplySite(t.Context(), site, c.seal, c.files, "me"); err == nil || now() != before {
+			t.Fatalf("%+v: applied %v, page %q", c, err, now())
+		}
+	}
+	if err := d.ApplySite(t.Context(), site, work.Seal, []string{"index.html"}, "me"); err != nil || now() != "<title>Shop</title>" {
 		t.Fatalf("applied %v, page %q", err, now())
 	}
 

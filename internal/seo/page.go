@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"html"
 	"net/url"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // page is what a program without JavaScript finds in a page.
@@ -26,14 +29,15 @@ type page struct {
 	images      int
 	noAlt       int
 	links       []*url.URL
-	data        []string // types in the structured data
-	badData     int      // blocks of structured data that cannot be read
-	named       bool     // structured data gives the name of the site
-	dates       bool     // it says when it was written or changed
-	text        int      // letters that a person can read
-	words       string   // the beginning of them
-	scripts     int      // script files and blocks
-	emptyRoot   bool     // the element that a script fills is empty
+	badData     int    // blocks of structured data that cannot be read
+	named       bool   // structured data gives the name of the site
+	dates       bool   // it says when it was written or changed
+	text        int    // letters that a person can read
+	words       string // the beginning of them
+	scripts     int    // script files and blocks
+	emptyRoot   bool   // the element that a script fills is empty
+	para        bool   // it has a paragraph with something in it
+	refresh     string // where it leads by itself, at once
 	icon        bool
 }
 
@@ -59,7 +63,14 @@ func parse(raw string, at *url.URL) *page {
 		held  strings.Builder
 		title bool
 		root  = -1 // where the element that a script fills begins in the text
+		of    string
+		deep  int // elements of its kind that are open in it
+		para  = -1
 	)
+	rootEnds := func() {
+		p.emptyRoot = p.emptyRoot || squash(text.String()[root:]) == ""
+		root = -1
+	}
 	write := func(s string) {
 		if s = html.UnescapeString(s); in != "" {
 			held.WriteString(s)
@@ -101,9 +112,14 @@ func parse(raw string, at *url.URL) *page {
 				in = ""
 				held.Reset()
 			}
-			if root >= 0 && (t.name == "div" || t.name == "main") {
-				p.emptyRoot = p.emptyRoot || squash(text.String()[root:]) == ""
-				root = -1
+			if t.name == "p" && para >= 0 {
+				p.para = p.para || letters(text.String()[para:]) >= 10
+				para = -1
+			}
+			if root >= 0 && t.name == of {
+				if deep--; deep == 0 {
+					rootEnds()
+				}
 			}
 			continue
 		}
@@ -125,26 +141,72 @@ func parse(raw string, at *url.URL) *page {
 			held.Reset()
 		case "h2", "h3":
 			p.headings++
+		case "p":
+			para = text.Len()
 		case "div", "main":
 			if root < 0 && slices.Contains(roots, t.attr["id"]) {
-				root = text.Len()
+				root, of, deep = text.Len(), t.name, 1
+			} else if root >= 0 && t.name == of {
+				deep++
 			}
 		default:
 			p.head(t)
 		}
 	}
-	all := squash(text.String())
-	for _, r := range all {
-		switch {
-		case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul):
-			p.text += 2 // it says as much as a few letters
-		case unicode.IsLetter(r) || unicode.IsNumber(r):
-			p.text++
-		}
+	if root >= 0 {
+		rootEnds()
 	}
-	p.words = firstRunes(all, 400)
+	all := squash(text.String())
+	p.text, p.words = letters(all), firstRunes(all, 400)
 	return p
 }
+
+func letters(text string) int {
+	n := 0
+	for _, r := range text {
+		switch {
+		case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul):
+			n += 2 // it says as much as a few letters
+		case unicode.IsLetter(r) || unicode.IsNumber(r):
+			n++
+		}
+	}
+	return n
+}
+
+// legible returns a page as text. The letters of a page that is not in UTF-8 become others, each always the same one: the
+// page can be judged, and foreign says that nothing of it can be shown.
+func legible(raw []byte) (text string, foreign bool) {
+	if utf8.Valid(raw) {
+		return string(raw), false
+	}
+	var out strings.Builder
+	bad := 0
+	for i := 0; i < len(raw); {
+		r, n := utf8.DecodeRune(raw[i:])
+		if r != utf8.RuneError || n > 1 {
+			out.WriteRune(r)
+			i += n
+			continue
+		}
+		bad++
+		first, second := rune(raw[i]&0x7f), rune(0)
+		if i++; i < len(raw) && raw[i] >= 0x40 {
+			second = rune(raw[i] & 0x7f)
+			i++
+		}
+		out.WriteRune(0x4e00 + first<<7 + second)
+	}
+	if bad < 4 { // a broken letter in a page that is in UTF-8
+		return strings.ToValidUTF8(string(raw), ""), false
+	}
+	return out.String(), true
+}
+
+// at most this many seconds, as search engines count it as a redirect
+const atOnceSeconds = 5
+
+var refreshTo = regexp.MustCompile(`(?i)^\s*(\d+)(?:\.\d*)?\s*[;,]\s*(?:url\s*=\s*)?["']?([^"']+)`)
 
 func (p *page) head(t tag) {
 	switch t.name {
@@ -157,6 +219,11 @@ func (p *page) head(t tag) {
 				p.og[of] = content
 			}
 			p.dates = p.dates || strings.HasPrefix(of, "article:") && strings.HasSuffix(of, "_time")
+		}
+		if m := refreshTo.FindStringSubmatch(content); m != nil && strings.EqualFold(t.attr["http-equiv"], "refresh") {
+			if n, err := strconv.Atoi(m[1]); err == nil && n <= atOnceSeconds {
+				p.refresh = strings.TrimSpace(m[2])
+			}
 		}
 		switch name {
 		case "description":
@@ -223,29 +290,12 @@ func (p *page) dataTypes(data any, depth int) {
 			p.dataTypes(x, depth+1)
 		}
 	case map[string]any:
-		switch kind := v["@type"].(type) {
-		case string:
-			p.addType(kind)
-		case []any:
-			for _, x := range kind {
-				if s, ok := x.(string); ok {
-					p.addType(s)
-				}
-			}
-		}
 		p.dates = p.dates || v["datePublished"] != nil || v["dateModified"] != nil
 		name, _ := v["name"].(string)
 		p.named = p.named || name != "" && v["url"] != nil && v["@type"] == "WebSite"
 		for _, x := range v {
 			p.dataTypes(x, depth+1)
 		}
-	}
-}
-
-func (p *page) addType(kind string) {
-	kind = kind[strings.LastIndexAny(kind, "/:")+1:]
-	if len(kind) < 60 && !slices.Contains(p.data, kind) {
-		p.data = append(p.data, kind)
 	}
 }
 

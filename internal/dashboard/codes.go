@@ -66,6 +66,7 @@ const (
 	CodeNoCoder         = "no_coder"         // neither Claude Code nor Codex can be started
 	CodeOtherSite       = "other_site"       // nothing in the folder names the website
 	CodeFilesChanged    = "files_changed"    // the source code is no longer the one that the AI began with
+	CodeWorkChanged     = "work_changed"     // the AI did something else since the person looked
 )
 
 // CodedError is a failure that the page can explain. Err stays the text for API clients.

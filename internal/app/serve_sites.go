@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,9 +46,10 @@ type siteDesk struct {
 	coder   func(engine string) (llm.Client, error)
 	changed func()
 
-	mu    sync.Mutex
-	wg    sync.WaitGroup
-	sites map[string]*siteState
+	mu      sync.Mutex
+	wg      sync.WaitGroup
+	sites   map[string]*siteState
+	closing bool
 }
 
 type siteState struct {
@@ -85,6 +85,7 @@ func (d *siteDesk) load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	codecopy.Sweep()
 	d.sites = make(map[string]*siteState, len(list))
 	for _, c := range list {
 		s := &siteState{SiteSearch: dashboard.SiteSearch{Folder: c.Folder}}
@@ -100,9 +101,47 @@ func (d *siteDesk) load(ctx context.Context) error {
 				s.applied, s.Fix = &a, a.fix()
 			}
 		}
+		d.reopen(c.Site, s)
 		d.sites[c.Site] = s
 	}
 	return nil
+}
+
+func (d *siteDesk) draftDir(site string) string { return filepath.Join(d.dir, site, "draft") }
+
+// keep writes down what the work on a site has come to, so that it is there after a restart.
+func (d *siteDesk) keep(site string, s *siteState) error {
+	dir := d.draftDir(site)
+	if s.draft != nil {
+		if err := s.draft.Keep(dir); err != nil {
+			return err
+		}
+	} else if err := errors.Join(os.RemoveAll(dir), os.MkdirAll(dir, 0o700)); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(s.Fix)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "fix.json"), raw, 0o600)
+}
+
+// reopen reads what keep wrote.
+func (d *siteDesk) reopen(site string, s *siteState) {
+	raw, err := os.ReadFile(filepath.Join(d.draftDir(site), "fix.json"))
+	var fix dashboard.SiteFix
+	if err != nil || json.Unmarshal(raw, &fix) != nil {
+		return
+	}
+	if fix.State == dashboard.FixReady {
+		draft, err := codecopy.OpenDraft(d.draftDir(site))
+		if err != nil {
+			log.Printf("[sites] the changes for %s cannot be read: %v", site, err)
+			return
+		}
+		s.draft = draft
+	}
+	s.Fix = &fix
 }
 
 // sample is what the sample data shows of a site.
@@ -127,9 +166,10 @@ func (d *siteDesk) sample() {
 	d.sites = map[string]*siteState{r.Site: {SiteSearch: dashboard.SiteSearch{Report: r}}}
 }
 
-// Close ends the work. What an AI changed and nobody applied is gone with its copy.
+// Close ends the work. The changes that wait for a person stay.
 func (d *siteDesk) Close() {
 	d.mu.Lock()
+	d.closing = true
 	for _, s := range d.sites {
 		if s.stop != nil {
 			s.stop()
@@ -137,18 +177,15 @@ func (d *siteDesk) Close() {
 	}
 	d.mu.Unlock()
 	d.wg.Wait()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, s := range d.sites {
-		s.dropDraft()
-	}
 }
 
-func (s *siteState) dropDraft() {
+// dropDraft deletes the changes that nobody applied.
+func (d *siteDesk) dropDraft(site string, s *siteState) {
 	if s.draft != nil {
 		_ = s.draft.Close()
 		s.draft = nil
 	}
+	_ = os.RemoveAll(d.draftDir(site))
 }
 
 func (s *siteState) copy() dashboard.SiteSearch {
@@ -189,47 +226,13 @@ func (d *siteDesk) Work(site string) (dashboard.SiteWork, error) {
 	if err != nil {
 		return out, err
 	}
+	if out.Seal, err = s.draft.Seal(); err != nil {
+		return out, err
+	}
 	for _, c := range changes {
 		out.Changes = append(out.Changes, dashboard.SiteChange{Change: c, Look: lookFirst(c, site)})
 	}
 	return out, nil
-}
-
-var (
-	hostIn = regexp.MustCompile(`(?i)(?:https?:)?//([a-z0-9-]+(?:\.[a-z0-9-]+)+)`)
-	// Names that stand in every page about these things and load nothing.
-	plainHosts = []string{"schema.org", "www.schema.org", "www.w3.org", "ogp.me", "www.sitemaps.org", "www.google.com"}
-)
-
-// lookFirst says why a person should look at a change before the others.
-func lookFirst(c codecopy.Change, site string) []string {
-	var out []string
-	had := map[string]bool{}
-	for _, l := range c.Lines {
-		if l.Kind != "+" {
-			for _, m := range hostIn.FindAllStringSubmatch(l.Text, -1) {
-				had[strings.ToLower(m[1])] = true
-			}
-		}
-	}
-	for _, l := range c.Lines {
-		if l.Kind != "+" {
-			continue
-		}
-		for _, m := range hostIn.FindAllStringSubmatch(l.Text, -1) {
-			host := strings.ToLower(m[1])
-			if own := host == site || strings.HasSuffix(host, "."+site); !own && !had[host] && !slices.Contains(plainHosts, host) && !slices.Contains(out, "outside") {
-				out = append(out, "outside")
-			}
-		}
-	}
-	if c.Removed > siteMuchGone {
-		out = append(out, "removes")
-	}
-	if c.Cut {
-		out = append(out, "cut")
-	}
-	return out
 }
 
 func siteBusy() error {
@@ -295,9 +298,9 @@ func (d *siteDesk) ForgetSite(ctx context.Context, site string) error {
 	if err := d.st.DropSiteCheck(ctx, site); err != nil {
 		return err
 	}
-	s.dropDraft()
+	d.dropDraft(site, s)
 	delete(d.sites, site)
-	return nil
+	return os.RemoveAll(filepath.Join(d.dir, site))
 }
 
 /* ---------- The work of the AI ---------- */
@@ -332,14 +335,14 @@ func (d *siteDesk) FixSite(ctx context.Context, req dashboard.SiteFixRequest) er
 	if err != nil {
 		return err
 	}
-	s.dropDraft()
+	d.dropDraft(req.Site, s)
 	runCtx, stop := context.WithTimeout(d.ctx, siteFixTime)
 	s.draft, s.stop, s.Folder = draft, stop, draft.Root
 	s.Fix = &dashboard.SiteFix{State: dashboard.FixRunning, Engine: req.Engine, At: d.now().UTC().Format(time.RFC3339)}
 	d.wg.Go(func() {
 		defer stop()
 		said, err := d.run(runCtx, s, client, brief, firstNonEmpty(pageLanguage[req.Lang], "English"))
-		d.finish(s, said, err)
+		d.finish(req.Site, s, said, err)
 	})
 	return nil
 }
@@ -437,7 +440,7 @@ func (d *siteDesk) step(s *siteState, tool string, args map[string]any, err erro
 	s.Fix.Steps = s.Fix.Steps[max(0, len(s.Fix.Steps)-siteSteps):]
 }
 
-func (d *siteDesk) finish(s *siteState, said string, runErr error) {
+func (d *siteDesk) finish(site string, s *siteState, said string, runErr error) {
 	d.mu.Lock()
 	s.stop = nil
 	s.Fix.Said, s.Fix.Steps = said, nil
@@ -452,7 +455,9 @@ func (d *siteDesk) finish(s *siteState, said string, runErr error) {
 		s.Fix.State = dashboard.FixReady
 	case runErr != nil || err != nil:
 		s.Fix.State, s.Fix.Why = dashboard.FixFailed, "ai"
-		if errors.Is(runErr, context.Canceled) {
+		if d.ctx.Err() != nil || d.closing {
+			s.Fix.Why = "restart"
+		} else if errors.Is(runErr, context.Canceled) {
 			s.Fix.Why = "stopped"
 		} else if errors.Is(runErr, context.DeadlineExceeded) {
 			s.Fix.Why = "late"
@@ -464,7 +469,10 @@ func (d *siteDesk) finish(s *siteState, said string, runErr error) {
 		s.Fix.State = dashboard.FixNothing
 	}
 	if s.Fix.State != dashboard.FixReady {
-		s.dropDraft()
+		d.dropDraft(site, s)
+	}
+	if err := d.keep(site, s); err != nil {
+		log.Printf("[sites] what the AI did for %s is gone after a restart: %v", site, err)
 	}
 	d.mu.Unlock()
 	d.changed()
@@ -505,38 +513,56 @@ func (d *siteDesk) let(s *siteState, change func()) {
 	}
 }
 
-func (d *siteDesk) ApplySite(_ context.Context, site string, files []string, actor string) error {
+// ApplySite writes the files into the folder of the person. seal is that of the changes that they saw.
+func (d *siteDesk) ApplySite(_ context.Context, site, seal string, files []string, actor string) error {
+	if len(files) == 0 {
+		return errors.New("no file was chosen")
+	}
 	s, err := d.hold(site, dashboard.FixReady)
 	if err != nil {
 		return err
 	}
-	done, err := d.apply(s, site, files, actor)
+	done, err := d.apply(s, site, seal, files, actor)
 	d.let(s, func() {
 		if err == nil {
-			s.dropDraft()
+			d.dropDraft(site, s)
+			d.forgetApplied(s) // of an earlier work, to which there is no way back any more
 			s.applied, s.Fix = done, done.fix()
 		}
 	})
 	return err
 }
 
-func (d *siteDesk) apply(s *siteState, site string, files []string, actor string) (*siteApplied, error) {
+// forgetApplied deletes the files that Undo needs.
+func (d *siteDesk) forgetApplied(s *siteState) {
+	if s.applied != nil && filepath.Dir(filepath.Dir(s.applied.Keep)) == filepath.Clean(d.dir) {
+		_ = os.RemoveAll(s.applied.Keep)
+	}
+	s.applied = nil
+}
+
+func (d *siteDesk) apply(s *siteState, site, seal string, files []string, actor string) (*siteApplied, error) {
 	changes, err := s.draft.Changes()
 	if err != nil {
 		return nil, err
+	}
+	if now, err := s.draft.Seal(); err != nil {
+		return nil, err
+	} else if now != seal {
+		return nil, &dashboard.CodedError{Code: dashboard.CodeWorkChanged, Err: errors.New("these are not the changes that the person saw")}
 	}
 	now := d.now().UTC()
 	done := &siteApplied{Folder: s.draft.Root, Engine: s.Fix.Engine, At: now, Keep: filepath.Join(d.dir, site, now.Format("20060102-150405"))}
 	wanted := make(map[string]bool)
 	for _, c := range changes {
-		if len(files) == 0 || slices.Contains(files, c.File) {
+		if slices.Contains(files, c.File) {
 			wanted[c.File] = true
 			done.Lines[0] += c.Added
 			done.Lines[1] += c.Removed
 		}
 	}
-	if len(wanted) == 0 {
-		return nil, errors.New("no file was chosen")
+	if len(wanted) < len(files) {
+		return nil, errors.New("not all of the files are among the changes")
 	}
 	if err := os.MkdirAll(done.Keep, 0o700); err != nil {
 		return nil, err
@@ -573,12 +599,13 @@ func (d *siteDesk) DropSite(site string) error {
 	}
 	d.let(s, func() {
 		if err == nil {
-			s.dropDraft()
+			d.dropDraft(site, s)
 			if s.Fix.State != dashboard.FixApplied && s.applied != nil {
 				s.Fix = s.applied.fix() // of an earlier work
 				return
 			}
-			s.Fix, s.applied = nil, nil
+			d.forgetApplied(s)
+			s.Fix = nil
 		}
 	})
 	return err
@@ -599,8 +626,10 @@ func (d *siteDesk) UndoSite(_ context.Context, site, actor string) error {
 		if err != nil {
 			return
 		}
-		s.applied, s.Fix = nil, nil
-		if len(left) > 0 {
+		if s.Fix = nil; len(left) == 0 {
+			d.forgetApplied(s)
+		} else {
+			s.applied = nil
 			s.Fix = &dashboard.SiteFix{State: dashboard.FixUndone, At: d.now().UTC().Format(time.RFC3339), Left: left}
 		}
 	})
