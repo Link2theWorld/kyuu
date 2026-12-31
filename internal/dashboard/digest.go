@@ -20,6 +20,8 @@ const (
 	maxDigestTitles = 3  // on its line
 	maxDigestNames  = 4  // as on the pages
 	maxDigestOpen   = 5000
+
+	loginsReach = 15 * 24 * time.Hour // a server tells of the logins of 14 days
 )
 
 // DigestFacts is what a daily summary says. It counts as the pages do.
@@ -186,9 +188,22 @@ func (s *Server) Digest(ctx context.Context, since, until time.Time, open []stri
 	}
 	f.Waiting = requestsOf(home.Blocking)
 
+	// A time after until is of a clock that was ahead.
+	within := func(t time.Time) bool { return !t.Before(since) && !t.After(until) }
+	uses, err := s.cfg.Store.ListTrapEvents(ctx, store.TrapEventFilter{Tier: core.TrapTierInternal, ExcludeSelfTest: true, Brief: true, Since: since.Add(-loginsReach), Until: until})
+	if err != nil {
+		return f, nil, err
+	}
+	news := make(map[string]bool) // the intrusions that the last summary could not know of
+	for _, ev := range uses {
+		if _, _, id, used := DecoyUse(ev, core.IssuedTrap{}); used && within(noticedAt(ev)) {
+			f.DecoysUsed++
+			news[id] = true
+		}
+	}
 	for _, x := range home.Incidents {
 		at, _ := time.Parse(time.RFC3339, x.At)
-		if x.Handled && !at.After(since) {
+		if x.Handled && !at.After(since) && !slices.ContainsFunc(x.Intrusions, func(id string) bool { return news[id] }) {
 			continue
 		}
 		in := DigestIntrusion{Handled: x.Handled}
@@ -198,8 +213,6 @@ func (s *Server) Digest(ctx context.Context, since, until time.Time, open []stri
 		f.Intrusions = append(f.Intrusions, in)
 	}
 
-	// A time after until is of a clock that was ahead.
-	within := func(t time.Time) bool { return !t.Before(since) && !t.After(until) }
 	was := make(map[string]bool, len(open))
 	for _, id := range open {
 		was[id] = true
@@ -280,18 +293,24 @@ func (s *Server) Digest(ctx context.Context, since, until time.Time, open []stri
 			f.Edge, f.EdgeMin = f.Edge+sum.Stopped, f.EdgeMin || sum.Capped
 		}
 	}
-	events, err := s.cfg.Store.ListTrapEvents(ctx, store.TrapEventFilter{ExcludeSelfTest: true, Brief: true, Since: since, Until: until})
+	events, err := s.cfg.Store.ListTrapEvents(ctx, store.TrapEventFilter{Tier: core.TrapTierExternal, Kind: core.TrapEventRecon, ExcludeSelfTest: true, Brief: true, Since: since, Until: until})
 	if err != nil {
 		return f, nil, err
 	}
 	for _, ev := range events {
-		if _, _, _, used := DecoyUse(ev, core.IssuedTrap{}); used {
-			f.DecoysUsed++
-		} else if !ev.PublicScanner && ev.Tier == core.TrapTierExternal && ev.Kind == core.TrapEventRecon {
+		if !ev.PublicScanner {
 			f.Decoys++
 		}
 	}
 	return f, append([]string{}, now[:min(len(now), maxDigestOpen)]...), nil
+}
+
+// noticedAt returns when KYUU knew of the use of a decoy. The use of a fake login shows only when KYUU reads the log.
+func noticedAt(ev core.TrapTriggerEvent) time.Time {
+	if at, err := time.Parse(time.RFC3339Nano, ev.Headers[core.LoginNoticedHeader]); err == nil {
+		return at
+	}
+	return ev.TriggeredAt
 }
 
 // requestsOf counts what waits for a person as the page does: an attack that one answer decides is one.

@@ -13,6 +13,7 @@ const (
 const (
 	LoginSeenOnHeader     = "kyuu.seen_on"     // the server where the login was tried
 	LoginFromServerHeader = "kyuu.from_server" // the server that the login came from, when the owner has it
+	LoginNoticedHeader    = "kyuu.noticed_at"  // when KYUU read of it, which is minutes to days after the login
 )
 
 // LoginDecoy is a file on Server with a login for PointsTo. The account never existed, so whoever names it there read the

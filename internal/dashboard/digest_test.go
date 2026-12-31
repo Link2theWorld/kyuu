@@ -9,6 +9,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/traps"
 	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
@@ -71,6 +72,31 @@ func TestDigestOfWhatWasNotReadIsNotGoodNews(t *testing.T) {
 	}
 	if title := f.Title(wording.Chinese); title != "小结：KYUU 停了 8 小时" {
 		t.Errorf("after a night in which KYUU was off: %s", title)
+	}
+}
+
+// KYUU reads of a login after it happened. The next summary counts it, also when the last one was made in between and
+// somebody has dealt with it since, and no summary counts it twice.
+func TestDigestCountsAFakeLoginOnce(t *testing.T) {
+	st, chat := openEmptyStore(t), &stubChat{}
+	since := fixedNow.Add(-12 * time.Hour)
+	if err := st.SaveTrap(context.Background(), core.IssuedTrap{ID: "decoy", TokenID: "token", PluginID: traps.PluginIDLogin, Tier: core.TrapTierInternal, TargetID: "tokyo", Host: "tokyo", CreatedAt: since}); err != nil {
+		t.Fatal(err)
+	}
+	use := func(id, ip string, at, noticed time.Time) {
+		t.Helper()
+		if err := st.RecordTrapEvent(context.Background(), core.TrapTriggerEvent{ID: id, TrapID: "decoy", TokenID: "token", Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion, Host: "tokyo", SourceIP: ip, TriggeredAt: at,
+			Headers: map[string]string{core.LoginSeenOnHeader: "paris", core.LoginNoticedHeader: noticed.Format(time.RFC3339Nano)}}); err != nil {
+			t.Fatal(err)
+		}
+		chat.steps[dashboard.IntrusionID("tokyo", ip)] = dashboard.IntrusionProgress{Done: [4]bool{true, true, true, true}, UpdatedAt: noticed.Add(time.Minute)}
+	}
+	chat.steps = make(map[string]dashboard.IntrusionProgress)
+	use("before", "203.0.113.8", since.Add(-time.Hour), since.Add(-59*time.Minute))
+	use("late", "203.0.113.9", since.Add(-time.Minute), since.Add(time.Minute))
+	f, _ := digestOf(t, dashboard.Config{Store: st, Chat: chat, Now: func() time.Time { return fixedNow }}, since, []string{})
+	if f.DecoysUsed != 1 || f.Decoys != 0 || f.Unhandled() != 0 || len(f.Intrusions) != 1 || !slices.Equal(f.Intrusions[0].Servers, []string{"tokyo"}) {
+		t.Errorf("%+v", f)
 	}
 }
 

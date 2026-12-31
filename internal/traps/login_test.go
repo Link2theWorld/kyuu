@@ -52,7 +52,7 @@ func TestLoginTriedIsAnIntrusion(t *testing.T) {
 		t.Fatalf("%d alerts", len(got))
 	}
 	ev := got[0].Event
-	if !ev.SourceVerified || ev.SourceIP != "203.0.113.9" || ev.Host != "tokyo" || ev.Headers[core.LoginSeenOnHeader] != "paris" || !ev.TriggeredAt.Equal(at) {
+	if !ev.SourceVerified || ev.SourceIP != "203.0.113.9" || ev.Host != "tokyo" || ev.Headers[core.LoginSeenOnHeader] != "paris" || ev.Headers[core.LoginNoticedHeader] == "" || !ev.TriggeredAt.Equal(at) {
 		t.Errorf("event %+v", ev)
 	}
 	if !strings.Contains(got[0].IntelBrief, "\nDecoy: fake SSH login · tried on paris\n") {

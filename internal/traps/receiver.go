@@ -797,7 +797,7 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 		ev.Headers[core.InferenceEventHeader] = ec.inference
 	}
 	if ec.login != nil {
-		ev.Headers = map[string]string{core.LoginSeenOnHeader: ec.login.SeenOn}
+		ev.Headers = map[string]string{core.LoginSeenOnHeader: ec.login.SeenOn, core.LoginNoticedHeader: now.UTC().Format(time.RFC3339Nano)}
 		if ec.login.FromServer != "" {
 			ev.Headers[core.LoginFromServerHeader] = ec.login.FromServer
 		}

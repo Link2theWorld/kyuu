@@ -226,7 +226,7 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		"dlEdge":      {"Cloudflare 拦下 {n} 次访问", "Cloudflare stopped {n} request{s}", "Cloudflare가 막은 요청 {n}건", "Cloudflare が止めたアクセス {n} 件"},
 		"dlEdgeMin":   {"Cloudflare 至少拦下 {n} 次访问", "Cloudflare stopped at least {n} request{s}", "Cloudflare가 막은 요청 {n}건 이상", "Cloudflare が止めたアクセス {n} 件以上"},
 		"dlDecoy":     {"诱饵被碰 {n} 次", "Decoys touched {n} time{s}", "미끼 접촉 {n}회", "おとりへの接触 {n} 回"},
-		"dlDecoyUsed": {"诱饵里的假钥匙被用了 {n} 次", "Fake keys from decoys used {n} time{s}", "미끼의 가짜 키 사용 {n}회", "おとりの偽の鍵の使用 {n} 回"},
+		"dlDecoyUsed": {"诱饵被用了 {n} 次", "Decoys used {n} time{s}", "미끼 사용 {n}회", "おとりの使用 {n} 回"},
 		"dlOff":       {"KYUU 停了 {long}，这段时间没有防护", "KYUU was off for {long}. Nothing was protected then", "KYUU가 {long} 동안 멈춰 보호하지 못했습니다", "KYUU は {long}停止し、その間は防御していませんでした"},
 		"dlNone":      {"查过 {n} 台服务器，没有发现新问题", "{n} server{s} checked, nothing new found", "서버 {n}대 점검, 새 문제 없음", "サーバー {n} 台を確認、新しい問題なし"},
 		"dlOpen":      {"以前的告警还有 {n} 条没处理", "{n} earlier alert{s} still open", "이전 경고 {n}건이 남아 있음", "以前のアラートが {n} 件未対応"},
