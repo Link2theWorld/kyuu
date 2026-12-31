@@ -858,6 +858,7 @@ dialog .abuse-letter { max-height: 32vh; overflow: auto; padding: 14px 16px; bor
   .nav a:is([href="/levels"], .to-settings) { display: none; }
   .top .to-settings { display: inline-flex; }
   .setting { flex-wrap: wrap; }
+  a.setting { flex-wrap: nowrap; }
   .setting > .segs { flex: 0 1 auto; flex-wrap: wrap; }
   .setting > div:not(.segs) { flex-basis: calc(100% - 66px); }
   .more-link[href="/levels"] { display: flex; gap: 10px; min-height: 48px; }
