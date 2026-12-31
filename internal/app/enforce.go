@@ -329,9 +329,19 @@ func (r *enforcementRuntime) processFindings(ctx context.Context, findings []cor
 	return r.enforcer.Process(ctx, containment.CandidatesFromFindings(findings, r.candidateContext(ctx)))
 }
 
+// without marks the blocks on servers that said that they have no firewall tool: nobody is asked about those.
+func (r *enforcementRuntime) without(ctx context.Context, cands []containment.Candidate) []containment.Candidate {
+	for i, c := range cands {
+		if c.Began != "" && c.TargetID != "" && r.enforcer.NoFirewall(ctx, c.TargetID) {
+			cands[i].NoFirewall = true
+		}
+	}
+	return cands
+}
+
 // processIntrusion handles one decoy event.
 func (r *enforcementRuntime) processIntrusion(ctx context.Context, alert core.IntrusionAlert) (containment.EnforcementReport, error) {
-	cands := containment.CandidatesFromIntrusion(alert, r.candidateContext(ctx))
+	cands := r.without(ctx, containment.CandidatesFromIntrusion(alert, r.candidateContext(ctx)))
 	if len(cands) > 0 && alert.Trap.PluginID != traps.PluginIDLogin {
 		at := alert.Event.TriggeredAt
 		before, err := r.store.ListTrapEvents(ctx, store.TrapEventFilter{TrapID: alert.Trap.ID, Since: at.Add(-containment.OneUse), Until: at, Brief: true})

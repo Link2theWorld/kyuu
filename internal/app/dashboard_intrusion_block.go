@@ -83,7 +83,7 @@ func (c *dashboardChat) blocksFor(ctx context.Context, alerts []core.IntrusionAl
 	for i := range alerts { // The store leaves this out, and the request would call the address unverified.
 		alerts[i].Event.SourceVerified = verified[alerts[i].Event.ID]
 	}
-	cands := containment.CandidatesFromUses(alerts, c.cfg.EnforceRT.candidateContext(ctx))
+	cands := c.cfg.EnforceRT.without(ctx, containment.CandidatesFromUses(alerts, c.cfg.EnforceRT.candidateContext(ctx)))
 	for i := range cands {
 		cands[i].Past = true
 	}
