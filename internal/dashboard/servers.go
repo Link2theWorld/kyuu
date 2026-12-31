@@ -163,7 +163,8 @@ func (s *Server) handleAPIServers(w http.ResponseWriter, r *http.Request) {
 			s.writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		entry, about, prepare := "dashboard.server.connect", req.Host, s.cfg.Servers.ConnectServer
+		host := req.Host[strings.LastIndexByte(req.Host, '@')+1:] // some type root:password@server
+		entry, about, prepare := "dashboard.server.connect", host, s.cfg.Servers.ConnectServer
 		if strings.HasSuffix(r.URL.Path, "/blocking") {
 			entry, about, prepare = "dashboard.server.blocking", req.ID, s.cfg.Servers.AllowBlocking
 		}

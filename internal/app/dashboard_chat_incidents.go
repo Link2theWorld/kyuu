@@ -232,16 +232,22 @@ func chatGroup(topic string) string {
 }
 
 // about returns the incident that the conversation of the run belongs to, if any.
-func (r *chatRun) about() string {
+func (r *chatRun) about(home dashboard.HomeResponse) string {
 	r.c.mu.Lock()
 	defer r.c.mu.Unlock()
-	if ch := r.c.findLocked(r.id); ch != nil {
-		id, _ := strings.CutPrefix(ch.Topic, incidentTopic)
-		if id != ch.Topic {
-			return id
-		}
+	ch := r.c.findLocked(r.id)
+	if ch == nil {
+		return ""
 	}
-	return ""
+	id, ok := strings.CutPrefix(ch.Topic, incidentTopic)
+	if !ok {
+		return ""
+	}
+	// An incident has the ID of its first attack, which can have become part of another one since.
+	if x, known := intrusionByID(home, id); known && x.Incident != "" {
+		return x.Incident
+	}
+	return id
 }
 
 // openAttacks returns the intrusions of an incident that nobody has dealt with, newest first.

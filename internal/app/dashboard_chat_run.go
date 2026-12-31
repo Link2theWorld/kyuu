@@ -301,7 +301,7 @@ func (r *chatRun) aiFailed(err error) {
 // the page shows.
 func (r *chatRun) route(ctx context.Context, home dashboard.HomeResponse) (topic string, work chatWork, answer string) {
 	if r.ai == nil {
-		return guessTopic(r.text, home, r.about()), guessWork(r.text, home), ""
+		return guessTopic(r.text, home, r.about(home)), guessWork(r.text, home), ""
 	}
 	r.thinks(llm.LevelRoute)
 	// The model that sorts the message is a small one, unless the AI has only one.
@@ -314,7 +314,7 @@ func (r *chatRun) route(ctx context.Context, home dashboard.HomeResponse) (topic
 			return "", work, ""
 		}
 		r.aiFailed(err)
-		return guessTopic(r.text, home, r.about()), guessWork(r.text, home), ""
+		return guessTopic(r.text, home, r.about(home)), guessWork(r.text, home), ""
 	}
 	r.usedAI, r.level = true, d.Level
 	if small && (llm.Judges(d.Answer) || d.Topic == dashboard.ChatTopicTop || d.Topic == dashboard.ChatTopicIntrusion) {
@@ -340,7 +340,7 @@ func (r *chatRun) route(ctx context.Context, home dashboard.HomeResponse) (topic
 		work = guessWork(r.text, home)
 	}
 	topic = d.Topic
-	if _, open := openIntrusion(home, r.about()); topic == dashboard.ChatTopicIntrusion && d.ID == "" && !open && r.canLook() {
+	if _, open := openIntrusion(home, r.about(home)); topic == dashboard.ChatTopicIntrusion && d.ID == "" && !open && r.canLook() {
 		// No decoy was used, but that does not say that nobody is in.
 		topic = dashboard.ChatTopicCheck
 		if len(work.tasks) == 0 {
@@ -368,7 +368,7 @@ var (
 	findingIDText  = regexp.MustCompile(`\b[0-9a-f]{8}\b`)
 )
 
-// guessTopic reads a message without AI.
+// guessTopic reads a message without AI. about is the incident that the conversation is about, if any.
 func guessTopic(text string, home dashboard.HomeResponse, about string) string {
 	for _, id := range findingIDText.FindAllString(strings.ToLower(text), -1) {
 		for _, a := range home.Alerts {
@@ -379,14 +379,20 @@ func guessTopic(text string, home dashboard.HomeResponse, about string) string {
 	}
 	switch {
 	case intrusionWords.MatchString(text):
-		if x, ok := openIntrusion(home, about); ok && fixWords.MatchString(text) {
+		if !fixWords.MatchString(text) {
+			return dashboard.ChatTopicIntrusion
+		}
+		if about != "" {
+			return dashboard.ChatTopicIncident + ":" + about
+		}
+		if x, ok := openIntrusion(home, ""); ok {
 			return dashboard.ChatTopicIntrusion + ":" + x.ID
 		}
 		return dashboard.ChatTopicIntrusion
 	case topWords.MatchString(text):
 		return dashboard.ChatTopicTop
 	case fixWords.MatchString(text):
-		if about != "" && len(openAttacks(home, about)) > 0 { // in the conversation about that incident
+		if about != "" { // the conversation is about that incident, also when it is dealt with
 			return dashboard.ChatTopicIncident + ":" + about
 		}
 		return dashboard.ChatTopicFix
@@ -442,7 +448,7 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 		}
 		out.Intrusions = append(out.Intrusions, llm.ChatIntrusion{ID: x.ID, Incident: x.Incident, Host: x.Host, IP: x.IP, At: chatTime(x.At), Handled: handled, TriedOn: x.SeenOn, FromServer: x.FromServer})
 	}
-	out.About = r.about()
+	out.About = r.about(home)
 	for _, in := range home.Incidents {
 		if len(in.Intrusions) > 1 {
 			out.Incidents = append(out.Incidents, llm.ChatIncident{ID: in.ID, Linked: in.Why})
@@ -575,7 +581,7 @@ func (r *chatRun) conclude(ctx context.Context, home dashboard.HomeResponse, mor
 /* ---------- Topics ---------- */
 
 func (r *chatRun) top(home dashboard.HomeResponse) {
-	x, open := openIntrusion(home, r.about())
+	x, open := openIntrusion(home, r.about(home))
 	switch {
 	case open:
 		r.sayIntrusion(x, home)
@@ -589,7 +595,7 @@ func (r *chatRun) top(home dashboard.HomeResponse) {
 }
 
 func (r *chatRun) intrusions(home dashboard.HomeResponse) {
-	if x, ok := openIntrusion(home, r.about()); ok {
+	if x, ok := openIntrusion(home, r.about(home)); ok {
 		r.sayIntrusion(x, home)
 		return
 	}

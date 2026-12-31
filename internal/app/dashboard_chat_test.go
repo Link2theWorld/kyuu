@@ -473,9 +473,14 @@ func TestGuessTopicInEveryLanguage(t *testing.T) {
 			}
 		}
 	}
-	home.Intrusions = []dashboard.HomeIntrusion{{ID: "use-1", Incident: "inc-1", Steps: make([]bool, 4)}}
-	if got := guessTopic("再处理一下", home, "inc-1"); got != dashboard.ChatTopicIncident+":inc-1" {
-		t.Errorf("in the conversation about an incident: %q", got)
+	home.Intrusions = []dashboard.HomeIntrusion{{ID: "use-2", Incident: "inc-2", Steps: make([]bool, 4)}, {ID: "use-1", Incident: "inc-1", Steps: make([]bool, 4)}}
+	for _, handled := range []bool{false, true} {
+		home.Intrusions[1].Steps = []bool{handled, handled, handled, handled}
+		for _, text := range []string{"再处理一下", "把这次入侵处理掉", "handle it"} {
+			if got := guessTopic(text, home, "inc-1"); got != dashboard.ChatTopicIncident+":inc-1" { // and not the other one
+				t.Errorf("%q in the conversation about an incident, handled %v: %q", text, handled, got)
+			}
+		}
 	}
 }
 
