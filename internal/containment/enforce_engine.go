@@ -855,10 +855,12 @@ func (e *Enforcer) sameRules(a, b Candidate) bool {
 	return a.Validate() == nil && a.Kind == b.Kind && reflect.DeepEqual(e.hostRequest(none, a, EnforceApply), e.hostRequest(none, b, EnforceApply))
 }
 
-// covers reports whether the stored action puts the rules of next on the same channels.
+// covers reports whether the stored action puts the rules of next on the same channels. One in effect can have let go of its
+// source at Cloudflare since, see letGoAtEdge.
 func (e *Enforcer) covers(rec core.EnforcementRecord, next Candidate) bool {
 	old, err := DecodeCandidate(rec)
-	return err == nil && e.sameRules(old, next) && (next.Block == nil || !next.Block.Edge || old.Block.Edge)
+	return err == nil && e.sameRules(old, next) && (next.Block == nil || !next.Block.Edge ||
+		old.Block.Edge && (!rec.Open() || !e.edgeEnabled() || throughEdge(rec) && !rec.EdgeEnds))
 }
 
 // join returns next with the channels of a waiting request, and whether both are the same action.
@@ -1045,8 +1047,9 @@ func (e *Enforcer) Reject(ctx context.Context, idOrPrefix, actor, channel string
 const endedManual = "manual"
 
 // Rollback reverts an action now. Until max_ttl has passed, KYUU does not take the same action again by itself. reason is
-// core.EndedMistake when the action was wrong. When it blocks a client at Cloudflare, the other actions let go of that client
-// there too: any one of them would keep it out of every website. On other servers they go on. The error is about this one.
+// core.EndedMistake when the action was wrong. When it keeps a client out at Cloudflare, also by the block of another action,
+// all of them let go of that client there: any one would keep it out of every website. On other servers they go on. The
+// error is about this one.
 func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor, reason string) (core.EnforcementRecord, error) {
 	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, idOrPrefix)
 	if err != nil {

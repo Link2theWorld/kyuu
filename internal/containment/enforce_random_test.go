@@ -580,7 +580,7 @@ func (p *play) happen(m move) {
 				if err == nil {
 					p.words[r.Key], p.over[r.ID] = w.clock().Add(MaxBlockTTL), true
 				}
-				if errors.Is(err, ErrEnforcementNotActive) || !slices.Contains(before[r.ID].Channels, LegEdge) {
+				if errors.Is(err, ErrEnforcementNotActive) || !throughEdge(before[r.ID]) {
 					return
 				}
 				for id, was := range before {

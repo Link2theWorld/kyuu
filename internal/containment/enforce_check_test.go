@@ -732,6 +732,19 @@ func TestSourceIsBlockedOnceAtCloudflare(t *testing.T) {
 		if only(h, b.ID, LegHost); len(h.edge.applied) != 1 || len(h.edge.revoked) != 1 {
 			t.Errorf("at Cloudflare: %v, gone %v", h.edge.applied, h.edge.revoked)
 		}
+		if h.e.covers(h.get(b.ID), blockCand("web-2", addr, true, true)) {
+			t.Error("whoever asks for a block at Cloudflare now hears that there is one")
+		}
+	})
+	t.Run("the second one undone", func(t *testing.T) {
+		h, a, b := two(t)
+		if _, err := h.e.Rollback(ctx, b.ID, "alice", core.EndedMistake); err != nil {
+			t.Fatal(err)
+		}
+		h.minute()
+		if only(h, a.ID, LegHost); len(h.edge.applied) != 1 || len(h.edge.revoked) != 1 {
+			t.Errorf("at Cloudflare: %v, gone %v", h.edge.applied, h.edge.revoked)
+		}
 	})
 	t.Run("only on the server", func(t *testing.T) {
 		h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{}, "web-1", "web-2")
@@ -752,6 +765,43 @@ func TestSourceIsBlockedOnceAtCloudflare(t *testing.T) {
 		}
 		if only(h, b.ID, LegHost, LegEdge); len(h.edge.applied) != 2 {
 			t.Errorf("asked of Cloudflare: %v", h.edge.applied)
+		}
+	})
+	t.Run("run out on a silent server", func(t *testing.T) {
+		h, a, b := two(t)
+		h.servers["web-1"].down = true
+		h.wait(23*time.Hour - time.Minute)
+		h.minute()
+		h.minute()
+		if only(h, b.ID, LegHost, LegEdge); len(h.edge.applied) != 2 || len(h.edge.revoked) != 1 {
+			t.Errorf("at Cloudflare: %v, gone %v, and %+v", h.edge.applied, h.edge.revoked, h.get(a.ID))
+		}
+	})
+	t.Run("the address is the owner's meanwhile", func(t *testing.T) {
+		h, _, b := two(t)
+		h.edge.fail, h.servers["web-2"].down = true, true
+		h.wait(23*time.Hour - time.Minute)
+		h.minute()
+		if _, err := h.e.AddOwner(ctx, addr, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		h.edge.fail = false
+		h.e = h.enforcer(ModeAuto, core.EnforcementRules{}) // which tries again at once
+		h.minute()
+		if only(h, b.ID, LegHost); len(h.edge.applied) != 1 {
+			t.Errorf("asked of Cloudflare: %v", h.edge.applied)
+		}
+	})
+	t.Run("refused where nothing else blocks", func(t *testing.T) {
+		h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+		h.block("web-1", addr, true)
+		h.wait(time.Hour)
+		b := h.block("no-firewall", addr, true)
+		h.edge.fail = true
+		h.wait(23*time.Hour - time.Minute)
+		h.minute()
+		if r := h.get(b.ID); r.Status != core.EnforcementFailed || r.Error == "" {
+			t.Errorf("nothing blocks the address, and the record says %+v", r)
 		}
 	})
 	t.Run("twice since an older version", func(t *testing.T) {

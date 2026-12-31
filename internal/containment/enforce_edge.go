@@ -17,8 +17,8 @@ import (
 // A block at Cloudflare keeps an address out of every website there, so KYUU blocks an address there once: a plan has few
 // rules, and a list takes an address only once. The next action against the same address goes without, and says by whose
 // block at Cloudflare it goes (EdgeBy). When that one has run out, this one gets its own for the time that it has left.
-// When a person undoes a block at Cloudflare, the address is let go of there by every action, and those on other servers
-// go on without it.
+// When a person undoes any of them, the address is let go of there by every action, and those on other servers go on
+// without it.
 
 // atEdge returns an open action other than rec that keeps the source of c out at Cloudflare. first leaves out those that
 // came after rec and have not brought anything about there yet: of two that begin together, one goes first.
@@ -28,7 +28,8 @@ func atEdge(open []core.EnforcementRecord, rec core.EnforcementRecord, c Candida
 		return nil
 	}
 	for i, r := range open {
-		if r.ID == rec.ID || r.Kind != string(ActionBlockSource) || !slices.Contains(r.Channels, LegEdge) {
+		if r.ID == rec.ID || r.Kind != string(ActionBlockSource) || !slices.Contains(r.Channels, LegEdge) ||
+			r.Undo != nil && slices.Contains(r.Undo.Gone, LegEdge) { // it only waits for its server
 			continue
 		}
 		other, err := DecodeCandidate(r)
@@ -76,9 +77,9 @@ func withoutEdge(channels []string) []string {
 	return slices.DeleteFunc(slices.Clone(channels), func(leg string) bool { return leg == LegEdge })
 }
 
-// throughEdge reports whether undoing an action is about Cloudflare: it has a block there, or nothing but that of another.
+// throughEdge reports whether an action keeps its source out at Cloudflare, by a block of its own or by that of another.
 func throughEdge(rec core.EnforcementRecord) bool {
-	return slices.Contains(rec.Channels, LegEdge) || rec.EdgeBy != "" && len(rec.Channels) == 0
+	return slices.Contains(rec.Channels, LegEdge) || rec.EdgeBy != ""
 }
 
 // letGoAtEdge marks the other actions that keep a client out at Cloudflare. Those that do nothing else end with undo, and
@@ -89,7 +90,7 @@ func (e *Enforcer) letGoAtEdge(ctx context.Context, rec core.EnforcementRecord, 
 	var others []core.EnforcementRecord
 	for _, r := range open {
 		p, err := core.ParseAddrOrPrefix(r.Subject)
-		if r.ID == rec.ID || r.Kind != rec.Kind || r.Undo != nil || !throughEdge(r) && r.EdgeBy == "" ||
+		if r.ID == rec.ID || r.Kind != rec.Kind || r.Undo != nil || !throughEdge(r) ||
 			err != nil || !core.OneClient(p) || !p.Overlaps(source) {
 			continue
 		}
@@ -100,7 +101,7 @@ func (e *Enforcer) letGoAtEdge(ctx context.Context, rec core.EnforcementRecord, 
 		still, err := e.changeOpen(ctx, &r, func(r *core.EnforcementRecord) {
 			switch {
 			case r.Undo != nil:
-			case throughEdge(*r) && len(withoutEdge(r.Channels)) == 0:
+			case len(withoutEdge(r.Channels)) == 0:
 				r.Undo = &undo
 			default:
 				r.EdgeBy, r.EdgeEnds = "", slices.Contains(r.Channels, LegEdge)
@@ -178,9 +179,25 @@ func (e *Enforcer) joinEdge(ctx context.Context, rec *core.EnforcementRecord, op
 		}
 		return err
 	}
-	mode, err := e.EffectiveMode(ctx)
-	if err != nil || !adds(mode) || !e.edgeEnabled() || rec.OnTrial() {
+	// without goes on with no block at Cloudflare. An action that has nothing else is over: it must not say that it blocks.
+	without := func(undo core.EnforcementUndo) error {
+		if len(rec.Channels) == 0 {
+			return e.end(ctx, rec, undo, nil)
+		}
+		_, err := e.changeOpen(ctx, rec, func(r *core.EnforcementRecord) { r.EdgeBy = "" })
 		return err
+	}
+	vanished := e.expiry()
+	vanished.Why, vanished.Error = "vanished", "the block at Cloudflare that it went by is gone, and KYUU puts none back"
+	mode, err := e.EffectiveMode(ctx)
+	if err != nil || rec.OnTrial() {
+		return err
+	}
+	if !adds(mode) || !e.edgeEnabled() {
+		if len(rec.Channels) > 0 {
+			return nil // until that changes
+		}
+		return without(vanished)
 	}
 	if at, ok := e.edgeFailed.Load(rec.ID); ok && !half && e.now().Sub(at.(time.Time)).Abs() < failedRetryAfter {
 		return nil
@@ -189,10 +206,15 @@ func (e *Enforcer) joinEdge(ctx context.Context, rec *core.EnforcementRecord, op
 	if err != nil {
 		return err
 	}
-	if len(was) > 0 && was[0].Wrong() || e.Classify(c).Verdict == VerdictDeny {
-		// The block there was wrong, or this address is not to be blocked any more.
-		_, err = e.changeOpen(ctx, rec, func(r *core.EnforcementRecord) { r.EdgeBy = "" })
+	owners, err := e.Owners(ctx)
+	if err != nil {
 		return err
+	}
+	if len(was) > 0 && was[0].Undo != nil {
+		was[0].Ended = was[0].Undo.Why
+	}
+	if len(was) > 0 && was[0].Wrong() || e.Classify(c).Verdict == VerdictDeny || e.hitsOwner(*rec, owners) != nil {
+		return without(vanished) // the block there was wrong, or this address is not to be blocked any more
 	}
 
 	// As for every action, the ledger comes first, then the record, and then the request.
@@ -228,6 +250,10 @@ func (e *Enforcer) joinEdge(ctx context.Context, rec *core.EnforcementRecord, op
 	switch {
 	case already:
 		return serr
+	case refused && len(rec.Channels) == 0 && rec.Undo == nil:
+		undo := e.halfWay()
+		undo.Error = core.SanitizeUntrustedText(err.Error(), 240)
+		return errors.Join(err, serr, without(undo))
 	case !refused && (!still || rec.Undo != nil): // its end can have come before the block
 		return errors.Join(err, serr, e.takeBack(ctx, rec, meta, []string{LegEdge}))
 	case err != nil:
@@ -236,7 +262,8 @@ func (e *Enforcer) joinEdge(ctx context.Context, rec *core.EnforcementRecord, op
 	return errors.Join(serr, e.ledger(LedgerEnforcementExecuted, e.cfg.Actor, *rec, map[string]string{"channels": LegEdge}))
 }
 
-// settleEdge goes on with what is not finished at Cloudflare about actions that go on.
+// settleEdge goes on with what is not finished at Cloudflare about actions that go on. Where the time of one is over and its
+// server does not answer, the block at Cloudflare ends without the server.
 func (e *Enforcer) settleEdge(ctx context.Context) (errs []string) {
 	open, err := e.openActions(ctx)
 	if err != nil {
@@ -249,10 +276,12 @@ func (e *Enforcer) settleEdge(ctx context.Context) (errs []string) {
 		if ctx.Err() != nil {
 			break
 		}
-		if rec.EdgeBy == "" && !rec.EdgeEnds || rec.Undo != nil || ended(*rec, e.now()) || e.underWay(*rec) {
+		over := ended(*rec, e.now())
+		leaves := rec.EdgeEnds || over && slices.Contains(rec.Channels, LegEdge) && len(rec.Channels) > 1
+		if rec.Undo != nil || e.underWay(*rec) || !leaves && (over || rec.EdgeBy == "") {
 			continue
 		}
-		if rec.EdgeEnds {
+		if leaves {
 			op, err = "rollback", e.leaveEdge(ctx, rec)
 		} else {
 			err = e.joinEdge(ctx, rec, open)
