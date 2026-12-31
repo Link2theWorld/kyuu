@@ -892,6 +892,14 @@ func DecoyUse(ev core.TrapTriggerEvent, trap core.IssuedTrap) (host, ip, id stri
 	return host, ip, IntrusionID(host, ip), true
 }
 
+// probedPath leaves a plain path as it was asked for: only a whole address could be clicked.
+func probedPath(raw string) string {
+	if strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") && !strings.Contains(raw, "://") {
+		return raw
+	}
+	return core.DefangURL(firstNonEmpty(raw, "/"))
+}
+
 func decoyKind(pluginID string) string {
 	switch strings.TrimPrefix(pluginID, "trap.") {
 	case strings.TrimPrefix(traps.PluginIDFakeOpsDoc, "trap."):
@@ -1013,7 +1021,7 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 		}
 
 		at := ev.TriggeredAt.UTC().Format(time.RFC3339)
-		view := HomeEvent{ID: escapeUntrustedField(ev.ID, 64), At: at, Kind: "probe", Decoy: decoyKind(trap.PluginID), IP: escapeUntrustedField(ev.SourceIP, 64), Country: cc, Path: escapeUntrustedField(core.DefangURL(firstNonEmpty(ev.RoutePath, "/")), 80)}
+		view := HomeEvent{ID: escapeUntrustedField(ev.ID, 64), At: at, Kind: "probe", Decoy: decoyKind(trap.PluginID), IP: escapeUntrustedField(ev.SourceIP, 64), Country: cc, Path: escapeUntrustedField(probedPath(ev.RoutePath), 80)}
 		if intrusion {
 			used[trap.ID] = true
 			view.Kind = "intrusion"

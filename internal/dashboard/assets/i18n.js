@@ -31,6 +31,7 @@ const T = {
   heroRisk: ['{n} 个问题要先处理', '{n} problem{s} to fix first', '먼저 처리할 문제 {n}개', '先に対応する問題が {n} 件'],
   heroSafe: ['一切正常', 'All clear', '모두 정상', 'すべて正常'],
   heroCalm: ['没有要紧的问题', 'Nothing urgent', '급한 문제 없음', '急ぎの問題はありません'],
+  justNow: ['刚刚', 'just now', '방금', 'たった今'],
   auditedNow: ['刚刚体检过', 'Checked just now', '방금 점검함', 'たった今点検しました'],
   auditedAt: ['{time}体检过', 'Checked {time}', '점검: {time}', '点検：{time}'],
   noConnection: ['连不上 KYUU', 'KYUU does not answer', 'KYUU에 연결할 수 없음', 'KYUU に接続できません'],

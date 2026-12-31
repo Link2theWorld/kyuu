@@ -237,6 +237,7 @@ const minutes = (at) => Math.round((Date.now() - new Date(at)) / 6e4);
 // Past or future, in the largest fitting unit.
 const when = (at) => {
   const min = minutes(at);
+  if (!min && Date.now() >= new Date(at)) return t('justNow');
   const f = new Intl.RelativeTimeFormat(t.lang.tag, { numeric: 'auto' });
   const n = Math.abs(min);
   const [size, unit] = n < 60 ? [1, 'minute'] : n < 1440 ? [60, 'hour'] : [1440, 'day'];
