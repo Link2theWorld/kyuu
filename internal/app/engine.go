@@ -43,6 +43,7 @@ type AuditOptions struct {
 	GitHubRepo          string
 	Quiet               bool
 	Unexplained         bool // the AI is not asked: a later audit does that, or serve itself
+	CountTold           bool // with OnlyNew: what a message only counts is no news for the next one, except an intrusion
 
 	// v0.2 / v0.3 optional actions.
 	SyncLinear          bool
@@ -479,10 +480,12 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if !opts.NoNotify {
 		pushFindings = withWanted(pushFindings, pushPool, reg.Notifiers())
 	}
-	actionableCount := countActionableFindings(pushPool)
-	remaining := 0
-	if actionableCount > len(pushFindings) {
-		remaining = actionableCount - len(pushFindings)
+	remaining := max(countActionableFindings(pushPool)-len(pushFindings), 0)
+	var rest []core.Finding
+	if opts.OnlyNew && opts.CountTold {
+		rest = slices.DeleteFunc(slices.Clone(pushPool), func(f core.Finding) bool {
+			return !actionable(f) || slices.ContainsFunc(pushFindings, func(p core.Finding) bool { return p.Fingerprint == f.Fingerprint })
+		})
 	}
 
 	trapCandidates := traps.RecommendTraps(reconciled, allFacts)
@@ -531,13 +534,15 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			Kind:          core.NotifyAuditSummary,
 			MinimalDetail: effCfg.Notifiers.MinimalDetail,
 			Report:        &news,
+			Rest:          rest,
 		})
 		if notSent != nil && opts.NotSent != nil {
 			opts.NotSent(notSent)
 			notSent = nil
 		}
+		after := context.WithoutCancel(ctx) // KYUU can end while a channel answers. Its next start must not say the same.
 		if len(sent) > 0 {
-			if err := st.MarkFailedSourcesNotified(ctx); err != nil {
+			if err := st.MarkFailedSourcesNotified(after); err != nil {
 				return report, err
 			}
 		}
@@ -547,16 +552,19 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			for _, f := range ev.Report.PushFindings {
 				notifiedFPs[f.Fingerprint] = true
 			}
-		}
-		for i := range report.PushFindings {
-			fp := report.PushFindings[i].Fingerprint
-			if !notifiedFPs[fp] {
-				continue
+			for _, f := range ev.Rest {
+				if f.Severity != core.RiskIntrusion {
+					notifiedFPs[f.Fingerprint] = true
+				}
 			}
-			if err := st.MarkFindingNotified(ctx, fp); err != nil {
+		}
+		for fp := range notifiedFPs { // the owner can have dealt with one of them meanwhile
+			if err := st.MarkFindingNotified(after, fp); err != nil && !errors.Is(err, store.ErrInvalidLifecycleTransition) {
 				return report, err
 			}
-			if report.PushFindings[i].Status != core.StatusTicketed {
+		}
+		for i := range report.PushFindings {
+			if notifiedFPs[report.PushFindings[i].Fingerprint] && report.PushFindings[i].Status != core.StatusTicketed {
 				report.PushFindings[i].Status = core.StatusNotified
 			}
 		}
@@ -1135,15 +1143,16 @@ func withWanted(push, pool []core.Finding, channels []core.Notifier) []core.Find
 func countActionableFindings(findings []core.Finding) int {
 	n := 0
 	for _, f := range findings {
-		if f.Status.IsSuppressed() || f.Status == core.StatusFixed {
-			continue
+		if actionable(f) {
+			n++
 		}
-		if f.Severity == core.RiskPass || f.Severity == core.RiskNA || f.Severity == core.RiskRecon {
-			continue
-		}
-		n++
 	}
 	return n
+}
+
+func actionable(f core.Finding) bool {
+	return !f.Status.IsSuppressed() && f.Status != core.StatusFixed &&
+		f.Severity != core.RiskPass && f.Severity != core.RiskNA && f.Severity != core.RiskRecon
 }
 
 func anyToInt(v any) (int, bool) {

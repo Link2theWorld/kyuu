@@ -1244,7 +1244,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			return nil
 		}
 		auditG, auditCfg := keeper.audit(g, cfg)
-		report, err := RunAuditWithConfig(ctx, auditG, auditCfg, AuditOptions{OnlyNew: true, Quiet: true, NotSent: notSent, Unexplained: true})
+		report, err := RunAuditWithConfig(ctx, auditG, auditCfg, AuditOptions{OnlyNew: true, Quiet: true, NotSent: notSent, Unexplained: true, CountTold: true})
 		if err != nil && report == nil && ctx.Err() == nil {
 			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
 			noted, more := outage.record(ctx, st, disp, g.nowUTC(), err)

@@ -255,8 +255,10 @@ func Narrow(only *core.NotifyOnly, ev core.NotificationEvent) (core.Notification
 		}
 		// Each audit names all intrusions again, which had a message of their own.
 		report := *ev.Report
-		report.PushFindings = slices.DeleteFunc(slices.Clone(report.PushFindings), func(f core.Finding) bool { return !wanted(f) })
-		report.Findings, report.ActiveIntrusions, report.RemainingCount = report.PushFindings, nil, 0
+		other := func(f core.Finding) bool { return !wanted(f) }
+		report.PushFindings = slices.DeleteFunc(slices.Clone(report.PushFindings), other)
+		ev.Rest = slices.DeleteFunc(slices.Clone(ev.Rest), other)
+		report.Findings, report.ActiveIntrusions, report.RemainingCount = report.PushFindings, nil, len(ev.Rest)
 		ev.Report = &report
 		return ev, len(report.PushFindings) > 0
 	case core.NotifyDigest: // which has a switch of its own

@@ -134,6 +134,7 @@ type NotificationEvent struct {
 	MinimalDetail bool             `json:"minimal_detail,omitempty"`
 	Language      string           `json:"language,omitempty"` // one of MessageLanguages, English when empty
 	Report        *AuditReport     `json:"report,omitempty"`
+	Rest          []Finding        `json:"-"` // what Report only counts, for an audit whose next message does not name it
 	Intrusion     *IntrusionAlert  `json:"intrusion,omitempty"`
 	Late          bool             `json:"late,omitempty"` // Intrusion is not from the last hour
 	Recon         *ReconDigest     `json:"recon,omitempty"`

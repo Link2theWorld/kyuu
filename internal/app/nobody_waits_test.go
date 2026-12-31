@@ -1,9 +1,12 @@
 package app
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -114,5 +117,67 @@ func TestNoResultWaitsForTheAI(t *testing.T) {
 	}
 	if explained() != all-1 {
 		t.Error("what the AI said about other facts is still there")
+	}
+}
+
+// kyuu serve starts often. A start does not repeat what the owner got, not even the findings that a message only counted.
+func TestRegularAuditsRepeatNothing(t *testing.T) {
+	works := true
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !works {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		got = append(got, string(body))
+	}))
+	defer srv.Close()
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-02"))
+	cfg.Notifiers.Channels = []core.NotifierChannelConfig{{ID: "ntfy", Type: "ntfy", Enabled: true, Endpoint: srv.URL, Options: map[string]string{"topic": "kyuu"}}}
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	var extra []core.Finding
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	g.ExtraPlugins = func(reg *core.Registry) error {
+		return reg.RegisterRule(core.RuleFunc{RuleID: "test.in", ModuleName: "test", Fn: func(context.Context, core.EvalContext) ([]core.Finding, error) { return slices.Clone(extra), nil }})
+	}
+	audit := func(ctx context.Context) []string {
+		t.Helper()
+		got = nil
+		if _, err := RunAuditWithConfig(ctx, g, &cfg, AuditOptions{OnlyNew: true, Quiet: true, CountTold: true, NotSent: func(error) {}}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	works = false
+	audit(t.Context())
+	works = true
+	if first := audit(t.Context()); len(first) != 1 || !strings.Contains(first[0], "\n+") {
+		t.Fatalf("after a message that did not get through, the channel got %q", first)
+	}
+	if again := audit(t.Context()); len(again) != 0 {
+		t.Fatalf("the next start sent %q", again)
+	}
+	cfg.Targets = append(cfg.Targets, demoFixtureTarget(t, "host-01"))
+	if more := audit(t.Context()); len(more) != 1 || !strings.Contains(more[0], "host-01") {
+		t.Fatalf("a server with new findings sent %q", more)
+	}
+
+	// A count is not enough for an intrusion.
+	for i := range 7 {
+		extra = append(extra, core.Finding{
+			Fingerprint: core.ComputeFingerprint("test.in", "host-02", fmt.Sprint(i)), RuleID: "test.in", Module: "test", Title: fmt.Sprint("Break-in ", i), Severity: core.RiskIntrusion,
+			Asset: core.Asset{ID: "host-02", Host: "host-02"}, Status: core.StatusNew,
+		})
+	}
+	all := strings.Join(slices.Concat(audit(t.Context()), audit(t.Context())), "")
+	for _, f := range extra {
+		if !strings.Contains(all, f.Title) {
+			t.Errorf("nobody heard of %s: %q", f.Title, all)
+		}
+	}
+	if again := audit(t.Context()); len(again) != 0 {
+		t.Fatalf("the next start sent %q", again)
 	}
 }
