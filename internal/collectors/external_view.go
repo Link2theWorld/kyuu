@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -178,20 +179,30 @@ func (c *ExternalViewCollector) queryExternalProbe(ctx context.Context, cfg core
 	if len(portsToCheck) == 0 {
 		portsToCheck = DefaultExternalProbePorts
 	}
-	var open []int
-	for _, port := range portsToCheck {
+	// All at the same time: a firewall that drops the packets lets each port wait for the whole timeout.
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	isOpen := make([]bool, len(portsToCheck))
+	var dials sync.WaitGroup
+	for i, port := range portsToCheck {
 		if port <= 0 || port > 65535 {
 			continue
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, "", err
-		}
-		addr := net.JoinHostPort(publicIP, strconv.Itoa(port))
-		dialCtx, cancel := context.WithTimeout(ctx, timeout)
-		conn, err := c.dialProbe(dialCtx, addr, timeout)
-		cancel()
-		if err == nil && conn != nil {
-			_ = conn.Close()
+		dials.Go(func() {
+			conn, err := c.dialProbe(dialCtx, net.JoinHostPort(publicIP, strconv.Itoa(port)), timeout)
+			if err == nil && conn != nil {
+				_ = conn.Close()
+				isOpen[i] = true
+			}
+		})
+	}
+	dials.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	var open []int
+	for i, port := range portsToCheck {
+		if isOpen[i] {
 			open = append(open, port)
 		}
 	}
