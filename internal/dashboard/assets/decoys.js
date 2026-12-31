@@ -56,6 +56,7 @@ const T = {
   reason: ['看原因', 'See why', '이유 보기', '理由を見る'],
   taken: ['同名文件已经在那里，没有动它。再试一次会换个位置。', 'A file with that name was there and was left alone. Try again to use another place.', '같은 이름의 파일이 있어 그대로 두었습니다. 다시 시도하면 다른 위치에 놓습니다.', '同じ名前のファイルがあったため、そのままにしました。もう一度試すと別の場所に置きます。'],
   real: ['真有人用时，会出现在“入侵”里。', 'A real one shows up under Intrusions.', '실제로 사용되면 ‘침입’에 나타납니다.', '実際に使われると「侵入」に表示されます。'],
+  notify: ['还没设通知，去设置', 'Notifications are off. Set them up', '알림이 꺼져 있습니다. 설정하기', '通知が未設定です。設定する'],
 
   test: ['试一下', 'Test', '테스트', '試す'],
   tests: ['用一个不存在的账号登录 {host} 一次。', 'One login to {host} with an account that does not exist.', '없는 계정으로 {host}에 한 번 로그인합니다.', '存在しないアカウントで {host} に 1 回ログインします。'],
@@ -187,6 +188,9 @@ export function createDecoys(box, { send, post, words }) {
 
   const shell = () => globalThis.webkit?.messageHandlers?.kyuu;
   const off = (key) => (act === 'off' && T[`off:${key}`] ? `off:${key}` : key);
+  // Nobody gets a message about a decoy without a channel.
+  const noChannel = () => (d.upkeep && !d.upkeep.notify.kind && !d.upkeep.notify.others.length
+    ? html`<a class="more-link" href="#settings/notify">${say(t, 'notify')}${icon('chev', 16)}</a>` : '');
   const quietly = (what, text) => html`<button type="button" class="btn quiet" data-act="${what}">${text}</button>`;
   const secret = (name, text) => html`<label><span>${says(t, text)}</span><input name="${name}" type="password" autocomplete="off" required></label>`;
   const label = (n) => (act === 'swap' ? say(t, 'swap') : say(t, act === 'off' ? 'offGo' : 'go', { n }));
@@ -243,11 +247,11 @@ export function createDecoys(box, { send, post, words }) {
       const m = batch.servers.length - n;
       if (!n) {
         const test = act !== 'off' && fresh();
-        return html`<form role="status"><h2 class="ok">${icon('okRing', 26, 2)}${say(t, off(m > 1 ? 'all' : 'done'), { n: m })}</h2>${act === 'off' ? '' : html`<p>${say(t, 'real')}</p>`}${old.length ? html`<section>${trouble(old)}</section>` : ''}
+        return html`<form role="status"><h2 class="ok">${icon('okRing', 26, 2)}${say(t, off(m > 1 ? 'all' : 'done'), { n: m })}</h2>${act === 'off' ? '' : html`<p>${say(t, 'real')}</p>${noChannel()}`}${old.length ? html`<section>${trouble(old)}</section>` : ''}
           <div>${test ? html`<button type="button" class="btn" data-act="test">${say(t, 'test')}</button>` : ''}${quietly('close', t('sDone'))}</div></form>`;
       }
       const account = failed.some((s) => ['login', 'sudo'].includes(s.why));
-      return html`<form class="decoys" role="status"><h2>${say(t, off(m ? 'some' : n > 1 ? 'none' : 'failed'), { n, m })}</h2><section>${trouble([...failed, ...old])}</section>
+      return html`<form class="decoys" role="status"><h2>${say(t, off(m ? 'some' : n > 1 ? 'none' : 'failed'), { n, m })}</h2><section>${trouble([...failed, ...old])}</section>${m && act !== 'off' ? noChannel() : ''}
         <div>${failed.length ? html`<button type="button" class="btn" data-act="again">${say(t, 'again', { n: failed.length })}</button>` : ''}${account ? quietly('back', say(t, 'relogin')) : ''}${quietly('close', says(t, 'close'))}</div></form>`;
     },
     test() {
@@ -361,8 +365,12 @@ export function createDecoys(box, { send, post, words }) {
     if (here() && view === 'pick') show('command');
   });
   box.addEventListener('click', async (e) => {
-    const b = e.target.closest('button');
+    const b = e.target.closest('button, a');
     if (!view || !b) return;
+    if (b.href) {
+      box.close();
+      return;
+    }
     const what = b.dataset.act;
     if (what === 'close') box.close();
     else if (what === 'edit') {
