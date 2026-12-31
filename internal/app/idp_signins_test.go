@@ -134,7 +134,8 @@ func TestDisabledSignInLogsSendNoExtraRequests(t *testing.T) {
 					rest = append(rest, r)
 				}
 			}
-			if !slices.Equal(rest, inventory) || len(logs) != tc.extra {
+			slices.Sort(rest) // the two providers are read side by side
+			if !slices.Equal(rest, slices.Sorted(slices.Values(inventory))) || len(logs) != tc.extra {
 				t.Fatalf("inventory requests:\n%s\nlog requests:\n%s", strings.Join(rest, "\n"), strings.Join(logs, "\n"))
 			}
 		})

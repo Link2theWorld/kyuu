@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/store"
 )
@@ -213,5 +214,40 @@ func TestServeWithACloudflareThatHangs(t *testing.T) {
 	case <-s.done:
 	case <-time.After(20 * time.Second):
 		t.Error("kyuu serve does not end")
+	}
+}
+
+// The home page needs the lock of the settings, also while KYUU has a token checked.
+func TestThePageDoesNotWaitForACheckOfTokens(t *testing.T) {
+	asked := make(chan struct{}, 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		asked <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	cfgPath, cfg := newPartialAuditConfig(t)
+	cfg.Cloudflare.APIBaseURL = srv.URL
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	desk := &cloudflareDesk{setupDesk: &setupDesk{key: &vaultKey{g: g}, g: g, cfg: &cfg}}
+	ctx, cancel := context.WithCancel(t.Context())
+	saved := make(chan error, 1)
+	go func() {
+		saved <- desk.SaveCloudflare(ctx, dashboard.CloudflareSaveRequest{ReadToken: "synthetic-token", ZoneIDs: []string{strings.Repeat("0", 32)}})
+	}()
+	<-asked
+	drawn := make(chan struct{})
+	go func() {
+		desk.CloudflareSetup()
+		close(drawn)
+	}()
+	select {
+	case <-drawn:
+	case <-time.After(5 * time.Second):
+		t.Error("the page waits for Cloudflare")
+	}
+	cancel()
+	if err := <-saved; err == nil {
+		t.Error("a token that nobody checked is saved")
 	}
 }
