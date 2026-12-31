@@ -713,7 +713,7 @@ If KYUU runs on another machine, run this on your computer first, with the accou
 ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 ```
 
-Without a token, the console opens only on the computer of KYUU, at `127.0.0.1` or `localhost`, and through such a tunnel. To open it at a domain, set a token first:
+Without a token, the console opens only on the computer of KYUU, at `127.0.0.1` or `localhost`, and through such a tunnel. Before you put anything in front of it that passes on requests, such as nginx, Caddy, frp or a forwarded port, set a token. Otherwise strangers can get in:
 
 ```sh
 ./kyuu vault set console_token
@@ -724,7 +724,7 @@ dashboard:
     auth_token_vault_ref: console_token
 ```
 
-After the next start, every browser signs in with the token, and signs in again when KYUU was restarted. The reverse proxy has to serve HTTPS and pass on the host name:
+After the next start, every browser signs in with the token, and signs in again when KYUU was restarted. The reverse proxy has to serve HTTPS and pass on the host name and the address of the visitor. Without the address, the wrong guesses of strangers make you wait too:
 
 ```nginx
 location / {
@@ -761,7 +761,7 @@ location / {
 
 `--callback-url` is the public address of the Worker that the printed command deploys. Without it, the decoys call `kyuu serve` itself at `serve.canary_callback_url`; with neither, no decoys are planned. The address is written into the decoys, so choose a name that does not say what it is.
 
-With a public `serve.canary_callback_url`, or with `signing_secret_vault_ref` or a public key for the buttons of Slack or Discord, that port is open to strangers. Without a token, the console leaves it and takes the next free one, `127.0.0.1:8788` for example. The start prints it. `dashboard.listen_addr` sets a fixed one. Change the port of an `ssh -L` tunnel to match.
+With a public `serve.canary_callback_url`, with `signing_secret_vault_ref` or a public key for the buttons of Slack or Discord, or with `auto_defense.webhook_enabled`, that port is open to strangers. Without a token, the console leaves it and takes the next free one, `127.0.0.1:8788` for example. The start prints it. `dashboard.listen_addr` sets a fixed one. Change the port of an `ssh -L` tunnel to match.
 
 When the decoys span several hosts, each host gets its own `./trap-bundles/latest/<target-id>/` with its `deploy.sh`, `rollback.sh`, `diff.patch`, and `files/`; `manifest.json` stays at the top level.
 

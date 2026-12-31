@@ -53,14 +53,15 @@ func (s *Server) writeWait(w http.ResponseWriter, wait time.Duration) {
 }
 
 const (
-	freeGuesses    = 5   // of one visitor, before the first wait
-	freeForAll     = 100 // of all visitors together: behind some proxies one can pass for many
+	freeGuesses    = 5    // of one visitor, before the first wait
+	freeForNetwork = 100  // of an IPv6 network, the most addresses that one customer gets
+	maxTold        = 1000 // visitors with wrong tokens that one proxy tells apart. More are made up.
 	maxGuessWait   = time.Minute
 	guessesForgets = 15 * time.Minute // after the last wrong token
 )
 
-// guesses makes whoever tries tokens wait. A wait is short and ends by itself, a session goes on during it, and the
-// computer of KYUU has a count of its own: strangers cannot keep the owner out.
+// guesses makes whoever tries tokens wait. A wait is short and ends by itself, a session goes on during it, and nobody
+// waits for the guesses of somebody else: strangers cannot keep the owner out.
 type guesses struct {
 	mu sync.Mutex
 	by map[string]*guessed
@@ -73,10 +74,6 @@ type guessed struct {
 }
 
 func (g *guesses) judge(r *http.Request, token, expected string, now time.Time) (ok bool, wait time.Duration) {
-	who := []string{"here"}
-	if !OnThisComputer(r) {
-		who = []string{visitor(r), "everybody"}
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for k, x := range g.by {
@@ -84,6 +81,7 @@ func (g *guesses) judge(r *http.Request, token, expected string, now time.Time) 
 			delete(g.by, k)
 		}
 	}
+	who := g.visitor(r)
 	for _, k := range who {
 		if x := g.by[k]; x != nil {
 			wait = max(wait, x.until.Sub(now))
@@ -110,22 +108,57 @@ func (g *guesses) judge(r *http.Request, token, expected string, now time.Time) 
 			g.by[k] = x
 		}
 		x.wrong, x.token, x.last = x.wrong+1, sum, now
-		if over := x.wrong - []int{freeGuesses, freeForAll}[i]; over >= 0 {
+		if over := x.wrong - []int{freeGuesses, freeForNetwork}[i]; over >= 0 {
 			x.until = now.Add(min(time.Second<<min(over, 6), maxGuessWait))
 		}
 	}
 	return false, 0
 }
 
-// visitor tells the visitors of a proxy apart by the address that the proxy added last.
-func visitor(r *http.Request) string {
+// visitor returns what the wrong tokens of r count for: its address, or the two networks of an IPv6 address.
+//
+// A proxy next to KYUU tells its visitors apart by the address that it added last. One that adds none passes on what a
+// stranger wrote there, who can then be somebody else each time. Its visitors count as one once a request without an
+// address had a wrong token, or too many addresses did. From the internet, nobody has a say in it.
+func (g *guesses) visitor(r *http.Request) []string {
+	if OnThisComputer(r) {
+		return []string{"here"}
+	}
 	addr := connAddr(r)
-	if addr.Is6() {
-		if p, err := addr.Prefix(64); err == nil {
-			addr = p.Addr()
+	own := places(addr)
+	if hops := r.Header.Values("X-Forwarded-For"); len(hops) > 0 && besideKYUU(addr) && g.by[own[0]] == nil {
+		last := hops[len(hops)-1]
+		client, err := netip.ParseAddr(strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:]))
+		if via := own[0] + " "; err == nil && g.told(via) < maxTold {
+			own = places(client.Unmap().WithZone(""))
+			for i := range own {
+				own[i] = via + own[i]
+			}
 		}
 	}
-	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-	client, _ := netip.ParseAddr(strings.TrimSpace(hops[len(hops)-1]))
-	return addr.String() + " " + client.String()
+	return own
+}
+
+func places(addr netip.Addr) []string {
+	if !addr.Is6() {
+		return []string{addr.String()}
+	}
+	home, _ := addr.Prefix(64)
+	network, _ := addr.Prefix(48)
+	return []string{home.String(), network.String()}
+}
+
+func (g *guesses) told(via string) (n int) {
+	for k := range g.by {
+		if strings.HasPrefix(k, via) {
+			n++
+		}
+	}
+	return n
+}
+
+var tailscale = netip.MustParsePrefix("100.64.0.0/10") // and other networks that providers share
+
+func besideKYUU(addr netip.Addr) bool {
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || tailscale.Contains(addr)
 }
