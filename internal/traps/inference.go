@@ -124,6 +124,7 @@ func (r *Receiver) SetInferenceKeys(keys []InferenceKey) error {
 // MatchInferenceKey resolves a presented API key by the stored SHA-256, then as a per-source value, then
 // against imported keys. Comparisons are constant time. It returns nil for a key KYUU did not issue.
 func (r *Receiver) MatchInferenceKey(ctx context.Context, presented string) *InferenceMatch {
+	ctx = context.WithoutCancel(ctx) // as in ServeHTTP
 	presented = strings.TrimSpace(presented)
 	if presented == "" {
 		return nil

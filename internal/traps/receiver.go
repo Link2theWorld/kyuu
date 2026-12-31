@@ -378,6 +378,8 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
+	// The store may answer late, and whoever touched the decoy may have hung up by then.
+	req = req.WithContext(context.WithoutCancel(req.Context()))
 	headers := flattenHTTPHeaders(req.Header)
 	now := r.now()
 

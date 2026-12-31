@@ -61,3 +61,29 @@ func TestTheAlertOutlivesTheRequest(t *testing.T) {
 		t.Fatal("no alert")
 	}
 }
+
+// While the database is being compacted a decoy answers late, and whoever used it may hang up before that.
+func TestAHangUpHidesNoIntrusion(t *testing.T) {
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	rec, err := NewReceiver(ReceiverConfig{Store: st, HMACSecret: []byte("kyuu-test-hmac-secret-32-bytes-ok")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := PlanBundle(t.Context(), PlanOptions{Store: st, Specs: []core.TrapSpec{
+		{PluginID: PluginIDFakeEnv, Host: "host-01", Location: "/home/old/.env.bak", CallbackURL: "http://192.0.2.1"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, hangUp := context.WithCancel(t.Context())
+	hangUp()
+	req := httptest.NewRequest(http.MethodGet, "/canary/internal/"+bundle.Traps[0].TokenID, nil)
+	rec.ServeHTTP(httptest.NewRecorder(), req.WithContext(gone))
+	if n := len(rec.ActiveIntrusions()); n != 1 {
+		t.Errorf("%d intrusions", n)
+	}
+}
