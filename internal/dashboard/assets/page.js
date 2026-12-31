@@ -93,6 +93,16 @@ export const nameList = (t, list) => {
   return [...list.slice(0, MAX_NAMES).map((m) => nameOf(m.id)), ...(rest > 0 ? [t('more', { n: rest })] : [])].join(', ');
 };
 
+/* ---------- Long lists ---------- */
+export const MANY = 12; // with more servers, their lists can be searched
+export const findBox = (t, value) => html`<label class="find c12">${icon('find', 19)}<input id="find" type="search" value="${value}" placeholder="${t('find')}" aria-label="${t('find')}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>`;
+// Whether one of the words says what the person looks for.
+export const matches = (find, words) => {
+  const parts = find.toLowerCase().split(/\s+/).filter(Boolean);
+  const text = words.filter(Boolean).join(' ').toLowerCase();
+  return parts.every((x) => text.includes(x));
+};
+
 /* ---------- Pieces ---------- */
 export function menu(open, id, face, title, items) {
   return html`<div class="pick"><button type="button" data-menu="${id}" aria-haspopup="true" aria-expanded="${open}" aria-label="${title}">${face}</button>${open ? html`<div class="menu">${items.map((m) => html`<button type="button" ${m.attr}>${m.label}${m.note ? html`<small>${m.note}</small>` : ''}${m.on ? icon('check', 18, 2.2) : ''}</button>`)}</div>` : ''}</div>`;

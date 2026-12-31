@@ -348,6 +348,9 @@ func TestDefenseReadOnlyDefaultFailClosedAndSSR(t *testing.T) {
 		"/api/v1/settings/engine",
 		"/api/v1/settings/blocking",
 		"/api/v1/intrusions/0123456789ab/steps/0",
+		"/api/v1/intrusions/0123456789ab/block",
+		"/api/v1/alerts/ignore",
+		"/api/v1/alerts/restore",
 	} {
 		req := httptest.NewRequest(http.MethodPost, ep, strings.NewReader(`{}`))
 		req.RemoteAddr = "127.0.0.1:54321"

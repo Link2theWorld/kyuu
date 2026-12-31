@@ -437,6 +437,10 @@ func (s *stubChat) SetIntrusionStep(_ context.Context, id string, step int, done
 	s.steps = map[string]dashboard.IntrusionProgress{id: p}
 	return nil
 }
+func (s *stubChat) BlockIntrusion(_ context.Context, id, actor string) error {
+	s.log("block", id, actor)
+	return nil
+}
 func (s *stubChat) SetIntrusionApart(_ context.Context, id string, apart bool) error {
 	s.log("apart", id)
 	s.steps = map[string]dashboard.IntrusionProgress{id: {Apart: apart}}
@@ -570,6 +574,7 @@ func TestChatRoutes(t *testing.T) {
 		{"/api/v1/settings/token", `{"value":"x"}`, http.StatusNotFound, ""},
 		{"/api/v1/intrusions/" + id + "/steps/1", `{"done":true}`, http.StatusOK, "step " + id},
 		{"/api/v1/intrusions/" + id + "/steps/4", `{"done":true}`, http.StatusBadRequest, ""},
+		{"/api/v1/intrusions/" + id + "/block", `{}`, http.StatusOK, "block " + id + " web:loopback"},
 	} {
 		chat.calls = nil
 		rec := httptest.NewRecorder()
@@ -598,7 +603,7 @@ func TestChatRoutes(t *testing.T) {
 	for _, e := range entries {
 		seen[e.Action] = true
 	}
-	for _, action := range []string{"dashboard.chat.send", "dashboard.chat.stop", "dashboard.settings.engine", "dashboard.settings.blocking", "dashboard.intrusion.step"} {
+	for _, action := range []string{"dashboard.chat.send", "dashboard.chat.stop", "dashboard.settings.engine", "dashboard.settings.blocking", "dashboard.intrusion.step", "dashboard.intrusion.block"} {
 		if !seen[action] {
 			t.Errorf("the ledger has no %s", action)
 		}
@@ -608,7 +613,7 @@ func TestChatRoutes(t *testing.T) {
 func TestChatRoutesRejectOtherSites(t *testing.T) {
 	chat := &stubChat{}
 	srv, _ := newChatServer(t, chat)
-	for _, path := range []string{"/api/v1/audits", "/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/chats/c1/asks/a1", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0"} {
+	for _, path := range []string{"/api/v1/audits", "/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/chats/c1/asks/a1", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0", "/api/v1/intrusions/0123456789ab/block", "/api/v1/alerts/ignore", "/api/v1/alerts/restore"} {
 		for name, change := range map[string]func(*http.Request){
 			"other origin": func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
 			"form post": func(r *http.Request) {

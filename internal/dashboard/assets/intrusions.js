@@ -3,9 +3,22 @@ import { reportLabel } from './abuse.js';
 import { badge, lead } from './charts.js';
 import { honeypotPage, honeypotTrail, honeypots } from './honeypots.js';
 import { html } from './html.js';
-import { nameOf } from './i18n.js';
+import { fill, nameOf } from './i18n.js';
 import { icon } from './icons.js';
-import { incidentOf, story } from './page.js';
+import { command, incidentOf, missed, story, undo } from './page.js';
+
+// UI copy. Each entry is [zh, en, ko, ja].
+const T = {
+  done: ['做完了：{step}', 'Done: {step}', '완료: {step}', '完了：{step}'],
+  block: ['封锁', 'Block', '차단', 'ブロック'],
+  command: ['命令', 'Command', '명령', 'コマンド'],
+  run: ['登录 {host} 后运行', 'Log in to {host}, then run', '{host}에 로그인한 뒤 실행', '{host} にログインして実行'],
+  // Why nothing is offered against the address
+  owner: ['这是你自己的地址', 'This is your own address', '내 주소입니다', '自分のアドレスです'],
+  shared: ['很多人共用这个地址', 'Many people share this address', '여러 사람이 함께 쓰는 주소입니다', '多くの人が共用するアドレスです'],
+  protected: ['安全规则不允许封锁它', 'Safety rules do not allow blocking it', '안전 규칙상 차단할 수 없습니다', '安全規則によりブロックできません'],
+};
+const say = (t, key, v) => fill(T[key][t.at], v);
 
 const at = (d, id) => d.intrusions.find((x) => x.id === id);
 export const doneCount = (x) => x.steps.filter(Boolean).length;
@@ -27,16 +40,33 @@ const gang = (k, x) => {
   if (i.intrusions.length < 2) return '';
   return html`<section class="card c12 gang">${head('person', t('samePeople'), '', html`<span class="go-end">${say('1', 'apart')}</span>`)}<div class="chips">${i.why.map((w) => html`<span class="chip">${icon('check', 14, 2.2)}${t(`y:${w}`)}</span>`)}</div><ul class="rows">${i.intrusions.map((id) => html`<li>${attackRow(k, at(d, id), id === x.id)}</li>`)}</ul></section>`;
 };
+const BLOCK = 1; // the step that blocks the address
 const steps = (t, x) => [t('step1', { host: x.host }), t('step2', { ip: x.ip }), t('step3'), t('step4')];
+
+// One step: at the left whether it is done, and at the right what does it. KYUU itself can only block the address.
+function step(k, x, name, i) {
+  const { t, d, ui } = k;
+  const action = i === BLOCK && x.block && d.actions.find((a) => a.id === x.block);
+  const keep = i === BLOCK && !action && T[x.keep] && say(t, x.keep);
+  const hand = x.by_hand?.[i]?.cmd && x.by_hand[i];
+  const id = `${x.id} ${i}`;
+  const isOpen = ui.open === id;
+  const does = action ? ''
+    : i === BLOCK && !x.steps[i] && d.interactive && !x.no_block && x.keep !== 'owner' ? html`<button class="btn small" data-block="${x.id}">${icon('block', 18)}${say(t, 'block')}</button>`
+      : hand ? html`<button class="btn small quiet" data-open="${id}" aria-expanded="${isOpen}">${icon('code', 18)}${say(t, 'command')}</button>` : '';
+  const why = i === BLOCK && !keep && x.no_block && x.no_block !== 'no_channel' ? html`<p class="muted">${k.reason(x.no_block, { target_id: x.host })}</p>` : '';
+  return html`<li><div class="do">${d.interactive
+    ? html`<button class="tick" data-step="${i}" data-of="${x.id}" aria-pressed="${x.steps[i]}" aria-label="${say(t, 'done', { step: name })}"${action && x.steps[i] ? ' disabled' : ''}>${icon('check', 17, 2.4)}</button>`
+    : html`<i class="tick at">${i + 1}</i>`}<span class="grow"><b>${name}</b>${keep ? html`<span class="sub">${keep}</span>` : ''}</span>${does}</div>
+    ${action ? k.action(action) : ''}${hand && isOpen && does ? html`<div class="by-hand">${command(t, id, hand.cmd.join('\n'), say(t, 'run', { host: x.host }))}${undo(t, { id, undo: hand.undo })}${why}</div>` : ''}</li>`;
+}
 
 function open(k, x) {
   const { t, d, head, when } = k;
-  const step = (s, i) => (d.interactive
-    ? html`<button class="step" data-step="${i}" data-of="${x.id}" aria-pressed="${x.steps[i]}"><i><span>${i + 1}</span>${icon('check', 17, 2.4)}</i>${s}</button>`
-    : html`<span class="step"><i><span>${i + 1}</span></i>${s}</span>`);
+  const all = doneCount(x) === 4;
   const others = d.incidents.filter((i) => i.id !== x.incident);
-  return html`<section class="card hero intr c7"><div><div class="hero-line">${icon('heart', 36, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>${k.route(x)}<div class="facts"><span>${when(x.at)}</span><span><b>${x.ip}</b></span><span><b class="mono">${x.file}</b></span>${x.count > 1 ? html`<span><b>${t('times', { n: x.count })}</b></span>` : ''}</div>${d.interactive && d.abuse ? html`<div class="acts-line"><button class="btn small quiet" data-report-event="intrusion:${x.id}">${icon('mail', 17)}${reportLabel(t)}</button></div>` : ''}</section>
-    <section class="card c5">${head('list', t('steps'), '', d.interactive ? html`<span class="pill go-end${doneCount(x) === 4 ? ' good' : ''}">${doneCount(x)}/4</span>` : '')}<ol class="rows">${steps(t, x).map((s, i) => html`<li>${step(s, i)}</li>`)}</ol>${k.handOff(`incident:${x.incident}`)}</section>
+  return html`<section class="card hero ${all ? 'good' : 'intr'} c7"><div><div class="hero-line">${all ? icon('okRing', 36, 2) : icon('heart', 36, 2, 'beat')}<h2>${t(all ? 'settled' : 'heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>${k.route(x)}<div class="facts"><span>${when(x.at)}</span><span><b>${x.ip}</b></span><span><b class="mono">${x.file}</b></span>${x.count > 1 ? html`<span><b>${t('times', { n: x.count })}</b></span>` : ''}</div>${d.interactive && d.abuse ? html`<div class="acts-line"><button class="btn small quiet" data-report-event="intrusion:${x.id}">${icon('mail', 17)}${reportLabel(t)}</button></div>` : ''}</section>
+    <section class="card c5">${head('list', t('steps'), '', d.interactive ? html`<span class="pill go-end${all ? ' good' : ''}">${doneCount(x)}/4</span>` : '')}<ol class="rows">${steps(t, x).map((s, i) => step(k, x, s, i))}</ol>${all ? '' : k.handOff(`incident:${x.incident}`)}</section>
     ${gang(k, x)}
     ${others.length ? html`<section class="card c12">${head('intrusions', t('others'))}<ul class="rows">${others.map((i) => html`<li>${i.intrusions.length > 1 ? gangRow(k, i) : attackRow(k, at(d, i.intrusions[0]))}</li>`)}</ul></section>` : ''}`;
 }
@@ -66,6 +96,6 @@ export function intrusionsPage(k, [part, ...rest]) {
   if (part === 'events' && d.events.length) return html`<div class="grid"><section class="card c12">${events(k)}</section></div>`;
   if (at(d, part)) return html`<div class="grid">${open(k, at(d, part))}</div>`;
   const x = d.intrusion || d.intrusions[0];
-  return html`<div class="grid">${x ? open(k, x) : lead(k.blind() ? 'assets' : 'okRing', t(k.calm()), k.blind() ? '' : 'good')}
+  return html`<div class="grid">${x ? open(k, x) : lead(...(k.blind() || missed(d).length ? ['ask', k.calm()] : ['okRing', k.calm(), 'good']))}
     ${honeypots(t, d, k)}${probes(k)}</div>`;
 }

@@ -67,7 +67,7 @@ const T = {
   byServer: ['哪台服务器问题多', 'Problems by server', '서버별 문제', 'サーバー別の問題'],
   noAlerts: ['没有要处理的问题', 'Nothing to fix', '처리할 문제가 없습니다', '対応する問題はありません'],
   fix: ['修复命令', 'Fix', '수정 명령', '修正コマンド'],
-  fixFirst: ['先做这一步', 'First', '먼저 할 일', '先にすること'],
+  fixFirst: ['动手前先看', 'Before you start', '시작하기 전에', '始める前に'],
   fixAfter: ['改完以后', 'Afterwards', '변경 후', '変更したあと'],
   confirm: ['确认能重新登录后运行。不运行的话，10 分钟后或服务器重启时自动恢复', 'Run after you can log in again. Otherwise the change is undone in 10 minutes or when the server restarts', '다시 로그인되는지 확인한 뒤 실행하세요. 실행하지 않으면 10분 뒤나 서버가 다시 시작될 때 원래대로 돌아갑니다', '再ログインできることを確認してから実行します。実行しないと 10 分後かサーバーの再起動時に元へ戻ります'],
   copy: ['复制', 'Copy', '복사', 'コピー'],
@@ -86,6 +86,10 @@ const T = {
   now24: ['现在', 'Now', '지금', '現在'],
   h24: ['24 小时前', '24 h ago', '24시간 전', '24 時間前'],
   noIntrusion: ['没有入侵', 'No intrusion', '침입 없음', '侵入なし'],
+  find: ['搜索', 'Search', '검색', '検索'],
+  notFound: ['没有找到', 'Nothing found', '찾을 수 없음', '見つかりません'],
+  settled: ['已处理', 'Handled', '처리됨', '対応済み'],
+  handledN: ['{n} 次入侵已处理', '{n} intrusion{s} handled', '침입 {n}건 처리됨', '侵入 {n} 件に対応済み'],
   evUsed: ['用了假密码', 'Used the fake password', '가짜 비밀번호 사용', '偽パスワードを使用'],
   evTried: ['试探 {p}', 'Tried {p}', '{p} 탐색', '{p} を探索'],
 
@@ -504,7 +508,7 @@ export const REASONS = {
   cf_waf_perm: 'cfWafPerm', cf_has_blocks: 'cfHasBlocks', cf_unreachable: 'cfUnreachable',
   mail_unsupported: 'mailUnsupported', need_smtp: 'needSmtp', no_event: 'noEvent', bad_period: 'badPeriod', mail_bad: 'mailBad',
   too_short: 'tooShort', not_backup: 'notBackup', backup_key: 'backupKey', backup_damaged: 'backupDamaged', backup_newer: 'backupNewer',
-  active_blocks: 'activeBlocks', ping_address: 'pingAddress', ping_failed: 'pingFailed', notify_bad: 'notifyBad', notify_failed: 'notifyFailed', no_release: 'noRelease',
+  active_blocks: 'activeBlocks', no_alert: 'noAlert', ping_address: 'pingAddress', ping_failed: 'pingFailed', notify_bad: 'notifyBad', notify_failed: 'notifyFailed', no_release: 'noRelease',
 };
 
 // What the person calls the servers, by their ID.

@@ -910,7 +910,7 @@ func (r *chatRun) respond(ctx context.Context, home dashboard.HomeResponse, atta
 // respondOn handles the attacks on one server and returns the blocks.
 func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, host string, attacks []dashboard.HomeIntrusion, work chatWork) ([]core.EnforcementRecord, error) {
 	st := r.c.cfg.Store
-	alerts, events, err := r.decoyUses(ctx, attacks)
+	alerts, events, err := r.c.decoyUses(ctx, attacks)
 	if err != nil || len(alerts) == 0 {
 		return nil, err
 	}
@@ -985,8 +985,8 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 }
 
 // decoyUses returns every use that belongs to the intrusions, newest first.
-func (r *chatRun) decoyUses(ctx context.Context, attacks []dashboard.HomeIntrusion) ([]core.IntrusionAlert, []core.TrapTriggerEvent, error) {
-	st := r.c.cfg.Store
+func (c *dashboardChat) decoyUses(ctx context.Context, attacks []dashboard.HomeIntrusion) ([]core.IntrusionAlert, []core.TrapTriggerEvent, error) {
+	st := c.cfg.Store
 	decoys, err := st.ListTraps(ctx, "", false)
 	if err != nil {
 		return nil, nil, err

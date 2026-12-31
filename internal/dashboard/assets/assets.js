@@ -5,7 +5,7 @@ import { bait, baitUse, baitsOn, honeypotFact, honeypotHours, honeypotPill } fro
 import { html } from './html.js';
 import { icon } from './icons.js';
 import { hostName } from './providers.js';
-import { lookUp, missed, missedTitle, named, unsure, whyMissed } from './page.js';
+import { MANY, findBox, lookUp, matches, missed, missedTitle, named, unsure, whyMissed } from './page.js';
 import { SETUP, againButton } from './servers.js';
 import { compareHere } from './settings.js';
 import { SITES, siteAt, siteName, sitePage, siteTile } from './sites.js';
@@ -15,6 +15,18 @@ const T = {
   fine: ['{n} 台服务器，一切正常', '{n} server{s}, all fine', '서버 {n}대, 모두 정상', 'サーバー {n} 台、すべて正常'],
   care: ['{n} 台服务器要处理', '{n} server{s} to look after', '살펴볼 서버 {n}대', '対応が必要なサーバー {n} 台'],
   shut: ['没有对外的门', 'No open doors', '열린 문 없음', '開いているドアはありません'],
+  // The states that the list can be narrowed to
+  'is:care': ['要处理', 'To look after', '처리 필요', '要対応'],
+  'is:miss': ['没查到', 'Not checked', '점검하지 못함', '確認できず'],
+  'is:pot': ['蜜罐', 'Honeypots', '허니팟', 'ハニーポット'],
+  'is:good': ['正常', 'Fine', '정상', '正常'],
+  // Why a part of a server was not read
+  root: ['KYUU 的账号没有权限看', 'The account of KYUU may not read it', 'KYUU 계정에 읽을 권한이 없습니다', 'KYUU のアカウントに読む権限がありません'],
+  older: ['服务器上的检查脚本是旧版', 'The check script on the server is an old version', '서버의 점검 스크립트가 이전 버전입니다', 'サーバーの点検スクリプトが古い版です'],
+  pending: ['还没和漏洞资料比对过', 'Not compared with vulnerability data yet', '아직 취약점 데이터와 비교하지 않았습니다', 'まだ脆弱性データと照合していません'],
+  no_data: ['{about} 没有可比对的漏洞资料', 'There is no vulnerability data for {about}', '{about}은(는) 비교할 취약점 데이터가 없습니다', '{about} には照合できる脆弱性データがありません'],
+  no_system: ['认不出系统版本，没有可比对的漏洞资料', 'The system version is unknown, so there is no vulnerability data to compare', '시스템 버전을 알 수 없어 비교할 취약점 데이터가 없습니다', 'システムのバージョンが不明なため、照合できる脆弱性データがありません'],
+  ended: ['{about} 的漏洞资料已经停止更新', 'The vulnerability data for {about} is no longer updated', '{about}의 취약점 데이터는 더 이상 갱신되지 않습니다', '{about} の脆弱性データは更新が終わっています'],
   apps: ['在运行的软件', 'Running software', '실행 중인 소프트웨어', '動作中のソフトウェア'],
 };
 const say = (t, key, v) => fill(T[key][t.at], v);
@@ -58,6 +70,20 @@ function tile(k, [s, st]) {
 const gaps = (k) => (k.d.missed.length
   ? html`<section class="card c12">${k.head('warn', k.t('missed'))}<ul class="rows">${k.d.missed.map((m) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${nameOf(m.id)}</b><span class="sub">${whyMissed(k.t, k.d, m)}</span></span></li>`)}</ul></section>` : '');
 const empty = (text) => html`<section class="card c12"><div class="empty">${text}</div></section>`;
+const STATES = {
+  care: (s, st) => ['intr', 'now', 'soon'].includes(st.cls), miss: (s) => !!s.why, pot: (s) => s.honeypot, good: (s, st) => ['good', 'later'].includes(st.cls),
+};
+// One server as a line, where there are too many for tiles.
+const line = (k, [s, st]) => html`<li><a class="row" href="#assets/${enc(s.id)}">${serverBadge(k.t, s, st.cls, 22)}<span class="grow"><b>${nameOf(s.id)}</b><span class="sub">${[s.name && s.id, s.address !== s.id && s.address, s.why && whyMissed(k.t, k.d, s)].filter(Boolean).join(' · ')}</span></span>${honeypotPill(k.t, s)}${st.cls === 'good' ? '' : html`<span class="pill ${st.cls}">${st.label}</span>`}${icon('chev', 18, 1.8, 'chev')}</a></li>`;
+function longList(k, list) {
+  const { t, ui } = k;
+  const found = list.filter(([s, st]) => matches(ui.find, [s.id, s.name, s.address, s.os, s.provider && hostName(t, s.provider), st.name, ...s.apps]));
+  const n = Object.fromEntries(Object.entries(STATES).map(([id, is]) => [id, found.filter((x) => is(...x)).length]));
+  const shown = n[ui.only] ? found.filter((x) => STATES[ui.only](...x)) : found;
+  const seg = (id, name, count) => html`<button class="seg" data-only="${id}" aria-pressed="${(n[ui.only] ? ui.only : '') === id}">${name} <span class="num">${count}</span></button>`;
+  return html`${findBox(t, ui.find)}<div class="segs c12">${seg('', t('all'), found.length)}${Object.keys(STATES).filter((id) => n[id]).map((id) => seg(id, say(t, `is:${id}`), n[id]))}</div>
+    <section class="card c12">${shown.length ? html`<ul class="rows">${shown.map((x) => line(k, x))}</ul>` : html`<div class="empty">${t('notFound')}</div>`}</section>`;
+}
 function servers(k) {
   const { t, d } = k;
   const list = k.sortedServers();
@@ -65,7 +91,7 @@ function servers(k) {
   const says = care ? lead('warn', say(t, 'care', { n: care }), 'now')
     : missed(d).length ? lead('warn', missedTitle(t, d), 'now')
       : list.length ? lead('okRing', say(t, 'fine', { n: list.length }), 'good') : '';
-  return html`${says}${list.length ? html`<div class="spots c12">${list.map((x) => tile(k, x))}</div>` : empty(t(d.audit === 'running' || d.audit === 'failed' ? unsure(d) : 'noServers'))}${gaps(k)}`;
+  return html`${says}${list.length > MANY ? longList(k, list) : list.length ? html`<div class="spots c12">${list.map((x) => tile(k, x))}</div>` : empty(t(d.audit === 'running' || d.audit === 'failed' ? unsure(d) : 'noServers'))}${gaps(k)}`;
 }
 // Servers and sites are two lists. While there is only one of them, nothing leads to the other.
 function all(k, wantsSites) {
@@ -101,7 +127,7 @@ function server(k, s) {
   const shut = !s.open.length && !s.why && html`<div class="door shut">${icon('lock', 20)}<span>${say(t, 'shut')}</span></div>`;
   return html`<div class="grid"><section class="card c12 street"><div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion?.host === s.id ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${k.country(d.intrusion.cc)}</span>` : ''}</div>
       <article class="house ${st.cls}"><div class="doors">${shown.map((x) => door(k, x))}${doors.length > shown.length ? html`<a class="door" href="${here}/open">${icon('list', 20)}<span>+${doors.length - shown.length}</span></a>` : ''}${shut}</div>
-        <div class="room">${serverBadge(t, s, st.cls, 32)}<div><h2>${st.name}</h2>${s.why ? html`<p>${whyMissed(t, d, s)}</p>` : ''}<span class="muted">${[s.name && s.id, s.provider && hostName(t, s.provider), s.os].filter(Boolean).join(' · ')}</span></div>${honeypotPill(t, s)}${SETUP.includes(s.why) ? againButton(t, d, s.id) : ''}</div></article></section>
+        <div class="room">${serverBadge(t, s, st.cls, 32)}<div><h2>${st.name}</h2>${s.why ? html`<p>${whyMissed(t, d, s)}</p>` : ''}<span class="muted">${[s.name && s.id, s.address !== s.id && s.address, s.provider && hostName(t, s.provider), s.os].filter(Boolean).join(' · ')}</span></div>${honeypotPill(t, s)}${SETUP.includes(s.why) ? againButton(t, d, s.id) : ''}</div></article></section>
     <div class="facts-grid c12">${facts.map(fact)}${honeypotFact(t, d, s)}</div></div>`;
 }
 
@@ -114,7 +140,7 @@ const DRAW = {
   apps: (k, s) => things([...new Set(s.apps)].map((n) => html`<li class="thing">${badge('box', '', 22)}<div><b>${n}</b></div></li>`)),
   decoys: (k, s) => things(decoysOn(k.d, s).map((x) => (x.host ? k.decoy(x) : bait(k.t, x)))),
   alerts: (k, s) => html`<section class="card c12"><ul class="rows">${alertsOn(k, s).map(k.alertRow)}</ul></section>`,
-  unread: (k, s) => html`<section class="card c12"><div class="chips">${s.unread.map((p) => html`<span class="chip big">${icon('ask', 15)}${named(k.t, 'u:', p)}</span>`)}</div>${s.sync ? compareHere(k.t, k.d) || lookUp(k.t, k.d, [s]) : ''}</section>`,
+  unread: (k, s) => html`<section class="card c12"><ul class="rows">${s.unread.map((p) => html`<li class="row">${badge('ask', '', 20)}<span class="grow"><b>${named(k.t, 'u:', p)}</b>${(s.gaps || []).filter((g) => g.part === p).map((g) => html`<span class="sub">${say(k.t, g.why, g)}</span>`)}</span></li>`)}</ul>${s.setup ? againButton(k.t, k.d, s.id) : ''}${s.sync ? compareHere(k.t, k.d) || lookUp(k.t, k.d, [s]) : ''}</section>`,
 };
 const NAMES = { open: 'openDoors', inside: 'insideOnly', decoys: 'decoys', alerts: 'alerts', unread: 'unread' };
 

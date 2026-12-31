@@ -72,6 +72,8 @@ type HomeResponse struct {
 	Incidents   []HomeIncident          `json:"incidents"`
 	Alerts      []HomeAlert             `json:"alerts"`
 	Fixed       int                     `json:"fixed"` // problems that an audit found and a later one did not
+	Ignored     []HomePast              `json:"ignored"`
+	Repaired    []HomePast              `json:"repaired"` // the newest of Fixed
 	Servers     []HomeServer            `json:"servers"`
 	Checked     int                     `json:"checked"` // servers that the last audit read
 	Missed      []HomeMiss              `json:"missed"`
@@ -136,6 +138,11 @@ type HomeIntrusion struct {
 	Steps    []bool `json:"steps"`
 	Incident string `json:"incident"`
 	Apart    bool   `json:"apart,omitempty"` // a person took it out of its incident
+
+	Block   string       `json:"block,omitempty"`    // the action that blocks the address, or that waits for an answer
+	NoBlock string       `json:"no_block,omitempty"` // see AddressBlock.Code
+	Keep    string       `json:"keep,omitempty"`     // see AddressBlock.Keep
+	ByHand  []HomeByHand `json:"by_hand,omitempty"`  // by step
 }
 
 // HomeIncident is one or more intrusions that probably have the same people behind them. Its ID is that of its first one.
@@ -174,6 +181,13 @@ type HomeAlert struct {
 	Law      int               `json:"law,omitempty"`  // which of the six areas it takes points from, the first being 1
 }
 
+// HomePast is a finding that is no alert now: a person ignores it, or the last audit did not find it again.
+type HomePast struct {
+	HomeAlert
+	Until string `json:"until,omitempty"`       // when an ignored one comes back; empty: only when it gets worse
+	False bool   `json:"false_alarm,omitempty"` // the person said that it is none, and not that it is meant to be so
+}
+
 // HomePort is a listening port. Alert is the ID of its most severe alert.
 type HomePort struct {
 	Name  string `json:"n"`
@@ -193,9 +207,12 @@ type HomeServer struct {
 	Apps   []string   `json:"apps"`
 	Why    string     `json:"why,omitempty"`
 	Unread []string   `json:"unread"`
+	Gaps   []HomeGap  `json:"gaps,omitempty"` // why some of Unread were not read
 	Setup  bool       `json:"setup,omitempty"`
 	Sync   bool       `json:"sync,omitempty"`
 	Pot    bool       `json:"honeypot,omitempty"` // its owner put honeypots there
+
+	Address string `json:"address,omitempty"`
 
 	Provider    string `json:"provider,omitempty"`     // where it is rented, see providers.go
 	ProviderSet bool   `json:"provider_set,omitempty"` // a person said so
@@ -306,6 +323,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		return HomeResponse{}, err
 	}
 	alerts := s.homeAlerts(findings, s.keyQuestions(facts))
+	ignored := s.ignoredAlerts(findings)
 	audit := ""
 	switch {
 	case audits.First && !slices.ContainsFunc(findings, func(f core.Finding) bool { return !f.Live() }):
@@ -360,6 +378,8 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		},
 		Alerts:   alerts,
 		Fixed:    fixed,
+		Ignored:  ignored,
+		Repaired: s.repairedAlerts(findings),
 		Checked:  core.HostsRead(facts),
 		Missed:   []HomeMiss{},
 		Actions:  defense.RecentActions,
@@ -400,13 +420,14 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	if err != nil {
 		return HomeResponse{}, err
 	}
-	used := s.fillDecoyActivity(&out, decoys, events, verified, steps, now)
+	used := s.fillDecoyActivity(&out, decoys, events, verified, steps, defense.blockOf, now)
 	var names []string
 	out.Servers, names = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
 	if audits.Failed != "" { // a full disk does not let KYUU store that
 		out.Audit, out.AuditWhy = AuditFailed, audits.Failed
 	}
+	out.addByHand()
 	if err := s.addHoneypots(ctx, &out, facts); err != nil {
 		return HomeResponse{}, err
 	}
@@ -625,11 +646,7 @@ func (s *Server) checksAgain(f core.Finding) []string {
 func (s *Server) homeAlerts(findings []core.Finding, questions *keyQuestions) []HomeAlert {
 	active := make([]core.Finding, 0, len(findings))
 	for _, f := range findings {
-		if f.Status.IsSuppressed() || f.Status == core.StatusFixed {
-			continue
-		}
-		switch f.Severity {
-		case core.RiskPass, core.RiskNA, core.RiskRecon:
+		if s.ignored(f) || f.Status == core.StatusFixed || !isAlert(f) {
 			continue
 		}
 		active = append(active, f)
@@ -640,34 +657,40 @@ func (s *Server) homeAlerts(findings []core.Finding, questions *keyQuestions) []
 		if !ok {
 			continue
 		}
-		v := s.buildFindingView(f)
-		commands := v.Commands
-		if commands == nil {
-			commands = []string{}
-		}
-		out = append(out, HomeAlert{
-			ID:       v.ShortID,
-			Urgency:  urgencyOf(v.Severity),
-			Host:     v.AssetLabel,
-			Rule:     v.RuleID,
-			Vars:     wording.AlertVars(f),
-			Raw:      v.Title,
-			Before:   v.Before,
-			Commands: commands,
-			Tried:    v.Tried,
-			Confirm:  v.Confirm,
-			After:    v.After,
-			Undo:     v.Undo,
-			Again:    s.checksAgain(f),
-			Since:    formatTimestampUTC(f.FirstSeenAt, s.now()),
-			Seen:     formatTimestampUTC(f.LastSeenAt, s.now()),
-			AI:       v.AIExplanation,
-			Ticket:   v.TicketURL,
-			Keys:     keys,
-		})
+		a := s.homeAlert(f)
+		a.Keys = keys
+		out = append(out, a)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return urgencyRank(out[i].Urgency) < urgencyRank(out[j].Urgency) })
 	return out
+}
+
+// homeAlert describes a finding as an alert.
+func (s *Server) homeAlert(f core.Finding) HomeAlert {
+	v := s.buildFindingView(f)
+	commands := v.Commands
+	if commands == nil {
+		commands = []string{}
+	}
+	return HomeAlert{
+		ID:       v.ShortID,
+		Urgency:  urgencyOf(v.Severity),
+		Host:     v.AssetLabel,
+		Rule:     v.RuleID,
+		Vars:     wording.AlertVars(f),
+		Raw:      v.Title,
+		Before:   v.Before,
+		Commands: commands,
+		Tried:    v.Tried,
+		Confirm:  v.Confirm,
+		After:    v.After,
+		Undo:     v.Undo,
+		Again:    s.checksAgain(f),
+		Since:    formatTimestampUTC(f.FirstSeenAt, s.now()),
+		Seen:     formatTimestampUTC(f.LastSeenAt, s.now()),
+		AI:       v.AIExplanation,
+		Ticket:   v.TicketURL,
+	}
 }
 
 func urgencyRank(u string) int {
@@ -914,7 +937,7 @@ func incidentsOf(intrusions []HomeIntrusion, attacks map[string]*incident.Attack
 	return out
 }
 
-func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, events []core.TrapTriggerEvent, verified map[string]bool, steps map[string]IntrusionProgress, now time.Time) map[string]bool {
+func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, events []core.TrapTriggerEvent, verified map[string]bool, steps map[string]IntrusionProgress, blockOf func(core.IntrusionAlert) AddressBlock, now time.Time) map[string]bool {
 	byID := make(map[string]core.IssuedTrap, len(decoys))
 	byToken := make(map[string]core.IssuedTrap, len(decoys))
 	for _, t := range decoys {
@@ -933,14 +956,6 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 	attacks := make(map[string]*incident.Attack) // by intrusion ID
 	probes := make(map[string]int)               // by address
 	seen := make(map[string]int)
-	blocked := make(map[[2]string]bool) // target ID and address
-	for _, a := range out.Actions {
-		if a.Status == string(core.EnforcementActive) {
-			for _, source := range a.listed {
-				blocked[[2]string{a.TargetID, source}] = true
-			}
-		}
-	}
 
 	sort.SliceStable(events, func(i, j int) bool { return events[i].TriggeredAt.After(events[j].TriggeredAt) })
 	for _, ev := range events {
@@ -996,10 +1011,7 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 				out.Intrusions[i].Count++
 			} else {
 				seen[id] = len(out.Intrusions)
-				done := steps[id].Steps(ev.TriggeredAt)
-				// Step 2 blocks the address on this host, or at the edge when the host has no write channel.
-				done[1] = done[1] || blocked[[2]string{firstNonEmpty(trap.TargetID, host), ip}] || blocked[[2]string{"edge", ip}]
-				out.Intrusions = append(out.Intrusions, HomeIntrusion{
+				x := HomeIntrusion{
 					ID:      id,
 					Count:   1,
 					Host:    host,
@@ -1008,8 +1020,14 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 					At:      at,
 					Decoy:   decoyKind(trap.PluginID),
 					File:    escapeUntrustedField(path.Base(strings.ReplaceAll(trap.Location, `\`, "/")), 80),
-					Steps:   done,
-				})
+					Steps:   steps[id].Steps(ev.TriggeredAt),
+				}
+				x.addBlock(out.Actions, firstNonEmpty(trap.TargetID, host), steps[id].UpdatedAt)
+				if x.Keep = KeepUnknown; blockOf != nil {
+					can := blockOf(traps.BuildIntrusionAlert(trap, ev))
+					x.NoBlock, x.Keep = can.Code, can.Keep
+				}
+				out.Intrusions = append(out.Intrusions, x)
 			}
 		}
 		if len(out.Events) < maxHomeEvents {

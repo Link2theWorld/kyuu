@@ -65,6 +65,7 @@ const (
 	CodeNotSite         = "not_site"         // what was entered is not the name of a website
 	CodeNoCoder         = "no_coder"         // neither Claude Code nor Codex can be started
 	CodeOtherSite       = "other_site"       // nothing in the folder names the website
+	CodeNoAlert         = "no_alert"         // no alert has this number
 	CodeFilesChanged    = "files_changed"    // the source code is no longer the one that the AI began with
 	CodeWorkChanged     = "work_changed"     // the AI did something else since the person looked
 )

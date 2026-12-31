@@ -221,6 +221,7 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 	}
 
 	snap.ApproveBlocked = c.approvalBlocker(ctx, containment.Mode(snap.EffectiveMode))
+	snap.BlockOf = c.addressBlocker(ctx, containment.Mode(snap.EffectiveMode), snap.Owners)
 
 	c.mu.Lock()
 	jobsCopy := make([]dashboard.MissionJobView, len(c.jobs))
@@ -332,7 +333,14 @@ func (c *dashboardConsoleController) missingChannel(rec core.EnforcementRecord, 
 		return ""
 	}
 	cand, err := containment.DecodeCandidate(rec)
-	if err != nil || rt.enforcer.HasChannel(cand) {
+	if err != nil {
+		return ""
+	}
+	return missingChannelOf(rt, cand, windows)
+}
+
+func missingChannelOf(rt *enforcementRuntime, cand containment.Candidate, windows func() map[string]bool) string {
+	if rt.enforcer.HasChannel(cand) {
 		return ""
 	}
 	for _, t := range rt.cfg.Targets {

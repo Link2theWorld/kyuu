@@ -206,6 +206,8 @@ type ChatController interface {
 	SetIntrusionStep(ctx context.Context, id string, step int, done bool, actor string) error
 	// SetIntrusionApart takes an intrusion out of its incident, or puts it back.
 	SetIntrusionApart(ctx context.Context, id string, apart bool) error
+	// BlockIntrusion asks to block the address of an intrusion. The request then waits for an answer like the others.
+	BlockIntrusion(ctx context.Context, id, actor string) error
 	AnswerAsk(ctx context.Context, chatID, askID string, yes bool, actor string) error
 	Chats() []ChatSummary
 	Chat(id string) (Chat, error)
@@ -433,12 +435,26 @@ func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 	s.writeHomeAfterChange(w, r)
 }
 
-// handleAPIIntrusionStep serves POST /api/v1/intrusions/{id}/steps/{0-3} and /api/v1/intrusions/{id}/apart.
+// handleAPIIntrusionStep serves POST /api/v1/intrusions/{id}/steps/{0-3}, /api/v1/intrusions/{id}/apart and
+// /api/v1/intrusions/{id}/block.
 func (s *Server) handleAPIIntrusionStep(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
 	}
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/intrusions/"), "/"), "/")
+	if len(parts) == 2 && parts[1] == "block" {
+		actor := requestAuditActor(r)
+		if err := s.recordConsoleLedger("dashboard.intrusion.block", parts[0], actor, nil); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		if err := s.cfg.Chat.BlockIntrusion(r.Context(), parts[0], actor); err != nil {
+			s.writeChatError(w, err)
+			return
+		}
+		s.writeHomeAfterChange(w, r)
+		return
+	}
 	apart := len(parts) == 2 && parts[1] == "apart"
 	if !apart && (len(parts) != 3 || parts[1] != "steps") {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
