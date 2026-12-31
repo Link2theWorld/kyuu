@@ -151,13 +151,16 @@ func randomOrder(seed uint64) []move {
 	for i := range order {
 		order[i] = randomMove(r, true)
 	}
-	if r.IntN(10) == 0 {
+	switch r.IntN(10) {
+	case 0:
 		order[0] = move{kind: "old script", server: "web-2", addr: "203.0.113.7"}
+	case 1:
+		order[0] = move{kind: "old blocks", addr: "203.0.113.7"}
 	}
 	return order
 }
 
-// simZone is an account at Cloudflare. Its rules do not end by themselves.
+// simZone is an account at Cloudflare with a list, which takes an address once. Its entries do not end by themselves.
 type simZone struct {
 	mu    sync.Mutex
 	rules map[string]string // the address by action
@@ -189,6 +192,12 @@ func (z mortalZone) Enabled() bool { return true }
 
 func (z mortalZone) MitigateIP(_ context.Context, spec BlockIPSpec) (DriverReceipt, error) {
 	z.m.live()
+	z.mu.Lock()
+	listed := slices.Contains(slices.Collect(maps.Values(z.rules)), spec.IP)
+	z.mu.Unlock()
+	if listed {
+		return DriverReceipt{}, cloudflare.ErrSourceListed
+	}
 	err := z.change(func() { z.rules[spec.RequestID] = spec.IP })
 	if z.m.note != nil {
 		z.m.note("Cloudflare gets the rule of %s: %v", spec.RequestID, err)
@@ -248,8 +257,9 @@ type play struct {
 	store  *memEnforcementStore
 	serve  *process
 	note   func(format string, args ...any)
-	halted bool // nobody starts kyuu serve again
-	locked bool // kyuu serve can hold its locks, so that only another KYUU can do something at the same time
+	halted bool   // nobody starts kyuu serve again
+	lost   string // the action on another server that ended with an undo
+	locked bool   // kyuu serve can hold its locks, so that only another KYUU can do something at the same time
 	ids    atomic.Int32
 
 	// What the last move did.
@@ -262,6 +272,8 @@ type play struct {
 	// over are the actions that a person ended, and earlier those that were in effect when a person refused another
 	// request for the same.
 	over, earlier map[string]bool
+	// off are the actions that let go of their source at Cloudflare, because a person undid a block of it there.
+	off map[string]bool
 	// By key: until when KYUU leaves an action to a person, by the clock of KYUU, and how long an action lasts at most.
 	words map[string]time.Time
 	lives map[string]time.Duration
@@ -271,7 +283,7 @@ func newPlay(rules ClassifierConfig) *play {
 	p := &play{
 		rules: rules, world: newSimWorld(time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC), playServers...),
 		zone: &simZone{rules: make(map[string]string)}, ledger: &simLedger{sent: make(map[string]bool)}, store: newMemEnforcementStore(),
-		strays: make(map[string]bool), over: make(map[string]bool), earlier: make(map[string]bool),
+		strays: make(map[string]bool), over: make(map[string]bool), earlier: make(map[string]bool), off: make(map[string]bool),
 		words: make(map[string]time.Time), lives: make(map[string]time.Duration),
 	}
 	web := p.world.servers["web-1"]
@@ -283,7 +295,7 @@ func newPlay(rules ClassifierConfig) *play {
 // copy returns the same world once more, for a look at what would come. heal ends all trouble that is not of KYUU's making.
 func (p *play) copy(heal bool) *play {
 	c := &play{
-		rules: p.rules, strays: maps.Clone(p.strays), over: maps.Clone(p.over), earlier: maps.Clone(p.earlier),
+		rules: p.rules, strays: maps.Clone(p.strays), over: maps.Clone(p.over), earlier: maps.Clone(p.earlier), off: maps.Clone(p.off),
 		words: maps.Clone(p.words), lives: maps.Clone(p.lives),
 	}
 	c.ids.Store(p.ids.Load() + 0x800)
@@ -473,6 +485,19 @@ func (p *play) happen(m move) {
 			s.oldScript = true
 			s.rules[rec.ID] = &simRules{req: EnforceRequest{ID: rec.ID, Kind: c.Kind, Src: m.addr}, have: 2, total: 2, since: w.now, ends: w.now.AddDate(10, 0, 0), old: true}
 		})
+	case "old blocks":
+		// An earlier KYUU has blocked the address at Cloudflare once for every server.
+		for _, m.server = range playServers {
+			p.happen(move{kind: "decoy used", server: m.server, addr: m.addr})
+		}
+		for id, rec := range p.store.all() {
+			if rec.EdgeBy != "" {
+				rec.EdgeBy, rec.Channels = "", []string{LegHost, LegEdge}
+				rec.Receipts = maps.Clone(rec.Receipts)
+				rec.Receipts[LegEdge+".driver"], rec.Receipts[LegEdge+".rule_id"] = "zone", id
+				p.store.recs[id], p.zone.rules[id] = rec, rec.Subject
+			}
+		}
 	case "new script":
 		server(func(s *simServer) { s.oldScript = false })
 	case "zone gone", "zone back", "zone answer lost":
@@ -550,8 +575,21 @@ func (p *play) happen(m move) {
 	case "undo":
 		for _, r := range p.actions(m, true) {
 			p.terminal(m, func(e *Enforcer) {
-				if _, err := e.Rollback(ctx, r.ID, alice, ""); err == nil {
+				before := p.store.all()
+				_, err := e.Rollback(ctx, r.ID, alice, "")
+				if err == nil {
 					p.words[r.Key], p.over[r.ID] = w.clock().Add(MaxBlockTTL), true
+				}
+				if errors.Is(err, ErrEnforcementNotActive) || !slices.Contains(before[r.ID].Channels, LegEdge) {
+					return
+				}
+				for id, was := range before {
+					if id == r.ID || was.Kind != r.Kind || was.Subject != r.Subject || !was.Open() || was.Undo != nil {
+						continue
+					}
+					if p.off[id] = true; len(m.between) == 0 && (!p.store.all()[id].Open() || p.store.all()[id].Undo != nil) {
+						p.lost = id
+					}
 				}
 			})
 		}
@@ -681,6 +719,9 @@ func (p *play) wrong(b glance, m move) string {
 	if p.store.state[EnforcementStateModeOverride] == b.mode {
 		mode = Mode(b.mode)
 	}
+	if p.lost != "" {
+		return "the undo of a block on another server ended " + p.lost
+	}
 	for _, name := range playServers {
 		s := w.servers[name]
 		if s.unlimited > 0 {
@@ -758,9 +799,11 @@ func (p *play) wrong(b glance, m move) string {
 			}
 			p.strays[id] = true
 		case rec.Status != core.EnforcementActive || rec.Undo != nil || rec.Error != "" || rec.UpdatedAt.Equal(b.recs[id].UpdatedAt) || p.wiped:
+		case b.recs[id].Status == rec.Status && (rec.EdgeBy != b.recs[id].EdgeBy || rec.EdgeEnds != b.recs[id].EdgeEnds || !slices.Equal(rec.Channels, b.recs[id].Channels)):
+			// Only Cloudflare was asked.
 		case slices.Contains(rec.Channels, LegHost) && w.servers[rec.TargetID].rules[id] == nil:
 			return fmt.Sprintf("%s says active, and %s has no rules of it", id, rec.TargetID)
-		case slices.Contains(rec.Channels, LegEdge) && p.zone.rules[id] == "":
+		case slices.Contains(rec.Channels, LegEdge) && rec.EdgeBy == "" && !rec.EdgeEnds && p.zone.rules[id] == "":
 			return id + " says active, and Cloudflare has no rule of it"
 		}
 	}
@@ -815,10 +858,16 @@ func (p *play) wrongInTheEnd() string {
 		if slices.Contains(rec.Channels, LegEdge) != (p.zone.rules[id] != "") {
 			return fmt.Sprintf("%s is active, and Cloudflare has %q", id, p.zone.rules[id])
 		}
+		if rec.EdgeEnds || rec.EdgeBy != "" && !slices.Contains(slices.Collect(maps.Values(p.zone.rules)), rec.Subject) {
+			return fmt.Sprintf("%s goes by %q at Cloudflare, let go %v, and Cloudflare has %v", id, rec.EdgeBy, rec.EdgeEnds, p.zone.rules)
+		}
 	}
 	for id := range p.zone.rules {
 		if !p.store.recs[id].Open() {
 			return id + " is left at Cloudflare"
+		}
+		if p.off[id] {
+			return id + " is at Cloudflare, where a person let its source go"
 		}
 	}
 	checks, err := kyuu.e.Checks(context.Background())

@@ -580,12 +580,14 @@ var ErrSourcesNotThere = errors.New("the list of sources is not on the server")
 // ErrNoSources means that the host blocks none of the sources of a list, and has no rules of the action.
 var ErrNoSources = errors.New("none of the sources can be blocked")
 
+// ErrNoFirewall means that a host answers and has nothing that KYUU could change its firewall with.
+var ErrNoFirewall = errors.New("the server has neither nft nor iptables")
+
 // enforceErrors puts the refusals of kyuu-enforce.sh into words that a person can act on.
 var enforceErrors = map[string]string{
 	"not_root":            "the script does not run as root",
 	"busy":                "another change of the firewall is not finished",
 	"no_flock":            "the command flock is missing on the server, the package util-linux has it",
-	"no_firewall":         "the server has neither nft nor iptables",
 	"no_iptables":         "the server has no iptables",
 	"no_nftables":         "the server has no nft",
 	"family_unavailable":  "the server has no firewall for IPv6",
@@ -624,6 +626,8 @@ func (r EnforceReceipt) failure(targetID string, op EnforceOp) error {
 		return fmt.Errorf("kyuu-enforce on %s refused %s: %w", targetID, op, ErrSourcesNotThere)
 	case "no_sources":
 		return fmt.Errorf("kyuu-enforce on %s refused %s: %w", targetID, op, ErrNoSources)
+	case "no_firewall":
+		return fmt.Errorf("kyuu-enforce on %s refused %s: %w", targetID, op, ErrNoFirewall)
 	}
 	why := enforceErrors[r.Error]
 	if why == "" {

@@ -296,6 +296,9 @@ func (g *WAFApprovalGate) waitListOperation(ctx context.Context, token, account 
 	}
 }
 
+// ErrSourceListed means that the address is in the list already, and so is blocked. KYUU does not take over that entry.
+var ErrSourceListed = errors.New("cloudflare: source IP is already present in the list; refusing to take ownership")
+
 var ErrIPListFull = errors.New("cloudflare: IP List capacity exhausted; review the account plan and available list-item capacity")
 
 func listWriteError(err error) error {
@@ -344,7 +347,7 @@ func (g *WAFApprovalGate) addListIP(ctx context.Context, token string, rule *WAF
 	}
 	for _, item := range items {
 		if item.IP == rule.SourceIP {
-			return errors.New("cloudflare: source IP is already present in the list; refusing to take ownership")
+			return ErrSourceListed
 		}
 	}
 	rule.ListAccountID, rule.ListID, rule.RuleID = cfg.AccountID, cfg.ID, rule.RequestID

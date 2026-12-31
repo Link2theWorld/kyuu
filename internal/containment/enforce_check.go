@@ -308,10 +308,11 @@ func (e *Enforcer) halfWay() core.EnforcementUndo {
 	return core.EnforcementUndo{Status: core.EnforcementFailed, Actor: e.cfg.Actor, Why: "failed", Error: stoppedHalfWay, QuietUntil: timePtr(e.now().Add(failedRetryAfter))}
 }
 
-// missingReceipt names a channel other than the server that has not answered.
+// missingReceipt names a channel other than the server that has not answered. For a block at Cloudflare that comes later,
+// see joinEdge, the action does not end.
 func missingReceipt(rec core.EnforcementRecord) string {
 	for _, leg := range rec.Channels {
-		if leg != LegHost && rec.Receipts[leg+".driver"] == "" {
+		if leg != LegHost && rec.Receipts[leg+".driver"] == "" && !(leg == LegEdge && rec.EdgeBy != "") {
 			return leg
 		}
 	}
@@ -536,6 +537,7 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 		rep.Outcomes = append(rep.Outcomes, r.Outcomes...)
 		rep.Errors = append(rep.Errors, r.Errors...)
 	}
+	rep.Errors = append(rep.Errors, e.settleEdge(ctx)...)
 	if e.cfg.WAFRules != nil {
 		waf, werr := e.cfg.WAFRules.ExpireWAFRules(ctx)
 		rep.Outcomes = append(rep.Outcomes, waf.Outcomes...)
@@ -709,9 +711,19 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 	return rep, errors.Join(notStored...)
 }
 
+// CannotUndo tells from the last check of a server why KYUU cannot take its rules there away: the server did not answer, or
+// it has no firewall tool any more (noFirewall). Leave forgets both, and the rules stay until they expire.
+func CannotUndo(ck core.ServerCheck) (noAnswer, noFirewall bool) {
+	if !ck.At.Before(ck.Tried) {
+		return false, false
+	}
+	noAnswer = strings.HasPrefix(ck.Error, errNoAnswer.Error())
+	return noAnswer, !noAnswer && strings.HasSuffix(ck.Error, ErrNoFirewall.Error())
+}
+
 // Leave ends the open actions on a server that KYUU is about to forget. A server that answers is cleared first. On one that
-// does not, the rules stay until they expire, and the records say so. The error names what KYUU can still reach and could
-// not undo: the server is not to be forgotten then.
+// does not, or has no firewall tool, the rules stay until they expire, and the records say so. The error names what KYUU
+// can still reach and could not undo: the server is not to be forgotten then.
 func (e *Enforcer) Leave(ctx context.Context, server, actor string) error {
 	there := func(rec core.EnforcementRecord) bool {
 		return rec.TargetID == server && slices.Contains(rec.Channels, LegHost) && !ended(rec, e.now())
@@ -726,6 +738,8 @@ func (e *Enforcer) Leave(ctx context.Context, server, actor string) error {
 		switch {
 		case errors.Is(err, errNoAnswer), errors.Is(err, ErrEnforcementNoChannel):
 			undo.Error = "the server was removed and did not answer, its rules stay until they expire"
+		case errors.Is(err, ErrNoFirewall):
+			undo.Error = "the server was removed and has neither nft nor iptables, its rules stay until they expire"
 		case err != nil:
 			return err
 		}

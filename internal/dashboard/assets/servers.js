@@ -178,7 +178,7 @@ export function createServers(box, { send, post, words }) {
     } catch (err) {
       console.warn(err);
       if (here() && view === was) {
-        anyway = err.code === 'blocks_stay';
+        anyway = ['blocks_stay', 'no_firewall'].includes(err.code);
         show(was, words(err.code));
       }
       return;

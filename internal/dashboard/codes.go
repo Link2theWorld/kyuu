@@ -32,6 +32,7 @@ const (
 	CodePassphrase      = "passphrase"  // the passphrase does not open the vault
 	CodeHasBlocks       = "has_blocks"  // KYUU still blocks something on this server
 	CodeBlocksStay      = "blocks_stay" // the same, and the server does not answer
+	CodeNoFirewall      = "no_firewall" // the same, and the server has no firewall tool to undo it with
 	CodeUnknownKey      = "unknown_key" // nothing about the API key says whose it is
 	CodeKeyRefused      = "key_refused" // the AI provider does not accept the API key
 	CodeNoAnswer        = "no_answer"   // the AI provider did not answer the test question
