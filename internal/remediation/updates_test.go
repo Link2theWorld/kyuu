@@ -415,6 +415,9 @@ func TestUpgradeDependencyWithoutCommands(t *testing.T) {
 		"no virtual environment":         {map[string]any{"tool": "pip", "tool_version": nil, "venv_path": nil}, "dependency_by_hand"},
 		"pip that ignores conflicts":     {map[string]any{"tool": "pip", "tool_version": "20.2.4", "venv_path": "/srv/web/.venv"}, "dependency_by_hand"},
 		"no fixed version":               {map[string]any{"fixed_version": ""}, "no_fixed_dependency"},
+		"a package of Composer":          {map[string]any{"tool": "composer", "manifest_path": "/var/www/shop/composer.lock"}, "dependency_by_hand"},
+		"a web shop":                     {map[string]any{"tool": "composer", "program": "WooCommerce"}, "update_shop"},
+		"a web shop with patches":        {map[string]any{"tool": "composer", "program": "Magento Open Source", "fixed_version": "", "patches_from": "Adobe", "open_holes": []string{"CVE-2099-0001"}}, "vendor_patches"},
 		"malicious":                      {map[string]any{"osv_id": "MAL-2099-0001"}, "malicious_package"},
 	} {
 		t.Run(name, func(t *testing.T) {

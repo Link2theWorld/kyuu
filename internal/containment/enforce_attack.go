@@ -241,6 +241,9 @@ func (e *Enforcer) settle(ctx context.Context, a core.AttackAnswer, recs []core.
 			err = ctx.Err()
 		case !a.Block:
 			err = e.closePending(ctx, &rec, core.EnforcementRejected, a.Actor, e.now().Add(e.cfg.MaxTTL), map[string]string{"attack": a.ID})
+			if rec.Status == core.EnforcementRejected {
+				err = errors.Join(err, e.endHolds(ctx, rec.ID))
+			}
 		case rec.Kind == string(ActionWAFRule):
 			rec, err = e.blockWithWAF(ctx, rec, a)
 		default:

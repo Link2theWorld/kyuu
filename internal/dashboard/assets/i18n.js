@@ -14,6 +14,7 @@ const T = {
   assets: ['资产', 'Assets', '자산', '資産'],
   protection: ['防护', 'Protection', '보호', '防御'],
   chat: ['对话', 'Chat', '대화', 'チャット'],
+  settings: ['设置', 'Settings', '설정', '設定'],
 
   // Chrome
   language: ['语言', 'Language', '언어', '言語'],
@@ -50,7 +51,6 @@ const T = {
   scoreHigh: ['很好', 'Strong', '양호', '良好'],
   checked: ['已检查 {n}/6 项', '{n} of 6 checked', '6개 중 {n}개 점검', '6 項目中 {n} 項目を確認'],
   notChecked: ['未检查', 'Not checked', '점검 안 함', '未確認'],
-  sixAreas: ['六项防护', 'Six areas', '6가지 보호 영역', '6 つの防御項目'],
   law1: ['密码和密钥', 'Passwords and keys', '비밀번호와 키', 'パスワードと鍵'],
   law2: ['对外入口', 'Public entry points', '외부 노출 지점', '外部への入口'],
   law3: ['管理员登录', 'Admin sign-in', '관리자 로그인', '管理者ログイン'],
@@ -107,14 +107,15 @@ const T = {
   // Assets
   add: ['添加', 'Add', '추가', '追加'],
   servers: ['服务器', 'Servers', '서버', 'サーバー'],
-  sites: ['网址', 'Websites', '웹 주소', 'サイト'],
+  sites: ['网站', 'Sites', '사이트', 'サイト'],
   openDoors: ['对外开放', 'Open to internet', '외부에 열림', '外部に公開'],
   internet: ['互联网', 'Internet', '인터넷', 'インターネット'],
   insideOnly: ['仅内部可用', 'Internal only', '내부 전용', '内部のみ'],
   running: ['运行中', 'Running', '실행 중', '稼働中'],
-  assetMap: ['外面能看到什么', 'What the internet can see', '외부에서 보이는 것', '外から見えるもの'],
   hacked: ['被入侵', 'Breached', '침입됨', '侵入された'],
   ok: ['正常', 'Healthy', '정상', '正常'],
+
+  byHand: ['自己动手', 'Do it yourself', '직접 하기', '自分で対応する'],
 
   // Working mode
   blocking: ['工作模式', 'Working mode', '작업 모드', '動作モード'],
@@ -133,6 +134,10 @@ const T = {
   noPage: ['没有这个页面', 'Page not found', '페이지가 없습니다', 'ページがありません'],
   noAlert: ['没有这条告警', 'Alert not found', '해당 경고가 없습니다', 'このアラートはありません'],
   alertGone: ['这条告警已处理', 'This alert is resolved', '이미 처리된 경고입니다', 'このアラートは対応済みです'],
+  keyMine: ['是我的', 'Mine', '내 것', '自分のもの'],
+  keyForeign: ['不是我的', 'Not mine', '내 것 아님', '自分のものではない'],
+  noComment: ['没有备注', 'No comment', '메모 없음', 'コメントなし'],
+  ownKeys: ['自己电脑上有哪些钥匙', 'The keys on your computer', '내 컴퓨터에 있는 키', '自分のパソコンにある鍵'],
   noServers: ['还没有服务器', 'No servers yet', '아직 서버가 없습니다', 'サーバーはまだありません'],
   firstCheck: ['正在做第一次体检', 'Running the first check', '첫 점검 진행 중', '最初の点検を実行中'],
   firstCheckFailed: ['上次体检没有完成', 'The last check did not finish', '지난 점검을 완료하지 못했습니다', '前回の点検が完了しませんでした'],
@@ -143,7 +148,7 @@ const T = {
   auditAgain: ['再体检一次', 'Check again', '다시 점검', 'もう一度点検'],
   auditing: ['正在体检', 'Checking', '점검 중', '点検中'],
   levels: ['闯关', 'Levels', '스테이지', 'ステージ'],
-  levelsSub: ['守住三台服务器，顺便学会 KYUU', 'Defend three servers and learn KYUU on the way', '서버 세 대를 지키며 KYUU를 배웁니다', 'サーバー 3 台を守りながら KYUU を覚えます'],
+  levelsSub: ['今晚有贼要来，看图选答案守住小镇', 'A thief comes tonight. Pick answers and guard the town', '오늘 밤 도둑이 옵니다. 답을 골라 마을을 지키세요', '今夜、泥棒が来ます。答えを選んで町を守りましょう'],
   play: ['开始闯关', 'Start playing', '시작하기', 'はじめる'],
   connect: ['接入你的服务器', 'Connect your server', '내 서버 연결하기', '自分のサーバーを接続'],
   connectSub: ['拿到第一份真实体检报告', 'Get your first real checkup report', '첫 번째 실제 점검 결과를 받습니다', '最初の本物の点検結果を受け取ります'],
@@ -178,6 +183,7 @@ const T = {
   'k:org': ['代码平台', 'Code platform', '코드 플랫폼', 'コード管理サービス'],
   'k:idp': ['登录系统', 'Sign-in service', '로그인 시스템', 'ログインサービス'],
   'k:idp_sign_in_logs': ['登录记录', 'Sign-in history', '로그인 기록', 'ログイン履歴'],
+  'k:idp_apps': ['应用清单', 'Applications', '앱 목록', 'アプリの一覧'],
   'k:k8s': ['容器集群', 'Container cluster', '컨테이너 클러스터', 'コンテナクラスター'],
   'k:eastwest': ['内网连接', 'Internal connections', '내부망 연결', '内部の接続'],
   'k:ad': ['Windows 域', 'Windows domain', 'Windows 도메인', 'Windows ドメイン'],
@@ -253,6 +259,15 @@ const T = {
   askedNo: ['没有同意，未运行', 'Not allowed, not run', '허용하지 않아 실행하지 않음', '許可されず、実行しませんでした'],
   askedOver: ['超时或已中断，未运行', 'Expired or stopped, not run', '시간 초과 또는 중단되어 실행하지 않음', '時間切れまたは中断のため実行しません'],
   switchTo: ['切换', 'Switch', '전환', '切り替える'],
+  tooShort: ['口令至少要 10 个字符', 'The password needs 10 characters or more', '암호는 10자 이상이어야 합니다', 'パスワードは 10 文字以上にします'],
+  notBackup: ['这不是 KYUU 的备份', 'This is not a backup of KYUU', 'KYUU 백업 파일이 아닙니다', 'KYUU のバックアップではありません'],
+  backupKey: ['备份的口令不对', 'Wrong password for this backup', '백업 암호가 맞지 않습니다', 'バックアップのパスワードが違います'],
+  backupDamaged: ['备份文件不完整', 'The backup file is damaged', '백업 파일이 손상됐습니다', 'バックアップファイルが壊れています'],
+  backupNewer: ['这份备份来自更新的 KYUU，先更新这台电脑上的', 'A newer KYUU made this backup. Update KYUU on this computer first', '더 새로운 KYUU에서 만든 백업입니다. 먼저 이 컴퓨터의 KYUU를 업데이트하세요', '新しい KYUU で作ったバックアップです。先にこのコンピューターの KYUU を更新します'],
+  activeBlocks: ['KYUU 还拦着一些地址，先在“防护”里解除', 'KYUU still blocks some addresses. Undo that under Protection first', 'KYUU가 아직 차단 중인 주소가 있습니다. 먼저 보호에서 해제하세요', 'KYUU がまだ遮断しているアドレスがあります。先に「防御」で解除します'],
+  pingAddress: ['这不是能用的网址', 'This address does not work here', '사용할 수 없는 주소입니다', '使えないアドレスです'],
+  pingFailed: ['那边没有回应', 'The service did not answer', '서비스가 응답하지 않았습니다', 'サービスから応答がありません'],
+  noRelease: ['没连上 GitHub', 'GitHub did not answer', 'GitHub에 연결하지 못했습니다', 'GitHub に接続できませんでした'],
   cancel: ['取消', 'Cancel', '취소', 'キャンセル'],
   acSource: ['封锁 {x}', 'Block {x}', '{x} 차단', '{x} をブロック'],
   acSources: ['在 {host} 上封锁 {n} 个地址', 'Block addresses on {host}: {n}', '{host}에서 주소 {n}개 차단', '{host} で {n} 個のアドレスをブロック'],
@@ -262,6 +277,7 @@ const T = {
   acChat: ['停用 {host} 上的 {x}', 'Disable {x} on {host}', '{host}의 {x} 비활성화', '{host} の {x} を無効化'],
   acKey: ['停用 AI 网关密钥 {x}', 'Disable AI gateway key {x}', 'AI 게이트웨이 키 {x} 비활성화', 'AI ゲートウェイのキー {x} を無効化'],
   acWaf: ['网站拦截规则：{x}', 'Website blocking rule: {x}', '웹사이트 차단 규칙: {x}', 'サイトのブロック規則：{x}'],
+  acDecoy: ['把 {x} 转进假网站', 'Send {x} to the decoy site', '{x}을(를) 가짜 사이트로 보내기', '{x} を偽サイトへ送る'],
   acWafAny: ['网站拦截规则', 'Website blocking rule', '웹사이트 차단 규칙', 'サイトのブロック規則'],
   lifts: ['{time}自动解除', 'Lifts {time}', '{time} 자동 해제', '{time}に自動解除'],
   xExpired: ['已到期解除', 'Expired', '만료되어 해제됨', '期限切れで解除'],
@@ -270,6 +286,8 @@ const T = {
   xDry: ['只演练，没有执行', 'Dry run, not applied', '모의 실행만 함', '予行のみ、未実行'],
   xRefused: ['安全规则不允许', 'Stopped by safety rules', '안전 규칙이 막음', '安全規則により中止'],
   xFailed: ['没有成功', 'Failed', '실패', '失敗'],
+  badLabel: ['名字太长，或者有用不了的字符', 'The name is too long, or has characters that do not work', '이름이 너무 길거나 사용할 수 없는 문자가 있습니다', '名前が長すぎるか、使えない文字があります'],
+  nameTaken: ['这个名字已经用了', 'This name is in use', '이미 사용 중인 이름입니다', 'この名前はすでに使われています'],
   badName: ['昵称要 2 到 20 个字，只用文字、数字、空格和短横', '2 to 20 letters, digits, spaces or hyphens', '글자, 숫자, 공백, 하이픈으로 2~20자', '文字、数字、空白、ハイフンで2～20文字'],
   mailUnsupported: ['Outlook 和 Hotmail 不再支持用密码通过 SMTP 发信，请换用其他邮箱。', 'Outlook and Hotmail no longer take a password over SMTP. Use another mailbox.', 'Outlook과 Hotmail은 더 이상 SMTP 비밀번호 로그인을 지원하지 않습니다. 다른 메일함을 사용하세요.', 'Outlook と Hotmail は SMTP でのパスワード認証に対応しなくなりました。別のメールを使ってください。'],
   needSmtp: ['没查到这家邮箱的发信服务器，请填写地址和端口。', 'Could not find the mail server for this address. Enter host:port.', '이 메일의 발신 서버를 찾지 못했습니다. 호스트:포트를 입력하세요.', 'このメールの送信サーバーが見つかりませんでした。ホスト:ポートを入力してください。'],
@@ -322,6 +340,28 @@ const T = {
   sAsk: ['等你决定', 'Needs you', '결정 필요', '確認待ち'],
 
   gLead: ['正在分派任务', 'Assigning tasks', '작업 배정 중', '作業を割り当て中'],
+  gThink: ['正在想', 'Thinking', '생각 중', '考えています'],
+  gSum: ['正在整理答案', 'Writing the answer', '답변 정리 중', '回答をまとめています'],
+  'l:processes': ['正在看 {host} 上跑着的程序', 'Looking at the programs on {host}', '{host}에서 실행 중인 프로그램 확인 중', '{host} で動くプログラムを確認中'],
+  'l:process': ['正在看 {host} 上的一个程序', 'Looking at one program on {host}', '{host}의 프로그램 하나를 확인 중', '{host} のプログラムを 1 つ確認中'],
+  'l:connections': ['正在看 {host} 的网络连接', 'Looking at the connections of {host}', '{host}의 네트워크 연결 확인 중', '{host} の接続を確認中'],
+  'l:service': ['正在看 {host} 的服务 {x}', 'Looking at the service {x} on {host}', '{host}의 서비스 {x} 확인 중', '{host} のサービス {x} を確認中'],
+  'l:log': ['正在看 {host} 上 {x} 的日志', 'Reading the log of {x} on {host}', '{host}의 {x} 로그 확인 중', '{host} の {x} のログを確認中'],
+  'l:file': ['正在看 {host} 的文件 {x}', 'Looking at the file {x} on {host}', '{host}의 파일 {x} 확인 중', '{host} のファイル {x} を確認中'],
+  'l:dir': ['正在看 {host} 的文件夹 {x}', 'Looking at the folder {x} on {host}', '{host}의 폴더 {x} 확인 중', '{host} のフォルダー {x} を確認中'],
+  'l:changed': ['正在看 {host} 上 {x} 最近的改动', 'Looking for recent changes in {x} on {host}', '{host}의 {x} 최근 변경 확인 중', '{host} の {x} の最近の変更を確認中'],
+  'l:package': ['正在看 {host} 的软件 {x}', 'Looking at the package {x} on {host}', '{host}의 패키지 {x} 확인 중', '{host} のパッケージ {x} を確認中'],
+  'l:container': ['正在看 {host} 的容器 {x}', 'Looking at the container {x} on {host}', '{host}의 컨테이너 {x} 확인 중', '{host} のコンテナ {x} を確認中'],
+  'l:logins': ['正在看谁登录过 {host}', 'Looking at who logged in to {host}', '{host}에 로그인한 사람 확인 중', '{host} へのログインを確認中'],
+  seconds: ['{n} 秒', '{n} s', '{n}초', '{n} 秒'],
+  sayMore: ['可以继续说', 'Add something', '이어서 말하기', '続けて入力できます'],
+  aiModel: ['模型', 'Model', '모델', 'モデル'],
+  aiDefault: ['默认', 'Default', '기본', '既定'],
+  'ef:low': ['低', 'Low', '낮음', '低'],
+  'ef:medium': ['中', 'Medium', '보통', '中'],
+  'ef:high': ['高', 'High', '높음', '高'],
+  'ef:xhigh': ['很高', 'Very high', '매우 높음', 'とても高'],
+  'ef:max': ['最高', 'Maximum', '최대', '最高'],
   gSurface: ['正在看对外端口', 'Checking public ports', '외부 포트 확인 중', '公開ポートを確認中'],
   gIdentity: ['正在看账号和钥匙', 'Checking accounts and keys', '계정과 키 확인 중', 'アカウントと鍵を確認中'],
   gDeception: ['正在看诱饵', 'Checking decoys', '미끼 확인 중', 'おとりを確認中'],
@@ -433,14 +473,22 @@ export const REASONS = {
   waf_modify: 'noModify', approver: 'noApprover', paused: 'notNow', handled: 'handled', late: 'xLate',
   refused: 'xRefused', changed: 'ruleChanged', unconfirmed: 'unconfirmed', old_script: 'oldScript', pf: 'pfUnread', address: 'notAddress',
   server: 'notServer', no_key_file: 'noKeyFile', passphrase: 'wrongPassphrase', has_blocks: 'hasBlocks',
-  unknown_key: 'unknownKey', key_refused: 'keyRefused', no_answer: 'noAnswer', busy: 'chatBusy', bad_name: 'badName', sign_in: 'signIn', folder: 'notFolder', offline: 'offline',
+  unknown_key: 'unknownKey', key_refused: 'keyRefused', no_answer: 'noAnswer', busy: 'chatBusy', bad_name: 'badName', bad_label: 'badLabel', name_taken: 'nameTaken', sign_in: 'signIn', folder: 'notFolder', offline: 'offline',
   cf_refused: 'cfToken', cf_write_token: 'cfWriteToken', cf_same_token: 'cfSameToken', cf_no_zones: 'cfNoZones',
   cf_waf_perm: 'cfWafPerm', cf_has_blocks: 'cfHasBlocks', cf_unreachable: 'cfUnreachable',
   mail_unsupported: 'mailUnsupported', need_smtp: 'needSmtp', no_event: 'noEvent', bad_period: 'badPeriod', mail_bad: 'mailBad',
+  too_short: 'tooShort', not_backup: 'notBackup', backup_key: 'backupKey', backup_damaged: 'backupDamaged', backup_newer: 'backupNewer',
+  active_blocks: 'activeBlocks', ping_address: 'pingAddress', ping_failed: 'pingFailed', no_release: 'noRelease',
 };
 
+// What the person calls the servers, by their ID.
+let names = new Map();
+export const setNames = (servers) => { names = new Map(servers.filter((x) => x.name).map((x) => [x.id, x.name])); };
+export const nameOf = (id) => names.get(id) ?? id;
+const SERVERS = ['host', 'server'];
+
 // {s} is the plural ending of English, by the value of {n}.
-export const fill = (text, v) => text.replace(/\{(\w+)\}/g, (_, k) => (k === 's' ? (+v?.n === 1 ? '' : 's') : v?.[k] ?? ''));
+export const fill = (text, v) => text.replace(/\{(\w+)\}/g, (_, k) => (k === 's' ? (+v?.n === 1 ? '' : 's') : SERVERS.includes(k) ? nameOf(v?.[k]) ?? '' : v?.[k] ?? ''));
 export function makeT(lang) {
   const at = Math.max(0, LANGS.findIndex((l) => l.id === lang));
   const t = (key, v) => {

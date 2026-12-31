@@ -65,6 +65,7 @@ func SignInRules() []core.Rule {
 		rule(RuleIdPSPSignInAfterFailures, FactKindSPSignInAfterFail, appSignInFinding),
 		rule(RuleIdPSPsOneSource, FactKindSPSharedSource, appSourceFinding),
 		rule(RuleIdPAppCredentialAdded, FactKindAppCredentialAdded, addedCredentialFinding),
+		newNetworkRule,
 	}
 }
 
@@ -74,6 +75,7 @@ func signInTemplates() []core.RemediationTemplate {
 		remediation.Elsewhere{Name: TemplateIdPResetAccount, On: providerName, Write: writeResetAccount},
 		remediation.Elsewhere{Name: TemplateIdPResetServiceAccount, On: providerName, Write: writeResetApp},
 		remediation.Elsewhere{Name: TemplateIdPReviewAppCredential, On: providerName, Write: writeReviewAddedKey},
+		remediation.Elsewhere{Name: TemplateIdPReplaceAppKey, On: providerName, Write: writeReplaceAppKey},
 	}
 }
 

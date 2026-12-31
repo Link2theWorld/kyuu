@@ -140,6 +140,7 @@ Because a blue-team tool aggregates credentials across every monitored host and 
 
 - **SSH forced command:** OpenSSH has no native read-only key flag. `kyuu-target-init.sh` creates an unprivileged `kyuu-ro` user (excluded from `sudo`, `wheel`, and `docker`), installs `/usr/local/bin/kyuu-readonly-collect.sh` owned by `root:root` (`0755`), and writes `~kyuu-ro/.ssh/authorized_keys` (`0600`) with `command="/usr/local/bin/kyuu-readonly-collect.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty`. Any SSH session authenticated with that key executes only the fixed root-owned snapshot script.
 - **Minimal sudoers allowlist:** `/etc/sudoers.d/kyuu-ro` (`0440`, checked with `visudo -cf`) permits one command as root: `kyuu-readonly-collect.sh --read-protected`, the root-owned collector that prints the listening processes, the packages whose code each service runs, packet filter, effective sshd settings, containers, sudoers, other accounts' keys, and which accounts have a password, log in, and run programs or cron jobs. It writes nothing and prints no secret value.
+- **Logs of honeypots:** when the owner of a server names logs in `/etc/kyuu/decoy-logs`, each audit runs `kyuu-look.sh decoys` there. It sums up the last 24 hours on the server as root and prints addresses, counts, tags and the beginning of paths, never a body. It reads the list only when root alone can change the file and its directory, and follows no links: a program that an attacker took over could point its log at another file. A collector of an older KYUU does not report the list, and the audit then asks nothing. The lines `keys PATH` and `uses PATH` name the list of fake keys that a honeypot gave away and the log of the listener that these lead to. The script counts the keys and names the addresses that used one, never a key. An older script skips both lines.
 - **Read-only Docker Socket Proxy:** Mounting `/var/run/docker.sock:ro` inside a container does not block `POST` requests to the Unix socket and remains equivalent to full host `root`. KYUU deploys `tecnativa/docker-socket-proxy` bound strictly to loopback (`127.0.0.1:2375:2375`) with `POST=0`, `EXEC=0`, `SECRETS=0`, `AUTH=0`, `--read-only`, `--cap-drop ALL`, and `no-new-privileges:true`. Both `Config.Validate()` and `DockerProxyCollector` reject direct `unix:///var/run/docker.sock` endpoints.
 
 ### Windows hosts (v0.5)
@@ -275,7 +276,7 @@ stateDiagram-v2
 
 ## 6. Two-layer semantic placeholder redaction
 
-When an external or local LLM is enabled, raw host data never leaves the local machine (`internal/llm/redactor.go`). The MCP server reuses the same `Redactor` for every tool response (see Section 14).
+Audits, reports, `kyuu ask` and MCP send no raw host data to an LLM (`internal/llm/redactor.go`). What the agents of the chat read with their [tools](#tools) goes to the chosen AI after the known secrets in it are masked. The MCP server reuses the same `Redactor` for every tool response (see Section 14).
 
 ### Layer 1: Structured fact minimization
 
@@ -467,6 +468,7 @@ flowchart TD
 ```
 
 - **Trusted keys:** active Org members emit both `org.member_ssh_key` and `trust.github_key`; suspended or offboarded members emit only `org.member_ssh_key`, so their keys are never trusted and can be correlated.
+- **Mintyx pairings:** the deployer of Mintyx notes on this computer each key it puts into the `mintyx-link` account of a server (`mintyx/myntra_pairings.json`, no secrets). KYUU does not report such a key on the server with the noted host key, while that account has no shell and no rights. Any other key there is reported.
 - **Offboarded identity path:** an identity marked suspended, deprovisioned, or offboarded in an IdP or Org is matched against host `authorized_keys` (by fingerprint or comment), host usernames, cloud IAM users, and active access keys. The resulting finding carries the host SSH reachability and group membership (for example `docker` or `sudo`), so the path reads as one sentence: offboarded user, key still on host, host SSH reachable, account equivalent to root.
 - **Stale keys:** `cloud.iam_stale_access_key` flags active keys older than 90 days. The plan switches a key off when AWS says that nothing used it for 45 days. Otherwise it says when and for what the key was used, and in which files on the audited servers it is.
 - **Cloud firewalls:** `cloud.sg_unrestricted_mgmt_port` reports a rule that lets everybody reach a login or a service for its owner. When the audit read every server behind the firewall, the servers say what answers on a port. Otherwise the number of the port has to do: one that speaks for a single service counts as that service, and one that many programs use (3000, 8000, 9000) gives the low reminder `cloud.sg_open_port`.
@@ -588,12 +590,16 @@ flowchart LR
 ```
 
 - **Pages:** overview, chat, intrusions, alerts, assets, protection. The server sends an empty shell; the browser draws every page from `GET /api/v1/home` and redraws on stream events. Assets are embedded; there are no external fonts, scripts, or CDNs.
-- **Levels:** `/levels` has five short levels with fixed data from `kyuu demo`, then the first fix on an own server with real data. Progress stays in the browser. While an intrusion has unfinished steps, the page shows a link to it and no game. `TestLevelsMatchTheProduct` compares the fixed data with a real audit of the demo hosts.
+- **Levels:** `/levels` has five nights of multiple-choice questions with fixed content (`assets/levels/nights.js`), then the first fix on an own server with real data. Progress stays in the browser. While an intrusion has unfinished steps, the page shows a link to it and no game. The pictures in `assets/levels/art` are generated and part of the binary.
 - **Audits:** `POST /api/v1/audits` starts the regular audit of `kyuu serve` now. One audit runs at a time; a request during an audit gets the next one, since the running one may have read the server before the change.
 - **Servers:** `POST /api/v1/servers` prepares a login key in the vault and the script `.kyuu/connect.sh`. The person runs it in a terminal with their own login, which KYUU never sees. When it is done, KYUU records the host keys, adds the target to `kyuu.yaml` and audits it. `POST /api/v1/servers/remove` takes a target out of `kyuu.yaml`; it refuses while a block on that server is not undone. Both answer only a direct request from the computer of KYUU, also with a token.
+- **Names:** `POST /api/v1/labels` stores what the person calls a server or a site, and at which company a server is. Everything else keeps the ID. The page, and the AI of the chat, use the name. Two servers cannot have the same name, since a person approves actions by it.
+- **Companies:** `providers.go` finds the company of a server in its name, or else in the reverse DNS of its public address, which it asks once per start. Sample data asks nothing.
+- **Sites:** the page has one card for each main domain, with the names below it. Every Cloudflare zone is one. The Mac app takes a picture of the home page of each zone once a day, and `GET /api/v1/pictures/<site>` serves `.kyuu/pictures/<site>.jpg`. Domains that only stand in a file on a server get none: they can belong to anybody.
+- **Login keys:** `POST /api/v1/trust` adds the fingerprint of a key that an audit found to the trusted keys in `kyuu.yaml`. The page asks about each unknown key once for all servers. A key that the person does not know gets the steps of the rule for unknown keys; KYUU deletes none. When a server is connected with a key file, that key is trusted too.
 - **Config:** `kyuu serve` looks at `kyuu.yaml` every second. Other targets or trusted keys make it start again in the same process and at the same address. It opens the vault first; while the terminal asks for the passphrase, the console goes on and says so. A file that does not load, or with which serve does not start, is logged once, and serve goes on with the last one that worked.
 - **Markup:** `assets/html.js` escapes every value and is the only file that writes `innerHTML`. A test enforces this.
-- **Copy:** `assets/i18n.js` holds every string in English, Chinese, Korean, and Japanese; `assets/levels/copy.js` and `levels.js` hold those of the levels. `assets/alerts.js` turns rule IDs into plain-language titles; a rule without an entry shows its original title.
+- **Copy:** `assets/i18n.js` holds every string in English, Chinese, Korean, and Japanese; `assets/levels/copy.js` and `nights.js` hold those of the levels. `assets/alerts.js` turns rule IDs into plain-language titles; a rule without an entry shows its original title.
 - **CSP:** `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
 - **Auth:** with no token configured, only direct unproxied loopback requests are served. With a token from the vault, the server accepts `Authorization: Bearer <token>` or an `HttpOnly`, `SameSite=Strict` session cookie holding an HMAC-SHA256 digest of the token, compared in constant time. When `dashboard.auth_token_vault_ref` names a token that the vault does not have, the console does not start.
 - **Appearance:** Myntra rose paper with a sky header, light by default. Red marks intrusions only.
@@ -637,8 +643,8 @@ In automatic mode the enforcer blocks an address for the blocking agent only if 
 The code agent reads a copy. KYUU leaves out what belongs to no program, such as `.env` files, and masks the secrets that it recognises. The AI service sees the rest of the code, and a password in an unusual form can be among it. The ledger records each time.
 
 - Agents look and propose. Only the enforcer changes anything, through the same classifier and limits as `kyuu enforce`.
-- `approve_only`, the default, queues every block for a person. The console can choose a stricter mode than `kyuu.yaml`, never a looser one.
-- Conversations, response steps, and the chosen AI are kept in `console.json` next to the database (`0600`): 50 conversations, 200 messages each. Three runs at a time, 20 minutes each.
+- `approve_only`, the default, queues every block for a person. With `enforcement.hold`, a sure attacker is blocked for that time while the request waits. The console can choose a stricter mode than `kyuu.yaml`, never a looser one.
+- Conversations, response steps, and the chosen AI are kept in `console.json` next to the database (`0600`): 100 conversations, 200 messages each. Three runs at a time, 20 minutes each.
 
 ---
 

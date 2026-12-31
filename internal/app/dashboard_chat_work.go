@@ -76,17 +76,22 @@ func (w chatWork) covers(rule string) bool {
 func plannedWork(d llm.ChatDecision, home dashboard.HomeResponse, done []agents.SpecialistTask) chatWork {
 	work := chatWork{scan: d.Scan}
 	ids := serverIDs(home)
-	if slices.Contains(ids, d.Server) {
-		work.server = d.Server
+	for _, s := range home.Servers {
+		if d.Server != "" && (s.ID == d.Server || s.Name == d.Server) {
+			work.server = s.ID
+		}
 	}
 	for _, t := range d.Tasks {
 		role := agents.AgentRole(t.Agent)
 		if !role.IsSpecialist() || work.has(role) || (chatWork{tasks: done}).has(role) {
 			continue
 		}
-		work.tasks = append(work.tasks, agents.SpecialistTask{Agent: role, Objective: t.Goal})
+		work.tasks = append(work.tasks, agents.SpecialistTask{Agent: role, Objective: t.Goal, Level: t.Level})
 	}
-	return work.placed(ids)
+	if len(ids) == 1 && work.has(agents.RoleForensics) {
+		work.server = ids[0]
+	}
+	return work // the AI looks at several servers itself
 }
 
 // placed gives forensics its one server, or takes it out and asks for one.
@@ -134,10 +139,13 @@ func guessWork(text string, home dashboard.HomeResponse) chatWork {
 	}
 	ids := serverIDs(home)
 	low := strings.ToLower(text)
-	for _, id := range ids {
-		// The longest name wins: "web-10" also contains "web-1".
-		if strings.Contains(low, strings.ToLower(id)) && len(id) > len(work.server) {
-			work.server = id
+	longest := 0
+	for _, s := range home.Servers {
+		for _, name := range []string{s.ID, s.Name} {
+			// The longest name wins: "web-10" also contains "web-1".
+			if len(name) > longest && strings.Contains(low, strings.ToLower(name)) {
+				work.server, longest = s.ID, len(name)
+			}
 		}
 	}
 	return work.placed(ids)

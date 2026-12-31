@@ -1,0 +1,274 @@
+package dashboard
+
+import (
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+)
+
+// UpkeepDesk keeps KYUU itself in order from the Web Console: what it may ask other computers for, who hears when it goes
+// quiet, and its backups.
+type UpkeepDesk interface {
+	UpkeepState() HomeUpkeep
+	// Choose keeps what the person decided about these questions. A nil field stays as it is.
+	Choose(ctx context.Context, choice UpkeepChoice) error
+	// CompareNow asks for the known holes in what the servers run, once more and before the day is over.
+	CompareNow() error
+	CheckReleaseNow(ctx context.Context) error
+	// SetPing tries the address of a monitoring service and keeps it. An empty address ends that.
+	SetPing(ctx context.Context, req PingRequest) error
+	// Backup writes an encrypted file, which UpkeepState then names.
+	Backup(ctx context.Context, req BackupRequest) error
+	// BackupFile returns the path of a file that Backup wrote a moment ago, and the name for the person.
+	BackupFile(id string) (path, name string, ok bool)
+	// OpenBackup reads and checks a file of the person. Nothing changes yet.
+	OpenBackup(ctx context.Context, password string, file io.Reader) error
+	// Restore replaces the data of this KYUU with what OpenBackup read, and KYUU starts again.
+	Restore(ctx context.Context, passphrase, actor string) error
+	DropOpened()
+}
+
+// UpkeepChoice is what the person allows KYUU to ask, and how often.
+type UpkeepChoice struct {
+	Releases *bool `json:"releases"` // GitHub, for a newer version
+	Compare  *bool `json:"compare"`  // osv.dev, which gets the names and versions of what the servers run
+	// Minutes from one comparison to the next, of the programs that strangers reach and of all programs.
+	ExposedEvery *int  `json:"exposed_every"`
+	CompareEvery *int  `json:"compare_every"`
+	Unfixed      *bool `json:"unfixed"` // also report the worst holes that have no update yet
+}
+
+// PingRequest names the address of a monitoring service, which is a secret.
+type PingRequest struct {
+	URL        string `json:"url"`
+	Passphrase string `json:"passphrase"` // see HomeUpkeep.Passphrase
+}
+
+// BackupRequest has the password for a new backup.
+type BackupRequest struct {
+	Password   string `json:"password"`
+	Passphrase string `json:"passphrase"` // see HomeUpkeep.Passphrase
+}
+
+// HomeUpkeep is what the page says about KYUU itself. Times are RFC 3339 or empty.
+type HomeUpkeep struct {
+	Here       bool   `json:"here"` // the page is open on the computer of KYUU, and may change what follows
+	Version    string `json:"version"`
+	Passphrase string `json:"passphrase"` // what a form asks for: "new" for a new vault, "old" for a locked one, or ""
+
+	Releases  *bool        `json:"releases"` // null: nobody has chosen yet
+	Release   *HomeRelease `json:"release"`  // a newer version
+	CheckedAt string       `json:"checked_at"`
+
+	Compare       *bool  `json:"compare"` // null: nobody has chosen yet
+	Comparing     bool   `json:"comparing"`
+	ComparedAt    string `json:"compared_at"`
+	CompareFailed bool   `json:"compare_failed"`
+	CompareEvery  int    `json:"compare_every"` // minutes
+	ExposedAt     string `json:"exposed_at"`    // the last time for the programs that strangers reach
+	ExposedEvery  int    `json:"exposed_every"` // minutes
+	Unfixed       bool   `json:"unfixed"`       // the worst holes without an update are reported as well
+
+	Ping       bool   `json:"ping"` // a monitoring service hears from KYUU
+	PingAt     string `json:"ping_at"`
+	PingFailed bool   `json:"ping_failed"`
+
+	Pause *HomePause `json:"pause"` // the last time that KYUU did not run
+
+	BackupAt string        `json:"backup_at"` // when the last backup was made
+	Backup   *HomeBackup   `json:"backup"`    // it is ready for the person
+	Opened   *OpenedBackup `json:"opened"`    // it waits for the person to agree
+	Restored *HomeRestored `json:"restored"`
+}
+
+// HomeRelease is a published version that is newer than this one.
+type HomeRelease struct {
+	Version  string `json:"version"`
+	URL      string `json:"url"`
+	Security bool   `json:"security"`
+	At       string `json:"at"`
+}
+
+// HomePause is a time in which nobody watched the servers. Why is stopped, crashed or slept.
+type HomePause struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	Why  string `json:"why"`
+}
+
+// HomeBackup is a backup that was just made.
+type HomeBackup struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+}
+
+// OpenedBackup is a backup that would replace the data of this KYUU.
+type OpenedBackup struct {
+	Made    string `json:"made"`
+	Version string `json:"version"`
+	Servers int    `json:"servers"`
+	Secrets bool   `json:"secrets"` // a vault has to keep them, see HomeUpkeep.Passphrase
+}
+
+// HomeRestored is the end of the last restore.
+type HomeRestored struct {
+	At   string `json:"at"`
+	Made string `json:"made"`
+	Kept string `json:"kept"` // the folder with the data from before; empty when the restore failed
+}
+
+const maxBackupUpload = 8 << 30
+
+// handleAPIUpkeep serves GET /api/v1/upkeep/backup/<id> and POST /api/v1/upkeep/<what>.
+func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
+	what := strings.TrimPrefix(r.URL.Path, "/api/v1/upkeep/")
+	desk := s.cfg.Upkeep
+	allowed := desk != nil && s.chatEnabled() && onThisComputer(r)
+	if id, ok := strings.CutPrefix(what, "backup/"); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if !allowed {
+			s.writeJSONError(w, http.StatusNotFound, "Not found")
+			return
+		}
+		s.sendBackup(w, r, id)
+		return
+	}
+	if !s.allowMutation(w, r) {
+		return
+	}
+	if !allowed {
+		s.writeJSONError(w, http.StatusForbidden, "This is set on the computer that runs KYUU")
+		return
+	}
+	actor := requestAuditActor(r)
+	// note writes down who asked for what, before anything happens.
+	note := func(detail map[string]string) error {
+		if err := s.recordConsoleLedger("dashboard.upkeep."+strings.ReplaceAll(what, "/", "."), "kyuu", actor, detail); err != nil {
+			return errLedgerWrite
+		}
+		return nil
+	}
+	var err error
+	switch what {
+	case "choose":
+		var req UpkeepChoice
+		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
+			if err = note(map[string]string{"releases": choiceText(req.Releases), "compare": choiceText(req.Compare), "exposed_every": minutesText(req.ExposedEvery), "compare_every": minutesText(req.CompareEvery), "unfixed": choiceText(req.Unfixed)}); err == nil {
+				err = desk.Choose(r.Context(), req)
+			}
+		}
+	case "compare":
+		if err = note(nil); err == nil {
+			err = desk.CompareNow()
+		}
+	case "release":
+		if err = note(nil); err == nil {
+			err = desk.CheckReleaseNow(r.Context())
+		}
+	case "ping":
+		var req PingRequest
+		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
+			if err = note(map[string]string{"on": choiceText(new(strings.TrimSpace(req.URL) != ""))}); err == nil {
+				err = desk.SetPing(r.Context(), req)
+			}
+		}
+	case "backup":
+		var req BackupRequest
+		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
+			if err = note(nil); err == nil {
+				err = desk.Backup(r.Context(), req)
+			}
+		}
+	case "open":
+		if err = note(nil); err == nil {
+			err = openUploadedBackup(w, r, desk)
+		}
+	case "restore":
+		var req struct {
+			Passphrase string `json:"passphrase"`
+		}
+		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
+			if err = note(nil); err == nil {
+				err = desk.Restore(r.Context(), req.Passphrase, actor)
+			}
+		}
+	case "drop":
+		desk.DropOpened()
+	default:
+		s.writeJSONError(w, http.StatusNotFound, "Not found")
+		return
+	}
+	if err != nil {
+		s.writeCodedError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.writeHome(w, r, http.StatusOK)
+}
+
+var errLedgerWrite = errors.New("dashboard: audit ledger write failed")
+
+func minutesText(n *int) string {
+	if n == nil {
+		return "unchanged"
+	}
+	return strconv.Itoa(*n)
+}
+
+func choiceText(b *bool) string {
+	switch {
+	case b == nil:
+		return "unchanged"
+	case *b:
+		return "on"
+	default:
+		return "off"
+	}
+}
+
+// openUploadedBackup reads a form of two parts, the password and then the file, without keeping the file.
+func openUploadedBackup(w http.ResponseWriter, r *http.Request, desk UpkeepDesk) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBackupUpload)
+	form, err := r.MultipartReader()
+	if err != nil {
+		return err
+	}
+	part, err := form.NextPart()
+	if err != nil || part.FormName() != "password" {
+		return errors.New("dashboard: the password comes first")
+	}
+	password, err := io.ReadAll(io.LimitReader(part, 4<<10))
+	if err != nil {
+		return err
+	}
+	if part, err = form.NextPart(); err != nil || part.FormName() != "file" {
+		return errors.New("dashboard: no file")
+	}
+	return desk.OpenBackup(r.Context(), strings.TrimSpace(string(password)), part)
+}
+
+func (s *Server) sendBackup(w http.ResponseWriter, r *http.Request, id string) {
+	path, name, ok := s.cfg.Upkeep.BackupFile(id)
+	if !ok {
+		s.writeJSONError(w, http.StatusNotFound, "Not found")
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		s.writeJSONError(w, http.StatusNotFound, "Not found")
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		s.writeJSONError(w, http.StatusInternalServerError, "The backup cannot be read")
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	http.ServeContent(w, r, "", info.ModTime(), f)
+}

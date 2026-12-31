@@ -47,9 +47,17 @@ type Server struct {
 	// htaccess are the lines of the .htaccess files on the host, and trees what this server read of them.
 	htaccess map[string][]string
 	trees    map[string][]*directive
+	// below are the lines of the .htaccess files above the directories in Uploads, by their paths as the server sees them.
+	below map[string][]string
 
-	// find looks for the websites that hand out a file. It is there once the settings have been put together.
-	find  func(file string) []Site
+	// Packages, Uploads and patched are what the collector found in the directories of the websites, see programs.go.
+	Packages []Package
+	Uploads  []Upload
+	patched  map[string][]string
+
+	// find looks for the websites that hand out a file, or run it as a script. It is there once the settings have been
+	// put together.
+	find  func(file string, run bool) []Site
 	roots []string
 	// unread says why nothing is known about the websites, and unsure what is not known about a file that was asked for.
 	unread, unsure string
@@ -119,6 +127,7 @@ func Parse(section string) []*Server {
 				Kind: f[1], Exe: f[2], Conf: f[3], rooted: len(f) == 6 && f[5] == "root",
 				files: map[string][]string{}, origins: map[string]origin{}, links: map[string]string{},
 				htaccess: htaccess, trees: map[string][]*directive{}, spent: &cost{}, all: all,
+				below: map[string][]string{}, patched: map[string][]string{},
 			}
 			if f[4] != "-" {
 				cur.Container = f[4]
@@ -143,6 +152,11 @@ func Parse(section string) []*Server {
 			files, file = htaccess, f[1]
 		case f[0] == "link" && len(f) == 3:
 			cur.links[f[1]] = f[2]
+		case f[0] == "below" && len(f) == 2:
+			files, file = cur.below, f[1]
+			files[file] = nil
+		case cur.program(f):
+			file = ""
 		case file != "" && line != "":
 			files[file] = append(files[file], line)
 		}
@@ -212,7 +226,9 @@ func (s *Server) Unread() string { return cmp.Or(s.unread, s.unsure) }
 
 // Sites returns the websites of the server that hand out a file, given with its path as the server sees it. It returns
 // none, and Unread the reason, when it cannot work out the settings.
-func (s *Server) Sites(file string) (out []Site) {
+func (s *Server) Sites(file string) []Site { return s.sites(file, false) }
+
+func (s *Server) sites(file string, run bool) (out []Site) {
 	if s.unread != "" {
 		return nil
 	}
@@ -229,7 +245,7 @@ func (s *Server) Sites(file string) (out []Site) {
 				return
 			}
 		}
-		out = s.find(file)
+		out = s.find(file, run)
 		for i := range out {
 			out[i].Real, out[i].Owner = s.realFile(out[i].File), s.origins[out[i].File].owner
 			out[i].Fits = out[i].Fits && CanHide(path.Base(file))

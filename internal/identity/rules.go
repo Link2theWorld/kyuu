@@ -137,6 +137,22 @@ type authKeyRecord struct {
 	fingerprint   string
 	comment       string
 	forcedCommand string
+	expiryTime    string
+}
+
+// cloudRefusal matches the command that images for the cloud put before the key on root: it tells a visitor to log in as
+// another user, and ends.
+var cloudRefusal = regexp.MustCompile(`^echo 'Please login as the user "[\w.-]+" rather than the user "[\w.-]+"\.?';\s*echo;\s*sleep \d+(?:;\s*exit \d+)?$`)
+
+// opensNothing reports whether a key gives nobody a shell: it is past its end, or the image of the cloud refuses it.
+func (k authKeyRecord) opensNothing(now time.Time) bool {
+	if end, _, _ := strings.Cut(strings.ToUpper(k.expiryTime), "Z"); len(end) == 8 || len(end) == 12 || len(end) == 14 {
+		// The time may be that of the zone of the server.
+		if t, err := time.Parse("20060102150405"[:len(end)], end); err == nil && now.After(t.Add(24*time.Hour)) {
+			return true
+		}
+	}
+	return cloudRefusal.MatchString(strings.TrimSpace(k.forcedCommand))
 }
 
 type sshExposure struct {
@@ -270,6 +286,16 @@ func (idx hostIdentityIndex) takesPassword(u *userRecord) bool {
 	return u.interactiveShell && !idx.hosts[u.targetID].Account(u.username).Locked()
 }
 
+// onlyKeyOpens reports whether the account is known to have no password, on a host where sshd takes none.
+func (idx hostIdentityIndex) onlyKeyOpens(u *userRecord) bool {
+	h := idx.hosts[u.targetID]
+	if h == nil || h.SSHD == nil || !h.SSHD.KeysOnly {
+		return false
+	}
+	a := h.Account(u.username)
+	return a != nil && a.Locked()
+}
+
 func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 	idx := hostIdentityIndex{
 		users:      make(map[string]map[string]*userRecord),
@@ -380,6 +406,7 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 	// Without any trusted key there is no baseline: every key would look orphaned, so none is judged.
 	trusted := buildTrustedKeySet(eval)
 	hasBaseline := !trusted.empty()
+	paired := pairedKeysOf(eval)
 	seenKeys := make(map[string]bool)
 	for _, f := range eval.FactsOfKind("host.authorized_key") {
 		username := strings.TrimSpace(strVal(f.Data, "username"))
@@ -396,6 +423,7 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 			fingerprint:   strVal(f.Data, "fingerprint"),
 			comment:       strVal(f.Data, "comment"),
 			forcedCommand: strVal(f.Data, "forced_command"),
+			expiryTime:    strVal(f.Data, "expiry_time"),
 		}
 		if rec.publicKey != "" && (rec.fingerprint == "" || rec.keyType == "" || rec.comment == "") {
 			if parsed, err := ParseSSHPublicKey(rec.publicKey); err == nil {
@@ -427,11 +455,14 @@ func buildHostIdentityIndex(eval core.EvalContext) hostIdentityIndex {
 		if seenKeys[dedupKey] {
 			continue
 		}
+		if rec.opensNothing(evalNow(eval)) {
+			continue
+		}
 		seenKeys[dedupKey] = true
 
 		idx.authKeys[f.TargetID] = append(idx.authKeys[f.TargetID], rec)
 
-		if used, _ := boolVal(f.Data, "used_by_kyuu"); used || isRestrictedCollectorKey(rec, *u, eval.Config) {
+		if used, _ := boolVal(f.Data, "used_by_kyuu"); used || isRestrictedCollectorKey(rec, *u, eval.Config) || paired.has(rec, *u) {
 			continue
 		}
 		if !hasBaseline {
@@ -672,11 +703,15 @@ func evaluateNopasswdSudo(eval core.EvalContext) ([]core.Finding, error) {
 				sudoFile = "/etc/sudoers"
 			}
 			legacy := isLegacyAccountName(username)
+			unused := legacy || !u.interactiveShell || u.inactiveDays != nil && *u.inactiveDays >= StaleAccountWarningDays
+			if !unused && idx.onlyKeyOpens(u) && username != core.DefaultEnforceSSHUser { // KYUU gives this one a single command
+				continue // there is no password that sudo could ask for
+			}
 			severity := core.RiskMedium
 			switch {
 			case slices.Contains(cloudSudoers, sudoFile):
 				severity = core.RiskLow
-			case legacy, !u.interactiveShell, u.inactiveDays != nil && *u.inactiveDays >= StaleAccountWarningDays:
+			case unused:
 				severity = core.RiskHigh
 			}
 
@@ -1156,10 +1191,7 @@ func isRestrictedCollectorKey(k authKeyRecord, u userRecord, cfg *core.Config) b
 	if isRestrictedCollectorAccount(u, cfg) || k.username == "kyuu-ro" {
 		return true
 	}
-	if k.forcedCommand != "" && strings.Contains(k.forcedCommand, "kyuu-readonly-collect") {
-		return true
-	}
-	return false
+	return strings.Contains(k.forcedCommand, "kyuu-readonly-collect")
 }
 
 func isInteractiveShell(shell string) bool {

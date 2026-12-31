@@ -1,0 +1,109 @@
+# Keeping KYUU in order · 照看 KYUU 自己
+
+**Settings** in the console, on a page opened on the computer that runs `kyuu serve --dashboard --dashboard-interactive`.
+None of the three below happens until you turn it on.
+
+控制台左侧的 **设置**，要在运行 KYUU 的电脑上打开页面才能改。下面三项，你打开之前都不会发生。
+
+| | What leaves this computer · 会发出什么 | Off by default · 默认 |
+|---|---|---|
+| New versions · 新版本 | One request a day to `api.github.com`, which sees your network address · 每天问一次，对方看得到你的网络地址 | not chosen · 等你选 |
+| Known flaws · 已知漏洞 | Once a day, or as often as you choose, to `api.osv.dev`: the system version and the names and versions of the packages on your servers, and the package names of your repositories. To `api.osv.dev` and `api.first.org`: the numbers of the flaws found. `www.cisa.gov` only sends a list · 每天一次，或按你选的频率：服务器的系统版本、软件名和版本，以及你代码里用到的软件包名；查到的漏洞编号发给 `api.osv.dev` 和 `api.first.org`；从 `www.cisa.gov` 只下载一份名单 | not chosen · 等你选 |
+| Calls to a monitoring service · 向监测服务报到 | One request every 5 minutes to the address you enter, with nothing in it · 每 5 分钟访问一次你填的网址，不带内容 | off · 关 |
+
+KYUU never installs a version by itself. It names the version and links to its release.
+KYUU 不会自己装新版本，只告诉你有新版本，并给出下载页。
+
+## How often KYUU looks for known flaws · 多久比对一次
+
+**Settings → Known flaws** has two paces: hourly, every 6 hours, or daily. Both are daily until you choose.
+
+| Pace · 频率 | Programs · 软件 |
+|---|---|
+| Software that strangers reach · 外面连得到的软件 | Behind an open port or a tunnel, the libraries that it has loaded, web shops, and the kernels of those servers · 开着的端口和隧道后面的程序、它们加载的库、网店，以及这些服务器的内核 |
+| Other software · 其余软件 | Everything else. This comparison covers all programs · 其余的全部；这一次会连同上面那些一起查 |
+
+When a comparison finds something new, KYUU audits at once and sends the alert.
+比对到新东西，KYUU 会马上体检并发出告警。
+
+A flaw counts for as much as strangers can do with it on that server. An update of the kernel closes hundreds of flaws at
+once, and few of them can be used over the network:
+
+漏洞有多严重，要看外面的人在这台服务器上用不用得了。一次内核更新会修几百个漏洞，能从网络上利用的只有几个：
+
+| A flaw rated 9 or more · 评分 9 以上的漏洞 | Severity · 级别 |
+|---|---|
+| In the network code that every server uses, and a port is open · 每台服务器都用的网络代码，且有端口开着 | Critical · 紧急 |
+| Needs IPv6, and the server has no public IPv6 address · 要走 IPv6，而服务器没有公网 IPv6 | High · 高 |
+| Needs IPv6, and the server has none · 要走 IPv6，而服务器没有 IPv6 | Medium · 中 |
+| In a part that few servers use, such as SCTP · 很少有服务器用到的部分，比如 SCTP | Medium · 中 |
+
+### Flaws without an update · 还没有补丁的漏洞
+
+KYUU reports them when attackers already use them. The others are up to you: **Settings → Known flaws → Big flaws without
+an update, too** is off until you turn it on. It adds the flaws that
+
+已经有人拿来攻击的，KYUU 一直会报。其余的由你决定：**设置 → 已知漏洞 → 没补丁的大漏洞也提醒**，默认关。打开后会多报这样的漏洞：
+
+- are rated 9 or more · 评分 9 以上
+- can be reached from outside, or from the same network · 外面或同一个内网里的人打得到
+- became public less than a year ago · 公布不到一年
+
+You hear again when the update is out. Until then, close the port, or limit who can reach it.
+补丁出来时会再提醒一次。在那之前，只能先关端口，或限制谁能连。
+
+- A flaw in a library, or one that only the same network can reach, is Medium at most: nobody knows whether the program uses
+  that part · 程序带的库里的漏洞，或只有同一内网打得到的，最高算“中”，因为不确定程序用没用到那一部分
+- For the kernel, this works on Debian and Ubuntu, whose lists name flaws before the update · 内核只支持 Debian 和 Ubuntu，它们会在补丁之前先列出漏洞
+- The first comparison takes a few minutes longer · 第一次比对会多花几分钟
+
+## Backup · 备份
+
+One encrypted file holds `kyuu.yaml`, the results, the audit ledger, the secrets of the vault, the state of blocks and
+letters, and the host keys of your servers. Advisories are left out, since they can be fetched again. The file is
+encrypted with AES-256-GCM. Its key comes from your password through Argon2id.
+
+一个加密文件，装着 `kyuu.yaml`、体检结果、操作记录、保险箱里的钥匙、封锁和举报的状态，以及服务器的主机指纹。漏洞资料可以重新下载，不在里面。
+
+**Whoever has the file and its password can log in to your servers as KYUU does.** Nobody can recover the password.
+**拿到文件和口令的人，能像 KYUU 一样登录你的服务器。** 口令忘了没法找回。
+
+```sh
+kyuu backup create  kyuu.backup     # also while kyuu serve runs · KYUU 开着也可以
+kyuu backup restore kyuu.backup     # stop kyuu serve first · 先停下 kyuu serve
+```
+
+The password has at least 10 characters. Scripts give it in `KYUU_BACKUP_PASSWORD`. The page does both without stopping KYUU
+by hand.
+
+- A restore moves the data from before to `.kyuu/upkeep/before-restore/<time>` and deletes nothing.
+- When KYUU cannot run with the restored data, the page puts the data from before back.
+- KYUU refuses while it still blocks something, because the old data would not know of those blocks. Undo them first.
+- A backup from a newer version needs that version.
+
+恢复时，原来的数据会移到 `.kyuu/upkeep/before-restore/<时间>`，不会删。新数据跑不起来，页面会换回原来的数据。KYUU 还拦着地址时不能恢复，先解除。
+
+## When KYUU stops · KYUU 停了
+
+A program that has stopped cannot say so. Create a check in a service such as Healthchecks or Uptime Kuma, and enter
+its address under **Settings → Staying on**. KYUU calls it every 5 minutes, and the service tells you when the calls stop.
+The address is kept in the vault.
+
+停掉的程序没法自己报信。在 Healthchecks、Uptime Kuma 这类服务里新建一个监测，把网址填到 **设置 → 一直开着**。
+
+After it ended unexpectedly for 10 minutes or more, KYUU also sends a message through your channels once it is back, with the
+time in which nobody watched the servers.
+
+意外停了 10 分钟以上，KYUU 恢复后会通过你设的通知渠道说明停了多久。
+
+## kyuu.yaml
+
+```yaml
+upkeep:
+  check_releases: true          # missing: nobody has chosen, and KYUU does not ask · 没写就是还没选，不会去问
+  compare_advisories: true
+  compare_exposed_every: 1h     # 15m to 168h, missing: 24h · 外面连得到的软件，没写就是每天
+  compare_every: 24h            # all programs · 全部软件
+  report_unfixed: true          # missing: off · 没补丁的大漏洞也提醒，没写就是关
+  ping_url_vault_ref: upkeep_ping_url
+```

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/egress"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
@@ -203,6 +204,8 @@ func defaultMITREForRule(ruleID string) []string {
 		return []string{"T1059"}
 	case RuleWebrootScriptID, RuleDatabaseLogInWebrootID, RuleWindowsWebScriptID:
 		return []string{"T1505.003"}
+	case RulePaymentPageScriptID:
+		return []string{"T1056.003"}
 	case RuleAgentProbeArtifactID, RuleWindowsProbeArtifactID:
 		return []string{"T1105"}
 	case RuleTunnelToolID:
@@ -261,8 +264,9 @@ func NewDeletedOrMemfdBinaryRule() core.Rule {
 func evalDeletedOrMemfd(snap Snapshot, now time.Time) []core.Finding {
 	var out []core.Finding
 	host := snap.TargetID
+	idx := newHostProcessIndex(snap)
 	for _, p := range snap.Processes {
-		if !p.Deleted && !p.Memfd {
+		if !p.Deleted && !p.Memfd || idx.startsContainer(p) {
 			continue
 		}
 		kindLabel := "deleted on-disk binary"
@@ -560,7 +564,7 @@ func findServiceAncestorChain(child ProcessRecord, procByPID map[int]ProcessReco
 				n := revNodes[i]
 				chain = append(chain, fmt.Sprintf("%s (pid=%d, args=%s)", n.Comm, n.PID, n.Args))
 			}
-			return chain, parent, true
+			return chain, parent, !isServiceCommand(child, parent) && !isBuildStep(chain, parent)
 		}
 		curPPID = parent.PPID
 	}
@@ -572,7 +576,13 @@ var (
 	languages = stringSet("python", "node", "nodejs", "deno", "bun", "ruby", "php", "java", "dotnet")
 	// devToolRe matches package managers and the servers of editors, which start shells for whoever works on the host.
 	devToolRe = regexp.MustCompile(`/(?:npm|npx|yarn|pnpm|corepack)(?:[-./\s]|$)|/\.(?:vscode|vscodium|cursor|windsurf|positron)[a-z-]*-server|/code-server|/JetBrains/`)
-	starters  = stringSet("sshd", "sshd-session", "login", "tmux: server", "screen", "cron", "crond", "atd")
+	// commanderRe matches programs that are there to start commands, and take none from strangers: supervisors, the agents
+	// of clouds and of configuration management, workers of CI, and coding agents.
+	commanderRe = regexp.MustCompile(`(?:^|[\s/])(?:supervisord|supervisor\.supervisord|circusd|waagent|WALinuxAgent-\S+|salt-minion|salt-call|ansible[a-z-]*|` +
+		`cloud-init|fail2ban-server|certbot|unattended-upgrades?|puppet|chef-client|airflow\s+(?:tasks?|scheduler|celery)|` +
+		`bin/(?:claude|codex|gemini|opencode|openclaw|aider))(?:\s|$)|` +
+		`/node_modules/(?:@anthropic-ai/claude-code|@openai/codex|@google/gemini-cli|opencode-ai|openclaw)/|/externals/node[0-9]+/bin/node`)
+	starters = stringSet("sshd", "sshd-session", "login", "tmux: server", "screen", "cron", "crond", "atd")
 )
 
 // startedByPeople reports whether a program in one of languages belongs to a person or a schedule, not to a service.
@@ -580,7 +590,7 @@ func startedByPeople(p ProcessRecord, procByPID map[int]ProcessRecord) bool {
 	if !languages[canonicalProcessName(p)] {
 		return false
 	}
-	if devToolRe.MatchString(p.ExePath + " " + p.Args) {
+	if line := p.ExePath + " " + p.Args; devToolRe.MatchString(line) || commanderRe.MatchString(line) {
 		return true
 	}
 	seen := map[int]bool{}
@@ -618,7 +628,7 @@ func evalLDPreloadHook(snap Snapshot, now time.Time) []core.Finding {
 
 	for _, item := range snap.Persistence {
 		// The library of a package is there on purpose.
-		if item.Kind != "ld_so_preload" || strings.TrimSpace(item.Entry) == "" || !item.Suspicious {
+		if item.Kind != "ld_so_preload" || strings.TrimSpace(item.Entry) == "" || !item.Suspicious || ofAgent(item.Entry, snap.Processes) {
 			continue
 		}
 		mitre := []string{"T1574.006"}
@@ -941,7 +951,7 @@ func evalOutboundC2Process(snap Snapshot, policy hostPolicy, now time.Time) []co
 
 	host := snap.TargetID
 	idx := newHostProcessIndex(snap)
-	modelAPIs := modelAPIAddresses(snap)
+	listeners := listeningPrograms(snap)
 	var out []core.Finding
 
 	for _, sock := range snap.Sockets {
@@ -979,9 +989,12 @@ func evalOutboundC2Process(snap Snapshot, policy hostPolicy, now time.Time) []co
 		baseName := strings.ToLower(path.Base(defaultStr(procName, exePath)))
 		_, _, byService := findServiceAncestorChain(proc, procByPID)
 		// These programs load files and open shells, for people as well as for attackers.
-		tool := suspiciousSpawnedTools[baseName] && (byService || idx.webUsers[user])
+		tool := suspiciousSpawnedTools[baseName] && (byService || idx.asWebUser(proc))
 		hidden := proc.Memfd || isSuspiciousExePathString(strings.TrimSuffix(exePath, " (deleted)"))
 		context := modelCallContext(idx.strongContext(proc), webParents[canonicalProcessName(proc)])
+		if isHelper(baseName, exePath) {
+			context = slices.DeleteFunc(context, func(s string) bool { return strings.HasPrefix(s, "started by ") })
+		}
 		procSuspicious := proc.Deleted || hidden || tool || len(context) > 0
 		inbound := listenPorts[sock.LocalPort] || (sock.LocalPort == 22 && baseName == "sshd")
 		// Whoever connects to a service is its visitor, unless no service runs from such a place.
@@ -996,15 +1009,12 @@ func evalOutboundC2Process(snap Snapshot, policy hostPolicy, now time.Time) []co
 
 		isPublicIP := !remoteIP.IsPrivate() && !isCarrierGradeNAT(remoteIP)
 		// In private networks the same ports belong to MinIO, Portainer and others.
-		isC2Port := isPublicIP && !inbound && suspiciousC2Ports[sock.RemotePort]
-		if !procSuspicious && !listed && !isPublicIP {
-			continue
-		}
-
-		// Every server has programs that call public services. A public peer alone is not a compromise.
+		isC2Port := isPublicIP && !inbound && suspiciousC2Ports[sock.RemotePort] &&
+			!egress.UsesPort(baseName, sock.RemotePort) && !egress.IsRelay(baseName, listeners[baseName])
+		// Every server has programs that call public services. A public peer alone is no sign.
 		compromised := procSuspicious || listed
-		if !compromised && !isC2Port && modelAPIs[remoteIP.String()] {
-			continue // reported by forensics.model_api_connection
+		if !compromised && !isC2Port {
+			continue
 		}
 		who, peer := defaultStr(procName, "an unknown program"), net.JoinHostPort(remoteIP.String(), strconv.Itoa(sock.RemotePort))
 		if len(context) > 0 {
@@ -1017,13 +1027,9 @@ func evalOutboundC2Process(snap Snapshot, policy hostPolicy, now time.Time) []co
 			title = fmt.Sprintf("Connection from %s to %s (PID %d)", remoteIP, who, sock.PID)
 		case listed:
 			title = fmt.Sprintf("Connection to %s, listed in egress.malicious_ips, by %s (PID %d)", peer, who, sock.PID)
-		case compromised:
-		case isC2Port:
+		case !compromised:
 			severity, impact = core.RiskHigh, core.ImpactServiceCompromise
 			title = fmt.Sprintf("Connection to %s, a port that backdoors and miners use, by %s (PID %d)", peer, who, sock.PID)
-		default:
-			severity, impact = core.RiskMedium, core.ImpactServiceCompromise
-			title = fmt.Sprintf("Connection to public address %s by %s (PID %d)", peer, who, sock.PID)
 		}
 
 		var reasons []string

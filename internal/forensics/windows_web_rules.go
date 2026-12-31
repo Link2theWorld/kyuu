@@ -50,7 +50,7 @@ func NewWindowsWebScriptRule() core.Rule {
 	return core.RuleFunc{RuleID: RuleWindowsWebScriptID, ModuleName: ModuleName, Fn: evalWindowsWebScripts}
 }
 
-// NewWindowsProbeArtifactRule flags artex-probe files and the artx5v directory.
+// NewWindowsProbeArtifactRule flags artex-probe files, the artx5v directory and files such as zz11694probe.
 func NewWindowsProbeArtifactRule() core.Rule {
 	return core.RuleFunc{RuleID: RuleWindowsProbeArtifactID, ModuleName: ModuleName, Fn: evalWindowsProbes}
 }
@@ -175,13 +175,19 @@ func evalWindowsProbes(_ context.Context, eval core.EvalContext) ([]core.Finding
 		}
 		items := paths[id]
 		first, _ := items[0]["path"].(string)
+		severity := core.RiskMedium
+		for _, item := range items {
+			if p, _ := item["path"].(string); !isNumberedName(p[strings.LastIndexAny(p, `/\`)+1:], true) {
+				severity = core.RiskHigh
+			}
+		}
 		count := len(items)
 		if count > maxHostFindingFiles {
 			items = items[:maxHostFindingFiles]
 		}
 		out = append(out, newHostFinding(snap, eval.Now.UTC(), hostFindingSpec{
 			ruleID: RuleWindowsProbeArtifactID, title: "Attack agent probe file: " + aiTitleText(first),
-			severity: core.RiskHigh, impact: core.ImpactServiceCompromise,
+			severity: severity, impact: core.ImpactServiceCompromise,
 			assetType: "file", assetKey: "probe:files", assetName: aiPathText(first), location: first,
 			reach: core.ReachLocalOnly, sources: []string{"file_names"},
 			attackPath:  []string{fmt.Sprintf("%s (modified=%v)", aiPathText(first), items[0]["modified_at"])},

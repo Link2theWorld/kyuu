@@ -442,16 +442,16 @@ var aiMaliciousExpected = []string{
 	"chat_ui_pipe_command_exec|CRITICAL|f-ghost|" + aiMainDBPath,
 	"chat_ui_pipe_command_exec|CRITICAL|f-late|" + aiWALDBPath,
 	"llm_gateway_store_model_in_db|MEDIUM|store_model_in_db|",
-	"llm_gateway_unapproved_model_route|HIGH|model_list[2].litellm_params.api_base|" + aiConfigPath,
+	"llm_gateway_unapproved_model_route|MEDIUM|model_list[2].litellm_params.api_base|" + aiConfigPath,
 	"llm_gateway_unapproved_model_route|CRITICAL|model_list[3].litellm_params.api_base|" + aiConfigPath,
 	"llm_gateway_callback_credential_exfil|CRITICAL|litellm_settings.vertex_credentials|" + aiConfigPath,
 	"llm_gateway_callback_credential_exfil|CRITICAL|credential_file|" + aiCredPath,
 	"llm_gateway_mcp_stdio_command|CRITICAL|mcp_servers.fixture_installer|" + aiConfigPath,
-	"llm_gateway_mcp_stdio_command|MEDIUM|mcp_servers.fixture_docs|" + aiConfigPath,
+	"llm_gateway_mcp_stdio_command|LOW|mcp_servers.fixture_docs|" + aiConfigPath,
 	"llm_gateway_mcp_stdio_command|CRITICAL|mcp_servers.fixture_remote|" + aiConfigPath,
-	"llm_gateway_custom_code|MEDIUM|general_settings.custom_auth|" + aiConfigPath,
-	"llm_gateway_custom_code|MEDIUM|litellm_settings.callbacks|" + aiConfigPath,
-	"llm_gateway_custom_code|MEDIUM|guardrails[0]|" + aiConfigPath,
+	"llm_gateway_custom_code|LOW|general_settings.custom_auth|" + aiConfigPath,
+	"llm_gateway_custom_code|LOW|litellm_settings.callbacks|" + aiConfigPath,
+	"llm_gateway_custom_code|LOW|guardrails[0]|" + aiConfigPath,
 	"llm_gateway_custom_code|HIGH|guardrails[1].litellm_params.custom_code|" + aiConfigPath,
 }
 
@@ -637,7 +637,7 @@ func TestAIServicesCleanFixture(t *testing.T) {
 
 	resDefault := AnalyzeSnapshot(snap)
 	assertAIKeys(t, "clean fixture with default allowlist", resDefault.Findings, []string{
-		"llm_gateway_unapproved_model_route|HIGH|model_list[3].litellm_params.api_base|" + aiConfigPath,
+		"llm_gateway_unapproved_model_route|MEDIUM|model_list[3].litellm_params.api_base|" + aiConfigPath,
 	})
 }
 

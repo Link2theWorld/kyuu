@@ -494,6 +494,9 @@ func evaluateL0BundleAPIInventory(eval core.EvalContext) ([]core.Finding, error)
 		finding.Severity = core.RiskRecon
 		finding.Impact = core.ImpactLow
 		finding.Title = fmt.Sprintf("Browser code lists %s on %s", plural(total, "API path", "API paths"), ref.hostPort())
+		if total == 0 {
+			finding.Title = fmt.Sprintf("Browser code names %s on %s", plural(hosts, "internal host", "internal hosts"), ref.hostPort())
+		}
 		finding.Remediation = core.RemediationPlan{TemplateID: remediation.TemplateReconReviewAPIDisclosure}
 		finding.Explanation = fmt.Sprintf("Scripts on %s name %s (%d with an admin or internal segment) and %s. An attacker can call them without enumerating.",
 			ref.hostPort(), plural(total, "distinct API or admin path", "distinct API or admin paths"), admin, plural(hosts, "internal host name", "internal host names"))

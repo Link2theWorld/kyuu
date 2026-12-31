@@ -430,8 +430,20 @@ func renderRemoveScript(h *Host, f core.Finding, _ map[string]string) core.Remed
 	return h.moveFiles(f, func(files string) core.PlanNote { return note("own_file", "files", files) }, after...)
 }
 
+// renderPageScript names a file of a website to put back. Without the file the shop would stand still.
+func renderPageScript(f core.Finding, _ map[string]string) (core.RemediationPlan, error) {
+	file := fromEvidence(f, "file_path")
+	return core.RemediationPlan{TemplateID: TemplatePageScript, Before: []core.PlanNote{
+		note("page_script", "file", file), note("page_restore", "file", file),
+		note("page_cards", "time", fromEvidence(f, "changed_at")), note("page_database"), note("update_site"),
+	}}, nil
+}
+
 // renderRemoveProbe takes the files of an attack program away, or locks its account.
 func renderRemoveProbe(h *Host, f core.Finding, _ map[string]string) core.RemediationPlan {
+	if name := fromEvidence(f, "worker_container"); name != "" {
+		return core.RemediationPlan{Before: []core.PlanNote{note("probe_container", "name", name), note("had_root"), note("check_logins")}}
+	}
 	account := stringFromEvidence(f.Evidence, "account_name")
 	if account == "" {
 		var owners []string

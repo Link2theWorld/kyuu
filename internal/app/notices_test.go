@@ -366,7 +366,7 @@ const (
 
 // kyuu wake says what the owner should look at, also when there is nothing to block.
 func TestWakePrintsNotices(t *testing.T) {
-	cfgPath, _ := twoServers(t)
+	cfgPath, cfg := twoServers(t)
 	access := filepath.Join(t.TempDir(), "access.log")
 	wake := func(lines string, opts WakeOptions) (*WakeCommandResult, string, error) {
 		t.Helper()
@@ -423,6 +423,17 @@ func TestWakePrintsNotices(t *testing.T) {
 	res, text, err = wake(strings.ReplaceAll(attacks, "198.51.100.66", "203.0.113.200"), WakeOptions{Mode: "auto", HotDeployOptions: HotDeployOptions{Host: host}})
 	if err != nil || len(res.Notices) != 1 || res.Notices[0].Title != "Your server mail-01 attacks this website" || len(host.rules["web-01"]) > 0 {
 		t.Errorf("from an own server: %v, rules %v\n%s", err, host.rules, text)
+	}
+	// The same server with an old password.
+	guess := anomaly.AnomalyEvent{Source: anomaly.SourceSSHLog, SourceIP: "203.0.113.200", Severity: core.RiskHigh, Signals: []string{"ssh_auth_bruteforce"}}
+	n, ok := fromOwnServer(cfg.Targets, guess)
+	p := liveProblem{rule: n.Rule, last: n}
+	if title := p.title(); !ok || title != "Your server mail-01 keeps failing to sign in to this one" || ui.ValidateCopy(title) != nil {
+		t.Errorf("over SSH: %v, %q", ok, title)
+	}
+	guess.Signals = []string{"ssh_login_after_web_probe"}
+	if n, ok := fromOwnServer(cfg.Targets, guess); ok {
+		t.Errorf("a sign-in that worked: %+v", n)
 	}
 	if res, _, err := wake(`203.0.113.7 - - [20/Apr/2026:15:01:00 +0000] "GET / HTTP/1.1" 200 310 "-" "Mozilla/5.0"`+"\n", WakeOptions{}); res != nil || err == nil {
 		t.Errorf("a visitor: %+v, %v", res, err)

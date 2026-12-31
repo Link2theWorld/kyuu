@@ -50,6 +50,8 @@ type liveSections struct {
 	Loaded  map[string][]string
 	Updates PackageUpdates
 	Kernel  string // release that runs, as uname prints it
+	// DecoyLogs is true when the owner of the host named logs of honeypots there.
+	DecoyLogs bool
 	// Unread lists what the collector could not read, with the reason.
 	Unread []UnreadItem
 }
@@ -190,7 +192,8 @@ func (n NetworkInfo) has(a netip.Addr) bool {
 type SSHDSettings struct {
 	Values      map[string]string // lower-case key, as sshd -T prints it
 	IncludeDir  bool              // sshd_config includes sshd_config.d
-	MatchBlocks int
+	MatchBlocks int               // -1 when nobody counted them
+	MatchOpen   int               // their lines that can let a password in, -1 when nobody counted those
 }
 
 // AccountState is what the accounts section tells about an account.
@@ -378,15 +381,21 @@ func parseNetwork(content string) NetworkInfo {
 }
 
 func parseSSHD(content string) *SSHDSettings {
-	s := &SSHDSettings{Values: map[string]string{}}
+	s := &SSHDSettings{Values: map[string]string{}, MatchBlocks: -1, MatchOpen: -1}
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
 		case line == "", strings.HasPrefix(line, "["), strings.HasPrefix(line, "unread|"):
 		case strings.HasPrefix(line, "include_dir="):
 			s.IncludeDir = strings.HasSuffix(line, "=yes")
+		case strings.HasPrefix(line, "match_open="):
+			if n, err := strconv.Atoi(strings.TrimPrefix(line, "match_open=")); err == nil {
+				s.MatchOpen = n
+			}
 		case strings.HasPrefix(line, "match_blocks="):
-			s.MatchBlocks, _ = strconv.Atoi(strings.TrimPrefix(line, "match_blocks="))
+			if n, err := strconv.Atoi(strings.TrimPrefix(line, "match_blocks=")); err == nil {
+				s.MatchBlocks = n
+			}
 		default:
 			k, v, _ := strings.Cut(line, " ")
 			k = strings.ToLower(k)
@@ -412,16 +421,24 @@ func (s *SSHDSettings) data() map[string]any {
 		}
 	}
 	data := map[string]any{
-		"ports": ports,
-		// PAM asks for the password through keyboard-interactive too.
-		"password_auth":        yes("passwordauthentication") || yes("kbdinteractiveauthentication") && yes("usepam"),
+		"ports":                ports,
 		"empty_password":       yes("permitemptypasswords"),
 		"challenge_response":   s.Values["challengeresponseauthentication"] != "",
 		"pubkey_auth":          yes("pubkeyauthentication"),
 		"root_login":           s.Values["permitrootlogin"],
 		"authorized_keys_file": s.Values["authorizedkeysfile"],
 		"include_dir":          s.IncludeDir,
-		"match_blocks":         s.MatchBlocks,
+	}
+	// What was not read is left out: a rule must not take it for off.
+	if s.Values["passwordauthentication"] != "" {
+		// PAM asks for the password through keyboard-interactive too.
+		data["password_auth"] = yes("passwordauthentication") || yes("kbdinteractiveauthentication") && yes("usepam")
+	}
+	if s.MatchBlocks >= 0 {
+		data["match_blocks"] = s.MatchBlocks
+	}
+	if s.MatchOpen >= 0 {
+		data["match_open"] = s.MatchOpen
 	}
 	for _, k := range []string{"listenaddress", "allowusers", "allowgroups", "denyusers", "denygroups", "authenticationmethods"} {
 		if v := s.Values[k]; v != "" && v != "any" {
@@ -899,6 +916,7 @@ func (t ServiceTable) listenUnit(bind string, port int) (ListenUnit, bool) {
 // parseLiveSections parses the sections of the running system. ok is false for the output of a
 // collector that does not print them.
 func parseLiveSections(sections map[string]string, today int) liveSections {
+	meta := parseKeyValueLines(sections["META"])
 	live := liveSections{
 		Services: parseServices(sections["services"]),
 		Network:  parseNetwork(sections["network"]),
@@ -907,8 +925,9 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 		Firewall: hostfw.Parse(sections["firewall"]),
 		Loaded:   parseLoaded(sections["loaded"]),
 		Updates:  parsePackageUpdates(sections["updates"]),
-		Kernel:   parseKeyValueLines(sections["META"])["kernel"],
+		Kernel:   meta["kernel"],
 	}
+	live.DecoyLogs = meta["decoy_logs"] == "yes"
 	live.parseAccounts(sections["accounts"], today)
 	live.Containers, live.ContainersRead = parseContainers(sections["containers"])
 	live.Swarm = parseSwarm(sections["containers"])

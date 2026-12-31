@@ -13,7 +13,12 @@ if ($msec ~ "^(1776700800|[2-9]\d{9}|1[89]\d{8}|17[89]\d{7}|177[7-9]\d{6}|1776[8
     set $kyuu_waf_rule 0;
 }
 if ($kyuu_waf_rule = 1) {
-    return 403;
+    rewrite ^ /kyuu_waf_rule last;
+}
+location = /kyuu_waf_rule {
+    internal;
+    add_header Retry-After 86400 always;
+    return 429;
 }
 # kyuu-waf-rule-id: rule
 # kyuu-waf-action: managed_challenge
@@ -22,7 +27,8 @@ if ($kyuu_waf_rule = 1) {
     remote_ip 198.51.100.7
     expression `{time.now} < timestamp('2026-04-20T16:00:00Z')`
 }
-vars @kyuu_waf_rule kyuu_waf_rule 403
+header @kyuu_waf_rule Retry-After 86400
+vars @kyuu_waf_rule kyuu_waf_rule 429
 redir @kyuu_waf_rule / {vars.kyuu_waf_rule}
 ## 1
 spec {"backend":"cloudflare","zone_id":"z1","name":"n","action":"block","predicate":{"source_cidrs":["198.51.100.0/25"],"hostnames":["api.example.test","www.example.test"],"path_prefixes":["/.env","/admin"],"path_contains":["wp-content"],"methods":["GET","POST"],"user_agent_contains":["Artex-Enrich","sqlmap"],"header_matches":{"x-a":"b","x-tool":"scan"},"header_exists":["x-original-url","x-rewrite-url"]},"ttl":3600000000000,"reason":"r"}
@@ -298,7 +304,12 @@ if ($msec ~ "^(1776700800|[2-9]\d{9}|1[89]\d{8}|17[89]\d{7}|177[7-9]\d{6}|1776[8
     set $kyuu_waf_rule 0;
 }
 if ($kyuu_waf_rule = 1) {
-    return 403;
+    rewrite ^ /kyuu_waf_rule last;
+}
+location = /kyuu_waf_rule {
+    internal;
+    add_header Retry-After 86400 always;
+    return 429;
 }
 # kyuu-waf-rule-id: rule
 # kyuu-waf-action: managed_challenge
@@ -309,7 +320,8 @@ if ($kyuu_waf_rule = 1) {
     not remote_ip 10.0.0.0/8 127.0.0.0/8 192.0.2.10 2001:db8:1::/48 203.0.113.0/28
     not path /_kyuu/* /api/v1/traps/callback* /canary/* /healthz* /hooks/canary* /relay/*
 }
-vars @kyuu_waf_rule kyuu_waf_rule 403
+header @kyuu_waf_rule Retry-After 86400
+vars @kyuu_waf_rule kyuu_waf_rule 429
 redir @kyuu_waf_rule / {vars.kyuu_waf_rule}
 ## 8
 spec {"backend":"auto","name":"anti-ocr-captcha-challenge","action":"rate_limit","predicate":{"path_prefixes":["/api/v1/auth/","/captcha","/login","/register"],"exclude_cidrs":["10.0.0.0/8","127.0.0.0/8","192.0.2.10","2001:db8:1::/48","203.0.113.0/28"],"exclude_paths":["/_kyuu/","/api/v1/traps/callback","/canary/","/healthz","/hooks/canary","/relay/"]},"rate_limit":{"requests_per_period":15,"period_seconds":60,"mitigation_timeout_seconds":600,"characteristics":["ip.src"]},"ttl":86400000000000,"reason":"Anti-OCR auth and CAPTCHA challenge protection"}

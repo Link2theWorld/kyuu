@@ -1701,7 +1701,7 @@ func SnapshotFromFacts(targetID string, facts []core.Fact) Snapshot {
 			})
 		case FactForensicAIService:
 			snap.AIServices = append(snap.AIServices, aiArtifactFromFactData(d))
-		case FactForensicHostArtifactScan, FactForensicWebScript, FactForensicNamedArtifact,
+		case FactForensicHostArtifactScan, FactForensicWebScript, FactForensicPaymentPage, FactForensicNamedArtifact,
 			FactForensicDatabaseLog, FactForensicResolvedName:
 			snap.addHostArtifactFact(f)
 		}

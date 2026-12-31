@@ -2,7 +2,7 @@
 import { TEXT } from './copy.js';
 import { html } from '../html.js';
 import { saved } from '../page.js';
-import { t, tx } from './stage.js';
+import { art, t, tx } from './stage.js';
 
 const STEPS = [1, 2, 3, 4, 5];
 // Where the next fact for each rank is earned in the console: the pages in app.js.
@@ -24,7 +24,7 @@ export function recordSection(r) {
   const next = NEXT[rank];
   return html`<section class="record card" aria-labelledby="record-title">
     <div class="record-head">
-      <div class="record-title">
+      <div class="record-title${rank ? '' : ' none'}">${art('trophy')}
         <h2 id="record-title">${tx(TEXT.recordTitle)}</h2>
         <p class="record-rank">${tx(TEXT.rankNames[rank])}</p>
       </div>

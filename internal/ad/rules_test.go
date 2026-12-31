@@ -220,13 +220,20 @@ func TestStaleRuleSkipsNewAccounts(t *testing.T) {
 	recent := testNow.Add(-10*24*time.Hour).Format("20060102150405") + ".0Z"
 	dir.users = append(dir.users,
 		testUser("new.adm", 1201, uacNormal, map[string]any{"lastLogonTimestamp": nil, "whenCreated": recent, "primaryGroupID": ridDomainAdmins}),
-		testUser("old.adm", 1202, uacNormal, map[string]any{"lastLogonTimestamp": nil, "primaryGroupID": ridDomainAdmins}),
+		testUser("old.adm", 1202, uacNormal, map[string]any{"lastLogonTimestamp": nil, "accountExpires": "9223372036854775807", "primaryGroupID": ridDomainAdmins}),
 		testUser("off.adm", 1203, uacNormal|UACAccountDisable, map[string]any{"lastLogonTimestamp": daysAgo(300), "primaryGroupID": ridDomainAdmins}),
+		testUser("gone.adm", 1205, uacNormal, map[string]any{"lastLogonTimestamp": daysAgo(300), "accountExpires": daysAgo(200), "primaryGroupID": ridDomainAdmins}),
 		testUser("edge.adm", 1204, uacNormal, map[string]any{"lastLogonTimestamp": daysAgo(StalePrivilegedDays), "primaryGroupID": ridDomainAdmins}),
 	)
-	got := runRules(t, mustCollect(t, dir))[RuleStalePrivilegedAccount]
+	dir.groups = append(dir.groups, testGroup{dn: dnSchema, name: "Schema Admins", sid: domSID(ridSchemaAdmins), members: []string{userDN("off.adm")}})
+	all := runRules(t, mustCollect(t, dir))
+	got := all[RuleStalePrivilegedAccount]
 	if b := brief(got); !reflect.DeepEqual(b, []string{"old.adm/HIGH"}) {
 		t.Fatalf("stale = %v", b)
+	}
+	// A member that is disabled can take over nothing.
+	if b := brief(all[RulePrivilegedGroupMembers]); !slices.Contains(b, "Schema Admins/PASS") {
+		t.Errorf("groups = %v", b)
 	}
 	if !strings.Contains(got[0].Title, "never logged on") {
 		t.Errorf("title = %q", got[0].Title)

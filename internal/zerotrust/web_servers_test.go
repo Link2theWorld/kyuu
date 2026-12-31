@@ -50,6 +50,8 @@ func TestWebServerRules(t *testing.T) {
 	record := func(name, content string) core.Fact {
 		return core.NewFact("cloudflare", "cf:zone", "cloudflare.dns_record", name, map[string]any{"name": name, "type": "A", "content": content, "proxied": true})
 	}
+	inside := core.NewFact(core.CollectorTargetL0, "vm", core.FactKindL0TLSIPCertLeak, "10.0.0.5:443", map[string]any{
+		"host": "10.0.0.5", "port": 443, "leaked_domains": []string{"shop.example.com"}, "vantage": core.VantageExternal})
 	meta := core.NewFact("ssh", "vm", "host.meta", "vm", map[string]any{"public_ip": "203.0.113.5"})
 	open := socket("nginx", "0.0.0.0", 443, "")
 	const certificate = "proxy.missing_ssl_reject_handshake: Certificate on port 443 names shop.example.com and 1 more to everybody · nginx"
@@ -60,6 +62,7 @@ func TestWebServerRules(t *testing.T) {
 		"certificate":           {[]core.Fact{open, server(nil)}, "low " + certificate},
 		"seen from outside too": {[]core.Fact{open, server(nil), outside}, "low " + certificate},
 		"seen from outside":     {[]core.Fact{open, outside}, "low l0.tls_ip_cert_leak: Bare-IP TLS certificate leaks domain shop.example.com on 203.0.113.5:443"},
+		"seen from the inside":  {[]core.Fact{open, inside}, ""},
 		"another port seen": {[]core.Fact{open, server(func(w *website.WebServer) { w.TLS[0].Port = 8443 }), outside},
 			"low l0.tls_ip_cert_leak: Bare-IP TLS certificate leaks domain shop.example.com on 203.0.113.5:443"},
 		"for the host only":                     {[]core.Fact{socket("nginx", "127.0.0.1", 443, ""), server(nil)}, ""},
@@ -74,6 +77,13 @@ func TestWebServerRules(t *testing.T) {
 			"low " + certificate + " · web"},
 		"version": {[]core.Fact{socket("nginx", "0.0.0.0", 80, ""), server(func(w *website.WebServer) { w.VersionShown = true })},
 			"low proxy.version_shown: nginx sends its version with every answer · nginx"},
+		"scripts in uploads": {[]core.Fact{socket("nginx", "0.0.0.0", 80, ""), server(func(w *website.WebServer) {
+			w.Scripts = []website.ScriptDir{{Dir: "/var/www/wp/wp-content/uploads", Program: "WordPress", Port: 80}}
+		})},
+			"medium proxy.scripts_in_uploads: Scripts run in the upload directory of WordPress · nginx"},
+		"scripts in uploads, for the host only": {[]core.Fact{socket("nginx", "127.0.0.1", 80, ""), server(func(w *website.WebServer) {
+			w.Scripts = []website.ScriptDir{{Dir: "/var/www/wp/wp-content/uploads", Program: "WordPress", Port: 80}}
+		})}, ""},
 		"version for the host only": {[]core.Fact{socket("nginx", "127.0.0.1", 80, ""), server(func(w *website.WebServer) { w.VersionShown = true })}, ""},
 	} {
 		if got := strings.Join(webServerFindings(t, c.facts...), "\n"); got != c.want {

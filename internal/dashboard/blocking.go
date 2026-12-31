@@ -35,6 +35,10 @@ type HomeBlocking struct {
 	Active  int    `json:"active"`  // actions that are in effect or can be
 	Auto    int    `json:"auto"`    // what KYUU did by itself in the last 30 days
 	Wrong   int    `json:"wrong"`   // how much of it was wrong
+	Hold    bool   `json:"hold"`    // KYUU blocks an attacker for a short time while it asks
+	// HoldFor is how many minutes that is or would be, and HoldChoice whether the page can switch it on.
+	HoldFor    int  `json:"hold_for"`
+	HoldChoice bool `json:"hold_choice"`
 
 	Rules   []HomeRules   `json:"rules"`
 	Owners  []HomeOwner   `json:"owners"`
@@ -136,6 +140,10 @@ func timeOrNone(t time.Time) string {
 func homeBlocking(snap DefenseRuntimeSnapshot) HomeBlocking {
 	out := HomeBlocking{Auto: snap.Auto, Wrong: snap.AutoWrong, Rules: make([]HomeRules, 0, len(snap.Checks)), Owners: []HomeOwner{}, Attacks: []HomeAttack{}, Allowed: []HomeAllowed{},
 		PFSetup: append([]string{}, snap.PFSetup...), PFUndo: append([]string{}, snap.PFUndo...)}
+	out.Hold, out.HoldChoice, out.HoldFor = snap.Hold != "", snap.HoldChoice, int(core.DefaultEnforcementHold/time.Minute)
+	if d, err := core.ParseEnforcementDuration(snap.Hold); err == nil && d > 0 {
+		out.HoldFor = int(d / time.Minute)
+	}
 	for _, ck := range snap.Checks {
 		out.Rules = append(out.Rules, HomeRules{
 			ID: serverID(ck.Server), At: timeOrNone(ck.At), Tried: timeOrNone(ck.Tried), Read: !ck.At.IsZero() && !ck.At.Before(ck.Tried),

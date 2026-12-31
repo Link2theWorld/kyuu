@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -249,6 +250,50 @@ type Config struct {
 	Enforcement  EnforcementConfig  `json:"enforcement,omitempty" yaml:"enforcement,omitempty"`
 	AutoDefense  AutoDefenseConfig  `json:"auto_defense,omitempty" yaml:"auto_defense,omitempty"`
 	Abuse        AbuseConfig        `json:"abuse,omitzero" yaml:"abuse,omitempty"`
+	Upkeep       UpkeepConfig       `json:"upkeep,omitzero" yaml:"upkeep,omitempty"`
+}
+
+// UpkeepConfig is about KYUU itself. The first two ask other computers for something, every day unless the owner chose
+// another pace. Nil means that nobody has chosen yet, and then KYUU does not ask.
+type UpkeepConfig struct {
+	CheckReleases     *bool `json:"check_releases,omitempty" yaml:"check_releases,omitempty"`         // github.com, for a newer version
+	CompareAdvisories *bool `json:"compare_advisories,omitempty" yaml:"compare_advisories,omitempty"` // osv.dev, which gets the names and versions of the programs
+	// How often it asks osv.dev about the programs that strangers reach, and about all programs. Empty for once a day.
+	CompareExposedEvery string `json:"compare_exposed_every,omitempty" yaml:"compare_exposed_every,omitempty"`
+	CompareEvery        string `json:"compare_every,omitempty" yaml:"compare_every,omitempty"`
+	// ReportUnfixed also reports the worst holes that have no update yet, where others can reach them.
+	ReportUnfixed   bool   `json:"report_unfixed,omitempty" yaml:"report_unfixed,omitempty"`
+	PingURLVaultRef string `json:"ping_url_vault_ref,omitempty" yaml:"ping_url_vault_ref,omitempty"` // a monitoring service that tells when KYUU goes quiet
+}
+
+const (
+	comparePace    = 24 * time.Hour
+	minComparePace = 15 * time.Minute // osv.dev is free for everybody
+	maxComparePace = 7 * 24 * time.Hour
+)
+
+// ComparePace returns how often KYUU looks up the holes in the programs that strangers reach, and in all programs.
+func (u UpkeepConfig) ComparePace() (exposed, all time.Duration) {
+	pace := func(text string) time.Duration {
+		d, err := time.ParseDuration(text)
+		if err != nil {
+			return comparePace
+		}
+		return min(max(d, minComparePace), maxComparePace)
+	}
+	return pace(u.CompareExposedEvery), pace(u.CompareEvery)
+}
+
+func (u UpkeepConfig) validate() error {
+	for name, text := range map[string]string{"compare_exposed_every": u.CompareExposedEvery, "compare_every": u.CompareEvery} {
+		if text == "" {
+			continue
+		}
+		if d, err := time.ParseDuration(text); err != nil || d < minComparePace || d > maxComparePace {
+			return fmt.Errorf("core: upkeep.%s %q is not a time from 15m to 168h", name, text)
+		}
+	}
+	return nil
 }
 
 // TrapsConfig configures optional Module 5 decoy value kinds, external decoy routes, and the protocol listener.
@@ -414,6 +459,8 @@ type IdPConfig struct {
 
 	// SignInLogs reads sign-in and audit logs of entra_id and okta (disabled by default; see IdPSignInLogsConfig for the cost).
 	SignInLogs IdPSignInLogsConfig `json:"sign_in_logs,omitzero" yaml:"sign_in_logs,omitempty"`
+	// AppInventory lists the applications of entra_id (disabled by default; see IdPAppInventoryConfig for the cost).
+	AppInventory IdPAppInventoryConfig `json:"app_inventory,omitzero" yaml:"app_inventory,omitempty"`
 }
 
 // K8sConfig configures read-only K3s / Kubernetes cluster collectors (v0.3).
@@ -693,6 +740,9 @@ func (c *Config) validateV2Sections() error {
 		if err := idp.validateSignInLogs(); err != nil {
 			return fmt.Errorf("core: cloud.idps[%d].%w", i, err)
 		}
+		if idp.AppInventory.Enabled && !strings.EqualFold(strings.TrimSpace(idp.Provider), "entra_id") {
+			return fmt.Errorf("core: cloud.idps[%d].app_inventory.enabled is available for entra_id only", i)
+		}
 	}
 	if act := strings.TrimSpace(c.Cloudflare.WAF.DefaultAction); act != "" && act != "managed_challenge" && act != "block" {
 		return fmt.Errorf("core: cloudflare.waf.default_action %q must be managed_challenge or block", act)
@@ -870,6 +920,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.Abuse.Validate(); err != nil {
+		return err
+	}
+	if err := c.Upkeep.validate(); err != nil {
 		return err
 	}
 	if err := c.Tarpit.FakeConsole.Validate(); err != nil {

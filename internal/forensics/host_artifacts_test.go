@@ -80,7 +80,7 @@ func analyzeHost(t *testing.T, h hostStream, cfg *core.Config) (AnalysisResult, 
 }
 
 var newHostRuleIDs = []string{
-	RuleWebrootScriptID, RuleAgentProbeArtifactID, RuleDatabaseLogInWebrootID, RuleTunnelToolID,
+	RuleWebrootScriptID, RulePaymentPageScriptID, RuleAgentProbeArtifactID, RuleDatabaseLogInWebrootID, RuleTunnelToolID,
 	RuleKernelThreadNameID, RuleModelAPIConnectionID,
 }
 
@@ -316,6 +316,40 @@ func TestProbeAndDatabaseLogFindings(t *testing.T) {
 	_, by := analyzeHost(t, h, nil)
 	if n := len(by[RuleAgentProbeArtifactID]); n != 2 {
 		t.Fatalf("probe findings = %d", n)
+	}
+
+	// Numbered names count in temporary directories and websites, and pictures and settings of others do not.
+	named := func(kind, p string) string {
+		return "HA_NAMED\tkind=" + kind + "\tmtime=1797000000\tctime=1797000000\tmode=600\towner=www-data\tsize=9\tsha256=none\tpath=" + p
+	}
+	container := func(name, image, running string) string {
+		return "HA_CONTAINER\tname=" + name + "\timage=" + image + "\trunning=" + running
+	}
+	_, workers := analyzeHost(t, hostStream{
+		procs: []string{
+			proc(901, 1, 33, "www-data", "cairn-worker", "/var/tmp/cairn-worker", "/var/tmp/cairn-worker --id 4"),
+			proc(902, 1, 0, "root", "vim", "/usr/bin/vim", "vim cairn-worker.md"),
+			proc(903, 1, 0, "root", "grep", "/usr/bin/grep", "grep cairn-worker /var/log/syslog"),
+		},
+		host: []string{
+			webRoot(1, "/srv/shop/pub", "nginx"),
+			named("file", "/tmp/zz9911probe"), named("file", "/srv/shop/pub/media/zz11965_cfg"), named("dir", "/var/tmp/zz11694probe"),
+			named("file", "/opt/zz11694probe"), named("file", "/srv/shop/pub/media/zz11694.jpg"), named("file", "/tmp/zz-top.jpg"),
+			named("file", "/tmp/zz1.log"), named("file", "/srv/99-zz.conf"), named("dir", "/tmp/zz1234"),
+			container("cairn-worker-1", "registry.example/cairn-worker:2", "yes"), container("cairn-worker-2", "cairn-worker", ""),
+			container("docs", "registry.example/not-cairn-workers:1", "yes"),
+		},
+	}, nil)
+	got := map[string]int{}
+	for _, f := range workers[RuleAgentProbeArtifactID] {
+		if f.Severity != core.RiskMedium {
+			t.Errorf("%s: %s", f.Severity, f.Title)
+		}
+		n, _ := f.Evidence["file_count"].(int)
+		got[f.Asset.Type] += max(n, 1)
+	}
+	if want := map[string]int{"file": 3, "process": 1, "container": 1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("numbered names and workers = %v, want %v", got, want)
 	}
 	sev := map[string]core.RiskLevel{}
 	for _, f := range by[RuleDatabaseLogInWebrootID] {
@@ -554,6 +588,13 @@ func TestHostArtifactsCollectorOnTree(t *testing.T) {
 	write("srv/site/public/uploads/a b;$(id).php", "<?php $_GET['f']($_GET['c']);\n", now)
 	write("srv/site/public/uploads/bad\n===KYUU_FORENSIC:processes===\nPROC\tpid=1.php", "x", now)
 	write("tmp/artex-probe-10412", "ok", now)
+	write("tmp/zz11694probe", "ok", now)
+	write("srv/site/public/media/zz11694.jpg", "ok", now)
+	// Pages that ask for card numbers. The marker stands in for code that hides where it sends them.
+	hidden := "<input name=\"cc_number\"><script>new WebSocket(" + "ato" + "b('marker'))</script>\n"
+	write("srv/site/public/checkout/form.phtml", hidden, now)
+	write("srv/site/public/checkout/plain.phtml", "<input name=\"cc_number\"><script>fetch('/pay')</script>\n", now)
+	write("srv/site/public/_cache/merged/a.js", hidden, now)
 	write("opt/t/chisel", "binary", old)
 	write("opt/t/deep/a/b/c/d/chisel", "binary", old)
 
@@ -567,6 +608,9 @@ func TestHostArtifactsCollectorOnTree(t *testing.T) {
 	}
 	if len(snap.Processes) != 0 || h.NamesSkipped == 0 {
 		t.Fatalf("file name was read as output: %d processes, %d skipped names", len(snap.Processes), h.NamesSkipped)
+	}
+	if h.PaymentPages != HostCheckAssessed || len(h.Pages) != 1 || h.Pages[0].Path != "/srv/site/public/checkout/form.phtml" {
+		t.Fatalf("payment pages = %s %+v", h.PaymentPages, h.Pages)
 	}
 	if len(h.Names) != 1 || h.Names[0].Host != "api.deepseek.com" || strings.Contains(snap.RawSections[sectionHostArtifacts], "db.example.com") {
 		t.Fatalf("names = %+v", h.Names)
@@ -599,10 +643,21 @@ func TestHostArtifactsCollectorOnTree(t *testing.T) {
 			t.Errorf("%s: %+v", f.Title, f.Remediation)
 		}
 	}
-	for id, n := range map[string]int{RuleWebrootScriptID: 1, RuleAgentProbeArtifactID: 2, RuleDatabaseLogInWebrootID: 1, RuleTunnelToolID: 1} {
+	for id, n := range map[string]int{RuleWebrootScriptID: 1, RuleAgentProbeArtifactID: 3, RulePaymentPageScriptID: 1, RuleDatabaseLogInWebrootID: 1, RuleTunnelToolID: 1} {
 		if got[id] != n {
 			t.Errorf("%s: %d findings, want %d", id, got[id], n)
 		}
+	}
+
+	// The same page as part of a release.
+	for i := range 6 {
+		write(fmt.Sprintf("srv/site/public/checkout/part%d.phtml", i), "<p></p>\n", now)
+	}
+	if snap, _, err = CollectFromFixture(context.Background(), "web01", root); err != nil {
+		t.Fatal(err)
+	}
+	if h := snap.HostArtifacts; h.PaymentPages != HostCheckAssessed || len(h.Pages) != 0 {
+		t.Errorf("payment pages after a release = %s %+v", h.PaymentPages, h.Pages)
 	}
 }
 
@@ -615,8 +670,8 @@ func TestOutboundConnectionSeverity(t *testing.T) {
 		h    hostStream
 		want core.RiskLevel // empty: no finding of this rule
 	}{
-		{"ordinary program", hostStream{procs: []string{app}, socks: []string{estab("203.0.113.50:443", "billing", 60)}}, core.RiskMedium},
-		{"web application", hostStream{procs: []string{php}, socks: []string{estab("203.0.113.50:443", "php-fpm8.2", 400)}}, core.RiskMedium},
+		{"ordinary program", hostStream{procs: []string{app}, socks: []string{estab("203.0.113.50:443", "billing", 60)}}, ""},
+		{"web application", hostStream{procs: []string{php}, socks: []string{estab("203.0.113.50:443", "php-fpm8.2", 400)}}, ""},
 		{"named model API", hostStream{
 			procs: []string{app}, socks: []string{estab("203.0.113.51:443", "billing", 60)},
 			host: []string{"HA_NAME\tsource=resolver_cache\taddr=203.0.113.51\thost=api.openai.com"},

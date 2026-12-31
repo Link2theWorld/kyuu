@@ -83,7 +83,8 @@ func (k *vaultKey) open(cfg *core.Config, typed string, create bool) (*security.
 	return vault, err
 }
 
-// setupDesk is what the desks for servers and for Cloudflare share: both write kyuu.yaml and start serve again.
+// setupDesk is what the desks for servers, for Cloudflare and for trusted keys share: they write kyuu.yaml, and serve
+// starts again.
 type setupDesk struct {
 	key     *vaultKey
 	g       GlobalOptions
@@ -102,7 +103,7 @@ func (d *setupDesk) restartWithConfig() error {
 	if err != nil {
 		return err
 	}
-	d.restart(&serveConfig{cfg, firstNonEmpty(d.key.known(), d.g.Passphrase)})
+	d.restart(&serveConfig{cfg: cfg, passphrase: firstNonEmpty(d.key.known(), d.g.Passphrase)})
 	return nil
 }
 
@@ -346,13 +347,21 @@ func (d *serverDesk) add(ctx context.Context, p *pendingServer, hostKeys []byte)
 	if err := recordHostKeys(resolveKnownHostsPath(""), addr, hostKeys); err != nil {
 		return err
 	}
+	// The server took the login, so the key that the person named is theirs.
+	var own []string
+	if fingerprint := loginKeyFingerprint(p.KeyFile); fingerprint != "" {
+		own = append(own, fingerprint)
+	}
 	if p.known {
+		if err := d.trust(own...); err != nil {
+			return err
+		}
 		return d.restartWithConfig()
 	}
 	g := d.g
 	g.Passphrase, g.NonInteractive, g.Stdout = d.key.known(), true, io.Discard
 	g.NoLLM = false // it is an option of this process, and kyuu.yaml keeps its own
-	if _, err := RunInit(ctx, g, InitOptions{NonInteractive: true, Hosts: []string{collectors.DefaultSSHCollectorUser + "@" + addr}}); err != nil {
+	if _, err := RunInit(ctx, g, InitOptions{NonInteractive: true, Hosts: []string{collectors.DefaultSSHCollectorUser + "@" + addr}, TrustedKeys: own}); err != nil {
 		return err
 	}
 	return d.restartWithConfig()

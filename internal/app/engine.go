@@ -162,6 +162,9 @@ func newRegistry(cfg *core.Config, intelDB *nday.IntelDB, vault *security.Vault,
 	if err := registerV3HostCollectors(reg, cfg, now); err != nil {
 		return nil, err
 	}
+	if err := reg.RegisterCollector(core.CollectorFunc{PluginID: "mintyx.pairings", Fn: mintyxPairings}); err != nil {
+		return nil, err
+	}
 	if err := notifiers.RegisterConfigured(reg, cfg.Notifiers, vault, httpClient); err != nil {
 		return nil, err
 	}
@@ -257,6 +260,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if err != nil {
 		return nil, err
 	}
+	honeypots := startHoneypots(ctx, effCfg.Targets, allFacts, round, newDecoyReader(g, vault))
 	globalFacts, err := sources.collectRound(ctx, round)
 	if err != nil {
 		return nil, err
@@ -275,6 +279,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		allFacts = append(allFacts, correlations...)
 	}
 	if allFacts, err = retainSignInDetections(ctx, st, sources, allFacts, scanNow); err != nil {
+		return nil, err
+	}
+	if allFacts, err = trackAppNetworks(ctx, st, sources, allFacts, scanNow); err != nil {
 		return nil, err
 	}
 	allFacts = append(allFacts, intelDB.NotCompared(allFacts, scanNow)...)
@@ -341,7 +348,10 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if err := round.compare(ctx, st, allFacts, scanNow); err != nil {
 		return nil, err
 	}
-	reconciled, err := st.UpsertRunFindings(ctx, ranked, store.Run{Kind: store.RunAudit, Version: g.versionString(), Time: scanNow, Keep: round.keepUnseen})
+	reconciled, err := st.UpsertRunFindings(ctx, ranked, store.Run{
+		Kind: store.RunAudit, Version: g.versionString(), Time: scanNow, Keep: round.keepUnseen,
+		Dropped: func(f core.Finding) bool { return nday.Dropped(f, &effCfg, scanNow) },
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -355,6 +365,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		if err := st.SetUncovered(ctx, round.uncovered()); err != nil {
 			return nil, err
 		}
+	}
+	if err := honeypots().store(ctx, st); err != nil {
+		return nil, err
 	}
 	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
 		return nil, err

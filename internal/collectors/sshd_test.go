@@ -32,14 +32,22 @@ func TestSSHDDropInsOverrideWhatComesLater(t *testing.T) {
 		if err := os.WriteFile(file, []byte(config), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		script := "sshd() { :; }\nemit_command() { echo 'challengeresponseauthentication no'; }\nemit_sshd() {\n" +
+		// A Match block in a file of sshd_config.d counts where sshd_config includes it, and so does a file that it includes.
+		if err := os.MkdirAll(file+".d", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file+".d/50-web.conf", []byte("Include /etc/crypto-policies/back-ends/opensshserver.config\nInclude /etc/ssh/more.conf\nMatch User web\n\tPasswordAuthentication yes\n\tAuthenticationMethods publickey publickey,password\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		blocks := strings.Count(config, "Match") + strings.Count(config, "Include")
+		script := "sshd() { :; }\nemit_command() { echo 'ChallengeResponseAuthentication no'; }\nemit_sshd() {\n" +
 			strings.ReplaceAll(body, "/etc/ssh/sshd_config", file) + "\n}\nemit_sshd\n"
 		out, err := exec.Command("sh", "-c", script).Output()
 		if err != nil {
 			t.Fatal(err)
 		}
 		s := parseSSHD(string(out))
-		if s == nil || s.IncludeDir != want || s.data()["challenge_response"] != true {
+		if s == nil || s.IncludeDir != want || s.MatchBlocks != blocks || s.MatchOpen != 2*strings.Count(config, "Include") || s.data()["challenge_response"] != true || s.data()["password_auth"] != nil {
 			t.Errorf("%q: %+v, want include_dir %t\n%s", config, s, want, out)
 		}
 	}

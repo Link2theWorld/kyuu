@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +34,51 @@ func signInLogSource(idp core.IdPConfig, tenant string, vault *security.Vault, h
 	}
 	id := strings.ToLower(strings.TrimSpace(idp.Provider)) + ":" + tenant
 	return scopedCollector{collector: col, target: core.TargetConfig{ID: id + ":sign_in_logs"}, kind: cloud.SourceKindIdPSignIns, name: id}, nil
+}
+
+// appInventorySource builds the opt-in application list of one cloud.idps entry, with a target ID of its own as well.
+func appInventorySource(idp core.IdPConfig, tenant string, vault *security.Vault, httpClient *http.Client, now func() time.Time) scopedCollector {
+	col := cloud.NewEntraAppCollector(cloud.EntraAppCollectorConfig{
+		TenantID: idp.TenantID, BaseURL: idp.BaseURL, Vault: vault, TokenVaultRef: idp.TokenVaultRef, HTTPClient: httpClient, Now: now,
+	})
+	id := strings.ToLower(strings.TrimSpace(idp.Provider)) + ":" + tenant
+	return scopedCollector{collector: col, target: core.TargetConfig{ID: id + ":apps"}, kind: cloud.SourceKindIdPApps, name: id}
+}
+
+// trackAppNetworks replaces the networks that applications signed in from this round with those of all rounds, stored as
+// one fact per application, and marks the new ones.
+func trackAppNetworks(ctx context.Context, st *store.Store, sources *v3Sources, facts []core.Fact, now time.Time) ([]core.Fact, error) {
+	for _, sc := range sources.global {
+		if sc.collector.ID() != cloud.CollectorIDEntraSignIns {
+			continue
+		}
+		stored, err := st.ListFacts(ctx, sc.target.ID, cloud.FactKindAppNetworks)
+		if err != nil {
+			return nil, err
+		}
+		appsTarget := ""
+		if i := slices.IndexFunc(sources.global, func(o scopedCollector) bool { return o.kind == cloud.SourceKindIdPApps && o.name == sc.name }); i >= 0 {
+			appsTarget = sources.global[i].target.ID
+		}
+		var apps, current, rest []core.Fact
+		for _, f := range facts {
+			switch {
+			case f.Kind == cloud.FactKindAppNetworks && f.TargetID == sc.target.ID:
+				current = append(current, f)
+				continue
+			case f.Kind == cloud.FactKindIdPApp && f.TargetID == appsTarget:
+				apps = append(apps, f)
+			}
+			rest = append(rest, f)
+		}
+		if len(apps) == 0 && appsTarget != "" { // the list was not read this round
+			if apps, err = st.ListFacts(ctx, appsTarget, cloud.FactKindIdPApp); err != nil {
+				return nil, err
+			}
+		}
+		facts = append(rest, cloud.TrackAppNetworks(sc.target.ID, current, stored, apps, now)...)
+	}
+	return facts, nil
 }
 
 // retainSignInDetections adds stored sign-in detections of the configured sources to facts for

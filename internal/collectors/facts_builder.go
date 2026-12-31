@@ -100,7 +100,7 @@ func buildAuthorizedKeyFact(collector, targetID string, k AuthorizedKeyEntry, co
 		"comment":        k.Comment,
 		"forced_command": k.ForcedCommand,
 	}
-	for name, v := range map[string]string{"file_attributes": k.Attributes, "dir_attributes": k.DirAttributes} {
+	for name, v := range map[string]string{"expiry_time": k.ExpiryTime, "file_attributes": k.Attributes, "dir_attributes": k.DirAttributes} {
 		if v != "" {
 			data[name] = v
 		}
@@ -432,8 +432,12 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 		out = append(out, stamp(FactHostServices, data))
 	}
 	out = append(out, live.webServerFacts(collector, targetID, collectedAt)...)
+	out = append(out, live.shopFacts(collector, targetID, collectedAt)...)
 	if live.Kernel != "" {
 		meta.Data["kernel"] = live.Kernel
+	}
+	if live.DecoyLogs {
+		meta.Data[core.HostMetaDecoyLogs] = true
 	}
 	if live.Loaded != nil {
 		meta.Data["package_services_read"] = true

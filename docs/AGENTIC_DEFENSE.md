@@ -270,6 +270,20 @@ To run it on its own host, run `kyuu trap inference export-keys --output keys.js
 
 **Sign-in logs.** `cloud.idps[].sign_in_logs.enabled: true` reads Entra ID or Okta sign-in and audit logs and reports password spraying, sign-ins after a spray, service principal misuse, and credentials added to applications. Entra ID needs `AuditLog.Read.All` and a Microsoft Entra ID P1 license. Okta needs `okta.logs.read`. `service_principals_beta` reads a Microsoft Graph beta endpoint that Microsoft does not support for production. Sign-in events are not stored. Detections are kept for 7 days and name only accounts that signed in, or whose password was accepted, after an attack, and accounts that added a credential.
 
+**A stolen key of an application.** Whoever has the key of a service principal signs in without a failure. With `service_principals_beta`, KYUU remembers for each application of Entra ID the networks (/24 for IPv4, /64 for IPv6) that it signed in from with a key: up to 20 networks, each with its last address, for 90 days after the last use. A sign-in from another network is reported for 7 days (`idp.service_principal_new_network`). It is MEDIUM, HIGH for an application with a high-impact permission, and one step lower when the new network belongs to a provider (ASN) that the application already used. Three or more applications at the same new network are one finding.
+
+Nothing is reported for an application that
+
+- KYUU has watched for less than 7 days, or that signed in on fewer than 5 days, or that has no network with sign-ins on 3 days. The first audit only learns.
+- used more than 5 networks, or two of them on fewer than 3 days, or changed its network twice before, as hosted runners and functions do.
+- belongs to Microsoft, or signed in as a managed identity or with a federated identity.
+
+Sign-ins from the network of Microsoft (AS8075) never count as new, so a thief who works from a server on Azure goes unseen by this rule. A thief who was already there while KYUU learned the networks goes unseen too.
+
+**Which company has which key.** `cloud.idps[].app_inventory.enabled: true` lists the applications of Entra ID that have application permissions or keys. It needs `Application.Read.All`, with which the token can read every application of the tenant. `kyuu show --apps` prints the list in the order in which to replace the keys after a theft: the widest permissions first, then the last sign-in, which needs `service_principals_beta`. KYUU reads the ID and the dates of a key, never its value.
+
+Read are the permissions for Microsoft Graph, Exchange Online, SharePoint Online and Azure AD Graph. Roles in the directory or in Azure and permissions for other services are not. The keys of an application of another company are in the tenant of that company; Entra ID shows here only those that somebody added to the service principal. A high-impact permission alone is not a finding. Okta is not supported.
+
 Of Entra ID users KYUU reads the interactive sign-ins only. Sign-ins that apps make for a user in the background (non-interactive) are not read, also not with `service_principals_beta`. An attack that is only there goes unseen.
 
 Okta writes that a session started before a second factor or a policy ends the sign-in. A sign-in after a spray in Okta can therefore be one that did not succeed.
@@ -282,6 +296,7 @@ Okta writes that a session started before a second factor or a policy ends the s
 | Entra ID | `User.Read.All` | All of it |
 | | `RoleManagement.Read.Directory` | Who is an administrator |
 | | `AuditLog.Read.All` and a Microsoft Entra ID P1 license | Who has a second factor |
+| | `Application.Read.All`, for `app_inventory` | The list of applications |
 | Okta | `okta.users.read` | All of it |
 | | `okta.roles.read` | Who is an administrator |
 
@@ -360,6 +375,46 @@ These rules hold for `kyuu serve`, `kyuu wake`, `kyuu enforce`, the console and 
 **What a block covers.** A block of an address holds for every port of the server, also for one that Docker forwards into a container, and it ends the connections that are open. For IPv6, KYUU blocks the /64 of the address, which belongs to one connection to the internet. A person who types one IPv6 address blocks that address only.
 
 **A trial.** An action that KYUU takes by itself is sent with a life of 5 minutes. KYUU then logs in to the server again and requests the sites that its web server serves. When a login or a site that worked before does not work any more, KYUU undoes the action. Otherwise the action gets its full life. When KYUU is cut off in between, the kernel ends the rule after the 5 minutes. An action that a person takes or approves has no trial.
+
+### Block first, then ask
+
+An AI agent is through a website in minutes, and a request can wait for hours. With `enforcement.hold: 15m`, or `kyuu enforce hold on`, KYUU blocks a source for 15 minutes in the moment it asks about it. Off by default; `5m` to `1h`.
+
+- It blocks single addresses that it is sure about. An address of yours or one that many visitors share only leads to the question.
+- An approval turns the short block into a full one. A refusal ends it at once. Without an answer it ends by itself, also without KYUU, and the request goes on waiting.
+- A source gets one short block for one request. When a login or a site stops working with it, KYUU undoes it, and the request says so.
+- Cost: a visitor whom KYUU takes for an attacker cannot open your server for that time.
+
+With `mode: auto`, KYUU blocks without a question, and the setting has no effect. In `observe` and `dry_run` nothing is blocked.
+
+### An attacker sees a decoy site
+
+A block tells an attacker to come back from another address. With `enforcement.local_waf.decoy`, KYUU sends the attacker to `kyuu tarpit` instead: the same domain, made-up answers. Off by default. Cost: if KYUU is wrong, that visitor sees made-up pages until the rule ends.
+
+It takes [local nginx or Caddy](../README.md#local-nginx-or-caddy), `auto_defense.allow_waf_modify`, and a [tarpit](../deploy/tarpit/README.md) on the same machine:
+
+```yaml
+enforcement:
+  local_waf:
+    enabled: true
+    decoy: 127.0.0.1:18080
+```
+
+nginx needs nothing else. Caddy needs a named route with the same address, once, outside the site blocks:
+
+```caddyfile
+&(kyuu_decoy) {
+    reverse_proxy 127.0.0.1:18080 {
+        header_up X-Real-IP {client_ip}
+    }
+}
+```
+
+- Only single addresses that attack the website go there. Whoever guesses passwords, signed in or got a secret is blocked, and so is every source on another server.
+- The decision is the one about a block: the same questions, the same end, the same `kyuu enforce rollback`.
+- When the proxy does not take the rule, KYUU blocks the source.
+- With the Cloudflare write token (`cloudflare.waf.enabled`), KYUU blocks at Cloudflare, and nobody is sent to the decoy site.
+- Pictures and styles of the website are missing on the decoy site.
 
 **Many sources at once.** An attack that keeps coming from new addresses gets one action, `block_sources`, with a list of up to 20,000 addresses. KYUU makes it when more than 12 sources of one attack come within an hour, and adds new ones every 10 seconds. Each address gets its own trial and its own end. Addresses of yours, shared ones and ones that a person let go stay off the list.
 

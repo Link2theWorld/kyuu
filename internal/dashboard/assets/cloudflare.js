@@ -1,4 +1,6 @@
 // Connecting Cloudflare and drawing zone cards on the Assets page.
+import { fact } from './charts.js';
+import { sameDialog, showDialog } from './dialog.js';
 import { fill } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
@@ -53,6 +55,12 @@ const T = {
   readAt: ['{time}读取', 'Read {time}', '{time} 읽음', '{time}に取得'],
   readFailed: ['没读到：{why}', 'Could not read: {why}', '읽지 못함: {why}', '取得できませんでした：{why}'],
   wafOn: ['可拦截', 'Blocking on', '차단 가능', 'ブロック有効'],
+  tryBlock: ['试一下封锁', 'Try a block', '차단 시험', '遮断を試す'],
+  trying: ['正在试封锁', 'Trying a block', '차단 시험 중', '遮断を試しています'],
+  tryMade: ['规则加上了', 'Rule added', '규칙을 추가했습니다', 'ルールを追加しました'],
+  tryFound: ['在你的网站上生效了', 'Working on your site', '사이트에 적용됐습니다', 'サイトで有効になりました'],
+  tryRemoved: ['又撤掉了', 'Removed again', '다시 제거했습니다', '元に戻しました'],
+  tryLeft: ['没撤掉，KYUU 几分钟内会再撤一次', 'Not removed yet. KYUU tries again within minutes', '아직 제거하지 못했습니다. KYUU가 몇 분 안에 다시 시도합니다', 'まだ元に戻せていません。KYUU が数分以内にもう一度試します'],
 };
 const say = (t, key, v) => fill(T[key][t.at], v);
 
@@ -67,49 +75,25 @@ const PERM_KEY = {
 
 const fmtCount = (t, n, capped) => (capped ? say(t, 'atLeast', { n }) : String(n));
 
-// Zone cards shown on the Assets page right next to the servers.
-export function zoneCards(t, d, { country, when, hourAt, dayAt }) {
-  const list = d.cloudflare || [];
-  if (!list.length) return '';
-  return list.map((z) => {
-    const useDays = (z.days || []).slice(0, 6).some((n) => n > 0);
-    const values = useDays ? (z.days || Array(7).fill(0)) : (z.hours || Array(24).fill(0));
-    const max = Math.max(...values, 1);
-    const label = useDays ? dayAt : hourAt;
-    const cols = values.map((v, i) => html`<div class="col" data-tip="${`${label(i)}\n${t('times', { n: v })}`}"><i data-h="${(v / max) * 88}"></i></div>`);
-    const axis = useDays
-      ? html`<div class="axis days">${values.map((_, i) => html`<span>${dayAt(i)}</span>`)}</div>`
-      : html`<div class="axis"><span>${t('h24')}</span><span>${t('now24')}</span></div>`;
-
-    const statePill = z.why
-      ? html`<span class="pill soon">${t('missed')}</span>`
-      : z.read_at
-        ? html`<span class="pill good">${t('ok')}</span>`
-        : html`<span class="pill">${t('notChecked')}</span>`;
-
-    const stateLine = z.why
-      ? html`<p class="muted cf-state">${say(t, 'readFailed', { why: named(t, 'w:', z.why) })}</p>`
-      : z.read_at
-        ? html`<p class="muted cf-state">${say(t, 'readAt', { time: when(z.read_at) })}</p>`
-        : html`<p class="muted cf-state">${t('notChecked')}</p>`;
-
-    return html`<article class="house cf-zone ${z.why ? 'miss' : 'good'}"><div class="doors"><div class="door">${icon('protection', 18)}<span>Cloudflare</span><small>${z.plan || ''}</small></div></div>
-      <div class="room">
-        <div class="room-top">${icon('globe', 22)}<b>${z.name}</b><span class="pills">${z.waf ? html`<span class="pill work">${say(t, 'wafOn')}</span>` : ''}${statePill}</span></div>
-        <div class="cf-nums">
-          <div><b class="num">${fmtCount(t, z.stopped_24h || 0, z.capped_24h)}</b><span class="muted">${say(t, 'stopped24')}</span></div>
-          <div><b class="num">${fmtCount(t, z.stopped_7d || 0, z.capped_7d)}</b><span class="muted">${say(t, 'stopped7')}</span></div>
-        </div>
-        <div class="cols cf-cols">${cols}</div>${axis}
-        <div class="chips cf-acts">
-          <span class="chip">${say(t, 'blocked')} <b class="num">${z.blocked || 0}</b></span>
-          <span class="chip">${say(t, 'challenged')} <b class="num">${z.challenged || 0}</b></span>
-          <span class="chip">${say(t, 'logged')} <b class="num">${z.logged || 0}</b></span>
-        </div>
-        ${z.countries?.length ? html`<h3>${say(t, 'topCountries')}</h3><div class="chips">${z.countries.map((c) => html`<span class="chip">${country(c.cc)} <b class="num">${c.n}</b></span>`)}</div>` : ''}
-        <div class="cf-foot">${stateLine}${d.cf_setup ? html`<button class="btn small quiet" data-cloudflare="">${say(t, 'manage')}</button>` : ''}</div>
-      </div></article>`;
-  });
+export const zoneState = (z) => (z.why ? 'miss' : z.read_at ? 'good' : '');
+const busiest = (z) => ((z.days || []).slice(0, 6).some((n) => n > 0) ? z.days : z.hours || []);
+// A site among the servers.
+export const zoneFacts = (t, z) => (z.why ? html`<span class="muted">${named(t, 'w:', z.why)}</span>` : html`<span class="pips">${icon('protection', 15)}${say(t, 'stopped24')} <b class="num">${fmtCount(t, z.stopped_24h || 0, z.capped_24h)}</b></span>`);
+// One site: what Cloudflare stopped, and from where.
+export function zonePart(t, d, z, { country, when, hourAt, dayAt, head }) {
+  const values = busiest(z);
+  const useDays = values === z.days;
+  const label = useDays ? dayAt : hourAt;
+  const max = Math.max(...values, 1);
+  const line = z.why ? say(t, 'readFailed', { why: named(t, 'w:', z.why) }) : z.read_at ? say(t, 'readAt', { time: when(z.read_at) }) : t('notChecked');
+  const most = z.countries?.[0]?.n;
+  return html`<div class="facts-grid c12">
+      ${fact({ ic: 'protection', n: fmtCount(t, z.stopped_24h || 0, z.capped_24h), name: say(t, 'stopped24') })}
+      ${fact({ ic: 'block', n: z.blocked || 0, name: say(t, 'blocked') })}${fact({ ic: 'ask', n: z.challenged || 0, name: say(t, 'challenged') })}${fact({ ic: 'list', n: z.logged || 0, name: say(t, 'logged') })}</div>
+    <section class="card ${most ? 'c7' : 'c12'}">${head('intrusions', say(t, useDays ? 'stopped7' : 'stopped24'))}<div class="cols tall">${values.map((v, i) => html`<div class="col" data-tip="${`${label(i)}\n${t('times', { n: v })}`}"><i data-h="${(v / max) * 88}"></i></div>`)}</div>
+      ${useDays ? html`<div class="axis days">${values.map((_, i) => html`<span>${dayAt(i)}</span>`)}</div>` : html`<div class="axis"><span>${t('h24')}</span><span>${t('now24')}</span></div>`}</section>
+    ${most ? html`<section class="card c5">${head('globe', say(t, 'topCountries'))}<ul class="rank">${z.countries.map((c) => html`<li><span>${country(c.cc)}</span><b class="num">${c.n}</b><div class="track"><i data-w="${(c.n / most) * 100}"></i></div></li>`)}</ul></section>` : ''}
+    <div class="acts-line c12 zone-foot"><span class="muted">${[z.plan, line].filter(Boolean).join(' · ')}</span>${d.cf_setup ? html`<button class="btn small quiet" data-cloudflare="">${say(t, 'manage')}</button>` : ''}</div>`;
 }
 
 // Cloudflare setup dialog in the shared <dialog id="ask">.
@@ -124,6 +108,20 @@ export function createCloudflare(box, { check, send, words }) {
   let missing = [];
   let wafZoneID = '';
   let savedPass = '';
+  let trial = null;
+  let trying = false;
+
+  const cross = html`<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>`;
+  const tryLines = () => {
+    if (!trial) return '';
+    const line = (ok, key) => html`<p class="${ok ? 'ok-line' : 'bad'}">${ok ? icon('check', 17, 2.4) : cross}${say(t, key)}</p>`;
+    const out = [line(trial.made, 'tryMade')];
+    if (trial.made) {
+      out.push(line(trial.found, 'tryFound'));
+      out.push(line(trial.removed, trial.removed ? 'tryRemoved' : 'tryLeft'));
+    }
+    return html`<div class="cf-try">${out}</div>`;
+  };
 
   const secret = (name, label, req = true, focus = false) =>
     html`<label><span>${say(t, label)}</span><input name="${name}" type="password" autocomplete="off"${req ? ' required' : ''}${focus ? ' autofocus' : ''}></label>`;
@@ -146,7 +144,7 @@ export function createCloudflare(box, { check, send, words }) {
         </section>
         ${trouble()}
         <div><button class="btn">${say(t, 'next')}</button>${quiet('close', t('cancel'))}</div>
-        ${s?.connected ? html`<details open><summary>${say(t, 'connected')} ${s.zones.length}</summary><ul class="rows">${s.zones.map((z) => html`<li class="row"><span class="grow"><b>${z.name}</b><span class="sub">${z.plan || z.id}${s.waf_enabled && s.waf_zone_id === z.id ? ` · ${say(t, 'wafOn')}` : ''}</span></span></li>`)}</ul><div class="cf-rem">${s.waf_enabled ? '' : html`<button type="button" class="btn small quiet" data-act="blockOnly">${say(t, 'setBlock')}</button>`}<button type="button" class="btn small quiet" data-act="askRemove">${say(t, 'remove')}</button></div></details>` : ''}</form>`;
+        ${s?.connected ? html`<details open><summary>${say(t, 'connected')} ${s.zones.length}</summary><ul class="rows">${s.zones.map((z) => html`<li class="row"><span class="grow"><b>${z.name}</b><span class="sub">${z.plan || z.id}${s.waf_enabled && s.waf_zone_id === z.id ? ` · ${say(t, 'wafOn')}` : ''}</span></span></li>`)}</ul><div class="cf-rem">${s.waf_enabled ? html`<button type="button" class="btn small quiet" data-act="tryBlock"${trying ? ' disabled' : ''}>${say(t, trying ? 'trying' : 'tryBlock')}</button>` : html`<button type="button" class="btn small quiet" data-act="blockOnly">${say(t, 'setBlock')}</button>`}<button type="button" class="btn small quiet" data-act="askRemove">${say(t, 'remove')}</button></div>${s.waf_enabled ? tryLines() : ''}</details>` : ''}</form>`;
     },
     zones() {
       const missText = missing.map((m) => say(t, PERM_KEY[m] || 'pZone')).join(', ');
@@ -183,10 +181,7 @@ export function createCloudflare(box, { check, send, words }) {
     view = next;
     failed = why;
     put(box, DRAW[view]());
-    if (!box.open) {
-      box.showModal();
-      box.onclose = () => { view = ''; readToken = ''; savedPass = ''; };
-    }
+    if (!box.open) showDialog(box, () => { view = ''; readToken = ''; savedPass = ''; trial = null; trying = false; });
     box.querySelector('[autofocus]')?.focus();
   }
 
@@ -206,14 +201,15 @@ export function createCloudflare(box, { check, send, words }) {
     const button = box.querySelector('.btn');
     button.disabled = true;
     put(button, say(t, 'saving'));
+    const here = sameDialog(box);
     try {
       d = await send('cloudflare/save', payload);
     } catch (err) {
       console.warn(err);
-      if (view === was) show(was, words(err.code));
+      if (here() && view === was) show(was, words(err.code));
       return;
     }
-    if (view === was) box.close();
+    if (here() && view === was) box.close();
   }
 
   box.addEventListener('submit', async (e) => {
@@ -221,6 +217,7 @@ export function createCloudflare(box, { check, send, words }) {
     e.preventDefault();
     const form = e.target;
     const was = view;
+    const here = sameDialog(box);
 
     if (was === 'watch') {
       const token = String(new FormData(form).get('read_token') || '').trim();
@@ -229,6 +226,7 @@ export function createCloudflare(box, { check, send, words }) {
       put(button, say(t, 'checking'));
       try {
         const res = await check({ token, role: 'read' });
+        if (!here() || view !== was) return;
         readToken = token;
         checkedZones = res.zones || [];
         selectedIDs = checkedZones.map((z) => z.id);
@@ -236,10 +234,10 @@ export function createCloudflare(box, { check, send, words }) {
         wafZoneID = selectedIDs[0] || '';
       } catch (err) {
         console.warn(err);
-        if (view === was) show(was, words(err.code));
+        if (here() && view === was) show(was, words(err.code));
         return;
       }
-      if (view === was) show('zones');
+      show('zones');
       return;
     }
 
@@ -273,10 +271,10 @@ export function createCloudflare(box, { check, send, words }) {
         d = await send('cloudflare/remove', { passphrase });
       } catch (err) {
         console.warn(err);
-        if (view === was) show(was, words(err.code));
+        if (here() && view === was) show(was, words(err.code));
         return;
       }
-      if (view === was) box.close();
+      if (here() && view === was) box.close();
     }
   });
 
@@ -285,6 +283,29 @@ export function createCloudflare(box, { check, send, words }) {
     if (!view || !b) return;
     const act = b.dataset.act;
     if (act === 'close') box.close();
+    else if (act === 'tryBlock') {
+      if (trying) return;
+      trying = true;
+      trial = null;
+      show('watch');
+      const here = sameDialog(box);
+      let out;
+      try {
+        const res = await fetch('/api/v1/cloudflare/try', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        out = await res.json();
+      } catch {
+        out = { code: 'offline' };
+      }
+      if (!here()) return;
+      trying = false;
+      if (view !== 'watch') return;
+      if (out && typeof out.made === 'boolean') {
+        trial = { made: Boolean(out.made), found: Boolean(out.found), removed: Boolean(out.removed) };
+        show('watch', out.code ? words(out.code) : '');
+      } else {
+        show('watch', words(out?.code));
+      }
+    }
     else if (act === 'backWatch') show('watch');
     else if (act === 'backZones') show('zones');
     else if (act === 'askRemove') show('remove');
@@ -316,6 +337,8 @@ export function createCloudflare(box, { check, send, words }) {
       [t, d] = [nextT, nextD];
       readToken = '';
       savedPass = '';
+      trial = null;
+      trying = false;
       checkedZones = [];
       selectedIDs = [];
       missing = [];

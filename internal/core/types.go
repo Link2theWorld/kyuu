@@ -244,6 +244,7 @@ type VulnIntel struct {
 	InstalledVersion string      `json:"installed_version,omitempty" yaml:"installed_version,omitempty"`
 	FixedVersion     string      `json:"fixed_version,omitempty" yaml:"fixed_version,omitempty"`
 	DistroBackported bool        `json:"distro_backported,omitempty" yaml:"distro_backported,omitempty"`
+	Published        time.Time   `json:"-" yaml:"-"`
 }
 
 // Finding represents a single deterministic security finding across KYUU modules.

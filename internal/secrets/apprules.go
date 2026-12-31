@@ -65,6 +65,9 @@ func appFiles(eval core.EvalContext) []*appFile {
 				// "services.db.environment.POSTGRES_PASSWORD" in a Compose file that the host was asked about.
 				keyName: name[strings.LastIndexByte(name, '.')+1:], line: intOr(m, "line", 0), secretKind: strVal(m, "secret_kind"),
 			}
+			if openName(e.keyName, e.secretKind) || isNoKey(e.keyName, strVal(m, "fingerprint")) {
+				continue
+			}
 			if strVal(m, "status") == credfile.StatusInline && !slices.ContainsFunc(a.keys, func(k credEntryRec) bool { return k.line == e.line }) {
 				a.keys = append(a.keys, e)
 			}

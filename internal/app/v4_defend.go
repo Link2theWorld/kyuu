@@ -167,14 +167,7 @@ func RunDefend(ctx context.Context, g GlobalOptions, opts DefendOptions) (*Defen
 
 	hasEphemeralLLMKey := strings.TrimSpace(opts.LLMAPIKey) != "" && !g.NoLLM
 	if hasEphemeralLLMKey && (effCfg.LLM.Provider == "" || effCfg.LLM.Provider == "none") {
-		provider, defaultURL, defaultModel := inferEphemeralLLMDefaults(opts.LLMAPIKey)
-		effCfg.LLM.Provider = provider
-		if strings.TrimSpace(effCfg.LLM.BaseURL) == "" && defaultURL != "" {
-			effCfg.LLM.BaseURL = defaultURL
-		}
-		if strings.TrimSpace(effCfg.LLM.Model) == "" && defaultModel != "" {
-			effCfg.LLM.Model = defaultModel
-		}
+		effCfg.LLM.Provider = inferEphemeralLLMProvider(opts.LLMAPIKey)
 	}
 	if !g.NoLLM && (hasEphemeralLLMKey || opts.LLMClient != nil || (effCfg.LLM.Provider != "" && effCfg.LLM.Provider != "none")) {
 		effCfg.LLM.NoLLM = false
@@ -771,10 +764,9 @@ func RenderDefendSummary(g GlobalOptions, r *agents.MissionReport, showTrace boo
 	return b.String()
 }
 
-func inferEphemeralLLMDefaults(rawKey string) (provider, baseURL, model string) {
-	k := strings.TrimSpace(rawKey)
-	if strings.HasPrefix(k, "AIza") {
-		return "gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"
+func inferEphemeralLLMProvider(rawKey string) string {
+	if strings.HasPrefix(strings.TrimSpace(rawKey), "AIza") {
+		return llm.ProviderGemini
 	}
-	return "openai", "", ""
+	return llm.ProviderOpenAI
 }

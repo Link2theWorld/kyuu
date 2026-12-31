@@ -3,6 +3,7 @@ package dashboard
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -21,6 +22,28 @@ type CloudflareDesk interface {
 	CheckCloudflare(ctx context.Context, req CloudflareCheckRequest) (CloudflareCheckResult, error)
 	SaveCloudflare(ctx context.Context, req CloudflareSaveRequest) error
 	RemoveCloudflare(ctx context.Context, req CloudflareRemoveRequest) error
+	// TryCloudflare blocks an address that nobody has, looks whether the rule is there, and takes it away again.
+	TryCloudflare(ctx context.Context) (CloudflareTryResult, error)
+}
+
+// CloudflareTryResult says how far a trial got.
+type CloudflareTryResult struct {
+	Made    bool `json:"made"`    // Cloudflare took the rule
+	Found   bool `json:"found"`   // the rule was in effect in the zone
+	Removed bool `json:"removed"` // it is gone again
+}
+
+type cloudflareApproverKey struct{}
+
+// WithCloudflareApprover carries the console identity of the person who asked for a trial.
+func WithCloudflareApprover(ctx context.Context, approver string) context.Context {
+	return context.WithValue(ctx, cloudflareApproverKey{}, approver)
+}
+
+// CloudflareApprover returns the console identity from WithCloudflareApprover, or "".
+func CloudflareApprover(ctx context.Context) string {
+	approver, _ := ctx.Value(cloudflareApproverKey{}).(string)
+	return approver
 }
 
 // CloudflareCheckRequest checks one API token without persisting anything.
@@ -101,7 +124,7 @@ type HomeCloudflareZone struct {
 	Why        string       `json:"why,omitempty"`
 }
 
-// handleAPICloudflare serves POST /api/v1/cloudflare, /api/v1/cloudflare/save and /api/v1/cloudflare/remove.
+// handleAPICloudflare serves POST /api/v1/cloudflare, /save, /remove and /try.
 func (s *Server) handleAPICloudflare(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
@@ -159,6 +182,35 @@ func (s *Server) handleAPICloudflare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.writeHome(w, r, http.StatusOK)
+	case "/try":
+		if s.cfg.Sample {
+			s.writeCodedError(w, http.StatusForbidden, &CodedError{Code: CodeNoEdge, Err: errors.New("Cloudflare trials do not run in the sample")})
+			return
+		}
+		if err := s.recordConsoleLedger("dashboard.cloudflare.try", "cloudflare", actor, nil); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		res, err := s.cfg.Cloudflare.TryCloudflare(WithCloudflareApprover(r.Context(), actor))
+		if err == nil {
+			s.writeJSON(w, http.StatusOK, res)
+			return
+		}
+		switch errorCode(err) {
+		case CodeBusy:
+			s.writeCodedError(w, http.StatusConflict, err)
+		case CodeNoEdge, CodeNoApprover, CodePassphrase:
+			s.writeCodedError(w, http.StatusBadRequest, err)
+		default:
+			body := map[string]any{
+				"made": res.Made, "found": res.Found, "removed": res.Removed,
+				"error": cleanSafeProse(err.Error()),
+			}
+			if code := errorCode(err); code != "" {
+				body["code"] = code
+			}
+			s.writeJSON(w, http.StatusBadRequest, body)
+		}
 	default:
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 	}

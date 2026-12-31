@@ -27,7 +27,7 @@ func TestBuildAssetGraphAllNodeAndEdgeKindsDeterministicAndSafe(t *testing.T) {
 			"host": "api.example.test", "cdn_fronted": true, "provider": "cloudflare",
 		}),
 		core.NewFact("cloudflare", "cf:zone1", "cloudflare.dns_record", "rec:api.example.test", map[string]any{
-			"name": "api.example.test", "type": "A", "content": "203.0.113.10", "proxied": true,
+			"name": "api.example.test", "record_type": "A", "target": "203.0.113.10", "proxied": true,
 		}),
 		core.NewFact("ssh", "edge-01", "host.socket", "tcp:0.0.0.0:443:nginx", map[string]any{
 			"proto": "tcp", "bind_address": "0.0.0.0", "port": 443, "process": "nginx", "service": "https", "firewall_allowed": true,

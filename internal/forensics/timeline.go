@@ -51,6 +51,7 @@ var mitreCatalog = map[string]mitreTechniqueMeta{
 	"T1053.003": {Name: "Scheduled Task/Job: Cron", Tactic: "persistence", URL: "https://attack.mitre.org/techniques/T1053/003/"},
 	"T1543.002": {Name: "Create or Modify System Process: Systemd Service", Tactic: "persistence", URL: "https://attack.mitre.org/techniques/T1543/002/"},
 	"T1505.003": {Name: "Server Software Component: Web Shell", Tactic: "persistence", URL: "https://attack.mitre.org/techniques/T1505/003/"},
+	"T1056.003": {Name: "Input Capture: Web Portal Capture", Tactic: "credential-access", URL: "https://attack.mitre.org/techniques/T1056/003/"},
 	"T1071":     {Name: "Application Layer Protocol", Tactic: "command-and-control", URL: "https://attack.mitre.org/techniques/T1071/"},
 	"T1078":     {Name: "Valid Accounts", Tactic: "initial-access", URL: "https://attack.mitre.org/techniques/T1078/"},
 	"T1021.004": {Name: "Remote Services: SSH", Tactic: "lateral-movement", URL: "https://attack.mitre.org/techniques/T1021/004/"},

@@ -37,7 +37,7 @@ var shellTemplate = template.Must(template.New("shell").Parse(`<!DOCTYPE html>
 </html>
 `))
 
-// levelsTemplate is /levels: five short levels that explain KYUU, then the first fix on an own server.
+// levelsTemplate is /levels: five nights of picture questions that explain KYUU, then the first fix on an own server.
 var levelsTemplate = template.Must(template.New("levels").Parse(`<!DOCTYPE html>
 <html lang="en" data-theme="{{.Theme}}" data-accent="{{.Accent}}" data-accent-style="{{.AccentStyle}}">
 <head>
@@ -57,12 +57,7 @@ var levelsTemplate = template.Must(template.New("levels").Parse(`<!DOCTYPE html>
   </div>
   <div class="tip" id="tip" role="status" hidden></div>
   <p id="said" role="status"></p>
-  <dialog class="g-clear" id="clear" aria-labelledby="clear-title"></dialog>
   <dialog id="ask"></dialog>
-  <svg class="defs" width="0" height="0" aria-hidden="true">
-    <linearGradient id="ribbon0" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100" y2="0"><stop class="ra"/><stop class="rb" offset="1"/></linearGradient>
-    <linearGradient id="ribbon1" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="100"><stop class="ra"/><stop class="rb" offset="1"/></linearGradient>
-  </svg>
 </body>
 </html>
 `))

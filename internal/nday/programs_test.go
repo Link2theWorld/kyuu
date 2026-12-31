@@ -271,6 +271,42 @@ func TestDependencyHolesThatCanEnd(t *testing.T) {
 	}
 }
 
+// Adobe closes holes of its shop with patches that leave the version as it is. The records have the form of osv.dev.
+func TestMagentoWithPatches(t *testing.T) {
+	const shop = `"package":{"ecosystem":"Packagist","name":"magento/community-edition"}`
+	db := loadAdvisories(t, `
+		{"id":"GHSA-a","aliases":["CVE-2099-0201"],"affected":[{`+shop+`,"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"2.4.8-beta1"},{"last_affected":"2.4.8-p5"}]}],"versions":["2.4.8-p5"]}]},
+		{"id":"GHSA-b","aliases":["CVE-2099-0202"],"affected":[{`+shop+`,"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"2.4.8-beta1"},{"fixed":"2.4.8-p3"}]}]}]},
+		{"id":"GHSA-c","aliases":["CVE-2099-0203"],"affected":[{`+shop+`,"versions":["2.4.8"]}]}`,
+		`{"cveID":"CVE-2099-0203"},{"cveID":"CVE-2099-0201"}`)
+	web := core.NewFact("ssh", "web", collectors.FactHostSocket, "443", map[string]any{"proto": "tcp", "bind_address": "0.0.0.0", "port": 443, "process": "nginx"})
+	for _, tc := range []struct {
+		version string
+		patched []string
+		want    string
+	}{
+		{"2.4.8-p5", nil, "CRITICAL Magento Open Source 2.4.8-p5 · CVE-2099-0201 fixed in , patches from Adobe"},
+		{"2.4.8-p5", []string{"CVE-2099-0201"}, ""},
+		{"2.4.8-p2", nil, "CRITICAL Magento Open Source 2.4.8-p2 · CVE-2099-0201 +1 fixed in 2.4.8-p3, patches from Adobe"},
+		{"2.4.8-p2", []string{"CVE-2099-0201"}, "LOW Magento Open Source 2.4.8-p2 · CVE-2099-0202 fixed in 2.4.8-p3, patches from <nil>"},
+		{"2.4.9", nil, ""},
+		{"2.4.8", []string{"CVE-2099-0201"}, "CRITICAL Magento Open Source 2.4.8 · CVE-2099-0203 +1 fixed in 2.4.8-p3, patches from <nil>"},
+	} {
+		var got []string
+		for _, f := range findingsOn(t, db, web, core.NewFact("ssh", "web", collectors.FactRepoDependency, "m", map[string]any{
+			"manifest_path": "/var/www/shop/composer.lock", "ecosystem": "Packagist", "package": "magento/product-community-edition", "version": tc.version,
+			"program": "Magento Open Source", "patched": tc.patched})) {
+			got = append(got, fmt.Sprintf("%s %s fixed in %s, patches from %v", f.Severity, f.Title, f.Vuln.FixedVersion, f.Evidence["patches_from"]))
+			if strings.Contains(f.Explanation, "no fixed version") {
+				t.Error(f.Explanation)
+			}
+		}
+		if s := strings.Join(got, "; "); s != tc.want {
+			t.Errorf("%s with patches %v:\n got %q\nwant %q", tc.version, tc.patched, s, tc.want)
+		}
+	}
+}
+
 // The end of one hole must not turn the others of the same file into new ones.
 func TestDependencyKeepsItsAsset(t *testing.T) {
 	const hole = `{"id":"GHSA-%[1]s","aliases":["CVE-2099-01%[1]s"],"affected":[{"package":{"ecosystem":"npm","name":"p%[1]s"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.2.0"}]}]}]}`

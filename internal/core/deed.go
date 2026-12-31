@@ -148,7 +148,7 @@ func SubjectsOf(recs []EnforcementRecord) []string {
 func BlockedBefore(recs []EnforcementRecord, since time.Time) map[string]int {
 	n, wrong := make(map[string]int), make(map[string]bool)
 	for _, r := range recs {
-		if r.UpdatedAt.Before(since) || r.Kind != "block_source" && r.Kind != "block_sources" {
+		if r.UpdatedAt.Before(since) || r.Kind != "block_source" && r.Kind != "block_sources" || r.Hold != "" {
 			continue
 		}
 		for _, source := range r.Listed() {

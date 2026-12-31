@@ -99,6 +99,7 @@ var (
 	// never copied into an expression. X-Session-Token and X-Forwarded-Host are left out: ordinary software sends them.
 	behaviorHeaderNames = map[string]bool{
 		"x-artx-key":      true,
+		"x-cairn-worker":  true,
 		"x-implant-token": true,
 		"x-original-url":  true,
 		"x-rewrite-url":   true,

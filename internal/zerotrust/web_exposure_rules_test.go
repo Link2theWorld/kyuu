@@ -222,6 +222,15 @@ func TestWebExposurePrivateTargetIsInternalOnly(t *testing.T) {
 	}
 }
 
+func TestWebExposureInternalHostsOnly(t *testing.T) {
+	f := webFact(core.FactKindL0WebBundles, "k", map[string]any{"status": "assessed", "internal_hostname_count": 2,
+		"internal_hostnames": []string{"billing.svc.cluster.local", "cart.svc.cluster.local"}})
+	got := evaluateAll(t, []core.Fact{f}, time.Now())
+	if len(got) != 1 || !strings.HasPrefix(got[0].Title, "Browser code names 2 internal hosts on ") {
+		t.Fatalf("findings = %+v", got)
+	}
+}
+
 func TestWebExposureSourceMapWithoutSources(t *testing.T) {
 	f := webFact(core.FactKindL0WebBundles, "k", map[string]any{"status": "assessed", "bundler": "vite",
 		"source_maps": []map[string]any{{"map_path": "/a.js.map", "source_count": -1, "sources_content": false, "first_party_source_count": 0}}})

@@ -53,14 +53,14 @@ KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器
 
 ```sh
 # Linux (amd64) — 可按需替换为 linux_arm64、darwin_arm64 或 darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0/kyuu_v0.11.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.13.1/kyuu_v0.13.1_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # 离线运行内置 3 节点靶场 + 模拟金丝雀入侵（无需连接真实服务器或 Docker）
 ./kyuu demo --simulate-intrusion --no-llm
 ```
 
-没有安全基础，可以从闯关开始：运行 `./kyuu serve --dashboard`，在浏览器打开 <http://127.0.0.1:8787/levels>。五个小关卡，每关讲一件事；最后一关修好自己服务器上的第一个问题。地图下面是战绩：段位按真实服务器上做过的事算，可以存成图片，图片里没有服务器名和地址。排行榜点了才会从项目网站读取；登记要自己在 GitHub 上提交，内容公开。
+没有安全基础，可以从闯关开始：运行 `./kyuu serve --dashboard`，在浏览器打开 <http://127.0.0.1:8787/levels>。守住小镇五个夜晚，全是看图选答案；守完就去修好自己服务器上的第一个问题。“战绩”一页里，段位按真实服务器上做过的事算，可以存成图片，图片里没有服务器名和地址。排行榜点了才会从项目网站读取；登记要自己在 GitHub 上提交，内容公开。
 
 <details>
 <summary>用 <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> 校验下载的文件</summary>
@@ -68,16 +68,16 @@ chmod +x kyuu
 `SHA256SUMS` 由 KYUU 的发布流程签名。先验证签名，再用它核对二进制：
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.13.1"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.11.0" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.13.1" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # 平台名要和下载的一致；macOS 上改用 `shasum -a 256 -c -`
-grep ' kyuu_v0.11.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v0.13.1_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 两条命令应分别输出 `Verified OK` 和 `kyuu: OK`。
@@ -116,7 +116,7 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 ### 1. 下载 KYUU
 
 ```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0/kyuu_v0.11.0_linux_amd64" -o kyuu && chmod +x kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.13.1/kyuu_v0.13.1_linux_amd64" -o kyuu && chmod +x kyuu
 ```
 
 把 KYUU 下载到当前目录并允许它运行，后面的命令也在这个目录里运行。苹果芯片的 Mac 把 `linux_amd64` 换成 `darwin_arm64`，英特尔芯片的 Mac 换成 `darwin_amd64`，ARM 芯片的 Linux 换成 `linux_arm64`。
@@ -135,7 +135,7 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.11.0/kyuu_v
 
 ### 在页面上接入 Cloudflare
 
-在「资产」页点「添加」→「Cloudflare」。第 1 步打开填好只读权限的 Cloudflare 令牌页面；KYUU 会验证令牌并列出站点。多数令牌能不能修改，Cloudflare 不会告诉 KYUU，所以请照填好的权限创建，不要多勾。第 2 步（可选）为单个站点填入独立的拦截令牌（勾选 `Firewall Services: Edit` 与 `Zone → Zone WAF → Edit`）。令牌只存在加密保险箱里，不写入 `kyuu.yaml` 或审计账本。接好后，每个站点会出现在「资产」页，显示 24 小时和 7 天拦下的攻击。在对话里可以问谁在攻击网站，也可以让它在 Cloudflare 上封地址；拦截只能用于一个站点。
+在「资产」页点「添加」→「Cloudflare」。第 1 步打开填好只读权限的 Cloudflare 令牌页面；KYUU 会验证令牌并列出站点。多数令牌能不能修改，Cloudflare 不会告诉 KYUU，所以请照填好的权限创建，不要多勾。第 2 步（可选）为单个站点填入独立的拦截令牌（勾选 `Firewall Services: Edit` 与 `Zone → Zone WAF → Edit`）。令牌只存在加密保险箱里，不写入 `kyuu.yaml` 或审计账本。接好后，每个站点会出现在「资产」页，显示 24 小时和 7 天拦下的攻击。在对话里可以问谁在攻击网站，也可以让它在 Cloudflare 上封地址；拦截只能用于一个站点。接好拦截后，再打开这个窗口点「试一下封锁」：KYUU 封一个没有人用的地址（`192.0.2.1`），确认规则生效，再撤掉。
 
 ### 2. 初始化
 
@@ -160,6 +160,8 @@ ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.p
 ```
 
 在服务器上新建只读账号 `kyuu-ro`，KYUU 用它登录时只能运行采集脚本。服务器上没有 `sudo` 时会先装上。不用 `root` 登录时，在 `sh` 前加 `sudo`。看到 `KYUU target onboarding complete` 就完成了。
+
+服务器上有蜜罐时，加上 `--decoy-log '/srv/honeypot/*.jsonl'` 写明它的日志，可以写多次。路径存进 `/etc/kyuu/decoy-logs`，每行一个，也可以手动改；这个文件和它所在的目录只能让 root 修改。日志每行一个 JSON，用到的字段见[英文说明](README.md#3-run-the-onboarding-script-on-the-server)。每次检查时汇总最近 24 小时，结果在「入侵」页的「蜜罐」一栏。蜜罐会给每个来访者发假钥匙时，用 `--decoy-keys` 写明发放记录，用 `--decoy-uses` 写明假钥匙指向的监听程序的日志，就能看到一共发出多少把、谁拿到别处用了。钥匙本身不会离开服务器。
 
 ### 4. 记录并核对服务器的指纹
 
@@ -216,6 +218,17 @@ KYUU 装在另一台机器上时，先在自己的电脑上运行这条命令（
 ```sh
 ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 ```
+
+### 7. 照看 KYUU 自己
+
+加上 `--dashboard-interactive` 后，控制台左侧的「设置」可以每天查新版本、每天把服务器上的软件和已知漏洞比对一次，也可以做加密备份、从备份恢复。每天的两件事都要你先选，页面写明会发出什么。在终端里备份：
+
+```sh
+./kyuu backup create kyuu.backup
+./kyuu backup restore kyuu.backup   # 换电脑或数据丢了时用；先停下 kyuu serve
+```
+
+详见 [照看 KYUU 自己](docs/UPKEEP.md)。
 
 Windows 服务器、诱饵、告警推送和其他选项见英文版 [Production quick start & reference](README.md#production-quick-start--reference)。
 
@@ -322,8 +335,11 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 |---|---|---|
 | `traps.inference_decoy` | 像 OpenAI 兼容服务与 Ollama 一样应答被盗的诱饵 AI 密钥，记录对方发来的内容 | `capture: full` 会存下可能含第三方数据的请求正文，加密保存、到期删除；`responder: llm` 消耗 token，并把对方的提示词发给所配置的模型服务商 |
 | `tarpit.fake_console` | 诱饵登录成功，进入假后台；每条假数据可追溯到读取它的会话 | 对方可能宣称已攻破 |
+| `enforcement.hold` | 确认是攻击者就先封 15 分钟，同时问你；你不答，到点自己解开 | 认错的话，对方这段时间打不开你的服务器 |
+| `enforcement.local_waf.decoy` | 不封攻击网站的人，改把对方转进假网站 | 认错的话，对方看到的是假内容，直到解除 |
 | `cloudflare.waf.behavior_rules` | 按路径、请求头、JA4、ASN 组合生成 Cloudflare 规则 | 可能质询到行为相同的正常访客；JA4 需要 Cloudflare Enterprise 与 Bot Management |
-| `cloud.idps[].sign_in_logs` | 读取 Entra ID、Okta 登录日志，识别密码喷洒与服务主体异常 | 需要额外的只读权限；Entra ID 需要 P1 许可 |
+| `cloud.idps[].sign_in_logs` | 读取 Entra ID、Okta 登录日志，识别密码喷洒与服务主体异常，包括应用用有效密钥从陌生网络登录 | 需要额外的只读权限；Entra ID 需要 P1 许可 |
+| `cloud.idps[].app_inventory` | 列出 Entra ID 里的应用：哪家公司在用、权限、密钥、最近登录，用 `kyuu show --apps` 看 | 需要 `Application.Read.All`，能读到租户里所有应用 |
 
 ## v0.5 自建 AI 基础设施防御与直接抵挡
 
@@ -334,7 +350,7 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 - **凭证文件**：检查 Claude Code、Codex、MCP 客户端与云 CLI 的凭证文件，以及 LiteLLM 网关 `config.yaml` 中的明文或默认主密钥；键名、文件权限、属主、存在时长与指纹在主机上计算。较早上线的主机需要重新运行 `kyuu-target-init.sh` 安装新版采集脚本。
 - **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。加上 `--inventory`，再查体检时读到的软件包，系统版本、软件包的名字和版本会发给 OSV；不加时，软件包只和自带的少量公告比对。哪台服务器的哪些软件还没比对、哪些系统没有公告（如乌班图 20.04、CentOS 9），体检会列在「没读到」里。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
 - **带外出站**：在连接、DNS 与代理日志中识别 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；除非显式豁免，生成的出站白名单不放行这些服务。
-- **本机 nginx 或 Caddy 的规则**（默认关闭）：在 `enforcement.local_waf` 里启用，并让每个站点读取规则目录：nginx 在 `server` 块里写 `include /etc/nginx/kyuu-waf.d/*.conf;`，Caddy 在站点块里写 `import /etc/caddy/kyuu-waf.d/*.caddy`。代理读不到或无法匹配的规则，KYUU 不写。设置见 [Local nginx or Caddy](README.md#local-nginx-or-caddy)。
+- **本机 nginx 或 Caddy 的规则**（默认关闭）：在 `enforcement.local_waf` 里启用，并让每个站点读取规则目录：nginx 在 `server` 块里写 `include /etc/nginx/kyuu-waf.d/*.conf;`，Caddy 在站点块里写 `import /etc/caddy/kyuu-waf.d/*.caddy`。代理读不到或无法匹配的规则，KYUU 不写。被封的地址收到 429，并写明多久后解除。设置见 [Local nginx or Caddy](README.md#local-nginx-or-caddy)。
 - **举报攻击来源**：`kyuu abuse` 从日志里整理证据，查到对方机房的举报邮箱，给每家写好一封信。你看过、点头后才寄出，用自己的邮箱或服务器的 25 端口。在控制台“防护”页可以选某一天、某段时间或某条事件来整理和寄出，也可以在对话里说一声让 AI 整理，发信邮箱在页面上就能设置。设置见 [docs/ABUSE_REPORTS.md](docs/ABUSE_REPORTS.md)。
 - **诱饵与 Tarpit**：诱饵值可以是 LLM 网关主密钥、Postgres `DATABASE_URL` 或 SMTP 凭据；`kyuu serve --postgres <地址> --smtp <地址>` 应答 Postgres 与 SMTP 诱饵登录，不返回数据，也不转发邮件，诱饵登录会进入直接抵挡（单独运行的 `kyuu trap listen` 只告警）。诱饵指向 5432 与 587 端口；以非 root 用户监听 587 需要 `CAP_NET_BIND_SERVICE`（systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`），或把 587 转发到更高的端口。Tarpit 能识别同一来源轮换爬虫 User-Agent、同一路径或诱饵令牌在 5 分钟内被 10 个以上网络重放，以及对 LLM 网关与模型服务 API 的探测。
 - **Windows 与 Active Directory**：只读审计 Windows Server 2019+ 与 Windows 10/11（OpenSSH + Windows PowerShell 5.1）；用普通域用户以只读 LDAP 审计 Active Directory，包括已禁用但仍在主机上持有 SSH 密钥的 AD 账号。
@@ -387,7 +403,7 @@ kyuu ask "列出高危问题" --provider antigravity
 
 可用 `kyuu init --llm-provider antigravity` 初始化，或在现有配置中设置 `llm.provider` 和 `llm.no_llm: false`，移除 API 地址和密钥引用。CLI 默认使用客户端的模型，也可用 `--llm-model` 指定。原有 `claude` 仍代表 Anthropic API。
 
-每次推理都从标准输入传递脱敏内容。客户端的登录、网络、记录和计费规则照常生效，用量上限按 KYUU 发出的文本估算。控制台对话使用命令行客户端时，用量由客户端的订阅限制。同一段对话由客户端接着答，脱敏后的内容会留在它自己的历史记录里。答案边写边显示，Codex 只在写完时一次给出。传入 `--no-llm` 可禁用推理。此功能无需先注册 MCP。
+每次推理都从标准输入传递脱敏内容。客户端的登录、网络、记录和计费规则照常生效，用量上限按 KYUU 发出的文本估算。控制台对话使用命令行客户端时，用量由客户端的订阅限制。同一段对话由客户端接着答，脱敏后的内容会留在它自己的历史记录里。答案边写边显示，干活时也可以接着补充。控制台对话用哪个模型由你选，名单是你的 AI 现有的最新型号，出了新版会自动换上；思考强度按任务自动调。KYUU 调用 Codex 时会关掉你 ChatGPT 账号连着的应用，比如邮箱和网盘。传入 `--no-llm` 可禁用推理。此功能无需先注册 MCP。
 
 在 `kyuu ask` 后加 `--json`，查看 `llm_used`。值为 `true` 表示查询使用了模型返回的筛选条件。值为 `false` 表示查询使用了本地规则，例如模型不可用、超出预算或输出格式无效时。
 
@@ -411,7 +427,7 @@ kyuu ask "列出高危问题" --provider antigravity
 1. **零重型依赖（纯 SQLite）**：内嵌纯 Go SQLite（WAL 模式），拒绝 ELK / Kafka / Neo4j 运维负担。
 2. **确定性优先，LLM 可选（`--no-llm` 完全等价）**：漏洞匹配、可达性分级、零信任评分、取证规则与 Top 5 排序均由确定性代码完成。
 3. **采集只读，写入走独立身份**：采集只用受限的只读凭据；写操作只经过运维在每台目标机上安装的 `kyuu-enforce` 身份、可选的 Cloudflare WAF token、`enforcement.ai_apps` 中的管理员密钥，以及在 KYUU 所在主机上可选启用的 `--auto-contain`。每次写入都可回滚，防火墙规则会过期，动作执行前先写入 SHA-256 哈希链审计账本；修复命令、出站白名单、账号锁定与诱饵部署包仍以人工审核的命令、diff 或脚本形式输出。
-4. **原始数据永不出本地**：外部 LLM 与 MCP 仅接收双层脱敏后的结构化事实；明文密钥永不入库、永不外传。
+4. **原始数据留在本地**：审计、报告、`kyuu ask` 与 MCP 只发出双层脱敏后的结构化事实。对话里的智能体会逐条读取进程、日志行和文件，在你指定文件夹后也会读[源代码](docs/FAQ.md)；读到的内容会发给你选的 AI，KYUU 认得的密钥会先遮住。
 5. **采集数据一律视为不可信输入**：对攻击者可控的 UA、日志与 HTTP 负载做截断、转义、防提示词注入隔离与严格 JSON Schema 校验。
 6. **寄生式工作流集成**：直接接入团队现有的聊天、值班、工单与 CI 工具，不强迫每天盯新控制台。
 

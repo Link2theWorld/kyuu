@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,7 +41,7 @@ func newFakeIdP(t *testing.T, logs func(w http.ResponseWriter, r *http.Request))
 		f.requests = append(f.requests, r.Method+" "+r.URL.RequestURI())
 		f.mu.Unlock()
 		switch p := strings.ToLower(r.URL.Path); {
-		case strings.HasPrefix(p, "/v1.0/auditlogs"), p == "/api/v1/logs":
+		case strings.HasPrefix(p, "/v1.0/auditlogs"), strings.HasPrefix(p, "/beta/auditlogs"), strings.HasPrefix(p, "/v1.0/serviceprincipals"), p == "/v1.0/applications", p == "/api/v1/logs":
 			f.logs(w, r)
 		case p == "/v1.0/users":
 			writeBody(w, `{"value":[{"id":"u1","displayName":"Admin","mail":"admin@example.com","userPrincipalName":"admin@example.com","accountEnabled":true}]}`)
@@ -227,6 +228,127 @@ func TestSignInDetectionsAcrossAudits(t *testing.T) {
 	}
 	if !seen || strings.Contains(out.String(), "target08@example.com") {
 		t.Errorf("affected account stored: %v (%d files)", seen, files)
+	}
+}
+
+// A vendor's key that somebody else uses is one finding, and the list of applications has no value of any key.
+func TestAppInventoryAcrossAudits(t *testing.T) {
+	const (
+		home, vendorTenant, microsoft = "0a0a0a0a-0000-4000-8000-000000000001", "0b0b0b0b-0000-4000-8000-000000000002", "f8cdef31-a31e-4b4a-93e4-5f571e91255a"
+		vendorApp, ownApp, keyID      = "11111111-0000-4000-8000-000000000001", "11111111-0000-4000-8000-000000000002", "44444444-0000-4000-8000-000000000004"
+		graph, vendorSP, mailRole     = "22222222-0000-4000-8000-000000000001", "22222222-0000-4000-8000-000000000002", "33333333-0000-4000-8000-000000000001"
+		value, hint, blob             = "TestOnlyKeyValue0001", "Zq9", "TestOnlyCertificateBlob0001"
+	)
+	start := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	principal := func(id, app, name, owner, kind string, more map[string]any) map[string]any {
+		sp := map[string]any{"id": id, "appId": app, "displayName": name, "accountEnabled": true, "appOwnerOrganizationId": owner, "servicePrincipalType": kind,
+			"passwordCredentials": []any{}, "keyCredentials": []any{}, "verifiedPublisher": map[string]any{"displayName": nil}}
+		maps.Copy(sp, more)
+		return sp
+	}
+	key := func(id, usage string) map[string]any {
+		return map[string]any{"keyId": id, "customKeyIdentifier": "saml", "usage": usage, "hint": hint, "secretText": value, "key": blob, "displayName": value,
+			"startDateTime": "2026-01-01T00:00:00Z", "endDateTime": "2026-05-01T00:00:00Z"}
+	}
+	principals := []any{
+		principal(graph, "00000003-0000-0000-c000-000000000000", "Microsoft Graph", microsoft, "Application", nil),
+		principal(vendorSP, vendorApp, "Mail archive", vendorTenant, "Application", map[string]any{"verifiedPublisher": map[string]any{"displayName": "Example Vendor"}}),
+		principal("22222222-0000-4000-8000-000000000003", ownApp, "billing", home, "Application", nil),
+		principal("22222222-0000-4000-8000-000000000004", "11111111-0000-4000-8000-000000000004", "single sign-on", home, "Application",
+			map[string]any{"passwordCredentials": []any{key("55555555-0000-4000-8000-000000000001", "")},
+				"keyCredentials": []any{key("55555555-0000-4000-8000-000000000001", "Sign"), key("55555555-0000-4000-8000-000000000002", "Verify")}}),
+		principal("22222222-0000-4000-8000-000000000005", "11111111-0000-4000-8000-000000000005", "server identity", "", "ManagedIdentity",
+			map[string]any{"keyCredentials": []any{key("55555555-0000-4000-8000-000000000003", "Verify")}}),
+	}
+	signIn := func(at time.Time, addr string) map[string]any {
+		return map[string]any{"id": at.String() + addr, "createdDateTime": at.Format(time.RFC3339), "appId": vendorApp, "servicePrincipalId": vendorSP, "servicePrincipalName": "Mail archive",
+			"appOwnerTenantId": vendorTenant, "clientCredentialType": "clientSecret", "servicePrincipalCredentialKeyId": keyID, "ipAddress": addr, "status": map[string]any{"errorCode": 0}}
+	}
+	events := []any{signIn(start.Add(time.Hour), "203.0.113.9")}
+	for h := range 7 * 24 {
+		events = append(events, signIn(start.Add(-time.Duration(h+1)*time.Hour), "198.51.100.20"))
+	}
+	now := start
+	srv := newFakeIdP(t, func(w http.ResponseWriter, r *http.Request) {
+		list := []any{}
+		switch r.URL.Path {
+		case "/v1.0/servicePrincipals":
+			list = principals
+		case "/v1.0/servicePrincipals/" + graph:
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": graph, "appRoles": []any{map[string]any{"id": mailRole, "value": "Mail.ReadWrite"}}})
+			return
+		case "/v1.0/servicePrincipals/" + graph + "/appRoleAssignedTo":
+			list = []any{map[string]any{"appRoleId": mailRole, "principalId": vendorSP, "principalType": "ServicePrincipal"}}
+		case "/v1.0/applications":
+			list = []any{map[string]any{"appId": ownApp, "passwordCredentials": []any{key(keyID, "")}, "keyCredentials": []any{}}}
+		case "/beta/auditLogs/signIns":
+			for _, e := range events {
+				if at, _ := time.Parse(time.RFC3339, e.(map[string]any)["createdDateTime"].(string)); !at.After(now) {
+					list = append(list, e)
+				}
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"value": list})
+	})
+	cfgPath, cfg := signInAuditConfig(t, srv, core.IdPSignInLogsConfig{})
+	cfg.Cloud.IdPs = cfg.Cloud.IdPs[:1]
+	cfg.Cloud.IdPs[0].TenantID = home
+	cfg.Cloud.IdPs[0].SignInLogs = core.IdPSignInLogsConfig{Enabled: true, Lookback: "168h", ServicePrincipalsBeta: true}
+	cfg.Cloud.IdPs[0].AppInventory.Enabled = true
+	savePartialAuditConfig(t, cfgPath, &cfg)
+
+	var out bytes.Buffer
+	g := partialAuditGlobals(cfgPath, &out)
+	g.Now = func() time.Time { return now }
+	for i, want := range []string{"", "HIGH Mail archive"} {
+		now = start.Add(time.Duration(i) * 2 * time.Hour)
+		if _, err := RunAudit(context.Background(), g, AuditOptions{}); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		got := ""
+		for _, f := range storedFindings(t, cfg.Storage.DBPath) {
+			if f.RuleID == cloud.RuleIdPSPNewNetwork {
+				got += string(f.Severity) + " " + f.Asset.Name
+			}
+		}
+		if got != want {
+			t.Fatalf("audit %d: %q, want %q", i+1, got, want)
+		}
+	}
+
+	g.JSON = true
+	list, err := RunShowApps(context.Background(), g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, a := range list.Applications {
+		last := "never"
+		if a.LastSignInAt != nil {
+			last = a.LastSignInAt.Format(time.RFC3339)
+		}
+		got = append(got, fmt.Sprintf("%s by %q external=%v %v keys=%d last=%s %v", a.Name, a.Vendor, a.External, a.HighImpact, len(a.Keys), last, a.Networks))
+	}
+	want := []string{
+		`Mail archive by "Example Vendor" external=true [Mail.ReadWrite] keys=0 last=2026-06-01T13:00:00Z [203.0.113.0/24 198.51.100.0/24]`,
+		`billing by "" external=false [] keys=1 last=never []`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("applications:\n%s", strings.Join(got, "\n"))
+	}
+	if err := filepath.WalkDir(filepath.Dir(cfgPath), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		for _, text := range []string{value, blob, `"` + hint + `"`} {
+			if bytes.Contains(raw, []byte(text)) || strings.Contains(out.String(), text) {
+				t.Errorf("%s or the output holds a part of a key", path)
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -420,11 +420,11 @@ func (c *ExposureCollector) fetchZoneSecurityFact(ctx context.Context, token, ta
 		}
 	}
 
-	alwaysHTTPS := false
+	alwaysHTTPS, httpsRead := false, false
 	var httpsEnv cfEnvelope[cfSettingValue]
 	if status, err := c.getJSON(ctx, token, fmt.Sprintf("/zones/%s/settings/always_use_https", url.PathEscape(z.ID)), &httpsEnv); err == nil && status == http.StatusOK && httpsEnv.Success {
 		if s, ok := httpsEnv.Result.Value.(string); ok {
-			alwaysHTTPS = strings.EqualFold(strings.TrimSpace(s), "on")
+			alwaysHTTPS, httpsRead = strings.EqualFold(strings.TrimSpace(s), "on"), true
 		}
 	}
 
@@ -439,7 +439,8 @@ func (c *ExposureCollector) fetchZoneSecurityFact(ctx context.Context, token, ta
 	managedEnabled := false
 	managedActiveRules := 0
 	var managedEnv cfEnvelope[cfRuleset]
-	if status, err := c.getJSON(ctx, token, fmt.Sprintf("/zones/%s/rulesets/phases/http_request_firewall_managed/entrypoint", url.PathEscape(z.ID)), &managedEnv); err == nil && status == http.StatusOK && managedEnv.Success {
+	status, managedErr := c.getJSON(ctx, token, fmt.Sprintf("/zones/%s/rulesets/phases/http_request_firewall_managed/entrypoint", url.PathEscape(z.ID)), &managedEnv)
+	if managedErr == nil && status == http.StatusOK && managedEnv.Success {
 		for _, r := range managedEnv.Result.Rules {
 			if r.Enabled == nil || *r.Enabled {
 				managedActiveRules++
@@ -450,7 +451,8 @@ func (c *ExposureCollector) fetchZoneSecurityFact(ctx context.Context, token, ta
 
 	customActiveRules := 0
 	var customEnv cfEnvelope[cfRuleset]
-	if status, err := c.getJSON(ctx, token, fmt.Sprintf("/zones/%s/rulesets/phases/http_request_firewall_custom/entrypoint", url.PathEscape(z.ID)), &customEnv); err == nil && status == http.StatusOK && customEnv.Success {
+	status, customErr := c.getJSON(ctx, token, fmt.Sprintf("/zones/%s/rulesets/phases/http_request_firewall_custom/entrypoint", url.PathEscape(z.ID)), &customEnv)
+	if customErr == nil && status == http.StatusOK && customEnv.Success {
 		for _, r := range customEnv.Result.Rules {
 			if r.Enabled == nil || *r.Enabled {
 				customActiveRules++
@@ -468,14 +470,21 @@ func (c *ExposureCollector) fetchZoneSecurityFact(ctx context.Context, token, ta
 
 	wafEnabled := managedEnabled || customActiveRules > 0 || legacyWAF
 	data := map[string]any{
-		"zone_id":                 z.ID,
-		"zone_name":               z.Name,
-		"ssl_mode":                sslMode,
-		"always_use_https":        alwaysHTTPS,
-		"security_level":          secLevel,
-		"waf_enabled":             wafEnabled,
-		"managed_ruleset_enabled": managedEnabled,
-		"custom_waf_rule_count":   customActiveRules,
+		"zone_id":               z.ID,
+		"zone_name":             z.Name,
+		"ssl_mode":              sslMode,
+		"security_level":        secLevel,
+		"custom_waf_rule_count": customActiveRules,
+	}
+	// What the token may not read is left out, as it is not known to be off.
+	if httpsRead {
+		data["always_use_https"] = alwaysHTTPS
+	}
+	if managedErr == nil {
+		data["managed_ruleset_enabled"] = managedEnabled
+	}
+	if wafEnabled || (managedErr == nil && customErr == nil) {
+		data["waf_enabled"] = wafEnabled
 	}
 	if plan := core.SanitizeUntrustedText(firstCFString(z.Plan.Name, z.Plan.LegacyID), 48); plan != "" {
 		data["zone_plan"] = plan

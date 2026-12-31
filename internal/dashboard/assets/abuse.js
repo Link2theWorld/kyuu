@@ -1,6 +1,8 @@
 // Reports to the networks that attackers come from: choose what to report, watch progress, read and send letters,
 // and set up mail without editing kyuu.yaml by hand.
+import { sameDialog, showDialog } from './dialog.js';
 import { html, put } from './html.js';
+import { nameOf } from './i18n.js';
 import { icon } from './icons.js';
 import { api, command, groups, whyMissed } from './page.js';
 
@@ -108,6 +110,8 @@ const T = {
   testing: ['正在测试', 'Testing', '테스트 중', 'テスト中'],
   save: ['保存', 'Save', '저장', '保存'],
   testOK: ['测试通过，没有寄出任何信。', 'Check passed. Nothing was sent.', '확인 완료. 메일은 보내지 않았습니다.', '確認できました。メールは送信していません。'],
+  sendLetter: ['寄一封给自己', 'Send one to yourself', '내게 한 통 보내기', '自分に 1 通送る'],
+  letterSent: ['寄出了，去 {address} 看看', 'Sent. Look in {address}', '{address}로 보냈습니다. 받은편지함을 확인하세요', '{address}に送りました。受信トレイを確認してください'],
   port25Blocked: ['这台电脑的 25 端口被封锁，无法直接寄信。', 'Port 25 on this computer is blocked.', '이 컴퓨터의 25번 포트가 막혀 있습니다.', 'このコンピューターの 25 番ポートは遮断されています。'],
   useMailbox: ['改用我的邮箱', 'Use my mailbox instead', '내 메일함으로 전환', '自分のメールを使う'],
   dnsRecord: ['需要添加的 DNS TXT 记录 · {part}', 'DNS TXT record to add · {part}', '추가할 DNS TXT 레코드 · {part}', '追加する DNS TXT レコード · {part}'],
@@ -167,6 +171,7 @@ const chosen = (d) => d.abuse.reports.filter((r) => waits(r) && !r.form && picke
 const hasSource = (a) => a.logs || a.has_records;
 export const waitingReports = (d) => (d.interactive && d.abuse?.waiting) || 0;
 export const reportLabel = (t) => say(t, 'reportBtn');
+export const reportsName = (t) => say(t, 'title');
 
 const fmtTime = (t, iso) => {
   if (!iso) return '';
@@ -265,6 +270,8 @@ const dlgPicks = new Map();
 let mailForm = {};
 let testResult = null;
 let testing = false;
+let letterBusy = false;
+let letterSentTo = '';
 let pollTimer = null;
 
 function stopPoll() {
@@ -283,18 +290,18 @@ function recordedEvents(t, d) {
     out.push({ id, label });
   };
   for (const x of d.intrusions || []) {
-    push(`intrusion:${x.id}`, `${x.host} · ${x.ip} · ${fmtTime(t, x.at)}`);
+    push(`intrusion:${x.id}`, `${nameOf(x.host)} · ${x.ip} · ${fmtTime(t, x.at)}`);
   }
   for (const inc of d.incidents || []) {
     if (inc.intrusions?.length > 1) {
-      push(`incident:${inc.id}`, `${inc.hosts.join(', ')} · ${inc.ips.length} · ${fmtTime(t, inc.at)}`);
+      push(`incident:${inc.id}`, `${inc.hosts.map(nameOf).join(', ')} · ${inc.ips.length} · ${fmtTime(t, inc.at)}`);
     }
   }
   for (const k of d.blocking?.attacks || []) {
-    push(`attack:${k.id}`, `${k.host} · ${number(t, k.sources)}`);
+    push(`attack:${k.id}`, `${nameOf(k.host)} · ${number(t, k.sources)}`);
   }
   for (const k of d.blocking?.allowed || []) {
-    push(`attack:${k.id}`, `${k.host}`);
+    push(`attack:${k.id}`, nameOf(k.host));
   }
   for (const e of d.events || []) {
     if (e.id) push(`trap:${e.id}`, `${e.ip} · ${e.path} · ${fmtTime(t, e.at)}`);
@@ -346,6 +353,8 @@ function initMailForm(d) {
   if (!mailForm.smtp && prov.smtp) mailForm.smtp = prov.smtp;
   testResult = null;
   testing = false;
+  letterBusy = false;
+  letterSentTo = '';
 }
 
 // The part of the mail form that depends on the provider of the address.
@@ -448,7 +457,7 @@ function drawDialog() {
           : passMode === 'old' ? html`<label><span>${say(t, 'oldPass')}</span><input name="passphrase" type="password" value="${mailForm.passphrase}" autocomplete="off" required></label>` : ''}
       </section>
       ${testResult?.port25_blocked ? html`<div class="note hint"><p class="bad">${say(t, 'port25Blocked')}</p><button type="button" class="btn small quiet hint" data-act="use-mailbox">${say(t, 'useMailbox')}</button></div>` : ''}
-      ${testResult?.ready ? html`<p class="ok-line hint">${icon('check', 17, 2.4)}${say(t, 'testOK')}</p>` : ''}
+      ${testResult?.ready ? html`${letterSentTo ? html`<p class="ok-line hint" data-letter-sent="">${icon('check', 17, 2.4)}${say(t, 'letterSent', { address: letterSentTo })}</p>` : html`<p class="ok-line hint">${icon('check', 17, 2.4)}${say(t, 'testOK')}</p>`}<div><button type="button" class="btn small quiet" data-act="letter"${letterBusy || unsupported ? ' disabled' : ''}>${say(t, letterBusy ? 'sending' : 'sendLetter')}</button></div>` : ''}
       ${checks.length ? html`<ul class="rows">${checks.map((c) => html`<li class="row"><i class="dot ${c.ok ? 'good' : 'now'}"></i><span class="grow"><b>${about(t, 'c', c.part) || c.part}</b>${c.ok ? '' : html`<span class="sub">${about(t, 'n', c.part) || c.detail}</span>`}</span></li>`)}</ul>` : ''}
       ${dnsMissing.map((c, i) => command(t, `dns ${i}`, `${c.record[0]}\n${c.record[1]}`, say(t, 'dnsRecord', { part: about(t, 'c', c.part) || c.part })))}
       ${trouble()}
@@ -461,12 +470,11 @@ function drawDialog() {
   }
 
   if (!dlgBox.open) {
-    dlgBox.showModal();
-    dlgBox.onclose = () => {
+    showDialog(dlgBox, () => {
       view = '';
       returnTo = '';
       stopPoll();
-    };
+    });
   }
 }
 
@@ -556,8 +564,11 @@ export function bindAbuse(box, ops) {
       if (!part || JSON.stringify(now) === JSON.stringify(before)) return;
       if (!mailForm.smtp || mailForm.smtp === before.smtp) mailForm.smtp = now.smtp || '';
       testResult = null;
+      letterSentTo = '';
       put(part, mailboxPart()); // a new address field would lose the caret
       for (const b of box.querySelectorAll('[data-act="test-mail"], button.btn:not(.quiet)')) b.disabled = Boolean(now.unsupported);
+      const letterBtn = box.querySelector('[data-act="letter"]');
+      if (letterBtn) letterBtn.disabled = true;
     }
   });
 
@@ -569,6 +580,7 @@ export function bindAbuse(box, ops) {
     if (!view) return;
     e.preventDefault();
     failed = '';
+    const here = sameDialog(box);
     if (view === 'choose') {
       let body;
       if (mode === 'event') {
@@ -585,10 +597,12 @@ export function bindAbuse(box, ops) {
         const home = await dlgOps.send('abuse/prepare', body);
         if (home) dlgD = home;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
         drawDialog();
         return;
       }
+      if (!here()) return;
       dlgPicks.clear();
       dlgOpenLetter = 0;
       if (dlgD.abuse?.working === 'prepare') {
@@ -613,17 +627,18 @@ export function bindAbuse(box, ops) {
       }
       const btn = box.querySelector('button.btn:not(.quiet)');
       if (btn) btn.disabled = true;
+      const saved = mailForm;
       try {
         const home = await dlgOps.send('abuse/mail/save', mailPayload());
         if (home) dlgD = home;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
         drawDialog();
         return;
       }
-      mailForm.password = '';
-      mailForm.passphrase = '';
-      mailForm.same = '';
+      Object.assign(saved, { password: '', passphrase: '', same: '' });
+      if (!here()) return;
       if (returnTo === 'review') {
         view = 'review';
         returnTo = '';
@@ -647,6 +662,7 @@ export function bindAbuse(box, ops) {
       readMailInputs(b.closest('form'));
       mailForm.method = b.dataset.mailMethod;
       testResult = null;
+      letterSentTo = '';
       failed = '';
       drawDialog();
       return;
@@ -664,6 +680,7 @@ export function bindAbuse(box, ops) {
       return;
     }
     const act = b.dataset.act;
+    const here = sameDialog(box);
     if (act === 'close') { box.close(); return; }
     if (act === 'back-choose') { view = 'choose'; failed = ''; drawDialog(); return; }
     if (act === 'back-review') { view = 'review'; returnTo = ''; failed = ''; drawDialog(); return; }
@@ -694,8 +711,10 @@ export function bindAbuse(box, ops) {
       }
       try {
         letters[id] = await api(`abuse/${id}`);
+        if (!here()) return;
         dlgOpenLetter = id;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
       }
       drawDialog();
@@ -707,6 +726,7 @@ export function bindAbuse(box, ops) {
         const home = await dlgOps.send(`abuse/${id}/done`, {});
         if (home) dlgD = home;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
       }
       drawDialog();
@@ -721,11 +741,32 @@ export function bindAbuse(box, ops) {
         const home = await dlgOps.send('abuse/send', { ids: list.map((r) => r.id) });
         if (home) dlgD = home;
       } catch (err) {
+        if (!here()) return;
         failed = dlgOps.words(err.code);
         drawDialog();
         return;
       }
-      box.close();
+      if (here()) box.close();
+      return;
+    }
+    if (act === 'letter') {
+      if (letterBusy) return;
+      readMailInputs(b.closest('form'));
+      letterBusy = true;
+      letterSentTo = '';
+      failed = '';
+      drawDialog();
+      const address = mailForm.from.trim();
+      try {
+        await dlgOps.send('abuse/mail/letter', { ...mailPayload(), lang: dlgT.lang?.id || 'en' });
+        if (!here()) return;
+        letterSentTo = address;
+      } catch (err) {
+        if (!here()) return;
+        failed = dlgOps.words(err.code);
+      }
+      letterBusy = false;
+      drawDialog();
       return;
     }
     if (act === 'test-mail') {
@@ -744,16 +785,19 @@ async function tryMail() {
   testing = true;
   failed = '';
   drawDialog();
+  const here = sameDialog(dlgBox);
   try {
-    testResult = await api('abuse/mail/test', mailPayload());
+    const result = await api('abuse/mail/test', mailPayload());
+    if (!here()) return;
+    testResult = result;
     if (testResult.smtp && !mailForm.smtp) mailForm.smtp = testResult.smtp;
     if (testResult.need_smtp) failed = testResult.smtp ? say(dlgT, 'confirmSmtp', { host: testResult.smtp }) : dlgOps.words('need_smtp');
   } catch (err) {
+    if (!here()) return;
     testResult = null;
     failed = dlgOps.words(err.code);
-  } finally {
-    testing = false;
   }
+  testing = false;
   drawDialog();
 }
 

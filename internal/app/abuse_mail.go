@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/abuse"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -154,6 +155,63 @@ func testAbuseMail(ctx context.Context, key *vaultKey, cfg *core.Config, req das
 		res.Checks = append(res.Checks, out)
 	}
 	return res, nil
+}
+
+const testLetterTimeout = 90 * time.Second
+
+// sendTestAbuseLetter sends one fixed letter to next.From only, and stores neither the settings nor the password.
+func sendTestAbuseLetter(ctx context.Context, key *vaultKey, cfg *core.Config, req dashboard.AbuseMailRequest, opts AbuseOptions) error {
+	next, _, err := readAbuseMail(ctx, req, cfg.Abuse, opts.LookupSRV)
+	if err != nil {
+		return err
+	}
+	m := &abuse.Mailer{From: mail.Address{Name: next.Name, Address: next.From}}
+	if next.Method == core.AbuseByDirect {
+		pem, err := mailKey(key, cfg, req.Passphrase, next.DKIMKeyVaultRef)
+		if err != nil {
+			return err
+		}
+		sign, err := abuse.ParseKey(pem)
+		if err != nil {
+			return err
+		}
+		_, domain, _ := strings.Cut(next.From, "@")
+		m.Helo, m.Sign = next.Helo, &abuse.Signer{Domain: domain, Selector: next.DKIMSelector, Key: sign}
+	} else {
+		if next.SMTP == "" {
+			return &dashboard.CodedError{Code: dashboard.CodeNeedSMTP, Err: errors.New("app: the mail server is needed")}
+		}
+		if m.Password, err = mailSecret(key, cfg, req, next); err != nil {
+			return err
+		}
+		m.Server, m.User = next.SMTP, next.User
+	}
+	if opts.Mailer != nil {
+		opts.Mailer(m)
+	}
+
+	subject, text := testLetterWords(req.Lang, cfg.Dashboard.Locale)
+	sendCtx, cancel := context.WithTimeout(ctx, testLetterTimeout)
+	defer cancel()
+	_, err = m.Send(sendCtx, abuse.Mail{To: []string{next.From}, Subject: subject, Text: text})
+	return err
+}
+
+func testLetterWords(lang, fallback string) (string, string) {
+	if strings.TrimSpace(lang) == "" {
+		lang = fallback
+	}
+	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(lang)), "-")
+	switch base {
+	case "zh":
+		return "KYUU 测试信", "这封信来自 KYUU。\n举报信也会这样寄出。\n"
+	case "ko":
+		return "KYUU 테스트 메일", "KYUU에서 온 테스트 메일입니다.\n신고 메일도 같은 방식으로 나갑니다.\n"
+	case "ja":
+		return "KYUU テストメール", "KYUUからのテストメールです。\n通報メールもこの方法で送られます。\n"
+	default:
+		return "KYUU test letter", "This letter is from KYUU.\nAbuse reports will be sent this way.\n"
+	}
 }
 
 // saveAbuseMail writes the abuse section of kyuu.yaml, and the password or the key into the vault.

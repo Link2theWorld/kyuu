@@ -65,13 +65,13 @@ func TestNewClientProviderDefaults(t *testing.T) {
 		wantProvider, wantModel, wantEndpt string
 		wantErr                            string
 	}{
-		{provider: "openai", wantProvider: "openai", wantModel: "gpt-4o-mini", wantEndpt: "https://api.openai.com/v1/chat/completions"},
+		{provider: "openai", wantProvider: "openai", wantModel: "gpt-6-luna", wantEndpt: "https://api.openai.com/v1/chat/completions"},
 		{provider: "gemini", wantProvider: "gemini", wantModel: "gemini-flash-latest", wantEndpt: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"},
-		{provider: "deepseek", wantProvider: "deepseek", wantModel: "deepseek-chat", wantEndpt: "https://api.deepseek.com/v1/chat/completions"},
+		{provider: "deepseek", wantProvider: "deepseek", wantModel: "deepseek-flash", wantEndpt: "https://api.deepseek.com/v1/chat/completions"},
 		{provider: "DeepSeek", model: "deepseek-reasoner", wantProvider: "deepseek", wantModel: "deepseek-reasoner", wantEndpt: "https://api.deepseek.com/v1/chat/completions"},
 		{provider: "vllm", baseURL: "http://10.0.0.5:8000/v1", model: "qwen3", wantProvider: "vllm", wantModel: "qwen3", wantEndpt: "http://10.0.0.5:8000/v1/chat/completions"},
 		{provider: "openai-compatible", baseURL: "http://10.0.0.5:8000", model: "m", wantProvider: "openai_compatible", wantModel: "m", wantEndpt: "http://10.0.0.5:8000/v1/chat/completions"},
-		{provider: "anthropic", wantProvider: "anthropic", wantModel: "claude-opus-5-5"},
+		{provider: "anthropic", wantProvider: "anthropic", wantModel: "claude-opus-5-6"},
 		{provider: "claude", model: "claude-haiku-5-5", wantProvider: "anthropic", wantModel: "claude-haiku-5-5"},
 		{provider: "openai_compatible", wantErr: "requires llm.base_url"},
 		{provider: "vllm", baseURL: "http://10.0.0.5:8000/v1", wantErr: "requires llm.model"},

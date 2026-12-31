@@ -526,6 +526,17 @@ func TestOrgAndIdPCrossSourceCorrelationAndOrphanSSHIntegration(t *testing.T) {
 		core.NewFact("test", "host-prod-01", "host.authorized_key", "deploy-bob-key", map[string]any{
 			"username": "deploy", "public_key": bobWorkspaceKey, "comment": "bob@acme.example",
 		}),
+		// Somebody else, whose address ends like that of bob -> no finding.
+		core.NewFact("test", "host-prod-01", "host.authorized_key", "deploy-jimbob-key", map[string]any{
+			"username": "deploy", "fingerprint": "SHA256:jimbob", "comment": "jimbob@acme.example",
+		}),
+		// A closed mailbox and an account of a program with the same name -> no finding.
+		core.NewFact("idp.okta", "okta", cloud.FactKindIdPUser, "monitoring", map[string]any{
+			"provider": "okta", "email": "monitoring@acme.example", "status": "deprovisioned", "offboarded": true,
+		}),
+		core.NewFact("test", "host-prod-01", "host.user", "monitoring", map[string]any{
+			"username": "monitoring", "uid": 1004, "groups": []string{"monitoring"}, "interactive_shell": true,
+		}),
 		core.NewFact("test", "host-prod-01", "host.user", "erin", map[string]any{
 			"username": "erin", "uid": 1003, "groups": []string{"erin"}, "interactive_shell": true, "last_login_at": "2026-12-01T10:00:00Z",
 		}),

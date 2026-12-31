@@ -14,6 +14,7 @@ const DO = {
   restart: ['重启这个服务', 'Restart the service', '서비스 재시작', 'サービスを再起動'],
   upTo: ['升级到 {v}', 'Upgrade to {v}', '{v}(으)로 업그레이드', '{v} に更新'],
   wait: ['等修好的版本', 'Wait for a fixed version', '수정 버전 기다리기', '修正版を待つ'],
+  shut: ['补丁没出，先关 {port} 端口', 'No update yet, close port {port}', '업데이트가 나올 때까지 {port} 포트 닫기', '修正版が出るまでポート {port} を閉じる'],
   local: ['改为仅本机可连', 'Allow local access only', '로컬 접속만 허용', 'ローカル接続のみ許可'],
   inside: ['改为仅内网可用', 'Allow private network only', '내부망에서만 허용', '内部ネットワークのみ許可'],
   keys: ['改为只用钥匙登录', 'Allow key login only', '키 로그인만 허용', '鍵でのログインのみ許可'],
@@ -37,6 +38,7 @@ const DO = {
   limit: ['限制访问次数', 'Limit request rate', '요청 횟수 제한', 'アクセス回数を制限'],
   rules: ['加强密码要求', 'Tighten password rules', '비밀번호 규칙 강화', 'パスワード規則を強化'],
   review: ['核对名单', 'Review the list', '목록 확인', '一覧を確認'],
+  claim: ['一把一把确认', 'Go through the keys', '키를 하나씩 확인', '鍵を一つずつ確認'],
   export: ['导出后再查一次', 'Export and check again', '내보낸 뒤 다시 점검', 'エクスポートして再確認'],
   captcha: ['加上验证码', 'Add a captcha', '보안 문자 추가', 'CAPTCHA を追加'],
   shield: ['打开流量防护', 'Turn on flood protection', '트래픽 방어 켜기', 'アクセス急増への防御を有効化'],
@@ -77,6 +79,7 @@ const RULES = {
 
   // Open to the internet
   'zt02.public_database': [['谁都能连上 {p} 数据库', 'Anyone can reach the {p} database', '누구나 {p} 데이터베이스에 접속할 수 있습니다', '誰でも {p} データベースに接続できます'], 'local'],
+  'zt02.private_cache': [['内网里谁都能读写 {p}，它没有密码', 'Anyone in the private network can read and change {p}, which has no password', '내부 네트워크의 누구나 비밀번호 없는 {p}을(를) 읽고 바꿀 수 있습니다', '社内ネットワークの誰でも、パスワードのない {p} を読み書きできます'], 'local'],
   'zt02.public_ssh': [['远程登录对全网开放', 'Remote login is open to the internet', '원격 로그인이 인터넷에 열려 있습니다', 'リモートログインが外部に公開されています'], 'inside'],
   'zt02.ssh_password_login': [['远程登录可以用密码，会被反复猜', 'Remote login accepts passwords, which attackers keep guessing', '원격 로그인에 비밀번호를 쓸 수 있어 계속 추측 공격을 받습니다', 'リモートログインがパスワードを受け付け、総当たりで狙われます'], 'keys'],
   'zt02.public_rdp': [['远程桌面对全网开放', 'Remote desktop is open to the internet', '원격 데스크톱이 인터넷에 열려 있습니다', 'リモートデスクトップが外部に公開されています'], 'inside'],
@@ -95,7 +98,7 @@ const RULES = {
   // Accounts and keys
   'identity.orphan_ssh_key': [['{u} 的登录钥匙没人认领', 'Nobody owns the login key for {u}', '{u}의 로그인 키에 주인이 없습니다', '{u} のログイン鍵に持ち主がいません'], 'delKey'],
   'identity.orphan_ssh_key_privileged': [['{u} 的登录钥匙没人认领', 'Nobody owns the login key for {u}', '{u}의 로그인 키에 주인이 없습니다', '{u} のログイン鍵に持ち主がいません'], 'delKey'],
-  'identity.no_trust_baseline': [['还没确认登录钥匙是谁的', 'Login keys have no confirmed owners yet', '로그인 키의 주인이 아직 확인되지 않았습니다', 'ログイン鍵の持ち主が未確認です'], 'review'],
+  'identity.no_trust_baseline': [['这些登录钥匙是你的吗', 'Are these login keys yours', '이 로그인 키들은 본인 것인가요', 'これらのログイン鍵は自分のものですか'], 'claim'],
   'identity.nopasswd_sudo_legacy_account': [['{u} 不用密码就能当管理员', '{u} can become admin without a password', '{u}이(가) 비밀번호 없이 관리자가 될 수 있습니다', '{u} がパスワードなしで管理者になれます'], 'ask'],
   'identity.legacy_account_naming': [['旧账号 {u} 还能登录', 'The old account {u} still works', '오래된 계정 {u}이(가) 아직 살아 있습니다', '古いアカウント {u} がまだ使えます'], 'off'],
   'identity.stale_account': [['账号 {u} 很久没人用了', 'Nobody has used {u} for a long time', '계정 {u}이(가) 오랫동안 쓰이지 않았습니다', 'アカウント {u} は長く使われていません'], 'off'],
@@ -105,6 +108,7 @@ const RULES = {
   'idp.sign_in_after_spray': [['有人试了很多次，{u} 的密码对上了', 'After many guesses, the password of {u} was accepted', '여러 번 시도한 끝에 {u}의 비밀번호가 맞았습니다', '何度も試された後、{u} のパスワードが通りました'], 'pass'],
   'idp.service_principal_sign_in_after_failures': [['程序账号 {u} 失败几次后登录成功', 'The program account {u} signed in after failures', '프로그램 계정 {u}이(가) 몇 번 실패한 뒤 로그인했습니다', 'プログラムのアカウント {u} が何度か失敗した後にログインしました'], 'who'],
   'idp.service_principals_one_source': [['好几个程序账号从同一个地方登录', 'Several program accounts sign in from one place', '여러 프로그램 계정이 한 곳에서 로그인합니다', '複数のプログラム用アカウントが同じ場所からログインしています'], 'who'],
+  'idp.service_principal_new_network': [['程序账号 {u} 从没见过的网络登录', 'The program account {u} signed in from a new network', '프로그램 계정 {u}이(가) 처음 보는 네트워크에서 로그인했습니다', 'プログラムのアカウント {u} が初めてのネットワークからログインしました'], 'who'],
   'idp.app_credential_added': [['应用 {u} 多了一把密钥', 'The app {u} has a new key', '앱 {u}에 새 키가 추가되었습니다', 'アプリ {u} に新しいキーが追加されました'], 'who'],
   'org.admin_2fa_disabled': [['代码仓库管理员 {u} 没开两步验证', 'Code admin {u} has no two-step sign-in', '코드 저장소 관리자 {u}이(가) 2단계 인증을 쓰지 않습니다', 'コード管理者 {u} が 2 段階認証を使っていません'], 'mfa'],
   'org.member_2fa_disabled': [['代码仓库成员 {u} 没开两步验证', 'Code member {u} has no two-step sign-in', '코드 저장소 멤버 {u}이(가) 2단계 인증을 쓰지 않습니다', 'コードのメンバー {u} が 2 段階認証を使っていません'], 'mfa'],
@@ -146,6 +150,7 @@ const RULES = {
   'zt05.windows_rdp_without_nla': [['远程桌面少一道登录验证', 'Remote desktop skips a sign-in check', '원격 데스크톱에 로그인 확인 단계가 빠져 있습니다', 'リモートデスクトップのログイン確認が不足しています'], 'edit'],
   'zt05.windows_smb1_enabled': [['还在用不安全的旧版文件共享', 'An old, unsafe file sharing version is on', '안전하지 않은 옛 파일 공유가 켜져 있습니다', '安全でない古いファイル共有が有効です'], 'edit'],
   'proxy.visitors_hidden': [['网站日志里只有代理的地址，看不出访客是谁', 'The website log has only the address of a proxy, not of its visitors', '웹사이트 로그에 방문자가 아니라 프록시 주소만 남습니다', 'サイトのログに残るのがプロキシのアドレスだけで、訪問者が分かりません'], 'edit'],
+  'proxy.scripts_in_uploads': [['上传文件的目录里能运行脚本', 'Scripts run in the upload directory of a website', '웹사이트의 업로드 디렉터리에서 스크립트가 실행됩니다', 'サイトのアップロード用ディレクトリでスクリプトが実行されます'], 'edit'],
   'proxy.version_shown': [['网站告诉所有人它用的软件版本', 'The website tells everybody its software version', '웹사이트가 누구에게나 소프트웨어 버전을 알려 줍니다', 'サイトが使用中のソフトのバージョンを誰にでも伝えています'], 'edit'],
   'proxy.missing_ssl_reject_handshake': [['网站证书会暴露其他网址', 'The website certificate reveals other addresses', '웹사이트 인증서에 다른 주소가 드러납니다', 'サイトの証明書から別の URL が分かります'], 'edit'],
   'l0.tls_ip_cert_leak': [['网站证书会暴露其他网址', 'The website certificate reveals other addresses', '웹사이트 인증서에 다른 주소가 드러납니다', 'サイトの証明書から別の URL が分かります'], 'edit'],
@@ -155,7 +160,7 @@ const RULES = {
   'l0.bundle_public_key': [['网页代码里的密钥要限制用途', 'Limit what the keys in the website can do', '웹페이지에 있는 키의 사용 범위를 제한해야 합니다', 'ページ内のキーの用途を制限する必要があります'], 'review'],
   'l0.config_endpoint_exposed': [['谁都能看到网站的内部设置', 'Anyone can read internal settings of the website', '누구나 웹사이트의 내부 설정을 볼 수 있습니다', '誰でもサイトの内部設定を見られます'], 'edit'],
   'l0.error_page_disclosure': [['出错页面会泄露内部细节', 'The error page reveals internal details', '오류 페이지에 내부 정보가 드러납니다', 'エラーページから内部の情報が分かります'], 'edit'],
-  'l0.bundle_api_inventory': [['网页代码里有很多接口地址', 'The code of the website lists many API addresses', '웹페이지 코드에 API 주소가 많이 있습니다', 'ページのコードに API のアドレスが多数あります'], 'review'],
+  'l0.bundle_api_inventory': [['网页代码里有接口地址或内部主机名', 'The code of the website names API addresses or internal hosts', '웹페이지 코드에 API 주소나 내부 호스트 이름이 있습니다', 'ページのコードに API のアドレスか内部のホスト名があります'], 'review'],
 
   // Outbound traffic
   'egress.allow_all_outbound': [['服务器可以随意连外网', 'The server can connect anywhere', '서버가 어디로든 연결할 수 있습니다', 'サーバーがどこにでも接続できます'], 'outbound'],
@@ -177,7 +182,8 @@ const RULES = {
   'forensics.container_layer_tamper': [['容器 {p} 里的文件被改过', 'Files inside container {p} were changed', '컨테이너 {p} 안의 파일이 변경되었습니다', 'コンテナ {p} 内のファイルが変更されています'], 'isolate'],
   'forensics.webroot_script_suspicious': [['网站里有来历不明的脚本', 'The website holds a script of unknown origin', '웹사이트에 출처를 알 수 없는 스크립트가 있습니다', 'サイトに出所不明のスクリプトがあります'], 'isolate'],
   'forensics.windows_web_script': [['网站里有来历不明的脚本', 'The website holds a script of unknown origin', '웹사이트에 출처를 알 수 없는 스크립트가 있습니다', 'サイトに出所不明のスクリプトがあります'], 'isolate'],
-  'forensics.agent_probe_artifact': [['有文件或账号的名字和攻击程序留下的一样', 'A file or account has a name that an attack program leaves behind', '공격 프로그램이 남기는 이름의 파일이나 계정이 있습니다', '攻撃プログラムが残す名前のファイルかアカウントがあります'], 'isolate'],
+  'forensics.payment_page_script': [['付款页的代码往一个藏起来的地址发数据', 'The code of a payment page sends data to a hidden address', '결제 페이지의 코드가 숨겨진 주소로 데이터를 보냅니다', '支払いページのコードが隠されたアドレスにデータを送っています'], 'who'],
+  'forensics.agent_probe_artifact': [['有文件、账号或程序的名字和攻击程序用的一样', 'A file, account or program has a name that an attack program uses', '공격 프로그램이 쓰는 이름의 파일, 계정 또는 프로그램이 있습니다', '攻撃プログラムが使う名前のファイル、アカウント、またはプログラムがあります'], 'isolate'],
   'forensics.windows_probe_artifact': [['有文件或账号的名字和攻击程序留下的一样', 'A file or account has a name that an attack program leaves behind', '공격 프로그램이 남기는 이름의 파일이나 계정이 있습니다', '攻撃プログラムが残す名前のファイルかアカウントがあります'], 'isolate'],
   'forensics.database_log_in_webroot': [['数据库把日志写进了网站目录', 'The database writes its log into the website', '데이터베이스가 웹사이트 폴더에 로그를 씁니다', 'データベースがサイトのフォルダーにログを書き込んでいます'], 'edit'],
   'forensics.tunnel_tool': [['{p} 能让外面的人绕过防火墙进来', '{p} can let people in past the firewall', '{p}(으)로 외부에서 방화벽을 우회해 들어올 수 있습니다', '{p} は外部からファイアウォールを迂回して入る道になります'], 'who'],
@@ -217,6 +223,7 @@ const CAN = ['谁都能通过 {p} 控制这台服务器', 'Anyone can control th
 const DATA = ['谁都能读写 {p} 里的数据', 'Anyone can read and change the data in {p}', '누구나 {p}의 데이터를 읽고 바꿀 수 있습니다', '誰でも {p} のデータを読み書きできます'];
 const SHARES = ['{p} 文件共享对全网开放', '{p} file sharing is open to the internet', '{p} 파일 공유가 인터넷에 열려 있습니다', '{p} のファイル共有が外部に公開されています'];
 const KINDS = {
+  'own_server_ssh': [['你自己的服务器 {ip} 一直登录不上这台服务器', 'A server of yours, {ip}, keeps failing to sign in to this one', '내 서버 {ip}이(가) 이 서버에 계속 로그인하지 못하고 있습니다', '自分のサーバー {ip} がこのサーバーへのログインに失敗し続けています'], 'who'],
   'database_open': [DATA, 'local'],
   'store': [['谁都能连上 {p}', 'Anyone can reach {p}', '누구나 {p}에 접속할 수 있습니다', '誰でも {p} に接続できます'], 'local'],
   'store_open': [DATA, 'local'],
@@ -243,9 +250,27 @@ export function alertCopy(a, i, t) {
   const vars = { ...a.vars };
   if (vars.p?.startsWith('p:')) vars.p = t(vars.p);
   const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? FALLBACK[k]?.[i] ?? '');
-  const act = rule[1] === 'upTo' && !vars.v ? 'wait' : rule[1];
+  let act = rule[1];
+  if (act === 'upTo' && !vars.v) {
+    const shut = a.before?.find((n) => n.code === 'close_until_fixed');
+    act = shut ? 'shut' : 'wait';
+    vars.port ??= shut?.args.port;
+  }
   const title = fill(rule[0][i]);
   // An account name at the start keeps its own case.
   const named = vars[rule[0][i].match(/^\{(\w+)\}/)?.[1]];
   return { title: named ? title : title[0].toUpperCase() + title.slice(1), action: fill(DO[act][i]) };
+}
+// One problem on several servers is one row: the same rule with the same title and advice. A server that has it twice is in
+// two rows. A row is as urgent as the first of its alerts, which come sorted, and they keep their IDs.
+export function alertRows(alerts, i, t) {
+  const rows = [];
+  for (const a of alerts) {
+    const { title, action } = alertCopy(a, i, t);
+    const name = JSON.stringify([a.rule, title, action]);
+    const row = rows.find((r) => r.name === name && r.alerts.every((x) => x.host !== a.host));
+    if (row) row.alerts.push(a);
+    else rows.push({ name, u: a.u, alerts: [a] });
+  }
+  return rows;
 }

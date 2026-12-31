@@ -355,7 +355,7 @@ func TestReasonsOfAMissHaveCopy(t *testing.T) {
 	}
 	for _, kind := range []string{
 		core.SourceKindTrust, core.SourceKindOffline, core.SourceKindCloudflare, core.SourceKindCloud, core.SourceKindOrg, core.SourceKindIdP,
-		cloud.SourceKindIdPSignIns, core.SourceKindK8s, core.SourceKindEastWest, core.SourceKindAD, core.SourceKindIntel, "other",
+		cloud.SourceKindIdPSignIns, cloud.SourceKindIdPApps, core.SourceKindK8s, core.SourceKindEastWest, core.SourceKindAD, core.SourceKindIntel, "other",
 	} {
 		hasCopy("k:" + kind)
 	}

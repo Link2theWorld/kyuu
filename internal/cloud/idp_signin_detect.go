@@ -155,6 +155,11 @@ type signInEvent struct {
 	name        string // sanitized display form
 	code        string
 	outcome     signInOutcome
+
+	// Of a service principal:
+	owner   string // the tenant that the application is registered in
+	keyID   string // the key it signed in with
+	keyless bool   // it signed in without a key that somebody could copy
 }
 
 // addedKey is one secret, certificate, or API token added to an application or service principal.

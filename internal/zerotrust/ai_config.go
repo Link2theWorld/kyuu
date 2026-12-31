@@ -1,10 +1,12 @@
 package zerotrust
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
@@ -124,46 +126,48 @@ func evaluateAIServiceConfig(eval core.EvalContext) ([]core.Finding, error) {
 		if ai.Slug == "mcp-inspector" {
 			severity = core.RiskHigh
 		}
-		f := core.Finding{
-			RuleID:   RuleZT02AIServiceConfig,
-			Module:   ModuleID,
-			Title:    fmt.Sprintf("%s %d listening on %s", ai.Display, s.port, s.bindAddress),
-			Severity: severity,
-			Impact:   ai.Impact,
-			Asset: core.Asset{
-				Type:     "socket",
-				ID:       assetID,
-				Name:     ai.Display,
-				Host:     s.targetID,
-				Location: fmt.Sprintf("%s:%d", s.bindAddress, s.port),
-				Scope:    core.AssetScopeHost,
-			},
-			Reachability: s.reachability,
-			Remediation: core.RemediationPlan{
-				TemplateID: remediation.TemplateZT02ClosePort,
-			},
-			Status:      core.StatusNew,
-			FirstSeenAt: now,
-			LastSeenAt:  now,
-		}
-		if f.Impact == "" {
-			f.Impact = core.ImpactServiceCompromise
-		}
-		f.SetEvidence(map[string]any{
-			"zt_law":       string(core.LawZT02),
-			"service":      ai.Slug,
-			"process":      s.process,
-			"bind_address": s.bindAddress,
-			"port":         s.port,
-			"proto":        s.proto,
-		})
-		f.EnsureFingerprint(fmt.Sprintf("%s:%d:bind", ai.Slug, s.port))
-		attachSingleRemediation(&f)
-		findings = append(findings, f)
+		findings = append(findings, listeningFinding(s, RuleZT02AIServiceConfig, severity, cmp.Or(ai.Impact, core.ImpactServiceCompromise), now))
 	}
 
 	sort.SliceStable(findings, func(i, j int) bool { return findings[i].Asset.ID < findings[j].Asset.ID })
 	return findings, nil
+}
+
+// listeningFinding reports a service without a login that a private network reaches. The fix closes its port for others.
+func listeningFinding(s socketCandidate, ruleID string, severity core.RiskLevel, impact core.ImpactLevel, now time.Time) core.Finding {
+	f := core.Finding{
+		RuleID:   ruleID,
+		Module:   ModuleID,
+		Title:    fmt.Sprintf("%s %d listening on %s", s.svc.Display, s.port, s.bindAddress),
+		Severity: severity,
+		Impact:   impact,
+		Asset: core.Asset{
+			Type:     "socket",
+			ID:       fmt.Sprintf("%s:%s:%d", s.targetID, s.proto, s.port),
+			Name:     s.svc.Display,
+			Host:     s.targetID,
+			Location: fmt.Sprintf("%s:%d", s.bindAddress, s.port),
+			Scope:    core.AssetScopeHost,
+		},
+		Reachability: s.reachability,
+		Remediation: core.RemediationPlan{
+			TemplateID: remediation.TemplateZT02ClosePort,
+		},
+		Status:      core.StatusNew,
+		FirstSeenAt: now,
+		LastSeenAt:  now,
+	}
+	f.SetEvidence(map[string]any{
+		"zt_law":       string(core.LawZT02),
+		"service":      s.svc.Slug,
+		"process":      s.process,
+		"bind_address": s.bindAddress,
+		"port":         s.port,
+		"proto":        s.proto,
+	})
+	f.EnsureFingerprint(fmt.Sprintf("%s:%d:bind", s.svc.Slug, s.port))
+	attachSingleRemediation(&f)
+	return f
 }
 
 // aiConfigIssuesOf finds the settings that let in whoever reaches the service, the worst first. Open WebUI reads sign-up

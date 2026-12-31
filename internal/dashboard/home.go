@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"net/http"
 	"net/netip"
 	"path"
@@ -63,6 +64,7 @@ type HomeResponse struct {
 	Setup       *ServerSetup            `json:"setup"`                // null where this page cannot connect a server
 	CFSetup     *CloudflareSetup        `json:"cf_setup,omitempty"`   // null where this page cannot connect Cloudflare
 	Cloudflare  []HomeCloudflareZone    `json:"cloudflare,omitempty"` // connected Cloudflare zones
+	Upkeep      *HomeUpkeep             `json:"upkeep,omitempty"`     // about KYUU itself; missing on a read-only page
 	Commands    HomeCommands            `json:"commands"`
 	Intrusions  []HomeIntrusion         `json:"intrusions"`
 	Incidents   []HomeIncident          `json:"incidents"`
@@ -71,7 +73,7 @@ type HomeResponse struct {
 	Servers     []HomeServer            `json:"servers"`
 	Checked     int                     `json:"checked"` // servers that the last audit read
 	Missed      []HomeMiss              `json:"missed"`
-	Sites       []string                `json:"sites"`
+	Sites       []HomeSite              `json:"sites"`
 	Score       *int                    `json:"score"`
 	Laws        []*int                  `json:"laws"`
 	Hours       []int                   `json:"hours"`
@@ -80,6 +82,7 @@ type HomeResponse struct {
 	Sources     []HomeSource            `json:"sources"`
 	Events      []HomeEvent             `json:"events"`
 	Decoys      []HomeDecoy             `json:"decoys"`
+	Honeypots   *HomeHoneypots          `json:"honeypots,omitempty"` // missing when no server has honeypots
 	Blocking    HomeBlocking            `json:"blocking"`
 	Actions     []EnforcementActionView `json:"actions"`
 	Abuse       *HomeAbuse              `json:"abuse,omitempty"` // missing when this process prepares no reports
@@ -164,6 +167,8 @@ type HomeAlert struct {
 	Seen     string            `json:"seen"` // the last audit that found it
 	AI       string            `json:"ai,omitempty"`
 	Ticket   string            `json:"ticket,omitempty"`
+	Keys     []HomeKey         `json:"keys,omitempty"` // that the page asks about
+	Law      int               `json:"law,omitempty"`  // which of the six areas it takes points from, the first being 1
 }
 
 // HomePort is a listening port. Alert is the ID of its most severe alert.
@@ -178,6 +183,7 @@ type HomePort struct {
 // that kyuu init lists make some of these parts readable, and with Sync the command of that name.
 type HomeServer struct {
 	ID     string     `json:"id"`
+	Name   string     `json:"name,omitempty"` // that a person gave it
 	OS     string     `json:"os,omitempty"`
 	Open   []HomePort `json:"open"`
 	Inside []HomePort `json:"inside"`
@@ -186,6 +192,10 @@ type HomeServer struct {
 	Unread []string   `json:"unread"`
 	Setup  bool       `json:"setup,omitempty"`
 	Sync   bool       `json:"sync,omitempty"`
+	Pot    bool       `json:"honeypot,omitempty"` // its owner put honeypots there
+
+	Provider    string `json:"provider,omitempty"`     // where it is rented, see providers.go
+	ProviderSet bool   `json:"provider_set,omitempty"` // a person said so
 }
 
 // HomeSource counts the last 24 hours of probes from one country.
@@ -241,6 +251,11 @@ func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 		}
 		home.CFSetup = &cfSetup
 	}
+	if s.chatEnabled() && s.cfg.Upkeep != nil {
+		upkeep := s.cfg.Upkeep.UpkeepState()
+		upkeep.Here = onThisComputer(r)
+		home.Upkeep = &upkeep
+	}
 	home.TakesKey = s.takesAPIKey(r) && slices.ContainsFunc(home.Engines, func(e ChatEngine) bool { return e.ID == "api" })
 	home.TakesCode = s.takesAPIKey(r) && (home.Engine == "claude-code" || home.Engine == "codex") // see llm.CanUseTools
 	s.writeJSON(w, status, home)
@@ -286,7 +301,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	if err != nil {
 		return HomeResponse{}, err
 	}
-	alerts := s.homeAlerts(findings)
+	alerts := s.homeAlerts(findings, s.keyQuestions(facts))
 	audit := ""
 	switch {
 	case audits.First && !slices.ContainsFunc(findings, func(f core.Finding) bool { return !f.Live() }):
@@ -358,7 +373,13 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		out.Score = &score
 	}
 	out.Laws = make([]*int, 0, len(zt.Laws))
-	for _, law := range zt.Laws {
+	for i, law := range zt.Laws {
+		for j := range out.Alerts {
+			a := &out.Alerts[j]
+			if a.Law == 0 && slices.ContainsFunc(law.FindingIDs, func(id string) bool { return strings.HasPrefix(id, a.ID) }) {
+				a.Law = i + 1
+			}
+		}
 		if law.SegmentKind == "na" {
 			out.Laws = append(out.Laws, nil)
 			continue
@@ -376,9 +397,21 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		return HomeResponse{}, err
 	}
 	used := s.fillDecoyActivity(&out, decoys, events, verified, steps, now)
-	out.Servers, out.Sites = homeServers(topo.Graph, out.Alerts)
+	var names []string
+	out.Servers, names = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
+	if err := s.addHoneypots(ctx, &out, facts); err != nil {
+		return HomeResponse{}, err
+	}
 	if out.Cloudflare, err = s.homeCloudflareZones(ctx, facts, now); err != nil {
+		return HomeResponse{}, err
+	}
+	zones := make([]string, 0, len(out.Cloudflare))
+	for _, z := range out.Cloudflare {
+		zones = append(zones, z.Name)
+	}
+	out.Sites = homeSites(names, zones)
+	if err := s.addLabels(ctx, &out, s.serverAddresses(topo.Graph)); err != nil {
 		return HomeResponse{}, err
 	}
 
@@ -581,7 +614,7 @@ func (s *Server) checksAgain(f core.Finding) []string {
 	return []string{s.command("defend", f.Asset.Host, "--mode", "hunt")}
 }
 
-func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
+func (s *Server) homeAlerts(findings []core.Finding, questions *keyQuestions) []HomeAlert {
 	active := make([]core.Finding, 0, len(findings))
 	for _, f := range findings {
 		if f.Status.IsSuppressed() || f.Status == core.StatusFixed {
@@ -595,6 +628,10 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 	}
 	out := make([]HomeAlert, 0, len(active))
 	for _, f := range core.RankFindings(active) {
+		f, keys, ok := questions.of(f)
+		if !ok {
+			continue
+		}
 		v := s.buildFindingView(f)
 		commands := v.Commands
 		if commands == nil {
@@ -618,6 +655,7 @@ func (s *Server) homeAlerts(findings []core.Finding) []HomeAlert {
 			Seen:     formatTimestampUTC(f.LastSeenAt, s.now()),
 			AI:       v.AIExplanation,
 			Ticket:   v.TicketURL,
+			Keys:     keys,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return urgencyRank(out[i].Urgency) < urgencyRank(out[j].Urgency) })
@@ -733,14 +771,24 @@ func homeServers(graph topology.AssetGraph, alerts []HomeAlert) ([]HomeServer, [
 		sort.Strings(srv.Apps)
 		servers = append(servers, *srv)
 	}
-	sites := make([]string, 0, len(siteSet))
-	for site := range siteSet {
-		if site != "" {
-			sites = append(sites, site)
+	delete(siteSet, "")
+	return servers, slices.Collect(maps.Keys(siteSet))
+}
+
+// serverAddresses returns the public address of each server by its ID on the page.
+func (s *Server) serverAddresses(graph topology.AssetGraph) map[string]string {
+	out := make(map[string]string)
+	if s.cfg.AppConfig != nil {
+		for _, t := range s.cfg.AppConfig.Targets {
+			out[serverID(t.ID)] = firstNonEmpty(t.PublicIP, t.Host)
 		}
 	}
-	sort.Strings(sites)
-	return servers, sites
+	for _, n := range graph.Nodes {
+		if ip := n.Metadata["public_ip"]; n.Kind == topology.NodeHost && ip != "" {
+			out[escapeUntrustedField(firstNonEmpty(n.TargetID, n.Host, n.Label), 64)] = ip
+		}
+	}
+	return out
 }
 
 var osNames = map[string]string{

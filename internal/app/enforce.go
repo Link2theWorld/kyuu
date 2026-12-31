@@ -98,6 +98,14 @@ func enforcementLimit(cfg *core.Config, mode containment.Mode) containment.Mode 
 	return mode
 }
 
+// enforcementHold returns how long KYUU blocks an attacker while it asks, and whether a person can switch that on while KYUU
+// runs. Whoever wrote a mode that asks into kyuu.yaml has to write the hold there too.
+func enforcementHold(cfg *core.Config) (life time.Duration, choice bool, err error) {
+	life, err = cfg.Enforcement.EffectiveHold()
+	mode := strings.ToLower(strings.TrimSpace(cfg.Enforcement.Mode))
+	return life, strings.TrimSpace(cfg.Enforcement.Hold) == "" && (mode == "" || mode == core.EnforcementModeAuto), err
+}
+
 func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOptions) (*enforcementRuntime, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("app: nil config")
@@ -119,6 +127,10 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		return nil, err
 	}
 
+	hold, holdChoice, err := enforcementHold(cfg)
+	if err != nil {
+		return nil, err
+	}
 	matcherOpts := egressRuleOptions(cfg, nil)
 	matcher, err := egress.NewOOBMatcher(matcherOpts.OOBServices, matcherOpts.OOBExempt)
 	if err != nil {
@@ -237,6 +249,8 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		Clock:       g.nowUTC,
 		Notify:      notify,
 		WAFRules:    wafRules,
+		Hold:        hold,
+		HoldChoice:  holdChoice,
 	})
 	if err != nil {
 		return fail(err)
@@ -648,6 +662,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		SnippetDir: cfg.Enforcement.LocalWAF.SnippetDir,
 		ConfigPath: cfg.Enforcement.LocalWAF.ConfigPath,
 		BinaryPath: cfg.Enforcement.LocalWAF.BinaryPath,
+		Decoy:      cfg.Enforcement.LocalWAF.Decoy,
 		Runner:     opts.LocalWAFRunner,
 		Ledger:     ledger,
 		Clock:      g.nowUTC,
@@ -676,9 +691,17 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		enfMode = containment.ModeAuto
 	}
 
+	hold, holdChoice, err := enforcementHold(cfg)
+	if err != nil {
+		return fail(err)
+	}
 	targetIDs := make([]string, 0, len(cfg.Targets))
+	var besideKYUU []string
 	for _, t := range cfg.Targets {
 		targetIDs = append(targetIDs, t.ID)
+		if t.Type == core.TargetTypeLocal {
+			besideKYUU = append(besideKYUU, t.ID)
+		}
 	}
 	crawlers := loadEnforcementCrawlerRanges()
 	targetAddrs := enforcementTargetAddrs(cfg.Targets)
@@ -711,6 +734,8 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		Actor:       cloudflare.AutoDefenseApproverID, // KYUU itself. Whoever types a command is the actor of the request.
 		Clock:       g.nowUTC,
 		Notify:      opts.Notify,
+		Hold:        hold,
+		HoldChoice:  holdChoice,
 	})
 	if err != nil {
 		return fail(err)
@@ -737,6 +762,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		Enforcer:               enforcer,
 		CloudflareGate:         cfGate,
 		LocalWAF:               localWAF,
+		DecoyTargets:           besideKYUU,
 		WAFGuard:               wafGuard,
 		WAFApproverID:          cloudflare.AutoDefenseApproverID,
 		Store:                  st,

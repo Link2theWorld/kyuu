@@ -282,6 +282,8 @@ type TarpitOptions struct {
 	PerIPRPM               int
 	AllowUnisolatedDevTest bool
 	FakeConsole            TarpitFakeConsoleOptions
+	Like                   string // file of kyuu tarpit learn
+	ClientIPHeader         string
 	LLMClient              llm.Client
 	ReadyCh                chan<- string
 }
@@ -337,6 +339,13 @@ func RunTarpit(ctx context.Context, g GlobalOptions, opts TarpitOptions) error {
 	fakeConsole, decoyHashes, err := resolveTarpitFakeConsole(g, opts.FakeConsole)
 	if err != nil {
 		return err
+	}
+
+	var look *tarpit.Look
+	if file := firstNonEmpty(opts.Like, os.Getenv("KYUU_TARPIT_LIKE")); file != "" {
+		if look, err = tarpit.LoadLook(file); err != nil {
+			return err
+		}
 	}
 
 	var sink tarpit.TelemetrySink
@@ -397,6 +406,8 @@ func RunTarpit(ctx context.Context, g GlobalOptions, opts TarpitOptions) error {
 		MaxJitterDelay:   maxJitter,
 		Seed:             seed,
 		FakeConsole:      fakeConsole,
+		Look:             look,
+		ClientIPHeader:   firstNonEmpty(opts.ClientIPHeader, strings.TrimSpace(os.Getenv("KYUU_TARPIT_CLIENT_IP_HEADER"))),
 
 		DecoyCredentialSHA256: decoyHashes,
 
@@ -423,6 +434,9 @@ func RunTarpit(ctx context.Context, g GlobalOptions, opts TarpitOptions) error {
 	_, _ = fmt.Fprintf(g.stdout(), " KYUU tarpit · listening on %s · daily token cap %d · retention %d d\n",
 		bound, dailyCap, retentionDays)
 	printTarpitDeployment(g.stdout(), engine, seedNote, fakeConsole)
+	if look != nil {
+		_, _ = fmt.Fprintf(g.stdout(), " KYUU tarpit · answers like the site · %s\n", look.Summary())
+	}
 
 	httpSrv := &http.Server{
 		Handler:           engine,

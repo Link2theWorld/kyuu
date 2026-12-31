@@ -29,10 +29,11 @@ type abuseService struct {
 
 	key *vaultKey
 
-	mu    sync.Mutex
-	cfg   *core.Config
-	read  fileVersion // of the file that cfg is from
-	state dashboard.AbuseState
+	mu       sync.Mutex
+	cfg      *core.Config
+	read     fileVersion // of the file that cfg is from
+	state    dashboard.AbuseState
+	letterAt time.Time // last test letter from the page, for the one-a-minute limit
 }
 
 func newAbuseService(ctx context.Context, g GlobalOptions, cfg *core.Config, st *store.Store, opts AbuseOptions, say func(string), news func()) *abuseService {
@@ -69,8 +70,9 @@ func (s *abuseService) desk() (*abuseDesk, AbuseOptions) {
 	return &abuseDesk{g, s.cfg, s.store}, opts
 }
 
-// start has work done, unless something is being done already. It returns at once.
-func (s *abuseService) start(what, initialStep string, work func() error) error {
+// start has work done, unless something is being done already. It returns at once, and calls each of then when it can
+// take more work.
+func (s *abuseService) start(what, initialStep string, work func() error, then ...func()) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Working != "" {
@@ -89,6 +91,9 @@ func (s *abuseService) start(what, initialStep string, work func() error) error 
 			s.state.Failed = what
 		}
 		s.mu.Unlock()
+		for _, f := range then {
+			f()
+		}
 		if err != nil && s.ctx.Err() == nil {
 			s.say(" KYUU abuse · error · " + core.SanitizeUntrustedText(err.Error(), 240))
 		}
@@ -104,22 +109,19 @@ func (s *abuseService) prepareNow(ctx context.Context, req dashboard.AbusePrepar
 	if err != nil {
 		return nil, err
 	}
-	type result struct {
-		out *AbusePrepared
-		err error
-	}
-	done := make(chan result, 1)
+	var out *AbusePrepared
+	var failed error
+	done := make(chan struct{})
 	if err := s.start(dashboard.AbusePreparing, dashboard.AbuseStepRead, func() error {
-		out, err := s.prepare(ctx, opts)
-		done <- result{out, err}
-		return err
-	}); err != nil {
+		out, failed = s.prepare(ctx, opts)
+		return failed
+	}, func() { close(done) }); err != nil {
 		return nil, err
 	}
 	s.news()
 	select {
-	case r := <-done:
-		return r.out, r.err
+	case <-done:
+		return out, failed
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -257,6 +259,27 @@ func (s *abuseService) Letter(r core.AbuseReport) (string, error) {
 func (s *abuseService) TestMail(ctx context.Context, req dashboard.AbuseMailRequest) (dashboard.AbuseMailTestResult, error) {
 	d, opts := s.desk()
 	return testAbuseMail(ctx, s.key, d.cfg, req, opts)
+}
+
+// SendTestLetter implements dashboard.AbuseDesk.
+func (s *abuseService) SendTestLetter(ctx context.Context, req dashboard.AbuseMailRequest) error {
+	s.mu.Lock()
+	now := s.g.nowUTC()
+	if !s.letterAt.IsZero() && now.Sub(s.letterAt) < time.Minute {
+		s.mu.Unlock()
+		return &dashboard.CodedError{Code: dashboard.CodeBusy, Err: errors.New("app: a test letter was sent less than a minute ago")}
+	}
+	s.letterAt = now
+	s.mu.Unlock()
+
+	d, opts := s.desk()
+	err := sendTestAbuseLetter(ctx, s.key, d.cfg, req, opts)
+	if err != nil { // nothing went out, so a corrected password may be tried at once
+		s.mu.Lock()
+		s.letterAt = time.Time{}
+		s.mu.Unlock()
+	}
+	return err
 }
 
 // SaveMail implements dashboard.AbuseDesk.

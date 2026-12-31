@@ -9,7 +9,9 @@
 #   - Runs one of the fixed looks below. It never runs a command, a pattern or an option that the caller names.
 #   - Strictly read-only: no writes, no signals, no service changes, no outbound connections.
 #   - Never prints the content of a file, the value of an argument or a variable, or a line of a log as it is.
-#     Logs come out as patterns with a count.
+#     Logs come out as patterns with a count. "decoys" shows what attackers asked a honeypot for: names of events
+#     and the beginning of paths, never a body. It also counts fake keys given away and sums up their uses by
+#     address, count, times, ports and service names, never the value of a key, a tag or a token.
 #   - It may run as root through sudo, so it checks its arguments itself and trusts nobody who calls it.
 #
 # Output: "===KYUU_LOOK:<look>===", then "name|value" or "row|a|b|c" lines, then "===KYUU_LOOK_END===".
@@ -26,6 +28,17 @@ unset IFS ENV BASH_ENV CDPATH 2>/dev/null || true
 
 SELF="/usr/local/bin/kyuu-look.sh"
 MAX_ROWS=120
+# The owner of the host names the logs of the honeypots in this file.
+DECOY_LIST="/etc/kyuu/decoy-logs"
+DECOY_OWNER=0
+DECOY_FILE_BYTES=31457280 # read from the end of one log
+DECOY_ALL_BYTES=62914560  # and of all together
+DECOY_FILES=20
+DECOY_SECONDS=20
+DECOY_KEY_BYTES=8388608   # of the lists of fake keys
+DECOY_USE_BYTES=104857600 # of the logs of their uses
+DECOY_KEY_SECONDS=3
+DECOY_USE_SECONDS=7
 
 usage() {
     cat <<'EOF'
@@ -42,6 +55,10 @@ Usage: kyuu-look.sh LOOK [ARGUMENT]
   package NAME           version of a package, and which of its files were changed
   container NAME         image, account, rights, mounts and ports of a container
   logins                 the last logins
+  decoys                 who attacked the honeypots of this host in the last 24 hours. Logs with one JSON object
+                         on each line are named in /etc/kyuu/decoy-logs: an absolute path or a glob on each
+                         line (# for comments), or "keys PATH" for fake keys given away and "uses PATH" for
+                         their uses elsewhere. Never prints a body or the value of a key, a tag or a token
 EOF
 }
 
@@ -62,7 +79,7 @@ case "$ARG" in
 esac
 
 case "$LOOK" in
-    processes|connections|logins)
+    processes|connections|logins|decoys)
         [ -z "$ARG" ] || refuse "$LOOK takes no argument"
         ;;
     process)
@@ -153,6 +170,345 @@ connections() {
             if (++n <= max) print "row|" $1 "|" $2 "|" $5 "|" $6 "|" who "|" id
         }
         END { if (n > max) print "more|" n - max }'
+}
+
+# owner_only PATH: whether nobody but the owner of the host can change this file or directory.
+owner_only() {
+    [ ! -L "$1" ] || return 1
+    # shellcheck disable=SC2012 # the options of stat differ between systems
+    ls -ldn -- "$1" 2>/dev/null | awk -v owner="$DECOY_OWNER" '
+        NR == 1 { ok = $3 == owner && substr($1, 6, 1) != "w" && substr($1, 9, 1) != "w" }
+        END { exit !ok }'
+}
+
+# decoy_named KIND: the paths or globs of this kind ("log", "keys" or "uses") in the list, one on each line. "keys" and
+# "uses" lines do not begin with "/", so a look script of an older version skips them.
+decoy_named() {
+    tr -d '\r' < "$DECOY_LIST" | awk -v kind="$1" '
+        {
+            sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "")
+            if (kind != "log" && !sub("^" kind "[ \t]+", "")) next
+            if (substr($0, 1, 1) == "/") print
+        }'
+}
+
+# decoy_logs KIND: the logs of this kind that the list names, the one that changed last first. A honeypot that was taken
+# over can put a link in the place of its log, so links are named and not followed.
+decoy_logs() {
+    dl_kind="$1"
+    dl_list=$(decoy_named "$dl_kind")
+    (
+        # Names can have spaces, so only the end of a line separates them.
+        IFS='
+'
+        set +f
+        # shellcheck disable=SC2086 # the globs of the list
+        set -- $dl_list
+        set -f
+        dl_links=0
+        for dl_file in "$@"; do
+            shift
+            case "$dl_file" in *"$IFS"*) continue ;; esac
+            if [ -L "$dl_file" ]; then
+                dl_links=$((dl_links + 1))
+                if [ "$dl_links" -le 5 ]; then unread "$(clean "$dl_file")" link >&3; fi
+            elif [ -f "$dl_file" ] && [ -r "$dl_file" ]; then
+                set -- "$@" "$dl_file"
+            fi
+        done
+        # shellcheck disable=SC2012 # find does not sort
+        if [ "$#" -gt 0 ]; then ls -1dt -- "$@" 2>/dev/null | awk '!seen[$0]++'; fi
+    ) | while IFS= read -r dl_file && [ "${dl_links:=0}" -lt 5 ]; do
+        # Keys count from any day, so a list of keys that did not change is read, too.
+        if [ "$dl_kind" != "keys" ] && [ -z "$(find "$dl_file" -prune -type f -mtime -1 2>/dev/null)" ]; then break; fi
+        dl_dir="${dl_file%/*}"
+        if [ "$(CDPATH='' cd -P -- "$dl_dir/" 2>/dev/null && pwd -P)" = "${dl_dir:-/}" ]; then
+            printf '%s\n' "$dl_file"
+        else
+            dl_links=$((dl_links + 1))
+            unread "$(clean "$dl_file")" link >&3
+        fi
+    done | head -n $((DECOY_FILES + 1))
+}
+
+# decoy_lines FILES FILE_BYTES ALL_BYTES SECONDS: the end of each of these logs, within these byte and time limits.
+# "#file" begins a log, "#cut" says that this one begins earlier, and "#left" that something was left out.
+decoy_lines() {
+    [ -n "$1" ] || return 0
+    dl_number=$(printf '%s\n' "$1" | awk 'END { print NR }')
+    if [ "$dl_number" -gt "$DECOY_FILES" ]; then
+        echo "#left"
+        dl_number="$DECOY_FILES"
+    fi
+    dl_bytes="$3"
+    dl_end=$(($(date +%s) + $4))
+    printf '%s\n' "$1" | while IFS= read -r dl_file && [ "$dl_number" -gt 0 ]; do
+        # What a short log does not need is for those after it.
+        dl_most=$((dl_bytes / dl_number))
+        dl_number=$((dl_number - 1))
+        if [ "$dl_most" -gt "$2" ]; then dl_most="$2"; fi
+        dl_time=$((dl_end - $(date +%s)))
+        if [ "$dl_time" -le 0 ]; then echo "#left"; break; fi
+        if [ -L "$dl_file" ] || [ ! -f "$dl_file" ]; then continue; fi
+        # shellcheck disable=SC2012 # the options of stat differ between systems
+        dl_size=$(ls -ldn -- "$dl_file" 2>/dev/null | awk 'NR == 1 { print $5 + 0 }')
+        echo "#file"
+        if [ "${dl_size:-0}" -gt "$dl_most" ]; then
+            echo "#cut"
+            limited "$dl_time" nice -n 19 tail -c "$dl_most" "$dl_file" | sed 1d # the first line lacks its beginning
+            dl_bytes=$((dl_bytes - dl_most))
+        else
+            limited "$dl_time" nice -n 19 head -c "$dl_most" "$dl_file"
+            dl_bytes=$((dl_bytes - ${dl_size:-0}))
+        fi
+        echo
+    done
+    # A log that took all the time was not read to its end.
+    if [ "$(date +%s)" -ge "$dl_end" ]; then echo "#left"; fi
+}
+
+# decoy_records MODE NOW: the records of decoy_lines in mode "logs", "keys" or "uses", with one set of awk functions.
+# Attackers wrote what is in them. A quote inside a JSON string is escaped, so between the quotes that are left stand
+# names and values, and only names at the top level count. The value of a key, a tag or a token is never printed.
+decoy_records() {
+    nice -n 19 awk -v mode="$1" -v now="$2" -v max_known=5000 -v max_sources=50000 '
+    function cleaned(text, most) {
+        if (index(text, "\\u00")) { gsub(/\\u0026/, "\\&", text); gsub(/\\u003[cC]/, "<", text); gsub(/\\u003[eE]/, ">", text) }
+        gsub(/[|\001-\037\177]/, "_", text)
+        return substr(text, 1, most)
+    }
+
+    # address(text): the address in it, or "". Some programs write the port behind it.
+    function address(text,   n, i, p, a) {
+        if (text in good) return good[text]
+        if (length(text) > 60) return ""
+        a = tolower(text)
+        if (a ~ /^\[[0-9a-f:.]+\]:[0-9]+$/) { sub(/^\[/, "", a); sub(/\]:[0-9]+$/, "", a) }
+        else if (a ~ /^[0-9.]+:[0-9]+$/) sub(/:[0-9]+$/, "", a)
+        if (a ~ /^::ffff:[0-9]+\./) a = substr(a, 8)
+        if (a ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+            split(a, p, ".")
+            for (i = 1; i <= 4; i++) if (length(p[i]) > 3 || p[i] + 0 > 255 || p[i] ~ /^0./) return ""
+        } else {
+            if (a !~ /^[0-9a-f:]+$/ || a ~ /:::/ || a ~ /::.*::/ || a ~ /^:[^:]/ || a ~ /[^:]:$/) return ""
+            n = split(a, p, ":")
+            if (n < 3 || n > 9 || (n != 8 && a !~ /::/)) return ""
+            for (i = 1; i <= n; i++) if (length(p[i]) > 4) return ""
+        }
+        if (known < max_known) good[text] = a
+        return a
+    }
+
+    # seconds(text): the time since 1970, or 0. Not every awk has mktime.
+    function seconds(text,   y, m, at, zone, east) {
+        if (text ~ /^[0-9]+$/ || text ~ /^[0-9]+\.[0-9]+$/) {
+            at = text + 0
+            while (at > 100000000000) at /= 1000 # milliseconds and finer
+            return int(at)
+        }
+        if (text !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/) return 0
+        if (substr(text, 1, 10) != last_day) {
+            last_day = substr(text, 1, 10); y = substr(text, 1, 4) + 0; m = substr(text, 6, 2) + 0
+            if (m <= 2) { y--; m += 12 }
+            last_midnight = 86400 * (365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + substr(text, 9, 2) - 719469)
+        }
+        at = last_midnight + substr(text, 12, 2) * 3600 + substr(text, 15, 2) * 60 + substr(text, 18, 2)
+        zone = substr(text, 20); sub(/^\.[0-9]*/, "", zone)
+        if (zone ~ /^[+-][0-9][0-9]:?[0-9][0-9]$/) {
+            east = substr(zone, 2, 2) * 3600 + substr(zone, length(zone) - 1) * 60
+            at += substr(zone, 1, 1) == "-" ? east : -east
+        }
+        return at
+    }
+    function iso(at,   s, z, era, d, y, m) {
+        z = int(at / 86400); s = at - z * 86400; z += 719468
+        era = int(z / 146097); d = z - era * 146097
+        y = int((d - int(d / 1460) + int(d / 36524) - int(d / 146096)) / 365)
+        d -= 365 * y + int(y / 4) - int(y / 100)
+        m = int((5 * d + 2) / 153); d -= int((153 * m + 2) / 5) - 1
+        m += m < 10 ? 3 : -9; y += era * 400 + (m <= 2)
+        return sprintf("%04d-%02d-%02dT%02d:%02d:%02dZ", y, m, d, int(s / 3600), int(s % 3600 / 60), s % 60)
+    }
+
+    # read_record(line): puts the values of the wanted names into V and the tags into TAG. Returns 0 when it is no record.
+    function read_record(line,   n, i, s, t, last, depth, name, in_tags, part) {
+        split("", V); tags = 0
+        if (index(line, "\\")) { gsub(/\\\\/, "/", line); gsub(/\\"/, "\047", line) }
+        n = split(line, part, "\"")
+        if (n % 2 == 0) return 0 # a string has no end
+        # The odd parts stand between the strings, which are the even ones.
+        for (i = 1; i <= n; i += 2) {
+            s = part[i]
+            if (s == ":" || s == ": ") last = ":"
+            else if (s == "," || s == ", ") last = ","
+            else {
+                gsub(/[ \t\r]+/, "", s)
+                if (index(s, "}{")) return 0 # two records
+                if (depth == 1 && (name in want) && !(name in V) && match(s, /^:[0-9][0-9.]*[,}]/)) V[name] = substr(s, 2, RLENGTH - 2)
+                last = substr(s, length(s))
+                t = s; depth += gsub(/[[{]/, "", t) - gsub(/[]}]/, "", t)
+                if (depth < 1 && i < n) return 0
+                if (depth < 2) in_tags = 0
+                else if (s == ":[" && depth == 2 && name == "tags") in_tags = 1
+            }
+            if (i == n) break
+            if (depth == 2 && in_tags) { if (tags < 8) TAG[++tags] = part[i + 1] }
+            else if (depth != 1) continue
+            else if (last != ":") name = part[i + 1]
+            else if ((name in want) && !(name in V)) V[name] = part[i + 1]
+        }
+        return depth == 0
+    }
+    function first_of(a, b, c, d, e) { return (a in V) ? V[a] : (b in V) ? V[b] : (c in V) ? V[c] : (d in V) ? V[d] : (e in V) ? V[e] : "" }
+
+    # with(list, word): the list with one more word, unless it is there or there is no room. gawk 5.3 breaks off when it
+    # gets an element that has no value yet, so the callers put "" behind it.
+    function with(list, word) {
+        if (word == "" || index(" " list " ", " " word " ") || length(list) + length(word) > 230) return list
+        return list == "" ? word : list " " word
+    }
+    function note_name(who, name, room,   more) {
+        if (!room) room = 8
+        if (kinds[who] >= room) return
+        name = cleaned(name, 40); gsub(/ /, "_", name)
+        more = with(names[who] "", name)
+        if (more != names[who] "") { names[who] = more; kinds[who]++ }
+    }
+    function hours_of(who,   h, out) {
+        for (h = 0; h < 24; h++) out = out (h ? "," : "") hours[who, h] + 0
+        return out
+    }
+
+    BEGIN {
+        if (mode == "keys") {
+            n = split("ts timestamp time @timestamp key canary token id", w, " ")
+        } else if (mode == "uses") {
+            n = split("ts timestamp time @timestamp ip src_ip src_host remote_addr port dst_port dest_port local_port tag canary token key initiator_pub chan service protocol event kind", w, " ")
+        } else {
+            n = split("ts timestamp time @timestamp ip src_ip src_host remote_addr port dst_port dest_port local_port method path eventid event kind", w, " ")
+        }
+        for (i = 1; i <= n; i++) want[w[i]] = 1
+        from = now - now % 3600 - 23 * 3600
+        day_from = now - 86400
+    }
+    /^#file/ { files++; earlier = 0; next }
+    /^#cut/ { if (mode == "logs") earlier = 1; else cut = 1; next }
+    /^#left/ { cut = 1; next }
+    /^[ \t\r]*$/ { next }
+    mode == "logs" {
+        if ($0 !~ /^[ \t]*[{]/ || !read_record($0)) { odd++; next }
+        at = seconds(first_of("ts", "timestamp", "time", "@timestamp"))
+        who = address(first_of("ip", "src_ip", "src_host", "remote_addr"))
+        if (at <= 0 || at > now + 300 || who == "") { odd++; next }
+        # What a long log has further up is missing only when it is of the last 24 hours, too.
+        if (earlier) { earlier = 0; if (at >= from) cut = 1 }
+        if (at < from) next
+
+        h = int((at - from) / 3600); if (h > 23) h = 23
+        records++; hours["", h]++
+        # The host can be small, so what is kept about the sources has a limit.
+        if (!(who in count)) {
+            if (sources >= max_sources) { cut = 1; next }
+            sources++; count[who] = 0
+            if (known < max_known) { known++; first[who] = last_at[who] = at }
+        }
+        if (!(who in first)) next
+        count[who]++
+        hours[who, h]++
+        if (at < first[who]) first[who] = at
+        if (at > last_at[who]) last_at[who] = at
+
+        port = first_of("port", "dst_port", "dest_port", "local_port")
+        if (port ~ /^[0-9]+$/ && port + 0 > 0 && port + 0 < 65536 && length(ports[who]) < 40) ports[who] = with(ports[who] "", port + 0)
+        event = first_of("eventid", "event", "kind", "")
+        for (i = 1; i <= tags; i++) note_name(who, TAG[i])
+        if (!tags) note_name(who, event)
+        if (samples[who] < 5) {
+            asked = ("path" in V) && V["path"] != "" ? (("method" in V) ? substr(V["method"], 1, 16) " " : "") V["path"] : event
+            asked = cleaned(asked, 120)
+            alike = asked; sub(/[?].*/, "", alike)
+            if (alike != "" && !((who, alike) in had)) { had[who, alike] = 1; sample[who, ++samples[who]] = asked }
+        }
+    }
+    mode == "keys" {
+        if ($0 !~ /^[ \t]*[{]/ || !read_record($0)) next
+        at = seconds(first_of("ts", "timestamp", "time", "@timestamp"))
+        if (at <= 0 || at > now + 300) next
+        if (V["key"] == "" && V["canary"] == "" && V["token"] == "" && V["id"] == "") next
+        given++
+        if (at >= day_from) day++
+        if (at > last_key) last_key = at
+    }
+    mode == "uses" {
+        # Most of what comes to a listener has no fake key in it. This is cheaper than read_record.
+        if ($0 !~ /"(tag|canary|token|key|initiator_pub)"[ \t]*:[ \t]*("[^"]|[0-9])/) next
+        if ($0 !~ /^[ \t]*[{]/ || !read_record($0)) next
+        at = seconds(first_of("ts", "timestamp", "time", "@timestamp"))
+        who = address(first_of("ip", "src_ip", "src_host", "remote_addr"))
+        if (at <= 0 || at > now + 300 || who == "" || at < day_from) next
+        if (V["tag"] == "" && V["canary"] == "" && V["token"] == "" && V["key"] == "" && V["initiator_pub"] == "") next
+        records++
+        # The host can be small, so at most max_known addresses are kept, here as in the cache of address().
+        if (!(who in count)) {
+            if (sources >= max_known) { cut = 1; next }
+            sources++; known++; count[who] = 0
+            first[who] = last_at[who] = at
+        }
+        count[who]++
+        if (at < first[who]) first[who] = at
+        if (at > last_at[who]) last_at[who] = at
+
+        port = first_of("port", "dst_port", "dest_port", "local_port")
+        if (port ~ /^[0-9]+$/ && port + 0 > 0 && port + 0 < 65536 && length(ports[who]) < 40) ports[who] = with(ports[who] "", port + 0)
+        note_name(who, first_of("chan", "service", "protocol", "event", "kind"), 4)
+    }
+    # The numbers in front of the uses lines are for sort; decoy_table and decoy_use_table take them away.
+    END {
+        if (mode == "logs") {
+            print "0|7|0|from|" iso(from); print "0|6|0|files|" files + 0; print "0|5|0|records|" records + 0; print "0|4|0|sources|" sources + 0
+            print "0|3|0|odd|" odd + 0; print "0|2|0|cut|" cut + 0; print "0|1|0|hours|" hours_of("")
+            for (who in first) {
+                line = who "|" count[who] "|" iso(first[who]) "|" iso(last_at[who]) "|" ports[who] "|" names[who] "|" hours_of(who)
+                for (i = 1; i <= 5; i++) line = line "|" sample[who, i]
+                print "1|" kinds[who] + 0 "|" count[who] "|" line
+            }
+        } else if (mode == "keys") {
+            print "keys_given|" given + 0
+            print "keys_day|" day + 0
+            print "keys_last|" (last_key > 0 ? iso(last_key) : "")
+            print "keys_cut|" cut + 0
+        } else {
+            print "0|3|uses_records|" records + 0
+            print "0|2|uses_sources|" sources + 0
+            print "0|1|uses_cut|" cut + 0
+            for (who in count) {
+                print "1|" count[who] "|" who "|" count[who] "|" iso(first[who]) "|" iso(last_at[who]) "|" ports[who] "|" names[who]
+            }
+        }
+    }'
+}
+
+# decoy_table: the totals, then those who did the most different things, then the addresses of others.
+decoy_table() {
+    sort -t'|' -k1,1n -k2,2rn -k3,3rn -k4,4 | awk -v max=200 '
+        { rank = substr($0, 1, 1); for (i = 1; i <= 3; i++) $0 = substr($0, index($0, "|") + 1) }
+        rank == "0" { print; if (/^sources[|]/) all = substr($0, 9) + 0; next }
+        !n { print "columns|address|count|first|last|ports|names|hours|sample|sample|sample|sample|sample" }
+        n < max { n++; print "row|" $0; next }
+        lines < 170 {
+            others = others (others == "" ? "" : " ") substr($0, 1, index($0, "|") - 1)
+            if (length(others) > 195) { print "others|" others; others = ""; lines++ }
+        }
+        END { if (others != "") print "others|" others; if (all > n) print "more|" all - n }'
+}
+
+# decoy_use_table: the totals of key uses, then the 100 addresses that used fake keys most often, then how many remain.
+decoy_use_table() {
+    sort -t'|' -k1,1n -k2,2rn -k3,3 | awk -F'|' '
+        $1 == "0" { print $3 "|" $4; if ($3 == "uses_cut") print "columns|user|uses|first|last|ports|names"; next }
+        { total++ }
+        n < 100 { n++; print "row|" $3 "|" $4 "|" $5 "|" $6 "|" $7 "|" $8 }
+        END { if (total > n) print "more|" total - n }'
 }
 
 echo "===KYUU_LOOK:${LOOK}==="
@@ -353,13 +709,44 @@ added_rights|{{.HostConfig.CapAdd}}
     ;;
 
 logins)
+    known=""
     if command -v last >/dev/null 2>&1; then
+        known=1
         echo "columns|account|terminal|from|when"
         limited 10 last -w -i -n "$MAX_ROWS" | awk '
             NF < 5 || /^(wtmp|reboot|shutdown|runlevel)/ { next }
             { when = $4; for (i = 5; i <= NF; i++) when = when " " $i; gsub(/[|]/, "_", when); print "row|" $1 "|" $2 "|" $3 "|" when }'
+    fi
+    # Newer systems have no last, and it never shows who only ran a command or copied files.
+    if command -v journalctl >/dev/null 2>&1; then
+        known=1
+        echo "columns|account over ssh, 14 days|method|from|times|last"
+        limited 15 journalctl --no-pager -q -o short-iso --since "-14d" -t sshd -t sshd-session -g '^Accepted ' 2>/dev/null | awk '
+            { for (i = 3; i <= 5 && $i != "Accepted"; i++); if ($i != "Accepted" || $(i + 2) != "for" || $(i + 4) != "from") next
+              key = $(i + 3) "|" $(i + 1) "|" $(i + 5); if (key ~ /[|].*[|].*[|]/) next
+              times[key]++; last[key] = $1 }
+            END { for (key in times) print last[key] "|" key "|" times[key] }' | sort -r | awk -F'|' -v max="$MAX_ROWS" '
+            ++n <= max { print "row|" $2 "|" $3 "|" $4 "|" $5 "|" $1 }
+            END { if (n > max) print "more|" n - max }'
+    fi
+    [ -n "$known" ] || unread logins missing_tool
+    ;;
+
+decoys)
+    if [ ! -e "$DECOY_LIST" ] && [ ! -L "$DECOY_LIST" ]; then
+        unread decoys no_list
+    elif [ ! -f "$DECOY_LIST" ] || ! owner_only "$DECOY_LIST" || ! owner_only "${DECOY_LIST%/*}"; then
+        unread decoys unsafe_list
     else
-        unread logins missing_tool
+        exec 3>&1 # for what decoy_logs has to say besides the logs
+        now=$(date +%s)
+        decoy_lines "$(decoy_logs log)" "$DECOY_FILE_BYTES" "$DECOY_ALL_BYTES" "$DECOY_SECONDS" | decoy_records logs "$now" | decoy_table
+        if [ -n "$(decoy_named keys)" ]; then
+            decoy_lines "$(decoy_logs keys)" "$DECOY_KEY_BYTES" "$DECOY_KEY_BYTES" "$DECOY_KEY_SECONDS" | decoy_records keys "$now"
+        fi
+        if [ -n "$(decoy_named uses)" ]; then
+            decoy_lines "$(decoy_logs uses)" "$DECOY_USE_BYTES" "$DECOY_USE_BYTES" "$DECOY_USE_SECONDS" | decoy_records uses "$now" | decoy_use_table
+        fi
     fi
     ;;
 esac

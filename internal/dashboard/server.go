@@ -46,6 +46,8 @@ type Config struct {
 	Abuse                     AbuseDesk      // nil when this process prepares no reports
 	Servers                   ServerDesk     // nil when this process cannot change its servers
 	Cloudflare                CloudflareDesk // nil when this process cannot connect Cloudflare
+	Trust                     TrustDesk      // nil when this process cannot change its trusted keys
+	Upkeep                    UpkeepDesk     // nil when this process cannot keep itself in order
 	Sample                    bool           // the servers are those of kyuu demo
 	// Locked reports whether this process asks for the passphrase of the vault in its terminal, without which it cannot
 	// audit the servers in kyuu.yaml.
@@ -57,6 +59,10 @@ type Config struct {
 	OnUse func(netip.Addr)
 	// Command returns a KYUU command for the config file of this process, ready to paste into a shell.
 	Command func(args ...string) string
+	// Reverse asks the DNS for the names of an address. Without it, only the name of a server says at which provider it is.
+	Reverse func(ctx context.Context, ip string) ([]string, error)
+	// PicturesDir holds the pictures of home pages, as <site>.jpg.
+	PicturesDir string
 	// BoardURL overrides the public board.json URL in tests. Empty uses board.PublicURL.
 	BoardURL string
 }
@@ -74,6 +80,8 @@ type Server struct {
 	closeOnce   sync.Once
 	boardMu     sync.Mutex
 	boardCache  *cachedBoard
+	reverseMu   sync.Mutex
+	reverse     map[string]string // the provider of an address, empty until it is known
 }
 
 // NewServer validates configuration (including strict accent constraints) and constructs a Dashboard Server.
@@ -159,10 +167,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isWriteRoute(path string) bool {
-	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" || path == "/api/v1/cloudflare" || path == "/api/v1/board" {
+	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" || path == "/api/v1/cloudflare" || path == "/api/v1/board" || path == "/api/v1/trust" || path == "/api/v1/labels" {
 		return true
 	}
-	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/", "/api/v1/servers/", "/api/v1/cloudflare/"} {
+	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/", "/api/v1/servers/", "/api/v1/cloudflare/", "/api/v1/upkeep/"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
 		}
@@ -172,6 +180,7 @@ func isWriteRoute(path string) bool {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/assets/", s.handleAsset)
+	s.mux.HandleFunc("/api/v1/upkeep/", s.handleAPIUpkeep)
 
 	s.mux.HandleFunc("/api/v1/home", s.handleAPIHome)
 	s.mux.HandleFunc("/api/v1/board", s.handleAPIBoard)
@@ -185,6 +194,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/servers/", s.handleAPIServers)
 	s.mux.HandleFunc("/api/v1/cloudflare", s.handleAPICloudflare)
 	s.mux.HandleFunc("/api/v1/cloudflare/", s.handleAPICloudflare)
+	s.mux.HandleFunc("/api/v1/trust", s.handleAPITrust)
+	s.mux.HandleFunc("/api/v1/labels", s.handleAPILabel)
+	s.mux.HandleFunc("/api/v1/pictures/", s.handleAPIPicture)
 	s.mux.HandleFunc("/api/v1/overview", s.handleAPIOverview)
 	s.mux.HandleFunc("/api/v1/topology", s.handleAPITopology)
 	s.mux.HandleFunc("/api/v1/findings", s.handleAPIFindings)
@@ -206,9 +218,11 @@ func (s *Server) registerRoutes() {
 }
 
 var assetTypes = map[string]string{
-	".css": "text/css; charset=utf-8",
-	".js":  "application/javascript; charset=utf-8",
-	".png": "image/png",
+	".css":  "text/css; charset=utf-8",
+	".js":   "application/javascript; charset=utf-8",
+	".png":  "image/png",
+	".svg":  "image/svg+xml",
+	".webp": "image/webp",
 }
 
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {

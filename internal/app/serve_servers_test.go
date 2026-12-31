@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
@@ -72,7 +74,16 @@ func TestConsoleConnectsAServer(t *testing.T) {
 	if code, _ := s.post("servers", dashboard.ServerRequest{Host: "127.0.0.1", Port: 1}); code != http.StatusBadRequest {
 		t.Errorf("without a passphrase = %d", code)
 	}
-	code, setup := s.post("servers", dashboard.ServerRequest{Host: "127.0.0.1", Port: 1, Login: "admin", Passphrase: "typed-on-the-page"})
+	// The person logs in with a key of their own, which has no file with the public half.
+	own, err := generateSSHKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownFile := filepath.Join(home, "own key")
+	if err := os.WriteFile(ownFile, []byte(own.pem), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, setup := s.post("servers", dashboard.ServerRequest{Host: "127.0.0.1", Port: 1, Login: "admin", KeyFile: ownFile, Passphrase: "typed-on-the-page"})
 	if code != http.StatusOK || setup == nil || setup.Pending == nil {
 		t.Fatalf("POST /api/v1/servers = %d, %+v", code, setup)
 	}
@@ -101,6 +112,9 @@ func TestConsoleConnectsAServer(t *testing.T) {
 	}
 	if len(cfg.Targets) != 1 || cfg.Targets[0].Host != "127.0.0.1" || cfg.Targets[0].SSHPort != 1 || cfg.Targets[0].SSHUser != "kyuu-ro" {
 		t.Errorf("targets = %+v", cfg.Targets)
+	}
+	if got := cfg.Trust.TrustedSSHKeyFingerprints; len(got) != 1 || got[0] != ssh.FingerprintSHA256(own.public) {
+		t.Errorf("trusted keys = %q, want that of the person", got)
 	}
 	if known, _ := os.ReadFile(filepath.Join(home, ".ssh", "known_hosts")); !strings.HasPrefix(string(known), "[127.0.0.1]:1 ssh-ed25519 ") {
 		t.Errorf("known_hosts = %q", known)

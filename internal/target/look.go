@@ -22,6 +22,7 @@ import (
 const (
 	lookTimeout     = 60 * time.Second
 	lookMaxLines    = 400
+	decoysMaxLines  = 800 // 200 rows, up to 171 lines of further addresses, 100 rows of key uses, and the totals
 	lookMaxFieldLen = 240
 	lookEndMarker   = "===KYUU_LOOK_END==="
 	lookMissingMark = "===KYUU_LOOK_MISSING==="
@@ -62,7 +63,7 @@ type LookResult struct {
 var lookNames = map[string]bool{
 	"processes": true, "process": true, "connections": true, "service": true,
 	"log": true, "file": true, "dir": true, "changed": true, "package": true,
-	"container": true, "logins": true,
+	"container": true, "logins": true, lookDecoys: true,
 }
 
 // Validate applies the argument rules of kyuu-look.sh so a caller can never turn a look into a command or option.
@@ -80,7 +81,7 @@ func (r LookRequest) Validate() error {
 		}
 	}
 	switch r.Look {
-	case "processes", "connections", "logins":
+	case "processes", "connections", "logins", lookDecoys:
 		if arg != "" {
 			return fmt.Errorf("target: %s takes no argument", r.Look)
 		}
@@ -204,12 +205,16 @@ func runLocalLook(ctx context.Context, req LookRequest) (LookResult, error) {
 	return LookResult{}, parseErr
 }
 
-// parseLookOutput reads at most lookMaxLines lines and refuses output that never closes with the end marker.
+// parseLookOutput reads a limited number of lines and refuses output that never closes with the end marker.
 func parseLookOutput(req LookRequest, raw string) (LookResult, error) {
 	res := LookResult{Look: req.Look, Arg: req.Arg}
 	rest := raw
 	foundEnd := false
-	for i := 0; i < lookMaxLines && rest != ""; i++ {
+	most := lookMaxLines
+	if req.Look == lookDecoys {
+		most = decoysMaxLines
+	}
+	for i := 0; i < most && rest != ""; i++ {
 		var line string
 		line, rest, _ = strings.Cut(rest, "\n")
 		trimmed := strings.TrimSpace(line)

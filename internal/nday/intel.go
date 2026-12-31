@@ -33,6 +33,7 @@ type IntelDB struct {
 	byName  map[string][]int // indexes of vulns by the comparable name of a package
 	kev     map[string]kevRecord
 	epss    map[string]float64
+	scores  map[string]cveScore // of holes in kernels, by CVE
 
 	seedGeneratedAt string
 	kevReleased     string
@@ -58,6 +59,7 @@ type osvVulnerability struct {
 	} `json:"severity"`
 	Affected         []osvAffected   `json:"affected"`
 	DatabaseSpecific osvDatabaseSpec `json:"database_specific"`
+	Published        string          `json:"published,omitempty"`
 	Modified         string          `json:"modified,omitempty"`
 	Withdrawn        string          `json:"withdrawn,omitempty"`
 }
@@ -187,6 +189,7 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 
 	// Optional incremental sync overlays: the seed directory itself, then the writable sync directory.
 	var failedFeeds []core.SourceFailure
+	scores := map[string]cveScore{}
 	systems := map[string]bool{}
 	for _, overlay := range db.overlayDirsLocked() {
 		meta := readSyncMeta(filepath.Join(overlay, "sync_meta.json"))
@@ -210,6 +213,9 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 		load("epss", func(path string, required bool) error {
 			return loadEPSSFile(path, required, epssMap)
 		})
+		load("cve", func(path string, required bool) error {
+			return loadScoreFile(path, required, scores)
+		})
 	}
 
 	vulns := make([]osvVulnerability, 0, len(vulnOrder))
@@ -231,6 +237,7 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 	}
 	db.kev = kevMap
 	db.epss = epssMap
+	db.scores = scores
 	db.seedGeneratedAt = seedGenerated
 	db.kevReleased = kevReleased
 	db.failedFeeds = failedFeeds
@@ -374,9 +381,10 @@ type Package struct {
 	Ecosystem     string
 	Name          string
 	Version       string
-	Source        string // source package
-	SourceVersion string // its version, when it is not Version
-	Module        string // module stream the rpm belongs to, "nginx:1.26"
+	Source        string   // source package
+	SourceVersion string   // its version, when it is not Version
+	Module        string   // module stream the rpm belongs to, "nginx:1.26"
+	Patched       []string // holes that a patch closed, without another version
 }
 
 // MatchPackage returns the known holes in p, one for each CVE. FixedVersion is empty when the publisher of the
@@ -433,8 +441,16 @@ func (db *IntelDB) InspectPackage(p Package) (active, backported []core.VulnInte
 			if !seen {
 				order = append(order, id)
 			}
-			// A collective advisory repeats a hole with the version that fixes all of its holes: the record that is
-			// about fewer knows better. Among equals the last fix counts, the ones before were not complete.
+			// Of two records, the one without a fixed version is out of date: the lists of a distribution follow its
+			// advisories hours later. A collective advisory repeats a hole with the version that fixes all of its
+			// holes: the record that is about fewer knows better. Among equals the last fix counts, the ones before
+			// were not complete.
+			if waited := old.FixedVersion == ""; seen && waited != (v.FixedVersion == "") && !v.DistroBackported && !old.DistroBackported {
+				if waited {
+					known[id] = v
+				}
+				continue
+			}
 			if !seen || v.scope < old.scope || v.scope == old.scope &&
 				(old.DistroBackported && !v.DistroBackported || old.DistroBackported == v.DistroBackported &&
 					CompareEcosystemVersions(p.Ecosystem, "ECOSYSTEM", old.FixedVersion, v.FixedVersion) < 0) {
@@ -470,11 +486,18 @@ func (v osvVulnerability) immaterial(entries []affectedEntry) bool {
 }
 
 // Summarize returns the worst of the holes in p with the version that ends all of them, and the IDs of the holes, the
-// worst first. The order does not depend on EPSS, which changes every day.
-func (db *IntelDB) Summarize(p Package, holes []core.VulnIntel) (worst core.VulnIntel, ids []string) {
+// worst first. severity is what each of them means on the host, or nil when nobody can tell. The order does not depend on
+// EPSS, which changes every day.
+func (db *IntelDB) Summarize(p Package, holes []core.VulnIntel, severity func(core.VulnIntel) core.RiskLevel) (worst core.VulnIntel, ids []string) {
 	holes = slices.Clone(holes)
+	weight := func(v core.VulnIntel) int {
+		if severity == nil {
+			return 0
+		}
+		return severity(v).Weight()
+	}
 	slices.SortStableFunc(holes, func(a, b core.VulnIntel) int {
-		return cmp.Or(btoi(b.KEV)-btoi(a.KEV), cmp.Compare(b.CVSS, a.CVSS), strings.Compare(holeID(a), holeID(b)))
+		return cmp.Or(btoi(b.KEV)-btoi(a.KEV), weight(b)-weight(a), cmp.Compare(b.CVSS, a.CVSS), strings.Compare(holeID(a), holeID(b)))
 	})
 	highest := func(holes []core.VulnIntel, fixed string) string {
 		for _, v := range holes {
@@ -735,6 +758,9 @@ func (db *IntelDB) buildVulnIntel(v osvVulnerability, id string, p Package, fixe
 	_, isKEV := db.kev[id]
 
 	cvss, vector := v.DatabaseSpecific.CVSSScore, v.vector()
+	if s := db.scores[id]; s.Vector != "" {
+		cvss, vector = 0, s.Vector
+	}
 	if cvss <= 0 && vector != "" {
 		cvss = estimateCVSSFromVector(vector)
 	}
@@ -743,6 +769,8 @@ func (db *IntelDB) buildVulnIntel(v osvVulnerability, id string, p Package, fixe
 		cvss = advisorySeverity[word]
 	}
 	impact := parseImpactLevel(v.DatabaseSpecific.Impact, vector, cvss)
+
+	published, _ := time.Parse(time.RFC3339, v.Published)
 
 	aliases := append(append([]string(nil), v.Aliases...), v.Upstream...)
 	sort.Strings(aliases)
@@ -761,6 +789,7 @@ func (db *IntelDB) buildVulnIntel(v osvVulnerability, id string, p Package, fixe
 		InstalledVersion: p.Version,
 		FixedVersion:     fixedVer,
 		DistroBackported: backported,
+		Published:        published,
 	}
 }
 

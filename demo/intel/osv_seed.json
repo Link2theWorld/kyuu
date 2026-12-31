@@ -28,7 +28,11 @@
             {
               "type": "ECOSYSTEM",
               "events": [
-                { "introduced": "0" },
+                { "introduced": "1.606" },
+                { "fixed": "2.426.3" },
+                { "introduced": "2.427" },
+                { "fixed": "2.440.1" },
+                { "introduced": "2.441" },
                 { "fixed": "2.442" }
               ]
             }
@@ -44,7 +48,11 @@
             {
               "type": "ECOSYSTEM",
               "events": [
-                { "introduced": "0" },
+                { "introduced": "1.606" },
+                { "fixed": "2.426.3" },
+                { "introduced": "2.427" },
+                { "fixed": "2.440.1" },
+                { "introduced": "2.441" },
                 { "fixed": "2.442" }
               ]
             }
@@ -59,7 +67,11 @@
             {
               "type": "SEMVER",
               "events": [
-                { "introduced": "0" },
+                { "introduced": "1.606" },
+                { "fixed": "2.426.3" },
+                { "introduced": "2.427" },
+                { "fixed": "2.440.1" },
+                { "introduced": "2.441" },
                 { "fixed": "2.442" }
               ]
             }

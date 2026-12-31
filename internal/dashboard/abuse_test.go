@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,11 +19,13 @@ import (
 )
 
 type stubAbuseDesk struct {
-	state    dashboard.AbuseState
-	lastPrep dashboard.AbusePrepareRequest
-	lastMail dashboard.AbuseMailRequest
-	sentIDs  []int64
-	testRes  dashboard.AbuseMailTestResult
+	state     dashboard.AbuseState
+	lastPrep  dashboard.AbusePrepareRequest
+	lastMail  dashboard.AbuseMailRequest
+	sentIDs   []int64
+	testRes   dashboard.AbuseMailTestResult
+	letterErr error
+	letterN   int
 }
 
 func (s *stubAbuseDesk) State() dashboard.AbuseState { return s.state }
@@ -46,6 +49,11 @@ func (s *stubAbuseDesk) SaveMail(_ context.Context, req dashboard.AbuseMailReque
 	s.lastMail = req
 	return nil
 }
+func (s *stubAbuseDesk) SendTestLetter(_ context.Context, req dashboard.AbuseMailRequest) error {
+	s.letterN++
+	s.lastMail = req
+	return s.letterErr
+}
 
 // Abuse write routes require interactive mode, record to the audit ledger without leaking secrets,
 // and ignore any addresses smuggled by the browser.
@@ -66,7 +74,7 @@ func TestAbuseRoutesGuardMutationsAndSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/v1/abuse/prepare", "/api/v1/abuse/mail/test", "/api/v1/abuse/mail/save", "/api/v1/abuse/send"} {
+	for _, path := range []string{"/api/v1/abuse/prepare", "/api/v1/abuse/mail/test", "/api/v1/abuse/mail/letter", "/api/v1/abuse/mail/save", "/api/v1/abuse/send"} {
 		rec := httptest.NewRecorder()
 		req := newLoopbackRequest(http.MethodPost, path)
 		req.Body = http.NoBody
@@ -125,6 +133,18 @@ func TestAbuseRoutesGuardMutationsAndSecrets(t *testing.T) {
 	if saveRec.Code != http.StatusOK {
 		t.Fatalf("POST mail/save = %d: %s", saveRec.Code, saveRec.Body.String())
 	}
+	letterRec := post("/api/v1/abuse/mail/letter", map[string]any{
+		"name": "Ada", "from": "ada@gmail.com", "method": "smtp", "to": "other@example.org", "password": pw, "passphrase": pass, "lang": "en",
+	})
+	if letterRec.Code != http.StatusOK || desk.letterN != 1 || desk.lastMail.From != "ada@gmail.com" {
+		t.Fatalf("POST mail/letter = %d letterN=%d body=%s", letterRec.Code, desk.letterN, letterRec.Body)
+	}
+	desk.letterErr = &dashboard.CodedError{Code: dashboard.CodeBusy, Err: errors.New("letter already sent this minute")}
+	busyRec := post("/api/v1/abuse/mail/letter", map[string]any{"from": "ada@gmail.com", "method": "smtp", "password": pw})
+	if busyRec.Code != http.StatusConflict || !strings.Contains(busyRec.Body.String(), `"code":"busy"`) || strings.Contains(busyRec.Body.String(), pw) {
+		t.Fatalf("busy mail/letter = %d body=%s", busyRec.Code, busyRec.Body)
+	}
+	desk.letterErr = nil
 
 	for name, body := range map[string]string{"test": testRec.Body.String(), "save": saveRec.Body.String()} {
 		if strings.Contains(body, pw) || strings.Contains(body, pass) {
@@ -138,7 +158,8 @@ func TestAbuseRoutesGuardMutationsAndSecrets(t *testing.T) {
 	if strings.Contains(string(rawLedger), pw) || strings.Contains(string(rawLedger), pass) {
 		t.Fatalf("audit ledger leaked password or passphrase:\n%s", rawLedger)
 	}
-	if !strings.Contains(string(rawLedger), "dashboard.abuse.mail_test") || !strings.Contains(string(rawLedger), "dashboard.abuse.mail_save") {
+	if !strings.Contains(string(rawLedger), "dashboard.abuse.mail_test") || !strings.Contains(string(rawLedger), "dashboard.abuse.mail_save") ||
+		!strings.Contains(string(rawLedger), "dashboard.abuse.mail_letter") {
 		t.Errorf("audit ledger missing mail actions:\n%s", rawLedger)
 	}
 }
@@ -173,7 +194,7 @@ assert.ok(intrHTML.includes('data-report-event="intrusion:a1b2c3d4e5f6"'), 'miss
 assert.ok(intrHTML.includes('data-report-event="trap:ev-1"'), 'missing event row report button');
 const protHTML = await show(home, '#protection');
 assert.ok(protHTML.includes('data-report-event="attack:atk_0123456789ab"'), 'missing attack row report button');
-assert.ok(protHTML.includes('data-abuse="prepare"'), 'prepare button should show when records exist without logs');
+assert.ok((await show(home, '#protection/reports')).includes('data-abuse="prepare"'), 'prepare button should show when records exist without logs');
 
 // reportEvent is exported and opens the dialog with that event chosen.
 const { reportEvent, updateAbuse } = await import('./abuse.js');
@@ -212,11 +233,12 @@ const box = {
 };
 const { bindAbuse } = await import('./abuse.js');
 const posted = [];
-bindAbuse(box, {
+const abuseOps = {
   send: async (p, b) => { posted.push([p, b]); return home; },
   reload: async () => home,
-  words: (c) => c,
-});
+  words: (c) => 'reason:' + c,
+};
+bindAbuse(box, abuseOps);
 reportEvent(t, home, box, 'attack:atk_0123456789ab');
 home.abuse.working = 'prepare';
 home.abuse.step = 'write';
@@ -226,5 +248,30 @@ updateAbuse(t, home);
 const sendBtn = { dataset: { act: 'send-now' }, closest: (s) => (s === 'button' ? sendBtn : null) };
 for (const fn of listeners.click || []) await fn({ target: sendBtn });
 assert.deepEqual(posted, [['abuse/send', { ids: [7] }]]);
+
+// Test letter button appears after a passed mail check and reports where it went.
+reportEvent(t, home, box, 'attack:atk_0123456789ab');
+globalThis.answers = { '/api/v1/abuse/mail/test': { ready: true, smtp: 'smtp.example.org:587' } };
+const clickAct = async (act) => {
+  const btn = { dataset: { act }, closest: (s) => (s === 'button' ? btn : null) };
+  for (const fn of listeners.click || []) await fn({ target: btn });
+};
+await clickAct('to-mail');
+assert.ok(!box.innerHTML.includes('data-act="letter"'), 'letter button before mail check passed');
+await clickAct('test-mail');
+assert.ok(box.innerHTML.includes('Send one to yourself') && box.innerHTML.includes('data-act="letter"'), 'letter button missing after check: ' + box.innerHTML);
+let releaseLetter;
+abuseOps.send = (p, b) => {
+  posted.push([p, b]);
+  return new Promise((yes) => { releaseLetter = () => yes({ sent: true }); });
+};
+const letterBtn = { dataset: { act: 'letter' }, closest: (s) => (s === 'button' ? letterBtn : null) };
+const letterRun = (async () => { for (const fn of listeners.click || []) await fn({ target: letterBtn }); })();
+assert.ok(box.innerHTML.includes('disabled') && box.innerHTML.includes('Sending'), 'letter button not disabled while sending');
+releaseLetter();
+await letterRun;
+assert.equal(posted.at(-1)[0], 'abuse/mail/letter');
+assert.equal(posted.at(-1)[1].lang, 'en');
+assert.ok(box.innerHTML.includes('Sent. Look in ada@example.org'), 'sent line missing: ' + box.innerHTML);
 `)
 }

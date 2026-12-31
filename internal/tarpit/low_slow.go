@@ -306,7 +306,7 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe, productionLogs b
 		hasJWTAlgNone     bool
 		captchaHits       int
 		authPosts         int
-		authRejects       int
+		quickRejects      int // forms turned down that came sooner after a captcha than people type
 		captchaFirst      time.Time
 		captchaLast       time.Time
 		interleavedCA     bool
@@ -388,8 +388,8 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe, productionLogs b
 		}
 		if ev.isAuthPost {
 			authPosts++
-			if isRejectedStatus(ev.statusReturned) {
-				authRejects++
+			if isRejectedStatus(ev.statusReturned) && sawCaptcha && ev.ts.Sub(captchaLast) < captchaTypingTime {
+				quickRejects++
 			}
 			if sawCaptcha {
 				sawAuthAfterC = true
@@ -498,7 +498,7 @@ func evaluateLongHorizonBehavior(longEvents []longHorizonProbe, productionLogs b
 
 	// 7. captcha_ocr_burst: >= 3 /captcha GETs interleaved with >= 2 auth POSTs in a tight burst (<= 15m, or >= 5 hits).
 	captchaSpan := captchaLast.Sub(captchaFirst)
-	if productionLogs && len(sigs) == 0 && (captchaHits < captchaSiteMinHits || authRejects < captchaSiteMinRejects) {
+	if productionLogs && len(sigs) == 0 && (captchaHits < captchaSiteMinHits || quickRejects < captchaSiteMinRejects) {
 		captchaHits = 0
 	}
 	if captchaHits >= captchaBurstMinCaptchaHits && authPosts >= captchaBurstMinAuthPosts &&
