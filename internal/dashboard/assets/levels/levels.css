@@ -15,6 +15,7 @@ body { overflow-x: clip; }
 .g-link:hover { background: var(--hover); }
 #page { flex: 1; display: flex; flex-direction: column; }
 #page > section { flex: 1; }
+#page > .own { flex: none; }
 #page:focus-visible, .bubble:focus-visible { outline: none; }
 #page h1 { font-weight: 700; line-height: 1.2; }
 .choices { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; }
@@ -51,7 +52,7 @@ body { overflow-x: clip; }
 .hat.wizard { left: 44%; top: -13%; } .hat.crown { left: 47%; top: -13%; width: 42%; }
 
 /* First visit */
-[data-screen="start"] .logo { margin-right: auto; }
+:is([data-screen="start"], [data-screen="stop"]) .logo { margin-right: auto; }
 .poster { position: relative; display: grid; place-items: center; overflow: hidden; margin-bottom: 26px; border-radius: 34px; background: var(--night); color: #fff; isolation: isolate; }
 .poster .view { position: absolute; z-index: -2; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 100%; }
 .poster::before { content: ""; position: absolute; z-index: -1; inset: 0; background: linear-gradient(rgb(20 26 48 / 78%), rgb(20 26 48 / 62%) 55%, rgb(20 26 48 / 12%)); }

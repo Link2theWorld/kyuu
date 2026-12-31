@@ -288,6 +288,7 @@ import { plain } from "./stage.js";
         await goes(hash, "stop");
         check(get('#page a[href="/#intrusions"]') && get("#page").innerText.includes(d.intrusions[0].host), "the way to the intrusion");
         check(!get(".town, .bird, .coon, .game, .poster, .tabs, .purse, dialog[open]"), "a piece of the game next to an intrusion");
+        check(get("#page .btn").offsetHeight < 80 && innerWidth - get("#top").lastElementChild.getBoundingClientRect().right < 140, "the layout of the intrusion page");
       }
       root.dataset.review ||= "passed";
       return;
@@ -385,8 +386,8 @@ import { noteCopy } from "./notes.js";
     check(root.dataset.theme === (query.get("theme") || "light"), "theme");
     check(root.lang.startsWith(query.get("lang")), "language " + root.lang);
     const logo = get(".brand img.mark.beat");
-    await logo.decode();
-    check(logo.naturalWidth > 0, "logo");
+    // Not logo.decode(): virtual time runs out while a slow machine still decodes.
+    await until(() => logo.complete && logo.naturalWidth > 0, "logo");
     check(getComputedStyle(logo).animationName === "beat" || matchMedia("(prefers-reduced-motion: reduce)").matches, "heartbeat");
 
     for (const { id } of LANGS) {
