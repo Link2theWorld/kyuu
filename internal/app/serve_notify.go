@@ -284,7 +284,11 @@ func (u *upkeeper) SetNotify(ctx context.Context, req dashboard.NotifyRequest) e
 		return err
 	}
 	all.MinimalDetail = u.cfg.Notifiers.MinimalDetail // as for the other channels, until serve starts again
-	return u.own.set(ch, secret, all)
+	if err := u.own.set(ch, secret, all); err != nil {
+		return err
+	}
+	u.st.AlertsGetThrough(true) // as the trial did: the alerts that wait for a channel go to this one soon
+	return nil
 }
 
 // endNotify stops the messages at once, whatever happens to the file.

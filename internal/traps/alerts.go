@@ -166,5 +166,8 @@ func (r *Receiver) deliver(ctx context.Context, to []core.Notifier, alert core.I
 		})
 	}
 	wg.Wait()
+	if r.cfg.Store != nil {
+		r.cfg.Store.AlertsGetThrough(took.Load())
+	}
 	return took.Load()
 }

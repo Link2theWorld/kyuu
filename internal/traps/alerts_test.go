@@ -166,6 +166,16 @@ func TestAnAlertIsNotSentForEver(t *testing.T) {
 		}
 
 		p.set(true)
+		use("203.0.113.4")
+		pass(8 * time.Hour)
+		p.set(false)
+		st.AlertsGetThrough(true) // the owner has set a channel that works
+		pass(25 * time.Minute)
+		if got := p.take(); !slices.Equal(got, []string{"203.0.113.4"}) {
+			t.Errorf("soon after a new channel: %q", got)
+		}
+
+		p.set(true)
 		use("203.0.113.3")
 		pass(time.Hour)
 		p.set(false)
