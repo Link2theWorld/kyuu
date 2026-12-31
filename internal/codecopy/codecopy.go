@@ -40,8 +40,15 @@ const (
 	orElse = `\|\||\?\?|\?:|\bor\b`
 	fours  = `[a-z]{4}(?:[ \x{a0}][a-z]{4}){3}`
 
-	connects = `\b(?:mysqli?_p?connect|mysqli_real_connect|new\s+\\?(?:mysqli|pdo)|(?:pg|oci|odbc)_p?connect|ftp_login|imap_open|ldap_bind|ssh2_auth_password|(?:pymysql|pymssql|mysqldb|psycopg2?)\.connect)\s*\(`
-	signsIn  = `(?:(?:->|::|\.)(?:login|auth)|\b(?:smtp\.(?:plainauth|start)|yagmail\.smtp)|\b(?:PasswordAuthentication|NetworkCredential|\w*basic_?auth))\s*\(`
+	connects = `\b(?:mysqli?_p?connect|mysqli_real_connect|new\s+\\?(?:mysqli|pdo)|(?:pg|oci|odbc)_p?connect|ftp_login|imap_open|ldap_bind|ssh2_auth_password|\w+->real_connect|(?:pymysql|pymssql|mysqldb|psycopg2?)\.connect)\s*\(`
+	// What auth() without a value gives is not the call that takes the password: the one after it is.
+	signsIn = `(?:(?:\bauth(?:\(\))?)?(?:->|::|\.)(?:login|auth)(?:\s*\(\s*\)\s*(?:->|::|\.)\w+)?|\b(?:smtp\.(?:plainauth|start)|yagmail\.smtp)|\b(?:PasswordAuthentication|NetworkCredential|\w*basic_?auth|\w+AndPassword))\s*\(`
+
+	services = `google|github|gitlab|bitbucket|facebook|twitter|x|apple|microsoft|azure|linkedin|discord|slack|twitch|spotify|wechat|weixin|qq|weibo|alipay|dingtalk|feishu|line|kakao|naver`
+	guards   = `web|api|admin|user|member|customer`
+
+	// How long a password has to be.
+	number = `(?:\d{1,3}|\{+\w+\}+|:(?:min|max)|%d)`
 )
 
 var (
@@ -71,20 +78,26 @@ var (
 		regexp.MustCompile(`(?i)<[\w:-]*(?:passw(?:or)?d|passwd|pwd|secret|token|api[-_]?key)[\w-]*>\s*([^<\s][^<]{3,})</`),
 	}
 	// A call that takes a password, with a text in it. Those of the second kind often take a function instead.
-	login = regexp.MustCompile(`(?i)` + connects + `.*(["'][^"'$]*["']|'[^']+')|` + signsIn + `(?:[^{"']|""|'')*["'][^"']|\bgetConnection\s*\([^{,]*,[^{]*["'][^"']|\bauth\s*=\s*\(\s*["'][^"']`)
+	login = regexp.MustCompile(`(?i)` + connects + `.*(["'][^"'$]*["']|'[^']+')|` + signsIn + `(?:[^{"']|""|'')*["'][^"']|\bgetConnection\s*\([^{,]*,[^{]*["'][^"']`)
 	calls = regexp.MustCompile(`(?i)` + connects + `|` + signsIn + `|\bgetConnection\s*\(`)
+	// A button that signs in with another service, and the part of a site that a person gets into, have no password.
+	plainLogin = regexp.MustCompile(`(?i)^(?:(?:auth(?:\(\))?)?(?:->|::|\.)login\s*\(\s*["'](?:(?:` + services + `)["']\s*(?:,\s*\{[^{}]*\}\s*)?|(?:` + guards + `)["']\s*)|auth(?:\(\))?(?:->|::)login\s*\(\s*\$[\w>()-]+\s*,\s*["'](?:` + guards + `)["']\s*)\)$`)
 	// The end of a line after which the value of a password comes.
 	waits = regexp.MustCompile("(?i)(?:pass|psw|pw|secret|mnemonic|phrase|token|api[-_]?key)[\\w-]*[\"'`\\])]*\\s*(?::=|=>|" + orElse + "|[:=(,])(?:[^\"'`,;]*(?:" + orElse + "|\\((?:\\s*[\"'][^\"']*[\"']\\s*,)?))?\\s*$")
 	// What its form gives away: a password in an address, in a header or in a command, and the address of a webhook.
 	forms = []*regexp.Regexp{
-		regexp.MustCompile("(?i)[;\"'?&](password|pwd)\\s*=\\s*[^;\"'&\\s{$<%]{4,}|[\"'][\\w.-]+:[^\\s:@\"'/{$]{4,}@(tcp|unix)\\(|[a-z]://[^\\s\"'`<>:@/]*:[^\\s\"'`<>@${][^\\s\"'`<>@]*@|[?&;]([\\w-]*(token|secret|sign|signature)|(api_?|access_?)?key)=[\\w.%-]{16,}"),
+		regexp.MustCompile("(?i)[;\"'?&](password|pwd)\\s*=\\s*[^;\"'&\\s{$<%]{4,}|=[^\\s\"',;()]+\\s+(password|pwd)=[^\\s\"',;(){$<%]{4,}|[\"'][\\w.-]+:[^\\s:@\"'/{$]{4,}@(tcp|unix)\\(|[a-z]://[^\\s\"'`<>:@/]*:[^\\s\"'`<>@${][^\\s\"'`<>@]*@|[?&;]([\\w-]*(token|secret|sign|signature)|(api_?|access_?)?key)=[\\w.%-]{16,}"),
 		regexp.MustCompile("(?i)authorization[\"'`\\]]*\\s*(=>|[:=,])\\s*[\"'`]?(basic|bearer|token)\\s+[^\\s\"'`$<{%]{6,}|[\"'`]x-[a-z-]*(key|token)\\s*:\\s*[^\\s\"'`$<{%]{8,}"),
 		// A page about hooks is none: its address has words where a webhook has a key.
 		regexp.MustCompile(`(?i)https?:/[^\s"'<>]*((webhook|[/._]hooks?[/.?]|/bot\d)[^\s"'<>]*[a-z0-9_-]{20,}|hook[^\s"'<>]*([a-z0-9_]{16,}|[0-9a-f]{8}-[0-9a-f]{4}-))`),
 		regexp.MustCompile(`\bsshpass\s+-p\s*["']?[^\s"'$]|\bmysql(dump|admin)?\s(.*\s)?-p["']?[^\s"'$]|\b(curl|lftp|wget)\s(.*\s)?-u\s*["']?[^\s"':,$]+[:,][^\s"'$]`),
+		regexp.MustCompile(`(?i)\bauth\s*=\s*\(\s*["'][^"']`),
 	}
 	// The password that Google makes for a program, with spaces as its page shows them.
 	google = regexp.MustCompile("[\"'`]" + fours + "[\"'`]|[:=：]\\s*" + fours + `\s*($|-->|\*/)`)
+	// Four such words can also be a text of the page, when nothing in the line is about mail.
+	pageText = regexp.MustCompile("(?i)(?:content|alt|title|label|placeholder|description|keywords|summary|caption|heading|subtitle|tagline|slogan)[\"']?\\s*[:=]\\s*[\"'`]?" + fours + "\\b")
+	forMail  = regexp.MustCompile(`(?i)pass|pwd|secret|mail|smtp|密码|密碼|授权码|授權碼`)
 	// In a comment or a text a password stands without quotes.
 	remark = regexp.MustCompile(`(?:^|[^:])//|/\*|<!--|^\s*(?:\*|#|--|;)`)
 	prose  = regexp.MustCompile(`(?i)\.(md|mdx|markdown|rst|adoc|txt)$`)
@@ -92,7 +105,21 @@ var (
 	// One of these is in every line that the forms above match, but for that of Google. Most lines have none.
 	hints = strings.Fields("pass psw pw mima secret token key credential bearer auth sign mnemonic phrase login connect mysql pdo smtp imap_open ldap_bind :// @tcp( @unix( curl lftp wget 密码 密碼 口令 授权码 授權碼 パスワード 비밀번호 암호")
 	// Values that are no secret: words of a language, and what a program puts there when it runs.
-	noValue  = regexp.MustCompile("(?i)^([\"'`]?(true|false|null|nil|none|undefined|required|optional|string|text|boolean|password|passwd|passed|pass)[\"'`,;)]*$|[\"'`]?(\\$\\{|\\{\\{|<%|%[a-z(]|\\$[a-z_]+[\"'`]?$)|[$<{@%*]|[\\w.]+\\(|(process|os|env|config|cfg|this|self|req|request|form|props|settings|app|import|params|input|options|opts)[.\\[])")
+	noValue = regexp.MustCompile("(?i)^([\"'`]?(true|false|null|nil|none|undefined|required|optional|string|text|boolean|password|passwd|passed|pass)[\"'`,;)]*$|[\"'`]?(\\$\\{|\\{\\{|<%|%[a-z(]|\\$[a-z_]+[\"'`]?$)|[$<{@%*]|[\\w.]+\\(|(process|os|env|config|cfg|this|self|req|request|form|props|settings|app|import|params|input|options|opts)[.\\[])")
+	// Texts of a page about passwords, and what in one of them may be in ASCII.
+	cjkLabel = regexp.MustCompile(`密码|密碼|口令|输入|輸入|不能|必须|必須|至少|为空|為空|一致|错误|錯誤|忘记|忘記|请|請|填|长度|長度|字符|字元|登录|登入|重置|设置|パスワード|入力|文字|ください|비밀번호|암호|입력|세요`)
+	cjkNames = regexp.MustCompile(`[A-Za-z]+\s?(?:密码|密碼|口令|授权码|授權碼|令牌|密钥|パスワード|비밀번호|암호)|\.{3,}`)
+	lengths  = regexp.MustCompile(`(?i)(?:` + number + `\s?(?:[-–~～〜至到]|to|and)\s?)?` + number + `\+?\s?(?:characters|letters|digits|numbers|symbols|位|个|個|字|文字|桁|자|글자)`)
+	ascii    = regexp.MustCompile(`[!-~]{3,}`)
+	label    = regexp.MustCompile(`^\(?([a-z'-]+)\)?(?:\.{3}|[.,!?:…])?$`)
+	button   = regexp.MustCompile("(?i)(?:show|hide|toggle|forgot|reset|change|confirm|update)[-_]?passw(?:or)?d[\"'`\\]]*\\s*(?::|=>?)\\s*[\"'`](?:show|hide|forgot|reset|change|confirm|update|save)[?.…]?[\"'`]$")
+	topics   = strings.Fields("password passwords passcode passphrase characters credentials")
+	labels   = strings.Fields(`a account again all an and any are as at be been below between blank both by can can't cannot case change changed character check
+		choose click confirm confirmation contain contains continue correct create current different digit do does doesn't don't email emailed empty enter
+		entered field for forget forgot forgotten from has have here hide if in incorrect invalid is it keep least leave letter link long longer lost
+		lowercase match matches matching minimum missing more must need needed needs new not number of old on one only optional or our please provided
+		re-enter reenter remember repeat required reset retype same save sent set short should show special strength strong successfully symbol than that
+		the their them these this to too twice two type update updated uppercase use username was we weak were will with wrong you your`)
 	settings = regexp.MustCompile(`(?i)(^|/)[^./]*$|\.(ya?ml|ini|conf|cfg|cnf|config|properties|toml|txt|xml|sh|bash|zsh|bat|cmd)$`)
 	random   = regexp.MustCompile("[\"'`=: ]([A-Za-z0-9+/_.-]{32,}={0,2})([\"'`,;\\s]|$)")
 	digits   = regexp.MustCompile(`[0-9].*[0-9].*[0-9]`)
@@ -305,7 +332,11 @@ func mask(name string, raw []byte) ([]byte, int) {
 				break
 			}
 		}
-		if end := callEnds(lines, i); end > i && login.MatchString(strings.Join(lines[i:end+1], " ")) {
+		for _, at := range calls.FindAllStringIndex(lines[i], -1) {
+			call, end := wholeCall(lines, i, at)
+			if !login.MatchString(call) || plainLogin.MatchString(call) {
+				continue
+			}
 			for j := i; j <= end; j++ {
 				hit[j] = true
 			}
@@ -324,15 +355,16 @@ func mask(name string, raw []byte) ([]byte, int) {
 	return []byte(strings.Join(lines, "\n")), n
 }
 
-// callEnds returns the line where a call that takes a password and begins on line i is closed, a few lines below at most.
-func callEnds(lines []string, i int) int {
-	at := calls.FindStringIndex(lines[i])
-	if at == nil {
-		return i
-	}
+// wholeCall returns the call that begins at the place at of line i, up to its last bracket, and the line of that, which is
+// a few lines below at most.
+func wholeCall(lines []string, i int, at []int) (string, int) {
 	last := min(i+9, len(lines)-1)
+	call := lines[i][at[0]:]
 	open, quote := 0, byte(0)
 	for j, from := i, at[1]-1; j <= last; j, from = j+1, 0 {
+		if j > i {
+			call += " " + lines[j]
+		}
 		for k := from; k < len(lines[j]); k++ {
 			switch c := lines[j][k]; {
 			case c == '\\':
@@ -341,18 +373,18 @@ func callEnds(lines []string, i int) int {
 				if c == quote {
 					quote = 0
 				}
-			case c == '"', c == '\'':
+			case c == '"', c == '\'', c == '`':
 				quote = c
 			case c == '(':
 				open++
 			case c == ')':
 				if open--; open == 0 {
-					return j
+					return call[:len(call)-len(lines[j])+k+1], j
 				}
 			}
 		}
 	}
-	return last
+	return call, last
 }
 
 func hinted(line string) bool {
@@ -362,7 +394,7 @@ func hinted(line string) bool {
 
 // holdsPair reports whether line gives a password its value. In the code of a program a value without quotes is a name.
 func holdsPair(name, line string) bool {
-	if google.MatchString(line) {
+	if google.MatchString(line) && (forMail.MatchString(line) || google.MatchString(pageText.ReplaceAllString(line, " "))) {
 		return true
 	}
 	if !hinted(line) {
@@ -376,13 +408,34 @@ func holdsPair(name, line string) bool {
 				break
 			}
 			value := strings.TrimSpace(rest[m[len(m)-2]:m[len(m)-1]])
-			if !noValue.MatchString(value) && (strings.ContainsAny(value[:1], "\"'`") || loose) {
+			if !noValue.MatchString(value) && (strings.ContainsAny(value[:1], "\"'`") || loose) && !isLabel(rest[m[0]:m[len(m)-2]], value) && !button.MatchString(rest[:m[len(m)-1]]) {
 				return true
 			}
 			rest = rest[m[len(m)-2]:] // the next name can be in what looks like the value
 		}
 	}
-	return login.MatchString(line) || slices.ContainsFunc(forms, func(form *regexp.Regexp) bool { return form.MatchString(line) }) || noted(name, line)
+	return slices.ContainsFunc(forms, func(form *regexp.Regexp) bool { return form.MatchString(line) }) || noted(name, line)
+}
+
+// isLabel reports whether the value under a name is a text that a page shows, such as "Forgot your password?". A password
+// can be a sentence too, so KYUU has to know each word of it.
+func isLabel(name, value string) bool {
+	value = strings.Trim(value, "\"'`")
+	switch name = strings.ToLower(name); {
+	case strings.Contains(name, "mnemonic"), strings.Contains(name, "phrase"): // these are words of a language
+		return false
+	case cjkLabel.MatchString(value):
+		return !ascii.MatchString(cjkNames.ReplaceAllString(lengths.ReplaceAllString(value, ""), ""))
+	}
+	about := false
+	for _, word := range strings.Fields(strings.ReplaceAll(lengths.ReplaceAllString(strings.ToLower(value), "characters"), `\`, "")) {
+		m := label.FindStringSubmatch(word)
+		if m == nil || !slices.Contains(topics, m[1]) && !slices.Contains(labels, m[1]) {
+			return false
+		}
+		about = about || slices.Contains(topics, m[1])
+	}
+	return about && strings.Contains(value, " ")
 }
 
 // noted reports whether a comment or a text tells a password.
@@ -404,8 +457,8 @@ func noted(name, line string) bool {
 
 var (
 	// What every visitor of a site can read is no secret, however random it looks: the hash of a file, the mark by which a
-	// search engine knows the owner, the address of a picture, and the name of a file that a page shows.
-	public  = regexp.MustCompile(`(?i)sha(256|384|512)-[a-z0-9+/=]+|[\w-]*(site-verification|msvalidate\.01|domain-verification)["'][^>]*`)
+	// search engine knows the owner, the address of a picture, its lines, and the name of a file that a page shows.
+	public  = regexp.MustCompile(`(?i)sha(256|384|512)-[a-z0-9+/=]+|\bd=["']\s*m[mlhvcsqtaze\d\s,.+-]*["']|[\w-]*(site-verification|msvalidate\.01|domain-verification)["'][^>]*`)
 	address = regexp.MustCompile("(?i)https?://[^\\s\"'`<>)]+")
 	webFile = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp|avif|svg|ico|bmp|css|m?js|woff2?|ttf|otf|eot|mp4|webm|mp3|pdf|html?)$`)
 	keyed   = regexp.MustCompile(`(?i)token|key|sig|secret|pass|pwd|auth|hook|credential|bearer|/bot\d|@`)

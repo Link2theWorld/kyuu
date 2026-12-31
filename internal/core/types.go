@@ -379,9 +379,14 @@ var (
 	// not a colon. Only ASCII is a value: what comes after a question or a remark about a password stays.
 	writtenSecretPattern = regexp.MustCompile(`(?i)(?:(?:` + cjkSecretWords + `)\s*[:=]|(?:` + cjkSecretWords +
 		`|password|passwd|secret|api[_ -]?key|access_token|auth_token|private_key|secret_key|db_pass)\s*(?:[：＝]|` +
-		`((?:就|应该|應該|改|换|換|设|設|设置)?(?:是|为|為|成了?)|は|가|는|은)\s*[:：=＝]?))\s*["'“‘「『` + "`" + `]?((?:Bearer\s+)?[!-~]{4,})`)
-	// Key types, fingerprints, hashes, lengths and paths of files say nothing that is secret.
-	notASecretPattern = regexp.MustCompile(`^(?:SHA256:[A-Za-z0-9+/=]{20,}|ssh-(?:ed25519|rsa)|ed25519|(?i:sha-?(?:256|512)|bcrypt)|\d+[-~]\d+|(?:~|/(?:etc|home|root|var|opt|srv|usr|Users))/[\w./-]+)[,.;)]*$`)
+		`((?:就|应该|應該|改|换|換|设|設|设置)?(?:是|为|為|成了?)|は|가|는|은)\s*[:：=＝]?))\s*["'“‘「『` + "`" + `]?((?:Bearer\s+|[\w.-]+[:=]\s+)?[!-~]{4,})`)
+	// Key types, fingerprints, hashes, lengths, paths of files and plain addresses say nothing that is secret. An address with
+	// a query or with a part that could be a key can be one that resets a password.
+	notASecretPattern = regexp.MustCompile(`^(?:SHA256:[A-Za-z0-9+/=]{20,}|ssh-(?:ed25519|rsa)|ed25519|(?i:sha-?(?:256|512)|bcrypt)|\d+[-~]\d+|(?:~|\.{1,2}|/(?:etc|home|root|var|opt|srv|usr|Users))/[\w./-]+|` +
+		`(?:https?://|hxxps?\[://\])[\w.[\]-]+(?::\d+)?(?:/(?:[A-Za-z]?[a-z]{0,14}(?:[-_.][A-Za-z]?[a-z]{0,14})*|[\w.-]{1,5}))*)[,.;)"'*` + "`" + `]*$`)
+	// "Reset the password: sudo passwd root" goes on with a command. The names of the second kind are used as passwords too.
+	commandPattern = regexp.MustCompile(`^(?:(?:sudo|passwd|chpasswd|htpasswd|ssh-keygen|ssh-copy-id|ssh-add|mysqladmin|mysqldump|redis-cli|openssl|kubectl|systemctl)[ \t]+[A-Za-z./~$'"-]|` +
+		`(?:mysql|psql|docker|kyuu|curl)[ \t]+-|docker[ \t]+(?:exec|run|compose)\b|kyuu[ \t]+(?:vault|serve|approve|backup|connect)\b)`)
 	// "The key is GitHub's" names an owner.
 	ownerNamePattern = regexp.MustCompile(`^[A-Za-z]+$`)
 	ownsPattern      = regexp.MustCompile(`^\s*(?:\p{Han}{0,4}的|の|의)`)
@@ -463,7 +468,7 @@ func writtenSecrets(s string) (at [][2]int) {
 	}
 	for _, m := range writtenSecretPattern.FindAllStringSubmatchIndex(s, -1) {
 		joined, value := m[2] >= 0, s[m[4]:m[5]]
-		if strings.HasPrefix(value, "[REDACTED") || notASecretPattern.MatchString(value) ||
+		if strings.HasPrefix(value, "[REDACTED") || notASecretPattern.MatchString(value) || commandPattern.MatchString(s[m[4]:]) ||
 			joined && (len(value) < 6 || ownerNamePattern.MatchString(value) && ownsPattern.MatchString(s[m[5]:])) {
 			continue
 		}
