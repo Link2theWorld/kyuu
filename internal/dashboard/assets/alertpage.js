@@ -50,7 +50,7 @@ function one(k, { u, alerts }) {
   const each = (x) => html`<div class="acts-line at">${place(x)}<span class="go-end acts-line">${k.handOff(x.id)}${ignoreButton(t, d, [x.id])}${claims(t, x)}</span></div>${byHand(k, x)}`;
   const ids = alerts.map((x) => x.id);
   const again = canAudit(d) ? html`<div class="acts-line">${auditButton(t, d, 'btn small quiet')}</div>` : ''; // after the fix
-  return html`<div class="grid"><section class="card c12 case ${u}">${badge(sign(a), u, 40)}<div><span class="pill ${u}">${t(u)}</span><h2>${copy(a).action}</h2>${alerts.length === 1 ? html`<div class="chips">${place(a)}</div>` : ''}</div>${alerts.length === 1 ? html`<div class="acts-line at">${k.handOff(a.id, t('askAI'), '')}${ignoreButton(t, d, ids)}${claims(t, a)}</div>` : html`<div class="acts-line at">${ignoreButton(t, d, ids, true)}</div>`}</section>
+  return html`<div class="grid"><section class="card c12 case ${u}">${badge(sign(a), u, 40)}<div><span class="pill ${u}">${t(u)}</span><h2>${copy(a).action}</h2>${alerts.length === 1 ? html`<div class="chips">${place(a)}</div>` : ''}</div>${alerts.length === 1 ? html`<div class="acts-line at">${k.handOff(a.id, undefined, '')}${ignoreButton(t, d, ids)}${claims(t, a)}</div>` : html`<div class="acts-line at">${ignoreButton(t, d, ids, true)}</div>`}</section>
     ${alerts.length === 1 ? html`<section class="card c12">${byHand(k, a, again)}</section>`
     : alerts.length > FEW ? html`<section class="card c12"><ul class="rows many">${alerts.map((x) => html`<li>${each(x)}</li>`)}</ul></section>`
       : alerts.map((x) => html`<section class="card c12">${each(x)}</section>`)}</div>`;

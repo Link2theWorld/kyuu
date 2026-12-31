@@ -264,11 +264,11 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     if (m.k === 'ask') return askCard(m.ask);
     if (m.k === 'me') return html`<div class="me">${line(m.text)}</div>`;
     if (m.k === 'team') return html`<div class="out"><span>${t('teamOut', { n: m.roles.length })}</span>${m.roles.map((r) => html`<span class="chip">${icon(ICON[r], 15)}${t(NAME[r])}${m.goals?.[r] ? html`<span>${m.goals[r]}</span>` : ''}</span>`)}</div>`;
-    if (m.k === 'update') return html`<div class="upd"><i>${icon(ICON[m.role], 17)}</i><span><small>${[t(NAME[m.role]), by(m.by)].filter(Boolean).join(' · ')}</small>${line(m.text)}</span>${icon('check', 17, 2.2)}</div>`;
+    if (m.k === 'update') return html`<div class="upd"><i>${icon(ICON[m.role], 17)}</i><span><small>${[t(NAME[m.role]), by(m.by)].filter(Boolean).join(' · ')}</small>${line(m.text)}</span>${m.text?.k?.startsWith('uNoSeal') ? '' : icon('check', 17, 2.2)}</div>`;
     if (m.k === 'action') return c.action(actionById(m.action));
     const alert = alertById(m.alert);
     const title = alert && m.text.k === 'lTop' ? copy(alert).title : line(m.text);
-    return html`<div class="says">${face}<div><p>${title}</p>${m.by ? html`<small class="by">${by(m.by)}</small>` : ''}${m.alert ? fix(m.alert) : ''}${m.text.k === 'lFailed' ? again() : ''}${m.to && !(m.to === 'intrusions' && next()) ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
+    return html`<div class="says">${face}<div><p>${title}</p>${alert && m.text.k === 'lTop' ? html`<small class="by">${nameOf(alert.host)}</small>` : ''}${m.by ? html`<small class="by">${by(m.by)}</small>` : ''}${m.alert ? fix(m.alert) : ''}${m.text.k === 'lFailed' ? again() : ''}${m.to && !(m.to === 'intrusions' && next()) ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;
   }
   // What to do about the incident on screen.
   const next = () => {

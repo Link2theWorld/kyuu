@@ -75,7 +75,7 @@ export function isNew({ generated_at: _, ...home }) {
 // Servers first, then the other sources.
 export const missed = (d) => [...d.servers.filter((s) => s.why), ...d.missed];
 // A server that was just connected is read for the first time. Nothing is wrong with it.
-export const firstLook = (d, m) => m.why === 'no_results' && !!d.audits?.running;
+export const firstLook = (d, m) => m.why === 'no_results' && !!d.audits?.now;
 // d.audit says why there are no results.
 const NO_RESULTS = { none: 'notChecked', running: 'firstCheck', failed: 'firstCheckFailed' };
 // The copy that says why a zero or "nothing to fix" would be a claim.

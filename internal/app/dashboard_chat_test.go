@@ -451,6 +451,10 @@ func TestGuessTopicInEveryLanguage(t *testing.T) {
 			}
 		}
 	}
+	home.Intrusions = []dashboard.HomeIntrusion{{ID: "use-1", Incident: "inc-1", Steps: make([]bool, 4)}}
+	if got := guessTopic("再处理一下", home, "inc-1"); got != dashboard.ChatTopicIncident+":inc-1" {
+		t.Errorf("in the conversation about an incident: %q", got)
+	}
 }
 
 func TestDashboardChatRejectsBadRequests(t *testing.T) {

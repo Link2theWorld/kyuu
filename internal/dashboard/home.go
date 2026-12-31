@@ -47,6 +47,7 @@ type Audits interface {
 // AuditState is what the console says about them.
 type AuditState struct {
 	First     bool      // no audit has ended yet
+	Running   bool      // one runs now
 	Requested bool      // the audit from Request has not ended
 	Last      time.Time // when the last audit whose results are here began
 	Failed    string    // why the latest one has no results, as the copy under "w:", when the store does not say it
@@ -113,6 +114,7 @@ type HomeRecord struct {
 // HomeAudits is the state of the audits that this process runs.
 type HomeAudits struct {
 	Running bool   `json:"running"` // one was asked for on the page and has not ended
+	Now     bool   `json:"now"`     // that one or a regular one runs
 	Last    string `json:"last"`    // when the last one with results began, or empty; it did not read what an alert with an older Seen is about
 }
 
@@ -438,7 +440,7 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		LoginDecoys: []HomeLoginDecoy{},
 	}
 	if s.cfg.Audits != nil {
-		out.Audits = &HomeAudits{Running: audits.Requested}
+		out.Audits = &HomeAudits{Running: audits.Requested, Now: audits.Running || audits.Requested}
 		last := audits.Last
 		if last.IsZero() && audit == "" { // the results are of a KYUU that ran before this one
 			for _, at := range lastRead {

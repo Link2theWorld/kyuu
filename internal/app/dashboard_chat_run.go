@@ -385,6 +385,9 @@ func guessTopic(text string, home dashboard.HomeResponse, about string) string {
 	case topWords.MatchString(text):
 		return dashboard.ChatTopicTop
 	case fixWords.MatchString(text):
+		if about != "" && len(openAttacks(home, about)) > 0 { // in the conversation about that incident
+			return dashboard.ChatTopicIncident + ":" + about
+		}
 		return dashboard.ChatTopicFix
 	case checkWords.MatchString(text), len(guessRoles(text)) > 0:
 		return dashboard.ChatTopicCheck
@@ -1362,11 +1365,15 @@ func (r *chatRun) mission(
 	if err != nil {
 		return nil, err
 	}
-	// An agent that gave up leaves no completion event.
+	// An agent that gave up leaves no completion event. The one for evidence knows why.
 	r.edit(func(ch *dashboard.Chat) {
 		for role, a := range ch.Agents {
 			if role != chatRoleLead && a.State == dashboard.ChatAgentWork && results[role] != nil {
 				a.State = dashboard.ChatAgentFail
+				if role == string(agents.RoleForensics) {
+					a.Text = results[role]()
+					r.c.addLocked(ch, dashboard.ChatMessage{Kind: dashboard.ChatKindUpdate, Role: role, Text: a.Text})
+				}
 				ch.Agents[role] = a
 			}
 		}

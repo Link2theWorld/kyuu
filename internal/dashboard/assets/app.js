@@ -278,7 +278,7 @@ const menu = (id, ...rest) => choices(ui.menu === id, id, ...rest);
 // Without an AI, KYUU still does what its own rules can.
 const withAI = () => d.engine !== 'rules';
 const handOff = (what, label = t(withAI() ? 'askAI' : 'askKYUU'), cls = ' small') =>
-  (d.interactive ? html`<button class="btn${cls}" data-hand="${what}">${icon('chat', cls ? 18 : 20)}${label}</button>` : '');
+  (d.interactive ? html`<button class="btn${cls}${withAI() ? '' : ' quiet'}" data-hand="${what}">${icon('chat', cls ? 18 : 20)}${label}</button>` : '');
 const more = (n, page) => (n > 0 ? html`<a class="more-link" href="#${page}">${t('more', { n })}${icon('chev', 16)}</a>` : '');
 
 const chat = createChat({
@@ -435,7 +435,8 @@ function tries() {
     stopped(t, d) && { cls: 'good', ...stopped(t, d), href: `#assets/${SITES}` },
   ].filter(Boolean);
   // Whoever tried a fake login is not among the probes.
-  const used = d.intrusions.filter((x) => minutes(x.at) < 24 * 60).length;
+  const lately = (list) => list.filter((x) => minutes(x.at) < 24 * 60).length;
+  const used = Math.max(lately(d.intrusions), lately(d.events.filter((e) => e.kind === 'intrusion')));
   if (used) all.unshift({ cls: 'intr', n: used, name: t('usedDecoy'), href: '#intrusions' });
   const total = { n: all.reduce((n, x) => n + x.n, 0), capped: all.some((x) => x.capped) };
   return html`<p class="big">${all.length ? many(total) : '–'}</p>${total.n ? html`<br><div class="split">${all.filter((x) => x.n).map((x) => html`<i class="${x.cls}" data-grow="${x.n}" data-tip="${`${x.name} ${many(x)}`}"></i>`)}</div>` : ''}
@@ -455,7 +456,8 @@ function missedHero() {
 }
 // One line with what the numbers above it leave out. The status card names the misses unless it has something urgent.
 function gapLine(names) {
-  const hosts = nameList(t, missed(d).filter((m) => !firstLook(d, m)));
+  // A server whose ports alone were not read is among the others.
+  const hosts = nameList(t, missed(d).filter((m) => !(m.why === 'ports' && m.unread?.length) && !firstLook(d, m)));
   const partly = d.servers.filter((s) => s.unread.length);
   const text = [
     names && (d.audit === 'failed' ? [t('firstCheckFailed'), auditWhy()].filter(Boolean).join(' · ') : hosts && t('uMissed', { hosts })),

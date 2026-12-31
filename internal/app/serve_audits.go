@@ -92,7 +92,9 @@ func (a *serveAudits) finish(err error) {
 func (a *serveAudits) State() dashboard.AuditState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.state
+	state := a.state
+	state.Running = a.running
+	return state
 }
 
 // works reports whether an audit runs.

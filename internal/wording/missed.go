@@ -20,6 +20,7 @@ var missReasons = []struct {
 	{"host_key_changed", regexp.MustCompile(`host key mismatch|revoked in known_hosts`)},
 	{"host_key", regexp.MustCompile(`unknown ssh host|known_hosts`)},
 	{"no_key", regexp.MustCompile(`no SSH key`)},
+	{"collector", regexp.MustCompile(`runs only the audit collector`)},
 	{"login", regexp.MustCompile(`(?i)unable to authenticate|authentication failed|invalid credentials|(status|HTTP) 401`)},
 	{"permission", regexp.MustCompile(`(?i)permission denied|not permitted|insufficient access|(status|HTTP) 403`)},
 	{"not_found", regexp.MustCompile(`(?i)no such file|not a directory`)},

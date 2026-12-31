@@ -587,7 +587,7 @@ a.chip:hover { background: var(--hover); }
 .at { align-items: center; }
 details.more { padding: 0; }
 .more > summary { font-size: 15px; }
-.more > :is(.facts, .note) { margin-top: 18px; }
+.more > :is(.facts, .note, .acts-line), .part + .cmd { margin-top: 18px; }
 .more .part { margin-top: 0; }
 /* The steps of a fix, one under the other */
 .ladder { display: grid; gap: 14px; counter-reset: step; }
