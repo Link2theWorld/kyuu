@@ -753,7 +753,7 @@ location / {
 
 ### 7. Keep KYUU itself in order
 
-**Settings** in the interactive console looks for new versions, compares the software of your servers with known flaws every day, and makes and restores encrypted backups. Each daily request waits for your choice, and the page says what it sends. The same backup from a terminal:
+**Settings** in the interactive console looks for new versions, compares the software of your servers with known flaws every day, and makes and restores encrypted backups. Each daily request waits for your choice, and the page says what it sends. It can also write a daily summary, and it shows how much of the disk KYUU takes. The same backup from a terminal:
 
 ```sh
 ./kyuu backup create kyuu.backup

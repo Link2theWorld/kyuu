@@ -132,10 +132,11 @@ by hand.
 
 - A restore moves the data from before to `.kyuu/upkeep/before-restore/<time>` and deletes nothing.
 - When KYUU cannot run with the restored data, the page puts the data from before back.
+- A restore changes nothing on your servers, so the decoys that are there now stay known.
 - KYUU refuses while it still blocks something, because the old data would not know of those blocks. Undo them first.
 - A backup from a newer version needs that version.
 
-恢复时，原来的数据会移到 `.kyuu/upkeep/before-restore/<时间>`，不会删。新数据跑不起来，页面会换回原来的数据。KYUU 还拦着地址时不能恢复，先解除。
+恢复时，原来的数据会移到 `.kyuu/upkeep/before-restore/<时间>`，不会删。新数据跑不起来，页面会换回原来的数据。服务器上什么都不改，现在放着的诱饵也还认得。KYUU 还拦着地址时不能恢复，先解除。
 
 ## Disk space · 占用空间
 
