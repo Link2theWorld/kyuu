@@ -837,6 +837,9 @@ func (r *restore) end(g GlobalOptions, err error) {
 		_, _ = fmt.Fprintln(g.stdout(), " KYUU backup · restored · the data from before is in "+r.kept)
 	}
 	notes := readUpkeepNotes(r.before)
+	if r.kept != "" {
+		notes.digestsFrom(g.nowUTC())
+	}
 	notes.Restored = &dashboard.HomeRestored{At: timeText(g.nowUTC()), Made: timeText(r.b.Made), Kept: r.kept}
 	if err = errors.Join(err, notes.save(r.before)); err != nil {
 		_, _ = fmt.Fprintln(g.stdout(), " KYUU backup · "+core.SanitizeUntrustedText(err.Error(), 240))

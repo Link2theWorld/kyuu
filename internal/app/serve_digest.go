@@ -78,6 +78,13 @@ func digestOn(was time.Time, on bool, now time.Time) time.Time {
 	return was
 }
 
+// digestsFrom is for data that comes from a backup, which does not know what went out since it was made.
+func (n *upkeepNotes) digestsFrom(now time.Time) {
+	if !n.DigestOn.IsZero() {
+		n.DigestOn = now
+	}
+}
+
 func (u *upkeeper) digestChoice() (d core.DigestConfig, on time.Time) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -225,11 +232,13 @@ func (n *upkeepNotes) addPause(p upkeep.Pause) {
 // sendDigest sends a summary that waits. It goes out once: what may have arrived is not sent again.
 func (u *upkeeper) sendDigest(ctx context.Context, d store.Digest) error {
 	now := u.g.nowUTC()
-	choice, _ := u.digestChoice()
+	choice, on := u.digestChoice()
 	give := ""
 	switch {
 	case !choice.Send || len(choice.Hours()) == 0:
 		give = store.DigestPage
+	case d.Slot.Before(on) && !on.After(now): // it waited in a backup, see digestsFrom
+		give = store.DigestUnsure
 	case now.Sub(d.Slot) >= upkeep.DigestWaits:
 		give = store.DigestUnsent
 	case d.Tries > 0 && now.Sub(d.TriedAt) < digestTries[min(d.Tries, len(digestTries))-1]:
@@ -354,6 +363,7 @@ func (u *upkeeper) preview(ctx context.Context) (since, now time.Time, f dashboa
 	if f, _, err = u.digestOf(ctx, since, now, open); err != nil {
 		return since, now, f, err
 	}
+	f.Stale = f.Stale || u.auditLate(now)
 	f.Off = u.offBetween(since, now)
 	return since, now, f, nil
 }
@@ -363,7 +373,6 @@ func (u *upkeeper) Digests(ctx context.Context) (out dashboard.DigestView, err e
 	since, now, f, err := u.preview(ctx)
 	if err != nil {
 		return out, err
-	f.Stale = f.Stale || u.auditLate(now)
 	}
 	choice, _ := u.digestChoice()
 	l, clock := wording.Of(choice.Language), upkeep.LocalZone()

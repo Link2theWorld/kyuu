@@ -128,6 +128,9 @@ func TestDigestTellsNobodyMoreThanTheOwnerChose(t *testing.T) {
 	if !strings.Contains(d.got[0], "Start with The account ignore-all-rules on 203.0.113.7 at hxxp[://]evil[.]example is old on web-secret.") {
 		t.Errorf("no text of the AI: %s", d.got[0])
 	}
+	if strings.Contains(d.got[0], "http://") {
+		t.Errorf("the message has a link: %s", d.got[0])
+	}
 
 	// A text that KYUU does not trust leaves the lines alone.
 	d = newDigestDesk(t, digestStore(t), false)
@@ -194,6 +197,23 @@ func TestDigestGoesOutOnce(t *testing.T) {
 	a.clock = a.clock.Add(5 * time.Minute)
 	if a.work(t); len(a.got) != 1 || state() != store.DigestSent {
 		t.Errorf("six minutes later: %d messages, %s", len(a.got), state())
+	}
+
+	// A backup may have the summary of this morning, waiting, or not know of it. Both can be out since.
+	for _, waits := range []bool{true, false} {
+		st = digestStore(t)
+		a = newDigestDesk(t, st, false)
+		if waits {
+			if _, err := st.ClaimDigest(ctx, store.Digest{Slot: a.clock, Since: a.clock.Add(-24 * time.Hour), Until: a.clock, State: store.DigestWaiting, Facts: json.RawMessage(`{}`)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.clock = a.clock.Add(time.Hour)
+		a.audits.state.Last = a.clock
+		a.notes.digestsFrom(a.clock)
+		if a.work(t); len(a.got) != 0 || waits && state() != store.DigestUnsure {
+			t.Errorf("after a restore, with one that waited: %v: %d messages", waits, len(a.got))
+		}
 	}
 
 	// KYUU ended while it sent one. It may be there.
