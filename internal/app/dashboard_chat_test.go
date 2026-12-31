@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/agents"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/llm"
@@ -397,6 +399,26 @@ func TestDashboardChatIntrusionWaitsForApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantSaid(t, e.ask(t, "再处理一下", topic), "lUndone")
+}
+
+// The account that only runs the checks gets no agent for evidence. Another login that fails to collect it still says so.
+func TestDashboardChatEvidenceByLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SSH_AUTH_SOCK", "")
+	for user, want := range map[string]string{"": "uNoSealHere", collectors.DefaultSSHCollectorUser: "uNoSealHere", "admin": "uNoSeal"} {
+		e := newChatTestEnv(t, core.EnforcementModeApproveOnly, func(c *dashboardChatConfig) {
+			c.Config.Targets = []core.TargetConfig{{ID: chatTestHost, Type: core.TargetTypeSSH, Host: "127.0.0.1", SSHPort: 1, SSHUser: user}}
+		})
+		ch := e.ask(t, "帮我处理", dashboard.ChatTopicIntrusion+":"+e.home(t).Intrusions[0].ID)
+		agent, sent := ch.Agents[string(agents.RoleForensics)]
+		if failed := want == "uNoSeal"; sent != failed || failed && agent.State != dashboard.ChatAgentFail {
+			t.Errorf("login %q: the agent for evidence is %+v (sent %v)", user, agent, sent)
+		}
+		if !slices.ContainsFunc(said(ch), func(k string) bool { return k == want || want == "uNoSeal" && k == "uNoSealWhy" }) {
+			t.Errorf("login %q: the chat says %v, want %s", user, said(ch), want)
+		}
+		wantSaid(t, ch, "uActs", "lAsk")
+	}
 }
 
 func TestDashboardChatReportsUnavailableBlocking(t *testing.T) {

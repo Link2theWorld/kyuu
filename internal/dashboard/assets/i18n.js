@@ -504,6 +504,7 @@ const T = {
   uNoTrap: ['还没有诱饵', 'No decoys yet', '아직 미끼가 없습니다', 'おとりはまだありません'],
   uSealed: ['证据已封存', 'Evidence is sealed', '증거를 봉인했습니다', '証拠を保全しました'],
   uNoSeal: ['没有取到证据', 'No evidence collected', '증거를 수집하지 못했습니다', '証拠を取得できませんでした'],
+  uNoSealHere: ['KYUU 在 {host} 上的账号取不了证据', "KYUU's account on {host} cannot collect evidence", '{host}의 KYUU 계정으로는 증거를 수집할 수 없습니다', '{host} の KYUU のアカウントでは証拠を取得できません'],
   uNoSealWhy: ['没有取到证据：{why}', 'No evidence collected: {why}', '증거를 수집하지 못했습니다: {why}', '証拠を取得できませんでした: {why}'],
   uTraces: ['发现 {n} 处可疑痕迹', '{n} suspicious trace{s} found', '의심스러운 흔적 {n}개를 발견했습니다', '不審な痕跡が {n} 件見つかりました'],
   uNoTraces: ['没有看到可疑痕迹', 'No suspicious traces', '의심스러운 흔적이 없습니다', '不審な痕跡はありません'],

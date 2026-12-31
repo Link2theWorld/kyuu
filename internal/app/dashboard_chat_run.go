@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -737,16 +738,26 @@ func (r *chatRun) send(ctx context.Context, home dashboard.HomeResponse, work ch
 	}
 	var evidence *chatForensics
 	var provider agents.ForensicsProvider
+	var noEvidence *dashboard.ChatText
 	from := ""
 	if work.server == "" {
 		spec.ExpandedHosts = serverIDs(home)
 	} else {
 		var reachable bool
-		if spec, reachable = chatTargetSpec(r.c.cfg.Config, work.server, work.server); reachable && work.has(agents.RoleForensics) {
+		spec, reachable = chatTargetSpec(r.c.cfg.Config, work.server, work.server)
+		from = spec.TargetID
+		switch {
+		case !reachable || !work.has(agents.RoleForensics):
+		case onlyChecks(spec):
+			noEvidence = copyText("uNoSealHere", "host", work.server)
+			if r.ai == nil { // the AI has other ways to look at the server
+				r.say(noEvidence, "")
+				work = work.without(agents.RoleForensics)
+			}
+		default:
 			evidence = &chatForensics{V4ForensicsProvider: r.c.forensics()}
 			provider = evidence
 		}
-		from = spec.TargetID
 	}
 	facts, err := r.c.cfg.Store.ListFacts(ctx, from, "")
 	if err != nil {
@@ -759,7 +770,7 @@ func (r *chatRun) send(ctx context.Context, home dashboard.HomeResponse, work ch
 	}
 	facts = slices.DeleteFunc(facts, func(f core.Fact) bool { return slices.Contains(gone, f.TargetID) })
 	results := homeResults(seen)
-	results["forensics"] = func() *dashboard.ChatText { return evidence.traces() }
+	results["forensics"] = func() *dashboard.ChatText { return cmp.Or(noEvidence, evidence.traces()) }
 	if look := work.without(agents.RoleResponse); len(look.tasks) > 0 {
 		report, err := r.mission(ctx, agents.MissionRequest{InitialMode: agents.ModePostureDefense, Tasks: look.tasks}, spec, facts, provider, results)
 		if err != nil {
@@ -954,13 +965,21 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 	// Evidence comes before any block. The accounts of the server matter once somebody was on it.
 	need := chatWork{server: spec.TargetID, tasks: []agents.SpecialistTask{{Agent: agents.RoleForensics}}}
 	seen := onServer(home, host)
+	var noEvidence *dashboard.ChatText
+	if reachable && onlyChecks(spec) {
+		noEvidence = copyText("uNoSealHere", "host", host)
+		r.say(noEvidence, "")
+	}
 	if len(facts) > 0 && seen.Checked > 0 {
 		need.tasks = append(need.tasks, agents.SpecialistTask{Agent: agents.RoleIdentity})
 	}
 	need.add(work.tasks)
+	if noEvidence != nil && (r.ai == nil || !work.has(agents.RoleForensics)) { // the AI has other ways to look at the server
+		need = need.without(agents.RoleForensics)
+	}
 	var evidence *chatForensics
 	var provider agents.ForensicsProvider
-	if reachable {
+	if reachable && noEvidence == nil {
 		evidence = &chatForensics{V4ForensicsProvider: r.c.forensics()}
 		provider = evidence
 	}
@@ -969,20 +988,22 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 		if evidence != nil && evidence.captured.Load() && evidence.sealed.Load() {
 			return copyText("uSealed")
 		}
-		return evidence.none()
+		return cmp.Or(noEvidence, evidence.none())
 	}
-	report, err := r.mission(ctx, agents.MissionRequest{
-		InitialMode:   agents.ModeEmergencyIR,
-		InitialAlerts: alerts,
-		TrapEvents:    events,
-		Tasks:         need.tasks,
-	}, spec, facts, provider, results)
-	if err != nil {
-		return nil, err
-	}
-	found, err := r.keepEvidence(ctx, report)
-	if err != nil {
-		return nil, err
+	var found []core.Finding
+	if len(need.tasks) > 0 {
+		report, err := r.mission(ctx, agents.MissionRequest{
+			InitialMode:   agents.ModeEmergencyIR,
+			InitialAlerts: alerts,
+			TrapEvents:    events,
+			Tasks:         need.tasks,
+		}, spec, facts, provider, results)
+		if err != nil {
+			return nil, err
+		}
+		if found, err = r.keepEvidence(ctx, report); err != nil {
+			return nil, err
+		}
 	}
 
 	r.team(nil, "response")
@@ -1499,6 +1520,12 @@ func chatForensicsDir(cfg *core.Config) string {
 		base = filepath.Dir(db)
 	}
 	return filepath.Join(base, "forensics")
+}
+
+// onlyChecks reports whether the login of KYUU on a server runs its checks and nothing else, like the account that kyuu init
+// and the page set up. No evidence comes that way.
+func onlyChecks(spec agents.TargetSpec) bool {
+	return spec.Kind == agents.TargetKindSSH && (spec.SSHUser == "" || spec.SSHUser == collectors.DefaultSSHCollectorUser)
 }
 
 // chatTargetSpec finds the configured server behind a decoy. ok is false when KYUU has no way to read it.
