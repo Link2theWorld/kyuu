@@ -127,8 +127,9 @@ func joinActions(recs []core.EnforcementRecord, views []EnforcementActionView, b
 			if len(class) == 0 {
 				continue
 			}
+			never := func(i int) int { return btoi(recs[i].Error == core.NoEnforcementChannel) } // what became of the others says more
 			lead := slices.MinFunc(class, func(a, b int) int {
-				return cmp.Or(cmp.Compare(btoi(views[a].ApproveBlocked != ""), btoi(views[b].ApproveBlocked != "")),
+				return cmp.Or(cmp.Compare(never(a), never(b)), cmp.Compare(btoi(views[a].ApproveBlocked != ""), btoi(views[b].ApproveBlocked != "")),
 					cmp.Compare(btoi(views[a].Attack != ""), btoi(views[b].Attack != "")), // one that waits for a reason of its own
 					cmp.Compare(btoi(views[a].State != ""), btoi(views[b].State != "")), cmp.Compare(slices.Index(all, a), slices.Index(all, b)))
 			})
