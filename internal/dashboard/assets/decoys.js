@@ -73,6 +73,7 @@ const T = {
   checking: ['正在看登录日志', 'Reading the login log', '로그인 로그 확인 중', 'ログイン記録を確認中'],
   blind: ['放好了，但看不到有没有人用', 'In place, but KYUU cannot see whether it is used', '설치됐지만 사용 여부를 알 수 없습니다', '設置済みですが、使われたかどうかは分かりません'],
   cut: ['中间有一段可能漏看', 'Part of the log may be missing', '일부 기록이 빠졌을 수 있음', '一部の記録が抜けている可能性'],
+  dark: ['{n} 个诱饵看不到', 'KYUU cannot see {n} decoy{s}', '미끼 {n}개 확인 불가', 'おとり {n} 個は確認できません'],
   // Why KYUU sees nothing. host is where the login would be tried.
   no_log: ['看不到 {host} 的登录日志。看看 SSH 的日志级别是不是 INFO。', 'Cannot read the login log of {host}. Check that the log level of SSH is INFO.', '{host}의 로그인 로그를 읽을 수 없습니다. SSH 로그 수준이 INFO인지 확인하세요.', '{host} のログイン記録を読めません。SSH のログレベルが INFO か確認します。'],
   unreachable: ['连不上 {host}', 'Cannot reach {host}', '{host}에 연결할 수 없음', '{host} に接続できません'],
@@ -88,6 +89,8 @@ const why = (t, name, host) => say(t, BLIND.includes(name) ? name : 'blind', { h
 
 /* ---------- What the pages say ---------- */
 export const isLogin = (x) => x.n === 'dLogin'; // of the list of all decoys
+// While part of the login log may be missing, KYUU does not say that nobody used a decoy.
+const gap = (x) => x.state === 'on' && x.why === 'cut';
 // How many decoys there are whose use KYUU sees, and how many whose use it does not.
 function sight(d) {
   const on = d.login_decoys.filter((x) => x.state === 'on');
@@ -95,12 +98,13 @@ function sight(d) {
 }
 // Whether KYUU would see an intrusion at all, and whether it sees the use of every decoy.
 export const seeing = (d) => sight(d).seen > 0;
-export const seeingAll = (d) => { const { on, seen, unseen } = sight(d); return seen > 0 && !unseen && !on.some((x) => x.why === 'cut'); };
+export const seeingAll = (d) => { const { on, seen, unseen } = sight(d); return seen > 0 && !unseen && !on.some(gap); };
 // What there is to say while no decoy was used. It is empty without decoys.
 export function quiet(t, d) {
   const { on, seen, unseen } = sight(d);
   if (!seen) return !unseen ? '' : d.login_decoys.some((x) => x.state === 'checking') ? say(t, 'checking') : t('decoysBlind');
-  return [unseen ? t('decoysSome', { n: seen, m: unseen }) : t('decoysUnused'), on.some((x) => x.why === 'cut') && say(t, 'cut')].filter(Boolean).join(' · ');
+  if (on.some(gap)) return [say(t, 'cut'), unseen && say(t, 'dark', { n: unseen })].filter(Boolean).join(' · ');
+  return unseen ? t('decoysSome', { n: seen, m: unseen }) : t('decoysUnused');
 }
 
 const ways = (d) => (d.interactive && d.setup?.ways) || [];
@@ -141,17 +145,18 @@ export function decoyOffer(t, d) {
   return html`<section class="card c12 offer">${lure(t)}<div><p>${say(t, alone(d, free(d).map((w) => w.id)) ? 'whatAlone' : 'what')}</p>${button}</div></section>`;
 }
 
-const STATE = { on: ['good', 'unused'], checking: ['', 'checking'], blind: ['soon', 'unseen'] };
+const STATE = { on: ['good', 'unused'], gap: ['', 'cut'], checking: ['', 'checking'], blind: ['soon', 'unseen'] };
 function row(t, d, x) {
-  const [tone, state] = x.used ? ['intr', ''] : STATE[x.state];
+  const [tone, state] = x.used ? ['intr', ''] : STATE[gap(x) ? 'gap' : x.state];
   const act = (what, label, cls = ' quiet', id = x.server) => html`<button class="btn small${cls}" data-decoys="${id}" data-act="${what}" aria-label="${say(t, label)} ${nameOf(id)}">${say(t, label)}</button>`;
   // A test cannot help where only another decoy does. The script gets new with a decoy on the same server.
   const fix = x.state !== 'blind' ? '' : x.why === 'gone' ? act('swap', 'swap', '')
     : x.why === 'old_script' ? (has(d, x.points_to) ? act('swap', 'swap', '', x.points_to) : decoyButton(t, d, x.points_to)) : '';
-  return html`<li class="row">${badge('key', tone, 20)}<span class="grow"><b>${nameOf(x.server)} <span class="pill ${tone}">${state ? say(t, state) : t('dUsed')}</span></b><span class="sub">${say(t, 'to', { host: x.points_to })} · <span class="mono">${x.file}</span></span>${x.state === 'blind' ? html`<span class="sub">${why(t, x.why, x.points_to)}</span>` : ''}${x.why === 'cut' ? html`<span class="sub">${say(t, 'cut')}</span>` : ''}${x.alone ? html`<span class="sub">${say(t, 'alone')}</span>` : ''}</span>${ways(d).length ? html`<span class="acts-line">${fix || html`${act('test', 'test')}${act('swap', 'swap')}`}${act('off', 'offOne')}</span>` : ''}</li>`;
+  return html`<li class="row">${badge('key', tone, 20)}<span class="grow"><b>${nameOf(x.server)} <span class="pill ${tone}">${state ? say(t, state) : t('dUsed')}</span></b><span class="sub">${say(t, 'to', { host: x.points_to })} · <span class="mono">${x.file}</span></span>${x.state === 'blind' ? html`<span class="sub">${why(t, x.why, x.points_to)}</span>` : ''}${x.used && gap(x) ? html`<span class="sub">${say(t, 'cut')}</span>` : ''}${x.alone ? html`<span class="sub">${say(t, 'alone')}</span>` : ''}</span>${ways(d).length ? html`<span class="acts-line">${fix || html`${act('test', 'test')}${act('swap', 'swap')}`}${act('off', 'offOne')}</span>` : ''}</li>`;
 }
-const ORDER = { blind: 0, checking: 1, on: 2 };
-const sorted = (d) => [...d.login_decoys].sort((a, b) => b.used - a.used || ORDER[a.state] - ORDER[b.state]);
+const ORDER = { blind: 0, checking: 1, gap: 2, on: 3 };
+const order = (x) => ORDER[gap(x) ? 'gap' : x.state];
+const sorted = (d) => [...d.login_decoys].sort((a, b) => b.used - a.used || order(a) - order(b));
 // The fake logins, what KYUU sees of them, and what the person can do about each.
 export function decoyList(k, few) {
   const { t, d, head, more } = k;

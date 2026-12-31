@@ -471,6 +471,14 @@ import { noteCopy } from "./notes.js";
       check(!get(".lead.good") && get(".lead h2").textContent === t("decoysSome", { n: 1, m: 1 }), "a decoy that KYUU cannot see: " + get(".lead h2").textContent);
       check(all("#page .rows .mono").map((x) => x.textContent).join() === "/etc/default/nightly-copy,/etc/default/restic-mirror", "the decoy that KYUU cannot see is not first");
       check(!!get("[data-decoys]") === d.interactive, "who can change the decoys");
+      const was = d.login_decoys;
+      d.login_decoys = was.map((x) => ({ ...x, state: "on", why: "cut" }));
+      for (const page of ["overview", "intrusions"]) {
+        await visit(page);
+        const shown = get("#page").innerText;
+        check(!shown.includes(t("decoysUnused")) && !shown.includes(["没人用过", "Not used", "사용 안 됨", "未使用"][t.at]), "all is well on " + page + " while part of the log is missing");
+      }
+      d.login_decoys = was;
     }
 
     await visit("chat");
