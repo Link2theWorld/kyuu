@@ -10,12 +10,15 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
+	"github.com/Link2theWorld/kyuu/internal/abuse"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
@@ -128,11 +131,19 @@ func postRaw(ctx context.Context, client *http.Client, channel, targetURL string
 			req.Header.Set(k, v)
 		}
 	}
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(w httptrace.WroteRequestInfo) {
+		sent.Store(w.Err == nil)
+	}}))
 	resp, err := httpClientOrDefault(client).Do(req)
 	if err != nil {
 		var uerr *url.Error
 		if errors.As(err, &uerr) && uerr.Err != nil {
-			return fmt.Errorf("notifiers(%s): send request: %w", channel, uerr.Err)
+			err = fmt.Errorf("notifiers(%s): send request: %w", channel, uerr.Err)
+			if sent.Load() { // and nobody answered
+				err = fmt.Errorf("%w (%w)", err, abuse.ErrUnsure)
+			}
+			return err
 		}
 		return fmt.Errorf("notifiers(%s): send request failed", channel)
 	}
@@ -247,6 +258,8 @@ func Narrow(only *core.NotifyOnly, ev core.NotificationEvent) (core.Notification
 		report.Findings, report.ActiveIntrusions, report.RemainingCount = report.PushFindings, nil, 0
 		ev.Report = &report
 		return ev, len(report.PushFindings) > 0
+	case core.NotifyDigest: // which has a switch of its own
+		return ev, true
 	default:
 		return ev, false
 	}
