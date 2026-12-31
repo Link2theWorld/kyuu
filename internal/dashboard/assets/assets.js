@@ -6,7 +6,7 @@ import { html } from './html.js';
 import { icon } from './icons.js';
 import { hostName } from './providers.js';
 import { lookUp, missed, missedTitle, named, unsure, whyMissed } from './page.js';
-import { SETUP, againButton } from './servers.js';
+import { SETUP, againButton, howToReach, reachButtons } from './servers.js';
 import { compareHere } from './settings.js';
 import { SITES, siteAt, siteName, sitePage, siteTile } from './sites.js';
 
@@ -101,7 +101,7 @@ function server(k, s) {
   const shut = !s.open.length && !s.why && html`<div class="door shut">${icon('lock', 20)}<span>${say(t, 'shut')}</span></div>`;
   return html`<div class="grid"><section class="card c12 street"><div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion?.host === s.id ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${k.country(d.intrusion.cc)}</span>` : ''}</div>
       <article class="house ${st.cls}"><div class="doors">${shown.map((x) => door(k, x))}${doors.length > shown.length ? html`<a class="door" href="${here}/open">${icon('list', 20)}<span>+${doors.length - shown.length}</span></a>` : ''}${shut}</div>
-        <div class="room">${serverBadge(t, s, st.cls, 32)}<div><h2>${st.name}</h2>${s.why ? html`<p>${whyMissed(t, d, s)}</p>` : ''}<span class="muted">${[s.name && s.id, s.provider && hostName(t, s.provider), s.os].filter(Boolean).join(' · ')}</span></div>${honeypotPill(t, s)}${SETUP.includes(s.why) ? againButton(t, d, s.id) : ''}</div></article></section>
+        <div class="room">${serverBadge(t, s, st.cls, 32)}<div><h2>${st.name}</h2>${s.why ? html`<p>${whyMissed(t, d, s)}</p>` : ''}${howToReach(t, s, k.when)}<span class="muted">${[s.name && s.id, s.provider && hostName(t, s.provider), s.os].filter(Boolean).join(' · ')}</span></div>${honeypotPill(t, s)}${SETUP.includes(s.why) ? againButton(t, d, s.id) : ''}${reachButtons(t, d, s)}</div></article></section>
     <div class="facts-grid c12">${facts.map(fact)}${honeypotFact(t, d, s)}</div></div>`;
 }
 

@@ -83,6 +83,100 @@ by hand.
 
 恢复时，原来的数据会移到 `.kyuu/upkeep/before-restore/<时间>`，不会删。新数据跑不起来，页面会换回原来的数据。KYUU 还拦着地址时不能恢复，先解除。
 
+## Upgrade · 升级
+
+1. Make a [backup](#backup--备份). To go back to the old version, restore it there: an old KYUU does not open the database of a newer one.
+2. Quit KYUU and put the new program in the place of the old one. Your settings and results stay.
+3. Start it. When the notes of the release say that the scripts on the servers changed, connect the servers again.
+
+1. 先做一份[备份](#backup--备份)。想退回旧版本，就在旧版本里恢复它：旧版 KYUU 打不开新版的数据库。
+2. 退出 KYUU，用新程序换掉旧程序。设置和结果都会留着。
+3. 重新打开。版本说明里写了服务器脚本有变化，就把服务器重新接入一次。
+
+| | |
+|---|---|
+| Mac app · Mac 软件 | The releases do not hold it. [Build it](../desktop/macos/README.md) again from the new source and put it in the place of the old one · 发布页没有现成的，用新的源代码[重新做一个](../desktop/macos/README.md)，换掉旧的 |
+| Linux and macOS in a terminal · 终端里用的 | Download the new file as in the [README](../README.md#option-1-download-a-signed-prebuilt-binary-linux--macos), then `chmod +x kyuu` · 照[说明书](../README.zh-CN.md#方式一直接下载已签名的预编译二进制无需安装-go)下载新文件，再运行 `chmod +x kyuu` |
+| With Go · 用 Go 装的 | `go install github.com/Link2theWorld/kyuu/cmd/kyuu@latest` |
+| Started by itself · 设了自动启动的 | Afterwards · 换完后：`systemctl --user restart kyuu`，macOS `launchctl kickstart -k "gui/$(id -u)/kyuu"` |
+
+## Always on · 一直开着
+
+The Mac app has **View → Open at Login**. In a terminal, set it up once. Both examples expect the program, `kyuu.yaml` and
+`.kyuu` in `~/kyuu`, and open the console at <http://127.0.0.1:8787>.
+
+Mac 软件用菜单 **显示 → 登录时打开**。终端里用的，照下面设一次。两个例子都假设程序、`kyuu.yaml` 和 `.kyuu` 在 `~/kyuu`，
+控制台在 <http://127.0.0.1:8787>。
+
+### Linux
+
+Put the passphrase into a file that only you can read · 把口令写进只有你能读的文件:
+
+```sh
+install -m 600 /dev/null ~/.config/kyuu.env
+nano ~/.config/kyuu.env        # KYUU_PASSPHRASE='your passphrase · 你的口令'
+```
+
+Save as `~/.config/systemd/user/kyuu.service` · 存成这个文件:
+
+```ini
+[Unit]
+Description=KYUU
+
+[Service]
+WorkingDirectory=%h/kyuu
+EnvironmentFile=%h/.config/kyuu.env
+ExecStart=%h/kyuu/kyuu serve --dashboard --dashboard-interactive
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+loginctl enable-linger                  # also without a login · 没有登录时也开着
+systemctl --user daemon-reload
+systemctl --user enable --now kyuu
+journalctl --user -u kyuu -f            # its log · 看日志
+```
+
+### macOS
+
+Put the passphrase into the keychain. It asks for it · 把口令存进钥匙串，运行后输入:
+
+```sh
+security add-generic-password -a "$USER" -s kyuu-vault -w
+```
+
+Save as `~/Library/LaunchAgents/kyuu.plist` · 存成这个文件:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>kyuu</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>cd "$HOME/kyuu" &amp;&amp; KYUU_PASSPHRASE="$(security find-generic-password -s kyuu-vault -w)" exec ./kyuu serve --dashboard --dashboard-interactive >> .kyuu/serve.log 2>&amp;1</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>30</integer>
+</dict>
+</plist>
+```
+
+```sh
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/kyuu.plist
+```
+
+The log is `~/kyuu/.kyuu/serve.log`. [Undo all of this](UNINSTALL.md#from-your-computer--从电脑上).
+日志在 `~/kyuu/.kyuu/serve.log`。[怎么撤掉](UNINSTALL.md#from-your-computer--从电脑上)。
+
 ## When KYUU stops · KYUU 停了
 
 A program that has stopped cannot say so. Create a check in a service such as Healthchecks or Uptime Kuma, and enter

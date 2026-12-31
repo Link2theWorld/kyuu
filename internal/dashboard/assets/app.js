@@ -18,7 +18,7 @@ import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, i
 import { protectionPage, protectionTrail } from './protection.js';
 import { addSite, createSearch, forgetSite } from './search.js';
 import { createSettings, settingsPage, settingsTrail, upkeepAsks, upkeepNews } from './settings.js';
-import { addButton, createServers, samplePill, toMine, toSample, toShell } from './servers.js';
+import { addButton, createServers, removeButton, samplePill, toMine, toSample, toShell } from './servers.js';
 import { askPictures } from './sites.js';
 
 const $ = (id) => document.getElementById(id);
@@ -105,6 +105,7 @@ async function act(el, work) {
 }
 
 const servers = createServers($('ask'), {
+  post: api,
   send: async (path, body) => {
     setHome(await api(path, body));
     repaint();
@@ -462,7 +463,7 @@ function addControl() {
     const open = assetOpen(d, ui.path);
     if (open) {
       const site = open[0] === 'site' && d.sites.find((x) => x.id === open[1]);
-      return html`${renameButton(t, d, ...open)}${site ? forgetSite(t, d, site) : ''}`;
+      return html`${renameButton(t, d, ...open)}${site ? forgetSite(t, d, site) : open[0] === 'server' ? removeButton(t, d, open[1]) : ''}`;
     }
     if (trail().length) return '';
     const items = [];
@@ -585,7 +586,7 @@ document.addEventListener('click', async (e) => {
   }
   else if ('server' in k) {
     if (wasOpen) repaint();
-    servers.open(t, d, k.server);
+    servers.open(t, d, k.server, k.act);
     return;
   } else if (k.label) {
     if (wasOpen) repaint();

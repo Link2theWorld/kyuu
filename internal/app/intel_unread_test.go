@@ -130,7 +130,7 @@ func TestDefendNamesFeedsItCouldNotRead(t *testing.T) {
 	cfg.Storage.DBPath = filepath.Join(state, "kyuu.db")
 	writeSyncedOSV(t, &cfg, "{")
 	var out bytes.Buffer
-	res, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "pass", Stdout: &out, Stderr: &out},
+	res, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "passphrase", Stdout: &out, Stderr: &out},
 		DefendOptions{Target: demoFixtureTarget(t, "host-01").FixturePath, StateDir: state})
 	requireFailedFeed(t, err, "")
 	if res == nil || len(res.Report.Findings) == 0 || !strings.Contains(out.String(), "vulnerability intelligence osv") {

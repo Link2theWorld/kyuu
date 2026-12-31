@@ -82,7 +82,7 @@ export const named = (t, prefix, name) => t(COPY_KEYS.includes(prefix + name) ? 
 // Whether the page can have KYUU audit again: it may change something, and this KYUU has servers.
 export const canAudit = (d) => d.interactive && d.audits;
 const why = (t, d, m) => (m.why === 'other' && canAudit(d) ? t('inTerminal') : named(t, 'w:', m.why));
-export const whyMissed = (t, d, m) => [m.kind && named(t, 'k:', m.kind), why(t, d, m)].filter(Boolean).join(' · ');
+export const whyMissed = (t, d, m) => [m.kind && named(t, 'k:', m.kind), why(t, d, m), m.how && named(t, 'w:', m.how)].filter(Boolean).join(' · ');
 export const missedTitle = (t, d) => t(d.missed.length ? 'heroMissedAny' : 'heroMissed', { n: missed(d).length });
 // The groups of list by a key, in the order in which they begin.
 export const groups = (list, key) => [...list.reduce((all, x) => all.set(key(x), [...(all.get(key(x)) || []), x]), new Map())];

@@ -38,6 +38,28 @@ func MissReason(text string) string {
 	return "other"
 }
 
+// unreached finds how a connection failed, in the words of Go and of ssh.
+var unreached = []struct {
+	how  string
+	text *regexp.Regexp
+}{
+	{"no_name", regexp.MustCompile(`(?i)no such host|no address for|could not resolve hostname`)},
+	{"refused", regexp.MustCompile(`(?i)connection refused`)},
+	{"no_route", regexp.MustCompile(`(?i)no route to host|network is unreachable|host is down`)},
+	{"timeout", regexp.MustCompile(`(?i)timeout|timed out|deadline exceeded|no answer from`)},
+	{"closed", regexp.MustCompile(`(?i)connection reset|connection closed|closed by remote host|handshake failed: EOF`)},
+}
+
+// Unreached says how a connection failed, or returns "". The console has copy for it under "w:" as well.
+func Unreached(text string) string {
+	for _, r := range unreached {
+		if r.text.MatchString(text) {
+			return r.how
+		}
+	}
+	return ""
+}
+
 // UnreadPart names a part of a server that was not read. The console has copy for it under "u:".
 func UnreadPart(text string) string {
 	name, _, _ := strings.Cut(text, ": ")
@@ -67,10 +89,14 @@ func (l Lang) Failure(f core.SourceFailure) string {
 	if f.Kind != core.SourceKindTarget {
 		name = Join(firstNonEmpty(l.Console("k:"+f.Kind, nil), l.Console("k:other", nil)), f.ID)
 	}
+	how := ""
 	if code := MissReason(f.Error); code != "other" {
 		why = l.Console("w:"+code, nil)
+		if code == "unreachable" {
+			how = l.Console("w:"+Unreached(f.Error), nil)
+		}
 	}
-	return Join(name, why)
+	return Join(name, why, how)
 }
 
 // Unread names a part of a server that was not read.

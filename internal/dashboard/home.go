@@ -190,6 +190,8 @@ type HomeServer struct {
 	Inside []HomePort `json:"inside"`
 	Apps   []string   `json:"apps"`
 	Why    string     `json:"why,omitempty"`
+	How    string     `json:"how,omitempty"`  // how the connection failed when Why is "unreachable"
+	Read   string     `json:"read,omitempty"` // when it was last read, with a How
 	Unread []string   `json:"unread"`
 	Setup  bool       `json:"setup,omitempty"`
 	Sync   bool       `json:"sync,omitempty"`
@@ -312,6 +314,12 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	case !cov.Audited:
 		audit = AuditNone
 	}
+	lastRead := map[string]time.Time{}
+	for _, f := range facts {
+		if id := serverID(f.TargetID); f.Kind == "host.meta" && f.Data[core.HostMetaUnreached] == nil && f.CollectedAt.After(lastRead[id]) {
+			lastRead[id] = f.CollectedAt
+		}
+	}
 	facts, findings = cov.Read(facts, findings)
 	if audit == "" && len(facts)+len(findings)+len(cov.FailedSources) == 0 {
 		audit = AuditNone // the servers that were audited are gone
@@ -402,6 +410,11 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	var names []string
 	out.Servers, names = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
+	for i := range out.Servers {
+		if at := lastRead[out.Servers[i].ID]; out.Servers[i].How != "" && !at.IsZero() {
+			out.Servers[i].Read = formatTimestampUTC(at, now)
+		}
+	}
 	if err := s.addHoneypots(ctx, &out, facts); err != nil {
 		return HomeResponse{}, err
 	}

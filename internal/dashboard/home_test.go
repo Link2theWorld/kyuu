@@ -861,9 +861,13 @@ func (s *stubServers) ConnectServer(context.Context, dashboard.ServerRequest) er
 	s.calls++
 	return nil
 }
-func (s *stubServers) RemoveServer(context.Context, string) error {
+func (s *stubServers) MoveServer(context.Context, dashboard.ServerMove) error {
 	s.calls++
 	return nil
+}
+func (s *stubServers) RemoveServer(context.Context, string, string) (dashboard.ServerCleanup, error) {
+	s.calls++
+	return dashboard.ServerCleanup{}, nil
 }
 
 // Whoever reaches the console over a network cannot change the servers, not even with the token of the console.
@@ -900,7 +904,7 @@ func TestServersChangeOnThisComputerOnly(t *testing.T) {
 		if offers(ask(http.MethodGet, "/api/v1/home", change)) {
 			t.Errorf("%s is offered to connect a server", name)
 		}
-		for _, path := range []string{"/api/v1/servers", "/api/v1/servers/remove"} {
+		for _, path := range []string{"/api/v1/servers", "/api/v1/servers/move", "/api/v1/servers/remove"} {
 			if rec := ask(http.MethodPost, path, change); rec.Code < 400 {
 				t.Errorf("POST %s from %s = %d", path, name, rec.Code)
 			}

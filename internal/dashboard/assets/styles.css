@@ -212,7 +212,7 @@ svg { display: block; flex: none; }
 .ways h3 { display: flex; align-items: center; gap: 10px; font-size: 19px; }
 .ways p { margin-top: 0; font-size: 15px; }
 .ways .btn { margin-top: 12px; }
-.ways .btn.quiet { background: var(--card); }
+:is(.ways, .room) .btn.quiet { background: var(--card); }
 .ways .cmd { width: 100%; margin-top: 12px; background: var(--card); }
 .hero p { font-size: 17px; margin-top: 6px; }
 .hero-foot { display: flex; align-items: center; gap: 16px; margin-top: auto; }
@@ -452,7 +452,7 @@ a.door:hover { filter: brightness(.97); }
 .room .badge { width: 64px; height: 64px; border-radius: 20px; }
 .room .badge > b { width: 24px; height: 24px; }
 .room h2 { font-size: 24px; line-height: 1.25; font-weight: 700; }
-.room > .pill { margin-left: auto; }
+.room > :is(.pill, .acts-line) { margin-left: auto; }
 .house.intr .room { background: var(--intr-soft); color: var(--on-intr-soft); --behind: var(--intr-soft); }
 .house.intr .muted { color: inherit; }
 

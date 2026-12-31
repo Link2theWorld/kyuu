@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
@@ -693,6 +694,15 @@ func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.Notific
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// listenError says what to do when another program has the address. That is mostly KYUU itself.
+func listenError(what, addr, flag string, err error) error {
+	err = fmt.Errorf("app: %s %s: %w", what, addr, err)
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		return err
+	}
+	return fmt.Errorf("%w. KYUU may already run: open http://%s, or choose another address with %s", err, addr, flag)
 }
 
 // RunServe serves until ctx is done. When kyuu.yaml names other servers or trusted login keys, it starts again with
@@ -1450,7 +1460,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	ln, err := net.Listen("tcp", cfg.Serve.ListenAddr)
 	if err != nil {
-		return fmt.Errorf("app: listen on %s: %w", cfg.Serve.ListenAddr, err)
+		return listenError("listen on", cfg.Serve.ListenAddr, "--listen", err)
 	}
 	var decoys decoyListeners
 	if decoyListener != nil {
@@ -1537,7 +1547,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			dLn, dErr := net.Listen("tcp", dashboardAddr)
 			if dErr != nil {
 				_ = ln.Close()
-				return fmt.Errorf("app: listen dashboard on %s: %w", dashboardAddr, dErr)
+				return listenError("listen dashboard on", dashboardAddr, "--dashboard-addr", dErr)
 			}
 			activeDashAddr = dLn.Addr().String()
 			dashHTTPSrv = &http.Server{

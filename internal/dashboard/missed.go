@@ -34,7 +34,10 @@ func (h *HomeResponse) addMissed(cov core.Coverage, facts []core.Fact) {
 		case core.SourceKindAudit:
 			h.Audit = AuditFailed
 		case core.SourceKindTarget:
-			server(f.ID).Why = why
+			s := server(f.ID)
+			if s.Why = why; why == "unreachable" {
+				s.How = wording.Unreached(f.Error)
+			}
 		case core.SourceKindTrust:
 			h.Missed = append(h.Missed, HomeMiss{Kind: f.Kind, ID: "GitHub", Why: why})
 		default:

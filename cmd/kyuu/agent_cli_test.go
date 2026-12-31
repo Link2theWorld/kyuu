@@ -165,7 +165,7 @@ func TestCLI_CapabilitiesHelpCopyAndGlobalJSONParity(t *testing.T) {
 
 	secretVal := "vault_secret_never_print_7182"
 	var vOut, vErr bytes.Buffer
-	if code := Execute(ctx, []string{"--config", vaultCfg, "--passphrase", "test-pass", "--json", "vault", "set", "api_key_ref"}, strings.NewReader(secretVal+"\n"), &vOut, &vErr); code != 0 {
+	if code := Execute(ctx, []string{"--config", vaultCfg, "--passphrase", "test-passphrase", "--json", "vault", "set", "api_key_ref"}, strings.NewReader(secretVal+"\n"), &vOut, &vErr); code != 0 {
 		t.Fatalf("vault set --json exited %d: %s", code, vErr.String())
 	}
 	if strings.Contains(vOut.String(), secretVal) || !strings.Contains(vOut.String(), `"stored": true`) {
@@ -173,7 +173,7 @@ func TestCLI_CapabilitiesHelpCopyAndGlobalJSONParity(t *testing.T) {
 	}
 	vOut.Reset()
 	vErr.Reset()
-	if code := Execute(ctx, []string{"--config", vaultCfg, "--passphrase", "test-pass", "--json", "vault", "list"}, strings.NewReader(""), &vOut, &vErr); code != 0 {
+	if code := Execute(ctx, []string{"--config", vaultCfg, "--passphrase", "test-passphrase", "--json", "vault", "list"}, strings.NewReader(""), &vOut, &vErr); code != 0 {
 		t.Fatalf("vault list --json exited %d: %s", code, vErr.String())
 	}
 	if strings.Contains(vOut.String(), secretVal) || !strings.Contains(vOut.String(), `"api_key_ref"`) {

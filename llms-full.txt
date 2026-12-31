@@ -33,7 +33,7 @@ Six design red lines:
 1. Single binary + embedded SQLite only (`~35 MB` RAM at rest).
 2. Deterministic-first with full `--no-llm` parity (identical findings, scores, fingerprints, commands, and push order).
 3. Read-only collection; writes happen only through separate opt-in credentials (`kyuu-enforce`, Cloudflare WAF token, `enforcement.ai_apps`, or `--auto-contain`), always with expiry, rollback, and SHA-256 hash-chain Audit Ledger (`.kyuu/audit_ledger.jsonl`).
-4. Raw data stays local: external LLMs and MCP clients receive two-layer semantically redacted placeholders (`IP_PUB_01`, `HOST_01`, `USER_01`, `PATH_01`) restored locally via Argon2id/AES-256-GCM Vault (`.kyuu/vault.enc`).
+4. Raw data stays local, except what an agent in the chat reads (single log lines, processes, files, and source code after the user names a folder), which goes to the AI the user chose with recognised secrets masked. Otherwise external LLMs and MCP clients receive two-layer semantically redacted placeholders (`IP_PUB_01`, `HOST_01`, `USER_01`, `PATH_01`) restored locally via Argon2id/AES-256-GCM Vault (`.kyuu/vault.enc`).
 5. Collected telemetry is treated as untrusted (truncated, escaped, non-instruction delimited, schema-validated against prompt injection).
 6. Parasitic workflow integration into chat, ticketing, CI, and MCP clients teams already use.
 

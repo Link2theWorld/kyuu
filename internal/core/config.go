@@ -3,7 +3,9 @@ package core
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -935,6 +937,12 @@ func (c *Config) Validate() error {
 // applies safe defaults, and validates all constraints.
 func LoadConfig(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if full, absErr := filepath.Abs(path); absErr == nil {
+			path = full
+		}
+		return nil, fmt.Errorf("core: there is no %s. kyuu init sets KYUU up, and --config names a file in another place: %w", path, fs.ErrNotExist)
+	}
 	if err != nil {
 		return nil, err
 	}

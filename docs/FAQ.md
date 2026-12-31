@@ -5,7 +5,10 @@
 ## English FAQ
 
 ### Does KYUU require an LLM or external API key?
-No. All vulnerability matching (OSV/KEV/EPSS), reachability ranking, 6-law Zero Trust scoring, canary detection, DFIR bundling, and direct blocking are 100% deterministic. Running with `--no-llm` produces identical findings, fingerprints, remediation commands, and push order. When an LLM is enabled, outbound payloads pass through two-layer semantic redaction so raw IPs, hostnames, paths, and secrets stay local.
+No. All vulnerability matching (OSV/KEV/EPSS), reachability ranking, 6-law Zero Trust scoring, canary detection, DFIR bundling, and direct blocking are 100% deterministic. Running with `--no-llm` produces identical findings, fingerprints, remediation commands, and push order. When an LLM is enabled, KYUU replaces the addresses, host names, paths, and secrets that it recognises before it sends anything. Log lines, processes, and [source code](#can-the-agents-change-my-servers) that an agent reads are sent.
+
+### What leaves my computer?
+KYUU sends the project nothing. Asking for new versions, comparing known flaws, alerts, and an AI each wait until you turn them on. [PRIVACY.md](PRIVACY.md) lists what is sent and to whom.
 
 ### Does KYUU require a root agent installed on every Linux server?
 No. Read-only audits run over restricted SSH (`kyuu-ro` with a forced-command collector or ephemeral `sh -s` streamed in RAM with zero remote disk writes). Optional direct blocking uses a separate opt-in `kyuu-enforce` write identity that changes only rules of KYUU: the table `inet kyuu`, or the chains `KYUU-IN`/`KYUU-OUT`/`KYUU-FWD`.
@@ -33,7 +36,9 @@ KYUU runs in a single static Go binary + embedded SQLite (`~35 MB` RAM at rest) 
 ## 中文常见问题
 
 ### 1. KYUU 必须接大模型 API 才能用吗？
-不需要。漏洞匹配（OSV/KEV/EPSS）、可达性判定、六条零信任评分、金丝雀诱饵告警、DFIR 取证打包和直接阻断均 100% 确定性执行，`--no-llm` 产出完全一致的结果与排序。即便开启 LLM 或 MCP，所有外发内容也会经过双层语义脱敏，原始 IP、主机名、路径与密钥绝不离开本机。
+不需要。漏洞匹配（OSV/KEV/EPSS）、可达性判定、六条零信任评分、金丝雀诱饵告警、DFIR 取证打包和直接阻断均 100% 确定性执行，`--no-llm` 产出完全一致的结果与排序。开启 LLM 或 MCP 后，认得出的 IP、主机名、路径和密钥会先换掉再发出；智能体读到的日志行、进程和源代码会发给你选的 AI。
+
+KYUU 不向项目方发送任何数据。查新版本、比对漏洞、通知和 AI 都要你打开才有，发什么、发给谁见 [PRIVACY.md](PRIVACY.md)。
 
 ### 2. KYUU 需要在被审计服务器上装常驻 root Agent 吗？
 不需要。默认采集仅使用受限只读账号 `kyuu-ro`（强制命令脚本或内存流式 `sh -s`，不在目标盘写文件）。只有显式启用直接阻断时，才会安装独立的 `kyuu-enforce` 写身份，它只改 KYUU 自己的规则：`inet kyuu` 表，或 `KYUU-IN`/`KYUU-OUT`/`KYUU-FWD` 链。

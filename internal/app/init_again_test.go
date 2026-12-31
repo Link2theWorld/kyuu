@@ -191,10 +191,11 @@ func TestNewVaultAsksForThePassphraseTwice(t *testing.T) {
 		exists bool
 		want   string
 	}{
-		"twice":           {typed: []string{"lamp", "lamp"}, want: "lamp"},
-		"empty, then set": {typed: []string{"", "lamp", "lamp"}, want: "lamp"},
-		"mistyped":        {typed: []string{"lamp", "lamb", "lamp", "lamp"}, want: "lamp"},
-		"end of input":    {typed: []string{"lamp"}},
+		"twice":           {typed: []string{"a warm lamp", "a warm lamp"}, want: "a warm lamp"},
+		"empty, then set": {typed: []string{"", "a warm lamp", "a warm lamp"}, want: "a warm lamp"},
+		"mistyped":        {typed: []string{"a warm lamp", "a warm lamb", "a warm lamp", "a warm lamp"}, want: "a warm lamp"},
+		"too short":       {typed: []string{"lamp", "a warm lamp", "a warm lamp"}, want: "a warm lamp"},
+		"end of input":    {typed: []string{"a warm lamp"}},
 		"existing vault":  {typed: []string{"", "lamp"}, exists: true, want: "lamp"},
 	} {
 		t.Run(name, func(t *testing.T) {
