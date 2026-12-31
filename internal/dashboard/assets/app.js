@@ -20,7 +20,7 @@ import { QUESTION } from './keys.js';
 import { createLabels, renameButton } from './labels.js';
 import { askIgnore } from './ignore.js';
 import { morph, still, turnTheme, watchFocus, zoom } from './motion.js';
-import { api, auditButton, canAudit, command, copyNear, firstLang, firstLook, firstTheme, hideTrouble, inOrder, isNew, keepFocus, languages, menu as choices, menuButton, missed, missedTitle, nameList, onNews, openIntrusion, pick, placeTrouble, plan, saved, showTips, showTrouble, story, themes, undo, unsure, whyMissed } from './page.js';
+import { api, auditButton, canAudit, command, copyNear, firstLang, firstLook, firstTheme, hideTrouble, inOrder, isNew, keepFocus, languages, menu as choices, menuButton, missed, missedTitle, nameList, onNews, openIntrusion, pick, placeTrouble, planOn, saved, showTips, showTrouble, story, themes, undo, unsure, whyMissed } from './page.js';
 import { protectionPage, protectionTrail, ring } from './protection.js';
 import { addSite, createSearch, forgetSite } from './search.js';
 import { createSettings, settingsPage, settingsTrail, upkeepAsks, upkeepNews } from './settings.js';
@@ -286,7 +286,7 @@ const chat = createChat({
   offers: () => offers(t, d, engineName),
   menus: () => html`${modeMenu()}${engineMenu()}${modelMenu()}`,
   dialog: () => $('ask'),
-  plan: (a) => html`${plan(t, a, d.servers.some((s) => s.id === a.host) ? t('fixOn', { host: a.host }) : a.host, canAudit(d))}${undo(t, a)}`,
+  plan: (a) => html`${planOn(t, d, a, d.servers.some((s) => s.id === a.host) ? '' : a.host)}${undo(t, a)}`,
   again: () => auditButton(t, d, 'btn small') || command(t, 'audit', d.commands.audit),
   onChange: () => {
     morph(() => {

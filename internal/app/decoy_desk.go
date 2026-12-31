@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
@@ -567,14 +569,49 @@ func (d *serverDesk) waysNow(ctx context.Context) ([]dashboard.DecoyWay, map[str
 			continue
 		}
 		w := dashboard.DecoyWay{ID: t.ID, No: whyNoDecoy(t, hosts[t.ID])}
+		way, sure := knownWay(watches[t.ID], hosts[t.ID], own)
 		if w.No == "" {
-			w.DecoyLogin, w.Sure = knownWay(watches[t.ID], hosts[t.ID], own)
+			w.DecoyLogin, w.Sure = way, sure
 			w.Read = readsLogins(watches[t.ID])
+		}
+		if h := hosts[t.ID]; !sure && w.No == "account" && h != nil {
+			if a := h.Account(t.SSHUser); a != nil && a.Admin { // KYUU has no account of its own there
+				way, sure = dashboard.DecoyLogin{Login: a.Name}, true
+			}
+		}
+		if w.No != "windows" && sure {
+			w.SSH = sshCommand(t, way, hosts[t.ID])
+			addr, err := netip.ParseAddr(t.Host)
+			w.Direct = err == nil && containment.IsPublicUnicast(addr)
 		}
 		ways = append(ways, w)
 	}
 	d.wayList, d.wayHosts, d.waysAt = ways, hosts, now
 	return ways, hosts, nil
+}
+
+// sshCommand returns the command that logs in to t as the person does, or "" for a login that the server no longer takes.
+func sshCommand(t core.TargetConfig, way dashboard.DecoyLogin, h *remediation.Host) string {
+	if _, err := netip.ParseAddr(t.Host); err != nil && !hostName.MatchString(t.Host) || !loginName.MatchString(way.Login) {
+		return ""
+	}
+	if h != nil {
+		if a := h.Account(way.Login); a != nil && (a.Expired || noRootLogin(h) && a.Name == "root") {
+			return ""
+		}
+	}
+	command := "ssh "
+	if port := cmp.Or(t.SSHPort, 22); port != 22 {
+		command += "-p " + strconv.Itoa(port) + " "
+	}
+	if way.KeyFile != "" {
+		command += "-o IdentitiesOnly=yes -i " + shellArg(way.KeyFile) + " "
+	}
+	return command + shellArg(way.Login+"@"+t.Host)
+}
+
+func noRootLogin(h *remediation.Host) bool {
+	return h.SSHD != nil && (h.SSHD.RootLogin == "no" || h.SSHD.RootLogin == "forced-commands-only")
 }
 
 func knownWay(w core.LoginWatch, h *remediation.Host, own map[string]string) (dashboard.DecoyLogin, bool) {
@@ -587,7 +624,7 @@ func knownWay(w core.LoginWatch, h *remediation.Host, own map[string]string) (da
 	var found dashboard.DecoyLogin
 	if h != nil {
 		for _, a := range h.Accounts {
-			if !a.Admin || a.Expired || !loginName.MatchString(a.Name) || a.Name == "root" && h.SSHD != nil && (h.SSHD.RootLogin == "no" || h.SSHD.RootLogin == "forced-commands-only") {
+			if !a.Admin || a.Expired || !loginName.MatchString(a.Name) || a.Name == "root" && noRootLogin(h) {
 				continue
 			}
 			for _, k := range a.Keys {
