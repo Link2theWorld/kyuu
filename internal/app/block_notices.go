@@ -202,7 +202,7 @@ func (b *blockBoard) round(ctx context.Context, last bool) {
 // current returns what a message about the group says now. There is none about a request that was answered meanwhile, or
 // about a block that is over.
 func (b *blockBoard) current(ctx context.Context, g *blockGroup) (core.EnforcementNotice, bool, error) {
-	if g.event == core.NoticeUndone || g.event == core.NoticeExecuted && len(g.news) == 1 {
+	if g.event == core.NoticeUndone || g.event == core.NoticeUnable || g.event == core.NoticeExecuted && len(g.news) == 1 {
 		return core.JoinNotices(g.news), true, nil
 	}
 	states, about := []core.EnforcementStatus{core.EnforcementPending}, g.asked

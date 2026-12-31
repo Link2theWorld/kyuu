@@ -40,6 +40,12 @@ type HomeBlocking struct {
 	HoldFor    int  `json:"hold_for"`
 	HoldChoice bool `json:"hold_choice"`
 
+	// Servers are those that KYUU has a write channel to, and Edge is whether it may block at Cloudflare.
+	Servers []string `json:"servers"`
+	Edge    bool     `json:"edge"`
+	// Unable is what KYUU would have done in the last days on a server that it can only look at.
+	Unable []EnforcementActionView `json:"unable"`
+
 	Rules   []HomeRules   `json:"rules"`
 	Owners  []HomeOwner   `json:"owners"`
 	Attacks []HomeAttack  `json:"attacks"` // the worst first
@@ -138,11 +144,14 @@ func timeOrNone(t time.Time) string {
 
 // homeBlocking reads what the running KYUU knows. The mode and the counts of actions are not part of it.
 func homeBlocking(snap DefenseRuntimeSnapshot) HomeBlocking {
-	out := HomeBlocking{Auto: snap.Auto, Wrong: snap.AutoWrong, Rules: make([]HomeRules, 0, len(snap.Checks)), Owners: []HomeOwner{}, Attacks: []HomeAttack{}, Allowed: []HomeAllowed{},
+	out := HomeBlocking{Auto: snap.Auto, Wrong: snap.AutoWrong, Servers: make([]string, 0, len(snap.Hosts)), Unable: []EnforcementActionView{}, Rules: make([]HomeRules, 0, len(snap.Checks)), Owners: []HomeOwner{}, Attacks: []HomeAttack{}, Allowed: []HomeAllowed{},
 		PFSetup: append([]string{}, snap.PFSetup...), PFUndo: append([]string{}, snap.PFUndo...)}
 	out.Hold, out.HoldChoice, out.HoldFor = snap.Hold != "", snap.HoldChoice, int(core.DefaultEnforcementHold/time.Minute)
 	if d, err := core.ParseEnforcementDuration(snap.Hold); err == nil && d > 0 {
 		out.HoldFor = int(d / time.Minute)
+	}
+	for _, id := range snap.Hosts {
+		out.Servers = append(out.Servers, serverID(id))
 	}
 	for _, ck := range snap.Checks {
 		out.Rules = append(out.Rules, HomeRules{
@@ -162,6 +171,24 @@ func homeBlocking(snap DefenseRuntimeSnapshot) HomeBlocking {
 		}
 	}
 	return out
+}
+
+// unableFor is how long the console shows an attacker that KYUU could not block.
+const unableFor = 7 * 24 * time.Hour
+
+// unableActions returns what KYUU would have done to attackers where nothing could carry it out, the newest first. One
+// about a server where KYUU can block by now is over, and one that KYUU would have asked about is no failure.
+func (s *Server) unableActions(ctx context.Context, able []string, now time.Time) ([]EnforcementActionView, error) {
+	recs, err := s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementDrafted}, Limit: maxListed})
+	out, seen := []EnforcementActionView{}, make(map[string]bool)
+	for _, r := range recs {
+		if r.Error != core.NoEnforcementChannel || r.Deed == "" || r.Verdict != "execute" || now.Sub(r.CreatedAt) > unableFor || seen[r.Key] || slices.Contains(able, serverID(r.TargetID)) {
+			continue
+		}
+		seen[r.Key] = true
+		out = append(out, s.buildEnforcementActionView(r, false))
+	}
+	return out, err
 }
 
 // failureCode names the reason in the error of a check or of an action. The page has copy for it.

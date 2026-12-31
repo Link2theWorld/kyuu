@@ -533,7 +533,11 @@ const (
 	NoticePending  = "pending"
 	NoticeExecuted = "executed"
 	NoticeUndone   = "undone" // KYUU took back what it did by itself. Reason says why.
+	NoticeUnable   = "unable" // KYUU would block the source of an attack and can only look at the server
 )
+
+// NoEnforcementChannel is the Error of an action that nothing could carry out.
+const NoEnforcementChannel = "no execution channel"
 
 // EnforcementNotice is pushed through notifiers when an action waits for approval or was executed.
 type EnforcementNotice struct {
@@ -656,13 +660,13 @@ func (t TargetConfig) validateEnforceIdentity() error {
 	return nil
 }
 
-// EnforcementEnabled reports whether direct blocking is on: the enforcement section is set or a target
-// has the kyuu-enforce write channel configured.
+// EnforcementEnabled reports whether direct blocking is on: the enforcement section is set, KYUU may block at
+// Cloudflare, or a target has the kyuu-enforce write channel configured.
 func (c *Config) EnforcementEnabled() bool {
 	if c == nil {
 		return false
 	}
-	if c.Enforcement.Configured() {
+	if c.Enforcement.Configured() || c.Cloudflare.WAF.Enabled {
 		return true
 	}
 	for _, t := range c.Targets {

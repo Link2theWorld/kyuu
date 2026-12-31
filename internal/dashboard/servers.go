@@ -12,6 +12,9 @@ type ServerDesk interface {
 	// ConnectServer prepares a server. The person then runs the command of ServerSetup, which logs in with their own
 	// rights. KYUU starts again with the server when the command is done.
 	ConnectServer(ctx context.Context, req ServerRequest) error
+	// AllowBlocking prepares a connected server for the second account of KYUU, the one that changes firewall rules. It
+	// works like ConnectServer: KYUU has no right there before the person ran the command.
+	AllowBlocking(ctx context.Context, req ServerRequest) error
 	// MoveServer gives a server another address. It stays the same server: KYUU expects the identity that it knows.
 	MoveServer(ctx context.Context, req ServerMove) error
 	// RemoveServer forgets a server. What KYUU put on it stays there until the person runs the command of the answer.
@@ -20,6 +23,7 @@ type ServerDesk interface {
 
 // ServerRequest is the form of the page.
 type ServerRequest struct {
+	ID         string `json:"id"` // of a connected server, for AllowBlocking. The address is then that of the server
 	Host       string `json:"host"`
 	Port       int    `json:"port"`
 	Login      string `json:"login"`      // who the person logs in as
@@ -54,6 +58,7 @@ type PendingServer struct {
 	Port    int    `json:"port"`
 	Login   string `json:"login"`
 	KeyFile string `json:"key_file,omitempty"`
+	Block   string `json:"block,omitempty"` // the ID of the server, when the command is that of AllowBlocking
 	Command string `json:"command"`
 	Script  string `json:"script"` // what the command runs
 	Failed  bool   `json:"failed"` // the command is done, and KYUU could not add the server
@@ -66,8 +71,8 @@ type ConnectedServer struct {
 	Address string `json:"address"` // with the port, unless that is 22
 }
 
-// handleAPIServers connects a server, POST /api/v1/servers, changes its address, POST /api/v1/servers/move, or removes it,
-// POST /api/v1/servers/remove.
+// handleAPIServers connects a server, POST /api/v1/servers, lets KYUU block there, POST /api/v1/servers/blocking, changes
+// its address, POST /api/v1/servers/move, or removes it, POST /api/v1/servers/remove.
 func (s *Server) handleAPIServers(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
@@ -79,17 +84,21 @@ func (s *Server) handleAPIServers(w http.ResponseWriter, r *http.Request) {
 	actor := requestAuditActor(r)
 	var err error
 	switch strings.TrimPrefix(r.URL.Path, "/api/v1/servers") {
-	case "":
+	case "", "/blocking":
 		var req ServerRequest
 		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
 			s.writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if err := s.recordConsoleLedger("dashboard.server.connect", req.Host, actor, nil); err != nil {
+		entry, about, prepare := "dashboard.server.connect", req.Host, s.cfg.Servers.ConnectServer
+		if strings.HasSuffix(r.URL.Path, "/blocking") {
+			entry, about, prepare = "dashboard.server.blocking", req.ID, s.cfg.Servers.AllowBlocking
+		}
+		if err := s.recordConsoleLedger(entry, about, actor, nil); err != nil {
 			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
 			return
 		}
-		err = s.cfg.Servers.ConnectServer(r.Context(), req)
+		err = prepare(r.Context(), req)
 	case "/move":
 		var req ServerMove
 		if err := decodeOptionalJSONBody(w, r, &req); err != nil {

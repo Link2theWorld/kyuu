@@ -85,6 +85,7 @@ func (s *servedConsole) home() (home struct {
 	Locked   bool                   `json:"locked"`
 	Missed   []dashboard.HomeMiss   `json:"missed"`
 	Setup    *dashboard.ServerSetup `json:"setup"`
+	Blocking dashboard.HomeBlocking `json:"blocking"`
 }) {
 	s.t.Helper()
 	s.get("/api/v1/home", &home)

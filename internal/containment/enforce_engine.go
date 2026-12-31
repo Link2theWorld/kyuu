@@ -717,8 +717,8 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		if rec.Status == core.EnforcementSimulated {
 			ledger, st.out.Event = LedgerEnforcementSimulated, EventSimulated
 		}
-		if len(legs) == 0 && mode == ModeAuto {
-			rec.Error = "no execution channel"
+		if len(legs) == 0 && adds(mode) {
+			rec.Error = core.NoEnforcementChannel
 		}
 	case core.EnforcementPending:
 		ledger, st.out.Event = LedgerEnforcementQueued, EventQueued
@@ -779,6 +779,8 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		if tell {
 			e.notify(ctx, rec, core.NoticePending)
 		}
+	case rec.Error == core.NoEnforcementChannel && rec.Deed != "" && byItself && d.Verdict == VerdictExecute:
+		e.notify(ctx, rec, core.NoticeUnable)
 	}
 	return st, e.ledger(ledger, actor, rec, details)
 }

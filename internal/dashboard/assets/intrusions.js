@@ -5,7 +5,7 @@ import { honeypotPage, honeypotTrail, honeypots } from './honeypots.js';
 import { html } from './html.js';
 import { fill, nameOf } from './i18n.js';
 import { icon } from './icons.js';
-import { command, incidentOf, missed, story, undo } from './page.js';
+import { command, incidentOf, missed, missedTitle, story, undo } from './page.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
@@ -96,6 +96,6 @@ export function intrusionsPage(k, [part, ...rest]) {
   if (part === 'events' && d.events.length) return html`<div class="grid"><section class="card c12">${events(k)}</section></div>`;
   if (at(d, part)) return html`<div class="grid">${open(k, at(d, part))}</div>`;
   const x = d.intrusion || d.intrusions[0];
-  return html`<div class="grid">${x ? open(k, x) : lead(...(k.blind() || missed(d).length ? ['ask', k.calm()] : ['okRing', k.calm(), 'good']))}
+  return html`<div class="grid">${x ? open(k, x) : lead(...(k.blind() ? [d.servers.length ? 'eye' : 'assets', t(k.calm())] : missed(d).length ? ['ask', `${t(k.calm())} · ${missedTitle(t, d)}`] : ['okRing', t(k.calm()), 'good']))}
     ${honeypots(t, d, k)}${probes(k)}</div>`;
 }

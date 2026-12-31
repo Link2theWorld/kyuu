@@ -131,6 +131,7 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 			Edge:   c.cfg.EnforceRT.edge,
 			AIApps: c.cfg.EnforceRT.aiApps,
 		}
+		snap.Hosts = rep.ChannelTargets
 	} else if c.cfg.Enforcer != nil { // nothing can be blocked yet. The mode is about the agents
 		snap.ConfiguredMode, snap.LimitMode = string(rep.ConfiguredMode), string(rep.LimitMode)
 		snap.EffectiveMode, snap.Stopped = string(rep.EffectiveMode), rep.Stopped
@@ -152,6 +153,7 @@ func (c *dashboardConsoleController) DefenseSnapshot(ctx context.Context) (dashb
 		for _, t := range c.cfg.Config.Targets {
 			if t.EnforceChannelConfigured() {
 				snap.Channels.Host++
+				snap.Hosts = append(snap.Hosts, t.ID)
 			}
 		}
 	}

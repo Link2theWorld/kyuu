@@ -18,13 +18,15 @@ func enforcementRisk(n *core.EnforcementNotice) core.RiskLevel {
 	return n.Severity
 }
 
-// noticeMark tells the texts of a title apart: to be decided, done, and undone.
+// noticeMark tells the texts of a title apart: to be decided, done, undone, and not possible.
 func noticeMark(event string) string {
 	switch event {
 	case core.NoticeUndone:
 		return "-"
 	case core.NoticeExecuted:
 		return "+"
+	case core.NoticeUnable:
+		return "!"
 	}
 	return "?"
 }
@@ -86,6 +88,9 @@ func firstOf(l wording.Lang, n *core.EnforcementNotice) string {
 func enforcementStory(l wording.Lang, n *core.EnforcementNotice) []string {
 	if n.Event == core.NoticeUndone {
 		return []string{l.Say("why", wording.Vars{"reason": undoneWhy(l, n)})}
+	}
+	if n.Event == core.NoticeUnable {
+		return []string{l.Say("onlyLooks", nil), l.Say("turnOn", nil)}
 	}
 	if l != wording.English {
 		what := l.Blocking("d:"+string(n.Deed), nil)
@@ -224,7 +229,7 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 	}
 	until := "until"
 	switch id := n.AnswerID(); {
-	case n.Event == core.NoticeUndone:
+	case n.Event == core.NoticeUndone, n.Event == core.NoticeUnable:
 		until = ""
 		command("list", "kyuu enforce list")
 	case n.Event == core.NoticeExecuted:
@@ -298,6 +303,8 @@ func formatMinimalEnforcement(out *RenderedNotification, n *core.EnforcementNoti
 	switch n.Event {
 	case core.NoticeUndone:
 		title, cmd = "undone", "kyuu enforce list"
+	case core.NoticeUnable:
+		title, cmd = "unable", "kyuu enforce list"
 	case core.NoticeExecuted:
 		title, cmd = "applied", "kyuu enforce list --active"
 	default:

@@ -17,12 +17,13 @@ const at = (deg) => {
   const a = (deg * Math.PI) / 180;
   return `${(100 + RADIUS * Math.sin(a)).toFixed(2)} ${(100 - RADIUS * Math.cos(a)).toFixed(2)}`;
 };
-// Six values around one middle. Each piece leads to its page, and stands next to its name: the first three run down the
+// Six values around one middle. Each piece leads to its page if it has one, and stands next to its name: the first three run down the
 // left side and the others down the right.
 const MIDDLES = [330, 270, 210, 30, 90, 150];
 export const wheel = (parts, inside) => html`<div class="wheel"><svg viewBox="0 0 200 200" fill="none" stroke-width="17" stroke-linecap="round" aria-hidden="true">${parts.map((p, i) => {
     const d = `M${at(MIDDLES[i] - HALF)}A${RADIUS} ${RADIUS} 0 0 1 ${at(MIDDLES[i] + HALF)}`;
-    return html`<a href="${p.href}" tabindex="-1" data-tip="${p.name}"><path d="${d}" stroke="var(--inset)"/>${p.value ? html`<path d="${d}" stroke="var(--${p.tone})" pathLength="100" stroke-dasharray="${p.value} 200" data-arc="${p.value}"/>` : ''}</a>`;
+    const piece = html`<path d="${d}" stroke="var(--inset)"/>${p.value ? html`<path d="${d}" stroke="var(--${p.tone})" pathLength="100" stroke-dasharray="${p.value} 200" data-arc="${p.value}"/>` : ''}`;
+    return p.href ? html`<a href="${p.href}" tabindex="-1" data-tip="${p.name}">${piece}</a>` : piece;
   })}</svg><div class="gauge-in">${inside}</div></div>`;
 
 /* ---------- Areas ---------- */

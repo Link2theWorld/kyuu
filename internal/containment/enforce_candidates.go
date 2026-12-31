@@ -20,6 +20,7 @@ const (
 	SourceRuleChatUIPipe      = "forensics.chat_ui_pipe_command_exec"
 	SourceRuleGatewayMinted   = "forensics.llm_gateway_minted_key"
 	SourceTrapIntrusion       = "trap.intrusion"
+	SourceEdgeEvent           = "cloudflare.security_event"
 	maxGatewayKeysPerFinding  = 50
 	forensicAssetTargetMarker = ":ai:"
 )
@@ -373,6 +374,27 @@ func CandidateFromIntrusion(alert core.IntrusionAlert, cc CandidateContext) (Can
 		return Candidate{}, false
 	}
 	return c, true
+}
+
+// CandidateFromEdge derives the block of an address at Cloudflare from an attack that Cloudflare saw there: it names the
+// address itself, and no server.
+func CandidateFromEdge(source, ref string) (Candidate, bool) {
+	src, err := CanonicalSource(source)
+	if err != nil || strings.Contains(src, "/") || !isPublicUnicast(netip.MustParseAddr(src)) {
+		return Candidate{}, false
+	}
+	c := Candidate{
+		Key:       candidateKey(ActionBlockSource, "", src),
+		Kind:      ActionBlockSource,
+		Severity:  core.RiskHigh,
+		Source:    SourceEdgeEvent,
+		SourceRef: ref,
+		Summary:   "Decoy touched through Cloudflare",
+		Confirmed: true,
+		Deed:      core.DeedProbes,
+		Block:     &SourceBlockSpec{Source: src, Edge: true},
+	}
+	return c, c.Validate() == nil
 }
 
 func isPublicUnicast(a netip.Addr) bool {

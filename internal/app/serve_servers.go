@@ -138,6 +138,8 @@ type pendingServer struct {
 	done  string // the script writes the host keys of the server to this file at its end
 	state string // the script empties this file when it begins, and writes into it when it fails, see connectFailure
 	known bool   // kyuu.yaml has the server: its setup is repeated
+	// With Block: the name of the key of the write channel in the vault, and the public half of it.
+	ref, enforce string
 }
 
 func (p *pendingServer) is(t core.TargetConfig) bool {
@@ -190,18 +192,97 @@ func (d *serverDesk) ConnectServer(_ context.Context, req dashboard.ServerReques
 	if err != nil {
 		return err
 	}
-	keys, err := planSSHKeys(vault, cfg.Targets, []core.TargetConfig{target}, "", nil)
+	key, err := loginKey(vault, cfg.Targets, target)
 	if err != nil {
-		return err
-	}
-	key := keys[target.ID]
-	if _, err := storeSSHKey(vault, key); err != nil {
 		return err
 	}
 	if err := vault.Save(); err != nil {
 		return err
 	}
+	return d.prepare(&cfg, p, key, req.Lang)
+}
 
+// loginKey returns the key that KYUU checks target with, and stores a new one.
+func loginKey(vault *security.Vault, configured []core.TargetConfig, target core.TargetConfig) (sshKey, error) {
+	keys, err := planSSHKeys(vault, configured, []core.TargetConfig{target}, "", nil)
+	if err != nil {
+		return sshKey{}, err
+	}
+	_, err = storeSSHKey(vault, keys[target.ID])
+	return keys[target.ID], err
+}
+
+// AllowBlocking prepares the write channel of a connected server. Its key is one of its own: whoever has the key of the
+// checks can change nothing, and the key of one server opens no other. kyuu.yaml names it when the command is done.
+func (d *serverDesk) AllowBlocking(_ context.Context, req dashboard.ServerRequest) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cfg, err := core.LoadConfig(d.g.configFile())
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(cfg.Targets, func(t core.TargetConfig) bool {
+		return t.ID == req.ID && t.Type == core.TargetTypeSSH && !isWindowsTarget(t)
+	})
+	if i < 0 {
+		return &dashboard.CodedError{Code: dashboard.CodeNotServer, Err: fmt.Errorf("app: no server %q that can block", req.ID)}
+	}
+	target := cfg.Targets[i]
+	req.Host, req.Port = net.JoinHostPort(target.Host, strconv.Itoa(cmp.Or(target.SSHPort, 22))), 0
+	p, err := readServerRequest(req)
+	if err != nil {
+		return err
+	}
+	p.known, p.Block = true, target.ID
+	vault, err := d.key.open(cfg, req.Passphrase, true)
+	if err != nil {
+		return err
+	}
+	key, err := loginKey(vault, cfg.Targets, target)
+	if err != nil {
+		return err
+	}
+	ref, blocks, err := blockingKey(vault, cfg.Targets, target)
+	if err != nil {
+		return err
+	}
+	if err := vault.Save(); err != nil {
+		return err
+	}
+	p.ref, p.enforce = ref, blocks.authorizedKey()
+	return d.prepare(cfg, p, key, req.Lang)
+}
+
+// blockingKey returns the key that KYUU blocks with on target, and its name in the vault: the one from before, or a new one.
+func blockingKey(vault *security.Vault, configured []core.TargetConfig, target core.TargetConfig) (string, sshKey, error) {
+	if ref := strings.TrimSpace(target.EnforceKeyVaultRef); vault.Has(ref) {
+		key, err := storedSSHKey(vault, ref)
+		return ref, key, err
+	}
+	name := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, target.ID) + "_enforce_key"
+	ref := name
+	for n := 2; slices.ContainsFunc(configured, func(t core.TargetConfig) bool {
+		return t.ID != target.ID && (t.EnforceKeyVaultRef == ref || t.PrivateKeyVaultRef == ref)
+	}); n++ {
+		ref = fmt.Sprintf("%s_%d", name, n)
+	}
+	if key, err := storedSSHKey(vault, ref); err == nil { // of an attempt that did not end
+		return ref, key, nil
+	}
+	key, err := generateSSHKey()
+	if err != nil {
+		return "", sshKey{}, err
+	}
+	return ref, key, vault.Set(ref, key.pem)
+}
+
+// prepare writes the script of p.
+func (d *serverDesk) prepare(cfg *core.Config, p *pendingServer, key sshKey, lang string) error {
 	// The command also works in another directory.
 	home, err := filepath.Abs(filepath.Dir(cfg.Storage.VaultPath))
 	if err != nil {
@@ -225,7 +306,7 @@ func (d *serverDesk) ConnectServer(_ context.Context, req dashboard.ServerReques
 	}
 	p.done = filepath.Join(home, "connect-"+attempt+".done")
 	p.state = p.done + ".state"
-	p.Script = connectScript(p, key, scripts, req.Lang)
+	p.Script = connectScript(p, key, scripts, lang)
 	if err := os.WriteFile(script, []byte(p.Script), 0o700); err != nil {
 		return err
 	}
@@ -293,8 +374,14 @@ func connectScript(p *pendingServer, key sshKey, scripts, lang string) string {
 	if p.KeyFile != "" {
 		with += " -o IdentitiesOnly=yes -i " + shellArg(p.KeyFile)
 	}
+	adds, copies, setup := "", shellArg(filepath.Join(scripts, lookScriptName)), targetInitScriptName+" --pubkey "+shellArg(key.authorizedKey())
+	if p.enforce != "" {
+		adds = "\n# Also adds the account " + core.DefaultEnforceSSHUser + ". That one can only change firewall rules, through one script."
+		copies += " " + shellArg(filepath.Join(scripts, enforceScriptName))
+		setup += " --enforce --enforce-pubkey " + shellArg(p.enforce)
+	}
 	return fmt.Sprintf(`#!/bin/sh
-# Made by KYUU. Adds the account %[1]s to the server. That account can only run the read-only collector.
+# Made by KYUU. Adds the account %[1]s to the server. That account can only run the read-only collector.%[15]s
 set -eu
 umask 077
 done=%[2]s
@@ -320,7 +407,7 @@ printf '%%s\n' %[5]s
 mkfifo "$link/words"
 tee "$link/said" < "$link/words" >&2 &
 ssh -p %[6]d %[7]s -o ControlMaster=yes -o ControlPersist=300 -o ConnectTimeout=20 %[3]s 'cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null || true' 2> "$link/words" > "$done.new"
-# 2. Copy the three scripts to the server.
+# 2. Copy the scripts to the server.
 step=copy
 scp -q -P %[6]d %[7]s %[8]s %[9]s %[13]s %[10]s
 # 3. Run the first of them there. It adds the account. The copies then go.
@@ -333,8 +420,7 @@ printf '\n%%s\n' %[12]s
 `,
 		collectors.DefaultSSHCollectorUser, shellArg(p.done), shellArg(login), shellArg(say[2]), shellArg(fmt.Sprintf(say[0], login)),
 		p.Port, with, shellArg(filepath.Join(scripts, targetInitScriptName)), shellArg(filepath.Join(scripts, collectScriptName)), shellArg(copyTo),
-		shellArg(sudo+"sh "+targetInitScriptName+" --pubkey "+shellArg(key.authorizedKey())), shellArg(say[1]), shellArg(filepath.Join(scripts, lookScriptName)),
-		shellArg("rm -f "+targetInitScriptName+" "+collectScriptName+" "+lookScriptName))
+		shellArg(sudo+"sh "+setup), shellArg(say[1]), copies, shellArg("rm -f "+strings.Join([]string{targetInitScriptName, collectScriptName, lookScriptName, enforceScriptName}, " ")), adds)
 }
 
 // connectFailure says why the script of connectScript failed: "" while it runs, or a name for which servers.js has copy.
@@ -413,6 +499,11 @@ func (d *serverDesk) add(ctx context.Context, p *pendingServer, hostKeys []byte)
 		if err := d.trust(own...); err != nil {
 			return err
 		}
+		if p.Block != "" {
+			if err := d.mayBlock(p); err != nil {
+				return err
+			}
+		}
 		return d.restartWithConfig()
 	}
 	g := d.g
@@ -422,6 +513,21 @@ func (d *serverDesk) add(ctx context.Context, p *pendingServer, hostKeys []byte)
 		return err
 	}
 	return d.restartWithConfig()
+}
+
+// mayBlock names the key of the write channel in kyuu.yaml.
+func (d *serverDesk) mayBlock(p *pendingServer) error {
+	file := d.g.configFile()
+	cfg, err := core.LoadConfig(file)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(cfg.Targets, func(t core.TargetConfig) bool { return t.ID == p.Block && p.is(t) })
+	if i < 0 {
+		return fmt.Errorf("app: %s is no longer in kyuu.yaml", p.Block)
+	}
+	cfg.Targets[i].EnforceKeyVaultRef, cfg.Targets[i].EnforceSSHUser = p.ref, "" // the script adds the usual account
+	return core.SaveConfig(file, cfg)
 }
 
 // recordHostKeys adds the host keys of addr to the known_hosts file at path, unless the file has one for it. A key that

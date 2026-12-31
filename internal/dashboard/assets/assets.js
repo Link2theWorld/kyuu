@@ -13,6 +13,8 @@ import { SITES, siteAt, siteName, sitePage, siteTile } from './sites.js';
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
   fine: ['{n} 台服务器，一切正常', '{n} server{s}, all fine', '서버 {n}대, 모두 정상', 'サーバー {n} 台、すべて正常'],
+  some: ['{n} 台正常', '{n} fine', '정상 {n}대', '正常 {n} 台'],
+  partly: ['{n} 台没查全', '{n} not fully checked', '일부만 점검됨 {n}대', '一部のみ確認 {n} 台'],
   care: ['{n} 台服务器要处理', '{n} server{s} to look after', '살펴볼 서버 {n}대', '対応が必要なサーバー {n} 台'],
   shut: ['没有对外的门', 'No open doors', '열린 문 없음', '開いているドアはありません'],
   // The states that the list can be narrowed to
@@ -88,9 +90,11 @@ function servers(k) {
   const { t, d } = k;
   const list = k.sortedServers();
   const care = list.filter(([, st]) => ['intr', 'now', 'soon'].includes(st.cls)).length;
+  const partly = list.filter(([, st]) => st.cls === 'miss').length;
   const says = care ? lead('warn', say(t, 'care', { n: care }), 'now')
     : missed(d).length ? lead('warn', missedTitle(t, d), 'now')
-      : list.length ? lead('okRing', say(t, 'fine', { n: list.length }), 'good') : '';
+      : partly ? lead('ask', [partly < list.length && say(t, 'some', { n: list.length - partly }), say(t, 'partly', { n: partly })].filter(Boolean).join(' · '), '')
+        : list.length ? lead('okRing', say(t, 'fine', { n: list.length }), 'good') : '';
   return html`${says}${list.length > MANY ? longList(k, list) : list.length ? html`<div class="spots c12">${list.map((x) => tile(k, x))}</div>` : empty(t(d.audit === 'running' || d.audit === 'failed' ? unsure(d) : 'noServers'))}${gaps(k)}`;
 }
 // Servers and sites are two lists. While there is only one of them, nothing leads to the other.

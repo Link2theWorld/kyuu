@@ -158,6 +158,7 @@ type DefenseRuntimeSnapshot struct {
 	AutoDefenseEnabled bool
 	MissionsEnabled    bool
 	Channels           DefenseChannelsView
+	Hosts              []string // the servers that KYUU has a write channel to
 	AutoDefense        AutoDefenseStatusView
 	RecentWakes        []WakeSummaryView
 	Missions           []MissionJobView
@@ -314,6 +315,10 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 	}
 	blocking.Enabled, blocking.Mode, blocking.Limit = caps.EnforcementEnabled, effectiveMode, firstNonEmpty(limitMode, configuredMode)
 	blocking.Waiting, blocking.Active = waiting, open
+	blocking.Edge = channels.Edge
+	if blocking.Unable, err = s.unableActions(ctx, blocking.Servers, now); err != nil {
+		return DefenseResponse{}, err
+	}
 	caps.Interactive = s.interactiveEnabled()
 	if !caps.Interactive {
 		caps.MissionsEnabled = false

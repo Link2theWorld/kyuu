@@ -856,6 +856,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		return err
 	}
 	defer checkRT.Close()
+	if checkRT.crawlers != nil {
+		writeOut(" KYUU enforce · KYUU_TARPIT_CRAWLER_RANGES is not in use · " + core.SanitizeUntrustedText(checkRT.crawlers.Error(), 200))
+	}
 	blocks.start(ctx, checkRT.enforcer)
 	defer blocks.close() // after everything that acts has stopped
 

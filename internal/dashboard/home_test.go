@@ -866,6 +866,10 @@ func (s *stubServers) ConnectServer(context.Context, dashboard.ServerRequest) er
 	s.calls++
 	return nil
 }
+func (s *stubServers) AllowBlocking(context.Context, dashboard.ServerRequest) error {
+	s.calls++
+	return nil
+}
 func (s *stubServers) MoveServer(context.Context, dashboard.ServerMove) error {
 	s.calls++
 	return nil
@@ -909,7 +913,7 @@ func TestServersChangeOnThisComputerOnly(t *testing.T) {
 		if offers(ask(http.MethodGet, "/api/v1/home", change)) {
 			t.Errorf("%s is offered to connect a server", name)
 		}
-		for _, path := range []string{"/api/v1/servers", "/api/v1/servers/move", "/api/v1/servers/remove"} {
+		for _, path := range []string{"/api/v1/servers", "/api/v1/servers/blocking", "/api/v1/servers/move", "/api/v1/servers/remove"} {
 			if rec := ask(http.MethodPost, path, change); rec.Code < 400 {
 				t.Errorf("POST %s from %s = %d", path, name, rec.Code)
 			}
