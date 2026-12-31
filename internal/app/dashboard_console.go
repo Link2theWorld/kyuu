@@ -38,6 +38,7 @@ type dashboardConsoleConfig struct {
 	AutoDefSvc  *AutoDefenseService
 	Interactive bool
 	Publish     func(dashboard.StreamEvent)
+	Explain     func() // has the AI explain what an audit found
 	JobTimeout  time.Duration
 
 	// Injectable hooks for offline deterministic testing.
@@ -568,10 +569,14 @@ func (c *dashboardConsoleController) StartAuditMission(_ context.Context, req da
 		gCopy.Stderr = io.Discard
 		gCopy.NonInteractive = true
 		rep, err := RunAuditWithConfig(jobCtx, gCopy, c.cfg.Config, AuditOptions{
-			OnlyNew:  req.OnlyNew,
-			NoNotify: true,
-			Quiet:    true,
+			OnlyNew:     req.OnlyNew,
+			NoNotify:    true,
+			Quiet:       true,
+			Unexplained: true,
 		})
+		if c.cfg.Explain != nil {
+			c.cfg.Explain()
+		}
 		if rep == nil {
 			return "", err
 		}

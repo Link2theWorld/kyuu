@@ -837,7 +837,10 @@ func (c *dashboardChat) audit(ctx context.Context) error {
 	}
 	g := c.cfg.Global
 	g.Stdout, g.Stderr, g.NonInteractive = io.Discard, io.Discard, true
-	_, err := RunAuditWithConfig(ctx, g, c.cfg.Config, AuditOptions{NoNotify: true, Quiet: true})
+	_, err := RunAuditWithConfig(ctx, g, c.cfg.Config, AuditOptions{NoNotify: true, Quiet: true, Unexplained: true})
+	if c.cfg.Explain != nil {
+		c.cfg.Explain()
+	}
 	var partial *PartialAuditError
 	if errors.As(err, &partial) {
 		return nil

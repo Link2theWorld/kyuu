@@ -42,6 +42,7 @@ type AuditOptions struct {
 	CreateGitHubIssueID string
 	GitHubRepo          string
 	Quiet               bool
+	Unexplained         bool // the AI is not asked: a later audit does that, or serve itself
 
 	// v0.2 / v0.3 optional actions.
 	SyncLinear          bool
@@ -325,25 +326,28 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	rawFindings = remediation.AttachRemediations(reg, rawFindings, allFacts)
 	ranked := core.RankFindings(rawFindings)
 
-	// 5. Optional LLM prose enrichment (strictly after deterministic ranking; never alters order/severity/commands).
-	llmUsed := false
+	// 5. Optional LLM prose (strictly after deterministic ranking; never alters order/severity/commands). What an AI said about
+	// the same facts before is part of the results. New questions wait until these are stored and sent.
+	var explainer *llm.Explainer
 	if effCfg.LLM.Enabled() {
 		llmClient, err := llm.NewClient(effCfg.LLM, vault, g.HTTPClient)
 		if err != nil {
 			return nil, err
 		}
-		explainer := llm.NewExplainer(llm.ExplainerConfig{
+		explainer = llm.NewExplainer(llm.ExplainerConfig{
 			LLM:      effCfg.LLM,
 			Client:   llmClient,
 			Store:    st,
 			Vault:    vault,
 			Registry: reg,
 		})
-		ranked, llmUsed = explainPrioritizingTopPush(ctx, explainer, ranked, scanNow)
-	} else {
-		for i := range ranked {
+	}
+	for i := range ranked {
+		if explainer == nil {
 			ranked[i].AIExplanation = ""
+			continue
 		}
+		ranked[i], _ = explainer.Recall(ctx, ranked[i])
 	}
 
 	// 6. Persist the results of the round together, the facts last: facts without the findings of their round
@@ -353,7 +357,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		return nil, err
 	}
 	reconciled, err := st.UpsertRunFindings(ctx, ranked, store.Run{
-		Kind: store.RunAudit, Version: g.versionString(), Time: scanNow, Keep: round.keepUnseen,
+		Kind: store.RunAudit, Version: g.versionString(), Time: scanNow, Keep: round.keepUnseen, Recalled: explainer != nil,
 		Dropped: func(f core.Finding) bool { return nday.Dropped(f, &effCfg, scanNow) },
 	})
 	if err != nil {
@@ -384,12 +388,38 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
+	llmUsed := false
+	var report *core.AuditReport
+	explain := sync.OnceFunc(func() {
+		if explainer == nil || opts.Unexplained {
+			return
+		}
+		said := make(map[string]core.Finding)
+		llmUsed = explainer.Explain(ctx, reconciled, scanNow, func(f core.Finding) {
+			said[f.Fingerprint] = f
+			_ = st.SetExplanation(ctx, f) // the next audit asks again
+		})
+		lists := [][]core.Finding{reconciled}
+		if report != nil {
+			lists = append(lists, report.PushFindings)
+			report.LLMUsed = llmUsed
+		}
+		for _, list := range lists {
+			for i := range list {
+				if f, ok := said[list[i].Fingerprint]; ok {
+					list[i].AIExplanation, list[i].Remediation = f.AIExplanation, f.Remediation
+				}
+			}
+		}
+	})
+
 	// 7. Optional GitHub Issue creation (--create-github-issue <id> --github-repo <owner/repo>).
 	var createdIssue *exporters.CreatedIssue
 	if issueTargetID := strings.TrimSpace(opts.CreateGitHubIssueID); issueTargetID != "" {
 		if strings.TrimSpace(opts.GitHubRepo) == "" {
 			return nil, errors.New("app: --github-repo <owner/repo> is required with --create-github-issue")
 		}
+		explain() // for the issue
 		targetFinding, err := st.GetFinding(ctx, issueTargetID)
 		if err != nil {
 			return nil, fmt.Errorf("app: lookup finding %q for GitHub issue: %w", issueTargetID, err)
@@ -459,7 +489,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 
 	// The report covers the targets collected this round; failed ones are listed in FailedSources.
 	reportID := "audit_" + core.ComputeFingerprint("audit.report", strings.Join(targetIDs, ","), scanNow.Format(time.RFC3339Nano))[:16]
-	report := &core.AuditReport{
+	report = &core.AuditReport{
 		ID:               reportID,
 		GeneratedAt:      scanNow,
 		TargetsScanned:   len(targetIDs),
@@ -536,6 +566,8 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			}
 		}
 	}
+
+	explain()
 
 	// 10. Optional JSONL and repo-only SARIF exports.
 	if jsonlPath := strings.TrimSpace(opts.ExportJSONLPath); jsonlPath != "" {
@@ -1044,42 +1076,6 @@ func accumulateLoginHistory(ctx context.Context, st *store.Store, facts []core.F
 		}
 	}
 	return historyMap, nil
-}
-
-func explainPrioritizingTopPush(ctx context.Context, explainer *llm.Explainer, ranked []core.Finding, now time.Time) ([]core.Finding, bool) {
-	if len(ranked) == 0 || !explainer.Enabled() {
-		return ranked, false
-	}
-	out := make([]core.Finding, len(ranked))
-	copy(out, ranked)
-
-	topSet := make(map[string]bool)
-	for _, tf := range core.SelectTopPushFindings(out) {
-		topSet[tf.Fingerprint] = true
-	}
-
-	anyUsed := false
-	for i := range out {
-		if !topSet[out[i].Fingerprint] {
-			continue
-		}
-		enriched, used := explainer.ExplainFinding(ctx, out[i], now)
-		out[i] = enriched
-		if used {
-			anyUsed = true
-		}
-	}
-	for i := range out {
-		if topSet[out[i].Fingerprint] {
-			continue
-		}
-		enriched, used := explainer.ExplainFinding(ctx, out[i], now)
-		out[i] = enriched
-		if used {
-			anyUsed = true
-		}
-	}
-	return out, anyUsed
 }
 
 func loadStoredActiveIntrusions(ctx context.Context, st *store.Store) ([]core.IntrusionAlert, error) {

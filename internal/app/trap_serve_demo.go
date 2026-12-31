@@ -159,7 +159,7 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		_ = st.Close()
 		// A round that missed some sources stored the rest.
 		var partial *PartialAuditError
-		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true}); err != nil && !errors.As(err, &partial) {
+		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true, Unexplained: true}); err != nil && !errors.As(err, &partial) {
 			return nil, err
 		}
 		st, err = store.Open(cfg.Storage.DBPath)
@@ -1216,7 +1216,13 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	sweepWAF()
 
 	auditCtx, stopAudit := context.WithCancel(ctx)
-	defer stopAudit()
+	explains := &lateExplainer{ctx: auditCtx, ai: explainer, st: st, now: g.nowUTC, changed: func() {
+		publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Findings explained"})
+	}}
+	defer func() {
+		stopAudit()
+		explains.wait()
+	}()
 	var cfWG sync.WaitGroup
 	var cfRefresh *cloudflareRefresher
 	if cfg.Cloudflare.Enabled {
@@ -1238,7 +1244,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			return nil
 		}
 		auditG, auditCfg := keeper.audit(g, cfg)
-		report, err := RunAuditWithConfig(ctx, auditG, auditCfg, AuditOptions{OnlyNew: true, Quiet: true, NotSent: notSent})
+		report, err := RunAuditWithConfig(ctx, auditG, auditCfg, AuditOptions{OnlyNew: true, Quiet: true, NotSent: notSent, Unexplained: true})
 		if err != nil && report == nil && ctx.Err() == nil {
 			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
 			noted, more := outage.record(ctx, st, disp, g.nowUTC(), err)
@@ -1289,6 +1295,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			AutoDefSvc:  autoDefSvc,
 			Interactive: dashboardInteractive,
 			Publish:     publishDashEvent,
+			Explain:     explains.start,
 		})
 		defer dashConsole.Close()
 
@@ -1306,6 +1313,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				EnforceRT: ownerRT,
 				Enforcer:  checkRT.enforcer,
 				Publish:   publishDashEvent,
+				Explain:   explains.start,
 				Abuse:     abuseSvc,
 				Home:      func(ctx context.Context) (dashboard.HomeResponse, error) { return builtDash.Home(ctx) },
 			})
@@ -1743,6 +1751,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		case audited <- struct{}{}:
 		default:
 		}
+		explains.start()
 		if keeper != nil {
 			keeper.audited(ctx)
 		}

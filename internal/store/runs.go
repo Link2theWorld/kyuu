@@ -68,6 +68,8 @@ type Run struct {
 	Keep func(f core.Finding, seen time.Time) bool
 	// Dropped reports that this run did not look for an unseen finding any more, so that nobody fixed it. It can be nil.
 	Dropped func(core.Finding) bool
+	// Recalled reports that the findings come with what an AI said about the same facts. What it said about others goes.
+	Recalled bool
 }
 
 // Gap is a part of a target that the runs of one kind have not read since a time. Since is zero for a part that
