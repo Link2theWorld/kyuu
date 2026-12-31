@@ -219,6 +219,16 @@ func TestANewUseAsksAgainAndNeverBlocks(t *testing.T) {
 			if len(h.notices) != 1 || h.on("web-1").Status != core.EnforcementPending || h.blocked() != [2]bool{} {
 				t.Errorf("%s, %s: a day later: notices %+v, web-1 %s", mode, answer, h.notices, h.on("web-1").Status)
 			}
+
+			if _, err = h.e.Reject(ctx, h.on("web-1").ID, "cli:alice", "cli"); err != nil {
+				t.Fatal(err)
+			}
+			h.wait(8 * 24 * time.Hour)
+			h.process(h.stolen()...)
+			h.minute()
+			if h.on("web-1").Status != core.EnforcementPending || h.blocked() != [2]bool{} {
+				t.Errorf("%s, %s: a week later: web-1 %s, blocked %v", mode, answer, h.on("web-1").Status, h.blocked())
+			}
 		}
 	}
 }

@@ -211,8 +211,8 @@ func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c
 	if e.onPF(rec.TargetID) && slices.Contains(legs, LegHost) {
 		return string(core.AskNoExpiry), nil
 	}
-	word, _, err := e.wordAbout(ctx, rec, c)
-	if err != nil || word != nil {
+	word, about, err := e.wordAbout(ctx, rec, c)
+	if err != nil || word != nil || rec.Deed == core.DeedDecoy && letGo(about, e.now()) {
 		return string(core.AskUndoneBefore), err
 	}
 	earlier, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: rec.Key})
@@ -251,6 +251,15 @@ func (e *Enforcer) wordAbout(ctx context.Context, rec *core.EnforcementRecord, c
 		word = lastWord(recs, e.now())
 	}
 	return word, recs, err
+}
+
+// letGo reports whether a person let go of a source in the last weeks. Who then uses a decoy may be the owner, who tries one
+// now and then.
+func letGo(recs []core.EnforcementRecord, now time.Time) bool {
+	return lastOf(recs, now, func(r core.EnforcementRecord) bool {
+		// What KYUU ended by itself, or an emergency stop, says nothing about the source and holds for no time.
+		return r.ExpiresAt != nil && r.ExpiresAt.Sub(r.UpdatedAt) > time.Hour && now.Sub(r.UpdatedAt) < core.RememberBlocks
+	}) != nil
 }
 
 // askAgainAfter is how long KYUU waits with the next question about a source that goes on using decoys after a person let go

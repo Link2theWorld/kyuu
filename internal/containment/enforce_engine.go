@@ -500,10 +500,15 @@ func (e *Enforcer) lastWord(ctx context.Context, c Candidate) (*core.Enforcement
 }
 
 func lastWord(recs []core.EnforcementRecord, now time.Time) *core.EnforcementRecord {
+	return lastOf(recs, now, func(r core.EnforcementRecord) bool { return before(r.ExpiresAt, now) })
+}
+
+// lastOf is lastWord with another rule for how long a word holds.
+func lastOf(recs []core.EnforcementRecord, now time.Time, holds func(core.EnforcementRecord) bool) *core.EnforcementRecord {
 	var word *core.EnforcementRecord
 	for _, r := range recs {
 		r = undone(r)
-		if (r.Status == core.EnforcementRolledBack || r.Status == core.EnforcementRejected) && before(r.ExpiresAt, now) &&
+		if (r.Status == core.EnforcementRolledBack || r.Status == core.EnforcementRejected) && holds(r) &&
 			(word == nil || r.UpdatedAt.After(word.UpdatedAt)) {
 			word = &r
 		}
