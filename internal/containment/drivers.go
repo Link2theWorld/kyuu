@@ -43,7 +43,7 @@ func (a *CloudflareEdgeAdapter) Name() string { return "cloudflare_waf_edge" }
 func (a *CloudflareEdgeAdapter) Enabled() bool { return a.Gate.Enabled() }
 
 func (a *CloudflareEdgeAdapter) MitigateIP(ctx context.Context, spec BlockIPSpec) (DriverReceipt, error) {
-	if err := spec.Validate(a.Policy); err != nil {
+	if err := spec.validateEdge(a.Policy); err != nil {
 		return DriverReceipt{}, err
 	}
 	if !a.Enabled() {

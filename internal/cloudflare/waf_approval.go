@@ -63,6 +63,7 @@ type WAFApprovalConfig struct {
 	HTTPClient            *http.Client
 	IPList                IPListConfig
 	UnderAttack           UnderAttackConfig
+	NetworkAllowed        func(netip.Prefix) error // whether the /64 of an IPv6 client can be blocked; without it, no network can
 	SavePending           func(WAFAppliedRule) error
 	UpdatePending         func(WAFAppliedRule) error
 	CurrentPending        func(WAFAppliedRule) (WAFAppliedRule, error)
@@ -265,7 +266,7 @@ func normalizeAndValidateRequest(cfg WAFApprovalConfig, req WAFMitigationRequest
 	}
 	switch req.Action {
 	case WAFActionManagedChallenge, WAFActionBlock:
-		ip, err := validatePublicAttackerIP(req.SourceIP)
+		ip, err := validateAttackerSource(req.SourceIP, cfg.NetworkAllowed)
 		if err != nil {
 			return WAFMitigationRequest{}, err
 		}
@@ -431,6 +432,9 @@ func (g *WAFApprovalGate) ApproveAndExecute(ctx context.Context, req WAFMitigati
 	}
 
 	expr := fmt.Sprintf("(ip.src eq %s)", normReq.SourceIP)
+	if strings.Contains(normReq.SourceIP, "/") {
+		expr = fmt.Sprintf("(ip.src in {%s})", normReq.SourceIP)
+	}
 	if normReq.Action == WAFActionUnderAttack {
 		expr = ""
 	} else if normReq.Action == WAFActionBlock && g.cfg.IPList.Enabled {
@@ -1068,6 +1072,22 @@ func firstSliceElem(s []string) string {
 		return ""
 	}
 	return s[0]
+}
+
+// validateAttackerSource also takes the /64 of an IPv6 client, which can switch to any address of it. The first address
+// tells whether it is public: no range that validatePublicAttackerIP refuses starts in the middle of a /64.
+func validateAttackerSource(raw string, allowed func(netip.Prefix) error) (string, error) {
+	p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+	if err != nil {
+		return validatePublicAttackerIP(raw)
+	}
+	if allowed == nil || !p.Addr().Is6() || p != core.ClientNetwork(p.Addr()) {
+		return "", ErrInvalidAttackerIP
+	}
+	if _, err := validatePublicAttackerIP(p.Addr().String()); err != nil {
+		return "", err
+	}
+	return p.String(), allowed(p)
 }
 
 func validatePublicAttackerIP(raw string) (string, error) {

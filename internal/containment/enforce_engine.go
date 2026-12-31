@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -390,7 +391,8 @@ type step struct {
 }
 
 // wholeClient turns the block of one IPv6 address into one of all that its client can switch to. When one of those is
-// never blocked, such as a server of yours in the same network, only the address that was seen is.
+// never blocked, such as a server of yours in the same network, or belongs to a search engine or to Cloudflare, only the
+// address that was seen is.
 func (e *Enforcer) wholeClient(c Candidate) Candidate {
 	p, ok := c.SourcePrefix()
 	if !ok || !p.IsSingleIP() || p.Addr().Is4() {
@@ -400,7 +402,8 @@ func (e *Enforcer) wholeClient(c Candidate) Candidate {
 	block.Source = core.ClientNetwork(p.Addr()).String()
 	wide := c
 	wide.Block, wide.Key = &block, candidateKey(ActionBlockSource, c.TargetID, block.Source)
-	if e.Classify(wide).Verdict == VerdictDeny {
+	network, _ := wide.SourcePrefix()
+	if _, shared := e.cfg.Classifier.sharedRange(network); shared || e.Classify(wide).Verdict == VerdictDeny {
 		return c
 	}
 	return wide
@@ -418,7 +421,7 @@ func (e *Enforcer) Process(ctx context.Context, cands []Candidate) (EnforcementR
 	steps := make([]*step, 0, len(cands))
 	servers := make(map[string][]*step)
 	for _, c := range cands {
-		if c.Source == SourceTrapIntrusion {
+		if c.Source == SourceTrapIntrusion || c.Source == SourceEdgeEvent {
 			c = e.wholeClient(c)
 		}
 		if c.Key == "" || seen[c.Key] {
@@ -506,6 +509,28 @@ func lastWord(recs []core.EnforcementRecord, now time.Time) *core.EnforcementRec
 		return nil
 	}
 	return word
+}
+
+// DecidedAtEdge reports whether recs settle what to do about a source that Cloudflare saw at a time: it is blocked there,
+// a request about it waits, a person said no, or a block or a request ended since. What failed is tried again.
+func (e *Enforcer) DecidedAtEdge(recs []core.EnforcementRecord, source netip.Prefix, at time.Time) bool {
+	return slices.ContainsFunc(recs, func(r core.EnforcementRecord) bool {
+		if p, err := core.ParseAddrOrPrefix(r.Subject); err != nil || !p.Overlaps(source) {
+			return false
+		}
+		if r.Open() && slices.Contains(r.Channels, LegEdge) {
+			return true
+		}
+		switch r = undone(r); r.Status {
+		case core.EnforcementPending:
+			return true
+		case core.EnforcementRolledBack, core.EnforcementRejected:
+			return before(r.ExpiresAt, e.now()) || r.UpdatedAt.After(at)
+		case core.EnforcementApplying, core.EnforcementActive, core.EnforcementDrafted, core.EnforcementSimulated, core.EnforcementFailed:
+			return false
+		}
+		return r.UpdatedAt.After(at)
+	})
 }
 
 // undone returns an action as it is once its undo has been carried out.
@@ -1018,7 +1043,8 @@ func (e *Enforcer) Reject(ctx context.Context, idOrPrefix, actor, channel string
 const endedManual = "manual"
 
 // Rollback reverts an action now. Until max_ttl has passed, KYUU does not take the same action again by itself. reason is
-// core.EndedMistake when the action was wrong.
+// core.EndedMistake when the action was wrong. The other blocks of the same client at Cloudflare end with it: any one of
+// them keeps it out of every website there.
 func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor, reason string) (core.EnforcementRecord, error) {
 	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, idOrPrefix)
 	if err != nil {
@@ -1032,10 +1058,21 @@ func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor, reason strin
 	if rec.Kind == string(ActionWAFRule) {
 		return e.rollbackWAF(ctx, rec, actor, why)
 	}
-	err = e.end(ctx, &rec, core.EnforcementUndo{
-		Status: core.EnforcementRolledBack, Actor: actor, Why: why, QuietUntil: timePtr(e.now().Add(e.cfg.MaxTTL)),
-	}, nil)
-	return rec, err
+	undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: actor, Why: why, QuietUntil: timePtr(e.now().Add(e.cfg.MaxTTL))}
+	errs := []error{e.end(ctx, &rec, undo, nil)}
+	source, err := core.ParseAddrOrPrefix(rec.Subject)
+	if rec.Kind != string(ActionBlockSource) || err != nil || !core.OneClient(source) {
+		return rec, errs[0]
+	}
+	open, err := e.openActions(ctx)
+	errs = append(errs, err)
+	for _, r := range open {
+		p, err := core.ParseAddrOrPrefix(r.Subject)
+		if r.ID != rec.ID && r.Kind == rec.Kind && slices.Contains(r.Channels, LegEdge) && err == nil && core.OneClient(p) && p.Overlaps(source) {
+			errs = append(errs, e.end(ctx, &r, undo, nil))
+		}
+	}
+	return rec, errors.Join(errs...)
 }
 
 // On clears the runtime mode set by Off or SetMode and returns to the configured mode.

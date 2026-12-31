@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,6 +70,11 @@ func newWAFGate(g GlobalOptions, cfg *core.Config, vault *security.Vault, ledger
 		UnderAttack: cloudflare.UnderAttackConfig{
 			Enabled:       cfg.Cloudflare.WAF.UnderAttack.Enabled,
 			TokenVaultRef: cfg.Cloudflare.WAF.UnderAttack.TokenVaultRef,
+		},
+		NetworkAllowed: func(p netip.Prefix) error {
+			guard, _, err := enforcementGuard(cfg, maxWAFTTL)
+			guard.HostIPs = slices.Concat(guard.HostIPs, enforcementTargetAddrs(cfg.Targets))
+			return errors.Join(err, guard.CheckSourceAllowed(p))
 		},
 		SavePending:   func(rule cloudflare.WAFAppliedRule) error { return writePendingWAFRule(cfg, rule, true) },
 		UpdatePending: func(rule cloudflare.WAFAppliedRule) error { return writePendingWAFRule(cfg, rule, false) },

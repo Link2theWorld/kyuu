@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -267,12 +268,13 @@ func TestCloudflareEdgeAdapterPolicyApproverAndRevoke(t *testing.T) {
 	gateCfg.ZoneID = "zone_test_1"
 	gateCfg.WAFTokenVaultRef = "cf_waf_write_tok"
 	gateCfg.AllowedApprovers = []string{"secops-lead", "kyuu:enforcement"}
+	policy := DefaultPolicy()
+	policy.HostIPs = nil
+	gateCfg.NetworkAllowed = policy.CheckSourceAllowed
 	gate, err := cloudflare.NewWAFApprovalGate(gateCfg, vault, ledger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := DefaultPolicy()
-	policy.HostIPs = nil
 
 	var applied []cloudflare.WAFAppliedRule
 	adapter := &CloudflareEdgeAdapter{
@@ -328,6 +330,31 @@ func TestCloudflareEdgeAdapterPolicyApproverAndRevoke(t *testing.T) {
 	}
 	if len(posted) != 1 {
 		t.Fatalf("rejected approval reached Cloudflare: %+v", posted)
+	}
+
+	// The /64 of an IPv6 client is blocked and let go of like an address, unless it holds a protected one.
+	client := BlockIPSpec{IP: "2001:db8:5::/64", TTL: time.Hour, UseCloudflareEdge: true, CloudflareAction: cloudflare.WAFActionBlock}
+	if rc, err = adapter.MitigateIP(ctx, client); err != nil || len(posted) != 2 || !strings.HasPrefix(posted[1].Expression, "((ip.src in {2001:db8:5::/64})) and ") {
+		t.Fatalf("IPv6 client: %v, %+v", err, posted)
+	}
+	if err := adapter.RevokeIP(ctx, client, rc); err != nil || len(deleted) != 2 {
+		t.Fatalf("RevokeIP of an IPv6 client: %v, %v", err, deleted)
+	}
+	guarded := &CloudflareEdgeAdapter{Gate: gate, PolicyApprover: "kyuu:enforcement", Policy: policy}
+	for _, own := range []string{"2001:db8:5::9", "2001:db8:5:0:1::"} {
+		guarded.Policy.HostIPs, guarded.Policy.ProtectedCIDRs = []netip.Addr{netip.MustParseAddr(own)}, nil
+		if _, err := guarded.MitigateIP(ctx, client); !errors.Is(err, ErrProtectedIP) {
+			t.Fatalf("the network of %s: %v", own, err)
+		}
+		guarded.Policy.HostIPs, guarded.Policy.ProtectedCIDRs = nil, []netip.Prefix{netip.MustParsePrefix(own + "/128")}
+		if _, err := guarded.MitigateIP(ctx, client); !errors.Is(err, ErrProtectedIP) {
+			t.Fatalf("the network of %s: %v", own, err)
+		}
+	}
+	for _, wide := range []string{"2001:db8::/48", "2001:db8:5::1/64", "203.0.113.0/24", "fd00::/64", "::/64"} {
+		if _, err := adapter.MitigateIP(ctx, BlockIPSpec{IP: wide, TTL: time.Hour, UseCloudflareEdge: true}); err == nil || len(posted) != 2 {
+			t.Fatalf("%s reached Cloudflare: %v", wide, err)
+		}
 	}
 	// Anti-lockout still applies at the edge.
 	if _, err := adapter.MitigateIP(ctx, BlockIPSpec{IP: "127.0.0.1", TTL: time.Hour, UseCloudflareEdge: true}); !errors.Is(err, ErrSafetyGuardBlocked) {
