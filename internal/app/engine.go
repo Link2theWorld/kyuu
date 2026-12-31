@@ -43,7 +43,7 @@ type AuditOptions struct {
 	GitHubRepo          string
 	Quiet               bool
 	Unexplained         bool // the AI is not asked: a later audit does that, or serve itself
-	CountTold           bool // with OnlyNew: what a message only counts is no news for the next one, except an intrusion
+	CountTold           bool // with OnlyNew: what a message only counts is no news for the next one, unless it is urgent
 
 	// v0.2 / v0.3 optional actions.
 	SyncLinear          bool
@@ -58,6 +58,9 @@ type AuditOptions struct {
 	StreamJSONL bool
 	FailOn      string
 }
+
+// maxNamed is how many findings of a regular audit one message names. More would not fit into the smallest channel.
+const maxNamed = 12
 
 // ShowOptions configures `kyuu show <id>`.
 type ShowOptions struct {
@@ -488,6 +491,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if !opts.NoNotify {
 		pushFindings = withWanted(pushFindings, pushPool, reg.Notifiers())
 	}
+	if opts.OnlyNew && opts.CountTold && len(pushFindings) > maxNamed {
+		pushFindings = pushFindings[:maxNamed] // the next message goes on
+	}
 	remaining := max(countActionableFindings(pushPool)-len(pushFindings), 0)
 	var rest []core.Finding
 	if opts.OnlyNew && opts.CountTold {
@@ -563,7 +569,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 				notifiedFPs[f.Fingerprint] = true
 			}
 			for _, f := range ev.Rest {
-				if f.Severity != core.RiskIntrusion {
+				if !f.Severity.Urgent() && !f.IsPublicKEV() { // a number does not say that
 					notifiedFPs[f.Fingerprint] = true
 				}
 			}

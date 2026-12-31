@@ -161,16 +161,28 @@ func TestRegularAuditsRepeatNothing(t *testing.T) {
 		t.Fatalf("a server with new findings sent %q", more)
 	}
 
-	// A count is not enough for an intrusion.
-	for i := range 7 {
-		extra = append(extra, core.Finding{
-			Fingerprint: core.ComputeFingerprint("test.in", "host-02", fmt.Sprint(i)), RuleID: "test.in", Module: "test", Title: fmt.Sprint("Break-in ", i), Severity: core.RiskIntrusion,
+	// A count is not enough for what is urgent, and no message is cut because it names too much.
+	for i := range 40 {
+		f := core.Finding{
+			Fingerprint: core.ComputeFingerprint("test.in", "host-02", fmt.Sprint(i)), RuleID: "test.in", Module: "test", Title: fmt.Sprintf("Case %02d", i), Severity: core.RiskIntrusion,
 			Asset: core.Asset{ID: "host-02", Host: "host-02"}, Status: core.StatusNew,
-		})
+		}
+		if i >= 7 {
+			f.Severity = core.RiskCritical
+		}
+		if i >= 14 {
+			f.Title, f.Reachability = f.Title+strings.Repeat(" x", 30), core.Reachability{Level: core.ReachPublicVerified}
+			f.Vuln = &core.VulnIntel{CVE: fmt.Sprintf("CVE-2026-%05d", i), KEV: true, Package: "openssl", InstalledVersion: "1.0", FixedVersion: "1.1"}
+		}
+		extra = append(extra, f)
 	}
-	all := strings.Join(slices.Concat(audit(t.Context()), audit(t.Context())), "")
+	var said []string
+	for range 7 {
+		said = append(said, audit(t.Context())...)
+	}
+	all := strings.Join(said, "")
 	for _, f := range extra {
-		if !strings.Contains(all, f.Title) {
+		if !strings.Contains(all, f.Title[:7]) {
 			t.Errorf("nobody heard of %s: %q", f.Title, all)
 		}
 	}

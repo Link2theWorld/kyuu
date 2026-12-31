@@ -212,7 +212,7 @@ Each network service or vulnerable package is assigned one deterministic `Reacha
 5. **CVSS (`CVSSScore`):** Higher base score sorts first.
 6. **Deterministic tie-breakers:** `Severity.Weight()`, `RuleID`, `Asset.ID`, and `Fingerprint` ensure stable ordering across runs.
 
-**Top-5 push selection (`core.SelectTopPushFindings`):** To prevent alert fatigue, outbound audit notifications include at most the Top 5 actionable findings (`new`, `notified`, `ticketed`, or `regressed`), while storing the complete ranked list in SQLite and exports. **Mandatory uncapped exception:** Every actionable finding where `KEV == true` AND `Reachability` is `public_verified` or `public_inferred` is always pushed, even if more than 5 such items exist.
+**Top-5 push selection (`core.SelectTopPushFindings`):** To prevent alert fatigue, outbound audit notifications include at most the Top 5 actionable findings (`new`, `notified`, `ticketed`, or `regressed`), while storing the complete ranked list in SQLite and exports. **Mandatory uncapped exception:** Every actionable finding where `KEV == true` AND `Reachability` is `public_verified` or `public_inferred` is always pushed, even if more than 5 such items exist. The regular audits of `kyuu serve` name at most 12 in one message and go on in the next one until all urgent findings were named.
 
 ---
 
