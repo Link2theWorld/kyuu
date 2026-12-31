@@ -49,10 +49,10 @@ func formatUpkeep(out *RenderedNotification, u *core.UpkeepNotice, minimal bool,
 	} else {
 		from, to := l.Say("unknown", nil), l.Say("unknown", nil)
 		if !u.From.IsZero() {
-			from = noticeTime(u.From)
+			from = core.ClockTime(u.From)
 		}
 		if !u.To.IsZero() {
-			to = noticeTime(u.To)
+			to = core.ClockTime(u.To)
 		}
 		out.Title = l.Say("upkeepPause", wording.Vars{"from": from, "to": to})
 		switch u.Why {

@@ -105,7 +105,7 @@ func TestOwnerWhoMistypedIsNotBlockedByTheAutomaticDefence(t *testing.T) {
 			if blocked := strings.Contains(strings.Join(host.requests(), "\n"), "block_source 203.0.113.7"); blocked != (name != "owner") {
 				t.Fatalf("blocked %v: %+v", blocked, action)
 			}
-			if name == "owner" && (action.Status != "pending_approval" || !strings.Contains(action.Reason, "SSH login with a key on web as deploy, last 2026-12-09 08:00 UTC")) {
+			if name == "owner" && (action.Status != "pending_approval" || !strings.Contains(action.Reason, "SSH login with a key on web as deploy, last "+core.ClockTime(at))) {
 				t.Fatalf("%+v", action)
 			}
 		})

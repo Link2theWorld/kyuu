@@ -81,7 +81,7 @@ func TestSlackEnforcementButtonsRequireApproverAndRecordFirst(t *testing.T) {
 
 	code, body := send("U_SEC_LEAD", notifiers.ActionEnforceApprove, "enf_0123456789ab")
 	if code != http.StatusOK || len(approved) != 1 || approved[0].ApproverID != "U_SEC_LEAD" || approved[0].ChannelID != "C_SEC" ||
-		!strings.Contains(body, "Approved · enf_0123456789ab · active · expires 2026-12-10 08:00 UTC") {
+		!strings.Contains(body, "Approved · enf_0123456789ab · active · expires "+core.ClockTime(now.Add(24*time.Hour))) {
 		t.Fatalf("approve: %d %s %+v", code, body, approved)
 	}
 	code, body = send("U_SEC_LEAD", notifiers.ActionEnforceDeny, "enf_0123456789ac")

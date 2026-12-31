@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/wording"
@@ -184,13 +183,10 @@ func ownerSign(l wording.Lang, o *core.Owner, whose bool) string {
 		of = l.Blocking("y:"+string(reason), nil)
 	}
 	if o.How == core.OwnerByKey || o.How == core.OwnerByConsole || o.How == core.SeenVisitors { // as in blocking.js
-		seen = l.Blocking("lastSeen", wording.Vars{"time": noticeTime(o.LastSeen)})
+		seen = l.Blocking("lastSeen", wording.Vars{"time": core.ClockTime(o.LastSeen)})
 	}
 	return wording.Join(of, l.Blocking("h:"+o.How, wording.Vars{"server": o.Server}), o.Account, seen)
 }
-
-// noticeTime is by the clock of the computer that runs KYUU.
-func noticeTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04 MST") }
 
 func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, minimal bool, labelFn RiskLabelFunc) {
 	if minimal || n == nil {
@@ -260,10 +256,10 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 		}
 	}
 	if n.Event == core.NoticePending && n.HeldUntil != nil {
-		field("heldUntil", noticeTime(*n.HeldUntil))
+		field("heldUntil", core.ClockTime(*n.HeldUntil))
 	}
 	if until != "" && n.ExpiresAt != nil && !n.ExpiresAt.IsZero() {
-		field(until, noticeTime(*n.ExpiresAt))
+		field(until, core.ClockTime(*n.ExpiresAt))
 	}
 	out.ActionsLine = strings.Join(out.ShowCommands, " · ")
 

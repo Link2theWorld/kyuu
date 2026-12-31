@@ -20,7 +20,7 @@ func TestEnforceTextsNameTheOwner(t *testing.T) {
 	at := time.Date(2026, 12, 8, 9, 30, 0, 0, time.UTC)
 	key := core.Owner{Address: "203.0.113.7", How: core.OwnerByKey, Account: "deploy", Server: "web", LastSeen: at}
 	many := core.Owner{Address: "203.0.113.8", How: core.SeenVisitors, LastSeen: at}
-	const login, visitors = "SSH login with a key on web as deploy, last 2026-12-08 09:30 UTC", "visitors of a website come from it, last 2026-12-08 09:30 UTC"
+	login, visitors := "SSH login with a key on web as deploy, last "+core.ClockTime(at), "visitors of a website come from it, last "+core.ClockTime(at)
 	recs := []core.EnforcementRecord{
 		{ID: "enf_1", Status: core.EnforcementPending, Subject: "203.0.113.0/26", Owner: &key},
 		{ID: "enf_2", Status: core.EnforcementActive, Subject: "203.0.113.7", Owner: &key}, // a person has decided

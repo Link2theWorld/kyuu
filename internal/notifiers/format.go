@@ -410,7 +410,7 @@ func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, min
 	if hostCount <= 0 && len(report.TargetIDs) > 0 {
 		hostCount = len(report.TargetIDs)
 	}
-	out.Title = l.Say("auditOf", wording.Vars{"n": hostCount, "date": formatDateUTC(report.GeneratedAt)})
+	out.Title = l.Say("auditOf", wording.Vars{"n": hostCount, "date": formatDate(report.GeneratedAt)})
 
 	unknown := l.Say("unknown", nil)
 	var lines []string
@@ -526,7 +526,7 @@ func usedAt(l wording.Lang, alert *core.IntrusionAlert) string {
 	if ts.IsZero() {
 		return l.Say("unknown", nil)
 	}
-	return noticeTime(ts)
+	return core.ClockTime(ts)
 }
 
 // known returns the parts that KYUU could find out.
@@ -694,7 +694,7 @@ func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal boo
 		return
 	}
 
-	out.Title += " · " + formatDateUTC(end)
+	out.Title += " · " + formatDate(end)
 	totalLine := l.Say("totalHits", wording.Vars{"n": recon.TotalHits})
 	out.SummaryLines = []string{totalLine}
 
@@ -872,11 +872,12 @@ func sanitizeTicketURL(raw string) string {
 	return trimmed
 }
 
-func formatDateUTC(t time.Time) string {
+// formatDate is by the clock of the computer that runs KYUU, as core.ClockTime is.
+func formatDate(t time.Time) string {
 	if t.IsZero() {
-		return time.Now().UTC().Format("2006-01-02")
+		t = time.Now()
 	}
-	return t.UTC().Format("2006-01-02")
+	return t.Local().Format("2006-01-02")
 }
 
 func firstNonEmpty(vals ...string) string {
