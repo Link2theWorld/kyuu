@@ -418,14 +418,14 @@ func CandidatesFromUses(alerts []core.IntrusionAlert, cc CandidateContext) []Can
 				out = append(out, c)
 				continue
 			}
-			used := out[i].Used
+			used, sure := out[i].Used, out[i].Confirmed || c.Confirmed // one use from the address itself is enough
 			if c.Used.After(used) {
 				used = c.Used
 			}
 			if out[i].Began == "" && c.Began != "" {
 				out[i] = c
 			}
-			out[i].Used = used
+			out[i].Used, out[i].Confirmed = used, sure
 		}
 	}
 	return out

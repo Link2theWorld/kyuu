@@ -366,8 +366,21 @@ func TestDashboardChatSaysWhatItCannotKnow(t *testing.T) {
 	}
 }
 
+// The use is over, so also KYUU that blocks by itself asks, and a known address is not called unverified.
 func TestDashboardChatIntrusionWaitsForApproval(t *testing.T) {
-	e := newChatTestEnv(t, core.EnforcementModeApproveOnly, nil)
+	for mode, verified := range map[string]bool{core.EnforcementModeApproveOnly: false, core.EnforcementModeAuto: true} {
+		t.Run(mode, func(t *testing.T) { chatIntrusionWaits(t, mode, verified) })
+	}
+}
+
+func chatIntrusionWaits(t *testing.T, mode string, verified bool) {
+	e := newChatTestEnv(t, mode, nil)
+	if verified {
+		if err := e.st.RecordTrapEvent(context.Background(), core.TrapTriggerEvent{ID: "ev-2", TrapID: "trap-1", TokenID: "tok-1", Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion,
+			Host: chatTestHost, SourceIP: chatTestAttacker, SourceVerified: true, TriggeredAt: time.Date(2026, 12, 20, 9, 30, 0, 0, time.UTC)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	id := e.home(t).Intrusions[0].ID
 	topic := dashboard.ChatTopicIntrusion + ":" + id
 
@@ -382,6 +395,9 @@ func TestDashboardChatIntrusionWaitsForApproval(t *testing.T) {
 	home := e.home(t)
 	if len(home.Actions) != 1 || home.Actions[0].ID != ch.Actions[0] || home.Actions[0].Status != string(core.EnforcementPending) {
 		t.Fatalf("home actions = %+v", home.Actions)
+	}
+	if unsure := home.Actions[0].Reason == string(core.AskUnconfirmed); unsure == verified {
+		t.Errorf("verified %v and the reason is %q", verified, home.Actions[0].Reason)
 	}
 
 	// Asking again shows the same action instead of queueing a second one.

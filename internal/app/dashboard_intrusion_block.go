@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/Link2theWorld/kyuu/internal/containment"
@@ -72,6 +73,23 @@ func keepsAddress(e *containment.Enforcer, cand containment.Candidate, owners []
 	return keep
 }
 
+// blocksFor derives the blocks that stored uses of decoys call for. A person decides about them, since they are over.
+func (c *dashboardChat) blocksFor(ctx context.Context, alerts []core.IntrusionAlert) ([]containment.Candidate, error) {
+	verified, err := c.cfg.Store.VerifiedTrapEvents(ctx)
+	if err != nil {
+		return nil, err
+	}
+	alerts = slices.Clone(alerts)
+	for i := range alerts { // The store leaves this out, and the request would call the address unverified.
+		alerts[i].Event.SourceVerified = verified[alerts[i].Event.ID]
+	}
+	cands := containment.CandidatesFromUses(alerts, c.cfg.EnforceRT.candidateContext(ctx))
+	for i := range cands {
+		cands[i].Past = true
+	}
+	return cands, nil
+}
+
 // BlockIntrusion makes a request to block the address of an intrusion, on every server that it is about. It waits for a yes in
 // every mode: the card of the request is where the page says whose address it is.
 func (c *dashboardChat) BlockIntrusion(ctx context.Context, id, actor string) error {
@@ -97,14 +115,10 @@ func (c *dashboardChat) BlockIntrusion(ctx context.Context, id, actor string) er
 	if len(alerts) == 0 {
 		return fmt.Errorf("%w: unknown intrusion", dashboard.ErrChatNotFound)
 	}
-	verified, err := c.cfg.Store.VerifiedTrapEvents(ctx)
+	cands, err := c.blocksFor(ctx, alerts)
 	if err != nil {
 		return err
 	}
-	for i := range alerts { // The store leaves this out, and the request would call the address unverified.
-		alerts[i].Event.SourceVerified = verified[alerts[i].Event.ID]
-	}
-	cands := containment.CandidatesFromUses(alerts, rt.candidateContext(ctx))
 	if len(cands) == 0 {
 		return &dashboard.CodedError{Code: dashboard.CodeNoChannel, Err: errors.New("nothing can block this address")}
 	}

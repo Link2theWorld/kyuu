@@ -717,7 +717,7 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		d = decide(VerdictAsk, askAbout(rec.Owner), "")
 		rec.Status, rec.Verdict, rec.Reason, rec.Rule = core.EnforcementPending, string(d.Verdict), d.Reason, ""
 	}
-	if byItself && (rec.Status == core.EnforcementActive || rec.Status == core.EnforcementPending && (rec.Owner != nil || d.Verdict == VerdictExecute)) {
+	if byItself && (rec.Status == core.EnforcementActive || rec.Status == core.EnforcementPending && (rec.Owner != nil || d.Verdict == VerdictExecute || c.Past)) {
 		why, err := e.asksFirst(ctx, &rec, c, legs)
 		if err != nil {
 			return nil, err

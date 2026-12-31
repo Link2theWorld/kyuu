@@ -1018,8 +1018,11 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 	if rt == nil {
 		return nil, nil
 	}
-	cc := rt.candidateContext(ctx)
-	cands := append(containment.CandidatesFromUses(alerts, cc), containment.CandidatesFromFindings(attributeForensicFindings(r.c.cfg.Config.Targets, spec.TargetID, host, found), cc)...)
+	cands, err := r.c.blocksFor(ctx, alerts)
+	if err != nil {
+		return nil, err
+	}
+	cands = append(cands, containment.CandidatesFromFindings(attributeForensicFindings(r.c.cfg.Config.Targets, spec.TargetID, host, found), rt.candidateContext(ctx))...)
 	return r.enforce(ctx, cands)
 }
 

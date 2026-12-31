@@ -188,6 +188,8 @@ type Candidate struct {
 	// Used is when KYUU learned that the source used a decoy. After a person let go of the source, a later use makes KYUU ask
 	// again. It is zero for what goes on since before.
 	Used time.Time `json:"used,omitzero"`
+	// Past marks what the page shows since before, and not what happens now. A person decides whether it still matters.
+	Past bool `json:"past,omitempty"`
 
 	Port       *ServicePortSpec   `json:"port,omitempty"`
 	RateLimit  *RateLimitPortSpec `json:"rate_limit,omitempty"`
