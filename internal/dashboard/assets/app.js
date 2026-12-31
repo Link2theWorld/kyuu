@@ -53,7 +53,7 @@ const ui = {
   missing: boot.missing,
   menu: null,
   foreign: new Set(), // the login keys that the person does not know
-  offline: false,
+  offline: '', // why the page has no new data: a key of the copy
   outcome: '', // what came of the check that just ended
 };
 // The page shown while the address has no #page, and what of it is open.
@@ -117,12 +117,13 @@ function refresh() {
 }
 async function look() {
   let changed;
-  let offline = false;
+  let offline = '';
   try {
     changed = await load();
     if (changed === undefined) return;
-  } catch {
-    offline = true;
+  } catch (e) {
+    console.warn(e);
+    offline = e.code === 'offline' ? 'offline' : 'noData'; // KYUU answers, and has no data
   }
   const was = ui.offline;
   ui.offline = offline;
@@ -391,7 +392,7 @@ function hero() {
     return html`<section class="card hero intr c8"><div><div class="hero-line">${icon('heart', 40, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>
       ${route(x)}<div class="hero-foot"><span class="muted">${when(x.at)} · ${x.ip}</span>${go}</div></section>`;
   }
-  if (ui.offline) return html`<section class="card hero c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('noConnection')}</h2></div><p>${t('dataFrom', { time: new Intl.DateTimeFormat(t.lang.tag, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(d.generated_at)) })}</p><p>${t('startAgain')}</p></div></section>`;
+  if (ui.offline) return html`<section class="card hero c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t(ui.offline === 'offline' ? 'noConnection' : 'noData')}</h2></div><p>${t('dataFrom', { time: new Intl.DateTimeFormat(t.lang.tag, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(d.generated_at)) })}</p><p>${t(ui.offline === 'offline' ? 'startAgain' : 'triesOn')}</p></div></section>`;
   if (urgent) {
     const c = countBy(rows);
     // The rules of KYUU can fix few alerts. Without an AI the way is to what the person has to do.
@@ -604,7 +605,7 @@ function back(names) {
 }
 function topBar() {
   const names = trail();
-  renew($('top'), html`${back(names)}<h1 tabindex="-1">${names.at(-1) ?? t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
+  renew($('top'), html`${back(names)}<h1 tabindex="-1">${names.at(-1) ?? t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t(ui.offline)}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
     ${samplePill(t, d)}${toMine(t, d, 'round')}
     ${addControl()}
     ${ui.page === 'overview' || (ui.page === 'alerts' && !names.length) ? auditButton(t, d, 'round') : ''}${ui.outcome ? html`<span class="pill" role="status">${icon('check', 15, 2.2)}${outcome()}</span>` : ''}

@@ -62,16 +62,17 @@ function step(k, x, name, i) {
   const does = action && (x.steps[i] || !left.length && !x.hand_on) ? ''
     : i === BLOCK && !x.steps[i] && d.interactive && !x.no_block && x.keep !== 'owner' && (!action || left.length) ? html`<button class="btn small" data-block="${x.id}">${icon('block', 18)}${left.length ? say(t, 'blockOn', { host: left.map(nameOf).join(' + ') }) : say(t, 'block')}</button>`
       : hand ? html`<button class="btn small quiet" data-open="${id}" aria-expanded="${isOpen}">${icon('code', 18)}${say(t, 'command')}</button>` : '';
+  const why = i === BLOCK && !keep && !x.steps[i] && x.no_block && x.no_block !== 'no_channel' && k.reason(x.no_block, { target_id: x.host });
+  const first = x.no_block === 'no_tool' && why; // the command needs that tool
   const byHand = () => {
     // Whoever is logged in through a tunnel would be cut off too.
     const [way, over] = hand.confirm && !loginTo(d, x.host)?.direct ? ['', say(t, 'runDirect', { host: x.host })]
       : onto.length < 2 ? wayTo(t, d, onto[0], id) : [onto.map((h) => wayTo(t, d, h, `${id} ${h}`)[0]), t('fixOn', { host: onto.map(nameOf).join(' + ') })];
-    return html`<div class="by-hand">${way}${command(t, id, hand.cmd.join('\n'), over)}${hand.confirm ? command(t, `${id} keep`, hand.confirm.join('\n'), say(t, 'keep')) : ''}${undo(t, { id, undo: hand.undo })}${why}</div>`;
+    return html`<div class="by-hand">${way}${command(t, id, hand.cmd.join('\n'), over)}${hand.confirm ? command(t, `${id} keep`, hand.confirm.join('\n'), say(t, 'keep')) : ''}${undo(t, { id, undo: hand.undo })}${why && !first ? html`<p class="muted">${why}</p>` : ''}</div>`;
   };
-  const why = i === BLOCK && !keep && x.no_block && x.no_block !== 'no_channel' ? html`<p class="muted">${k.reason(x.no_block, { target_id: x.host })}</p>` : '';
   return html`<li><div class="do">${d.interactive
     ? html`<button class="tick" data-step="${i}" data-of="${x.id}" aria-pressed="${x.steps[i]}" aria-label="${say(t, 'done', { step: name })}"${action && x.steps[i] ? ' disabled' : ''}>${icon('check', 17, 2.4)}</button>`
-    : html`<i class="tick at">${i + 1}</i>`}<span class="grow"><b>${name}</b>${keep ? html`<span class="sub">${keep}</span>` : i === 0 && hand && !x.steps[i] ? html`<span class="sub">${say(t, 'cut')}</span>` : ''}</span>${does}</div>
+    : html`<i class="tick at">${i + 1}</i>`}<span class="grow"><b>${name}</b>${keep || first ? html`<span class="sub">${keep || first}</span>` : i === 0 && hand && !x.steps[i] ? html`<span class="sub">${say(t, 'cut')}</span>` : ''}</span>${does}</div>
     ${action ? k.action(action) : ''}${hand && isOpen && does ? byHand() : ''}</li>`;
 }
 

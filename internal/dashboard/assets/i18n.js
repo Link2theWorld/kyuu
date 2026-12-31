@@ -147,6 +147,8 @@ const T = {
   // Connection and empty states
   offline: ['连接断开', 'Disconnected', '연결 끊김', '接続が切れました'],
   reading: ['正在读取', 'Loading', '불러오는 중', '読み込み中'],
+  noData: ['没读到数据', 'No data', '데이터를 읽지 못함', 'データを読み取れません'],
+  triesOn: ['会一直重试', 'KYUU keeps trying', '계속 다시 시도합니다', '再試行を続けます'],
   noAnswerYet: ['连不上 KYUU', 'Cannot reach KYUU', 'KYUU에 연결할 수 없습니다', 'KYUU に接続できません'],
   startAgain: ['重新启动 KYUU，这个页面就会恢复', 'Start KYUU again, and this page comes back', 'KYUU를 다시 시작하면 이 페이지가 돌아옵니다', 'KYUU を起動し直すと、このページは元に戻ります'],
   retrySoon: ['5 秒后再试', 'Trying again in 5 seconds', '5초 뒤 다시 시도', '5 秒後に再試行'],

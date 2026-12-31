@@ -177,8 +177,9 @@ export function createGuard(box, { send, look, words }) {
   box.addEventListener('change', (e) => {
     if (view !== 'form' || e.target.name !== 'id') return;
     of = e.target.value;
-    typed = wayTo(of);
-    show('form');
+    const { login = '', key_file = '' } = typed = wayTo(of);
+    Object.assign(e.target.form.elements.login, { value: login }); // what else was typed stays
+    Object.assign(e.target.form.elements.key_file, { value: key_file });
   });
   box.addEventListener('click', async (e) => {
     const b = e.target.closest('button');
