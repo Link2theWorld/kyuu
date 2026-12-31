@@ -33,7 +33,7 @@ No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go bina
 
 | | Supported systems |
 |---|---|
-| Computer that runs KYUU | macOS 13 or later, Linux. Windows 10 and 11 [through WSL](#on-windows) |
+| Computer that runs KYUU | macOS 13 or later, Linux. Windows 10 (2004 or later) and 11 [through WSL](#on-windows) |
 | Servers that KYUU checks | Ubuntu, Debian, Rocky Linux, RHEL, Alpine and other Linux; Windows Server 2019 or later, Windows 10 and 11 ([connected in a terminal](#3b-onboard-windows-hosts-v05), no domain controllers) |
 
 [What leaves your computer](docs/PRIVACY.md) · [Always on, upgrade, backup](docs/UPKEEP.md) · [Uninstall](docs/UNINSTALL.md)
@@ -761,7 +761,7 @@ KYUU has no Windows version. It runs in WSL, the Linux that comes with Windows.
    ```
 
 2. Run all other commands in the window of Ubuntu, with [the steps for Linux](#1-download-kyuu).
-3. Open <http://127.0.0.1:8787> in the browser of Windows. KYUU stops when the window of Ubuntu is closed.
+3. Open <http://localhost:8787> in the browser of Windows. KYUU stops when the window of Ubuntu is closed.
 
 If the key file for your servers is in Windows, copy it first. Replace `you` with your Windows user name:
 

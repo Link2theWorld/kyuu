@@ -36,7 +36,7 @@
 
 | | 支持的系统 |
 |---|---|
-| 运行 KYUU 的电脑 | macOS 13 或更新，Linux。Windows 10 和 11 用 [WSL](#在-windows-上用) |
+| 运行 KYUU 的电脑 | macOS 13 或更新，Linux。Windows 10（2004 或更新）和 11 用 [WSL](#在-windows-上用) |
 | 被检查的服务器 | Ubuntu、Debian、Rocky Linux、RHEL、Alpine 等 Linux；Windows Server 2019 或更新、Windows 10 和 11（在[命令行里接入](README.md#3b-onboard-windows-hosts-v05)，不支持域控制器） |
 
 修复命令在 Ubuntu 22.04、24.04、26.04，Debian 12、13 和 Rocky Linux 8、9、10 上[逐条试过](docs/FIXES.md)。
@@ -288,7 +288,7 @@ KYUU 没有 Windows 版，用 Windows 自带的 WSL 运行，它相当于 Window
    ```
 
 2. 后面的命令都在 Ubuntu 的窗口里运行，照 [Linux 的步骤](#1-下载-kyuu)做。
-3. 在 Windows 的浏览器里打开 <http://127.0.0.1:8787>。Ubuntu 的窗口关了，KYUU 也会停。
+3. 在 Windows 的浏览器里打开 <http://localhost:8787>。Ubuntu 的窗口关了，KYUU 也会停。
 
 登录服务器的密钥文件如果在 Windows 里，先复制过来（把 `你的用户名` 换成 Windows 的用户名）：
 
