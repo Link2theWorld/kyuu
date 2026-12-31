@@ -23,6 +23,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/ui"
+	"github.com/Link2theWorld/kyuu/scripts"
 )
 
 // InitOptions configures interactive and non-interactive `kyuu init` execution.
@@ -484,8 +485,8 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	return res, nil
 }
 
-// WriteTargetOnboardingScripts writes kyuu-target-init.sh, kyuu-readonly-collect.sh, kyuu-look.sh and kyuu-enforce.sh (0755),
-// and kyuu-target-init.ps1 and kyuu-windows-collect.ps1 for Windows hosts (0644), to dir.
+// WriteTargetOnboardingScripts writes kyuu-target-init.sh, kyuu-readonly-collect.sh, kyuu-look.sh, kyuu-enforce.sh and
+// kyuu-target-remove.sh (0755), and kyuu-target-init.ps1 and kyuu-windows-collect.ps1 for Windows hosts (0644), to dir.
 func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorPath string, err error) {
 	initBytes, collectBytes, err := LoadOnboardingScripts()
 	if err != nil {
@@ -506,6 +507,9 @@ func WriteTargetOnboardingScripts(dir string) (targetInitPath string, collectorP
 		if err := os.WriteFile(filepath.Join(dir, lookScriptName), lookBytes, 0o755); err != nil {
 			return "", "", err
 		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kyuu-target-remove.sh"), []byte(scripts.TargetRemove), 0o755); err != nil {
+		return "", "", err
 	}
 	if enforceBytes, ok := loadEnforceScript(); ok {
 		if err := os.WriteFile(filepath.Join(dir, "kyuu-enforce.sh"), enforceBytes, 0o755); err != nil {

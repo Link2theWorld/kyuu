@@ -123,6 +123,7 @@ async function act(el, work) {
 }
 
 const servers = createServers($('ask'), {
+  post: api,
   send: async (path, body) => {
     setHome(await api(path, body));
     repaint();
@@ -503,7 +504,7 @@ function addControl() {
     const open = assetOpen(d, ui.path);
     if (open) {
       const site = open[0] === 'site' && d.sites.find((x) => x.id === open[1]);
-      return html`${renameButton(t, d, ...open)}${site ? forgetSite(t, d, site) : removeButton(t, d, open[1])}`;
+      return html`${renameButton(t, d, ...open)}${site ? forgetSite(t, d, site) : open[0] === 'server' ? removeButton(t, d, open[1]) : ''}`;
     }
     if (trail().length) return '';
     const items = [];
@@ -668,11 +669,7 @@ document.addEventListener('click', async (e) => {
   }
   else if ('server' in k) {
     if (wasOpen) repaint(from);
-    servers.open(t, d, k.server);
-    return;
-  } else if (k.leave) {
-    if (wasOpen) repaint();
-    servers.remove(t, d, k.leave);
+    servers.open(t, d, k.server, k.act);
     return;
   } else if (k.ignore) {
     if (wasOpen) repaint();

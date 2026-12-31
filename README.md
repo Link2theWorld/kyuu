@@ -31,6 +31,13 @@ KYUU inspects Linux and Windows servers, VPS instances, Docker hosts, Coolify/Do
 
 No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go binary + embedded SQLite (`~35 MB` RAM at rest).
 
+| | Supported systems |
+|---|---|
+| Computer that runs KYUU | macOS 13 or later, Linux. There is no Windows version yet |
+| Servers that KYUU checks | Ubuntu, Debian, Rocky Linux, RHEL, Alpine and other Linux; Windows Server 2019 or later, Windows 10 and 11 ([connected in a terminal](#3b-onboard-windows-hosts-v05), no domain controllers) |
+
+[What leaves your computer](docs/PRIVACY.md) · [Always on, upgrade, backup](docs/UPKEEP.md) · [Uninstall](docs/UNINSTALL.md)
+
 <div align="center">
 
 <picture>
@@ -554,7 +561,7 @@ Connect a server on the page, or in the terminal with steps 2 to 6.
 
 Open <http://127.0.0.1:8787> in a browser on this computer and choose "Add a server". Enter the address of the server and your login, and set a passphrase for the vault. Keep it: KYUU needs it at the next start.
 
-The page shows one command to run in a terminal on this computer. It logs in with your account and adds the read-only account `kyuu-ro`. At the first login the terminal shows the fingerprint of the server; compare it and type `yes`. Passwords are typed in the terminal only. The first audit then starts by itself.
+The page shows one command to run in a terminal on this computer. It logs in with your account and adds the read-only account `kyuu-ro`. At the first login the terminal shows the fingerprint of the server; compare it and type `yes`. Passwords are typed in the terminal only. The first audit then starts by itself. When the command fails, the page says why and what to do.
 
 ### Connect Cloudflare on the page
 
@@ -739,7 +746,7 @@ location / {
 ./kyuu backup restore kyuu.backup   # on another computer, or after a loss; stop kyuu serve first
 ```
 
-See [Keeping KYUU in order](docs/UPKEEP.md).
+[Keeping KYUU in order](docs/UPKEEP.md) also says how KYUU starts by itself and how to upgrade it. To take it off again, see [Remove KYUU](docs/UNINSTALL.md).
 
 ### 8. Deploy traps and ChatOps
 
@@ -907,7 +914,8 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | [Fixes Tried on Real Systems](docs/FIXES.md) & [Fix Lab](docs/FIXLAB.md) | What became of each fix on Ubuntu, Debian, and Rocky Linux: audit, fix, audit again, restart, undo. One command runs it again |
 | [Checks of Source Code](docs/CODE_CHECKS.md) | Gitleaks, Semgrep, and Trivy in containers without a network: versions, limits, what stays unchecked |
 | [Abuse Reports](docs/ABUSE_REPORTS.md) | `kyuu abuse`: who is reported, what the letters say, and how they leave |
-| [Keeping KYUU in order](docs/UPKEEP.md) | New versions, known flaws, backups, and what tells you when KYUU stops |
+| [Keeping KYUU in order](docs/UPKEEP.md) | New versions, known flaws, backups, upgrades, starting by itself, and what tells you when KYUU stops |
+| [What leaves your computer](docs/PRIVACY.md) & [Remove KYUU](docs/UNINSTALL.md) | What is sent, when, and to whom; taking KYUU off servers and computer |
 | [How a website is found](docs/SITES.md) | What keeps a website out of search results and AI answers, and how Claude Code or Codex changes its source code |
 | [Operator Troubleshooting](docs/TROUBLESHOOTING.md) & [FAQ](docs/FAQ.md) | `kyuu-enforce` rollback, SSH `known_hosts`, Docker proxy, Windows partial collection, MCP vault unlock, and bilingual Q&A |
 | [Demo Lab Guide](demo/README.md) | Offline 3-host golden set, 15-person SaaS team fixture, and isolated Docker Compose lab |

@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
@@ -59,7 +61,7 @@ func TestConsoleConnectsAServer(t *testing.T) {
 	}
 	calls, refuse := filepath.Join(bin, "calls"), filepath.Join(bin, "refuse")
 	for name, text := range map[string]string{
-		"ssh": "#!/bin/sh\necho \"ssh $*\" >> " + calls + "\n[ ! -e " + refuse + " ] || exit 255\ncase \"$*\" in *ssh_host_*) echo '" + key.authorizedKey() + "' ;; esac\n",
+		"ssh": "#!/bin/sh\necho \"ssh $*\" >> " + calls + "\n[ ! -e " + refuse + " ] || { echo 'admin@127.0.0.1: Permission denied (publickey).' >&2; exit 255; }\ncase \"$*\" in *ssh_host_*) echo '" + key.authorizedKey() + "' ;; esac\n",
 		"scp": "#!/bin/sh\necho \"scp $*\" >> " + calls + "\n",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
@@ -73,6 +75,9 @@ func TestConsoleConnectsAServer(t *testing.T) {
 	s := serveConsole(t, GlobalOptions{NoLLM: true, NoColor: true, Stdin: typedPassphrase{keyboard}, Stderr: prompts}, ServeOptions{DashboardInteractive: true})
 	if code, _ := s.post("servers", dashboard.ServerRequest{Host: "127.0.0.1", Port: 1}); code != http.StatusBadRequest {
 		t.Errorf("without a passphrase = %d", code)
+	}
+	if code, _ := s.post("servers", dashboard.ServerRequest{Host: "127.0.0.1", Port: 1, Passphrase: "short"}); code != http.StatusBadRequest {
+		t.Errorf("with a short passphrase = %d", code)
 	}
 	// The person logs in with a key of their own, which has no file with the public half.
 	own, err := generateSSHKey()
@@ -96,6 +101,9 @@ func TestConsoleConnectsAServer(t *testing.T) {
 		t.Error("the command hides a refused login")
 	}
 	time.Sleep(5 * setupPoll)
+	if p := s.home().Setup.Pending; p == nil || p.Why != "login" {
+		t.Errorf("the page does not say why the login failed: %+v", p)
+	}
 	if _, err := os.Stat("kyuu.yaml"); err == nil {
 		t.Fatal("kyuu.yaml names a server that is not set up")
 	}
@@ -133,6 +141,36 @@ func TestConsoleConnectsAServer(t *testing.T) {
 	s.openedAgain(3)
 	if home := s.home(); len(home.Servers) != 0 || home.Audit != dashboard.AuditNone {
 		t.Errorf("home without the server: %+v", home)
+	}
+}
+
+// KYUU logs in at a new address only when the server there is the one it knows.
+func TestMovedServerKeepsItsIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	line := func(addr string) string {
+		key, err := generateSSHKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return addr + " " + key.authorizedKey() + "\n"
+	}
+	if err := os.WriteFile(path, []byte(line("192.0.2.10")+line("192.0.2.11")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var coded *dashboard.CodedError
+	if err := carryHostKeys(path, "192.0.2.10:22", "192.0.2.11:22"); !errors.As(err, &coded) || coded.Code != dashboard.CodeOtherHost {
+		t.Errorf("the address of another server: %v", err)
+	}
+	if err := carryHostKeys(path, "192.0.2.10:22", "192.0.2.12:2222"); err != nil {
+		t.Fatal(err)
+	}
+	known, err := collectors.LoadKnownHosts(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, is := known.Keys("192.0.2.10:22"), known.Keys("192.0.2.12:2222")
+	if len(was) != 1 || len(is) != 1 || !bytes.Equal(was[0].Marshal(), is[0].Marshal()) {
+		t.Errorf("KYUU knew %v and expects %v", was, is)
 	}
 }
 

@@ -3,12 +3,12 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/kyuu-logo-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/kyuu-logo.png">
-  <img src="docs/brand/kyuu-logo.png" width="160" alt="KYUU — 自托管 CTEM 平台">
+  <img src="docs/brand/kyuu-logo.png" width="160" alt="KYUU">
 </picture>
 
-# KYUU — 自托管 CTEM 平台（持续威胁暴露管理）
+# KYUU — 帮你看住服务器
 
-**发现、排序并修复 Linux 与 Windows 服务器、VPS、Docker、Kubernetes、云账号与自建 AI 基础设施（Ollama、Open WebUI、LiteLLM、MCP Inspector）上攻击者真正够得着的暴露面。单个 Go 二进制，默认只读，零反攻（No Hack-Back），针对自动化扫描器与 ARTEX 等自主渗透代理抬高攻击成本。**
+**黑客能从哪里进来、先修哪个、怎么修，KYUU 直接告诉你。装在你自己的电脑上，免费，开源。**
 
 [![Latest Release](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/releases/latest)
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
@@ -25,11 +25,30 @@
 
 ---
 
-**面向独立开发者、站长、Homelab 玩家与没有专职安全工程师的小团队：只读检查，把攻击者真正碰得到的问题排在前面，并给出修复命令。**
+给没有专职安全工程师的人用：站长、独立开发者、小团队。
 
-KYUU 通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、宝塔 / 1Panel / Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能封锁暴露的 AI 服务端口、带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
+- **体检**：登录你的服务器看一遍，只看不改。最要紧的 5 个问题排在前面，每个都写明怎么修，多数给出可以直接粘贴的命令。
+- **报警**：有人在攻击，马上通知你。还可以放几把假钥匙、几个假文件，谁用了，谁就是闯进来的人。
+- **拦截**：你同意之后，把攻击者挡在门外。每次拦截到时间自动解除，也随时能撤回。
+- **对话**：接上你常用的 AI，可以直接问“我的服务器有什么问题”。不接 AI，其他功能照样用。
+
+[哪些数据会发出去](docs/PRIVACY.md) · [一直开着、升级、备份](docs/UPKEEP.md) · [卸载](docs/UNINSTALL.md)
+
+| | 支持的系统 |
+|---|---|
+| 运行 KYUU 的电脑 | macOS 13 或更新，Linux。目前没有 Windows 版 |
+| 被检查的服务器 | Ubuntu、Debian、Rocky Linux、RHEL、Alpine 等 Linux；Windows Server 2019 或更新、Windows 10 和 11（在[命令行里接入](README.md#3b-onboard-windows-hosts-v05)，不支持域控制器） |
+
+修复命令在 Ubuntu 22.04、24.04、26.04，Debian 12、13 和 Rocky Linux 8、9、10 上[逐条试过](docs/FIXES.md)。
+
+<details>
+<summary>给懂安全的人：完整能力</summary>
+
+KYUU 是自托管的持续威胁暴露管理（CTEM）平台，通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、宝塔 / 1Panel / Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能封锁暴露的 AI 服务端口、带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
 
 无需 Elasticsearch、无需 Kafka、无需 Neo4j、无需在目标机常驻 Agent。单二进制 + 内置 SQLite，空闲时约占 35 MB 内存。
+
+</details>
 
 <div align="center">
 
@@ -131,7 +150,7 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.14.0/kyuu_v
 
 在这台电脑的浏览器里打开 <http://127.0.0.1:8787>，点「添加服务器」，填服务器的地址和登录账号，设一个保险箱口令。记下口令，以后运行 KYUU 时还要输入。
 
-页面会给出一条命令，在这台电脑的终端里运行。它用你的账号登录服务器，新建只读账号 `kyuu-ro`；第一次登录时终端会显示服务器的指纹，核对后输入 `yes`。密码只在终端里输入。运行完，第一次体检自动开始。
+页面会给出一条命令，在这台电脑的终端里运行。它用你的账号登录服务器，新建只读账号 `kyuu-ro`；第一次登录时终端会显示服务器的指纹，核对后输入 `yes`。密码只在终端里输入。运行完，第一次体检自动开始；没接上时，页面会写明原因和怎么办。
 
 ### 在页面上接入 Cloudflare
 
@@ -254,7 +273,7 @@ location / {
 ./kyuu backup restore kyuu.backup   # 换电脑或数据丢了时用；先停下 kyuu serve
 ```
 
-详见 [照看 KYUU 自己](docs/UPKEEP.md)。
+开机自动启动、升级也在 [照看 KYUU 自己](docs/UPKEEP.md) 里。不想用了，看 [卸载](docs/UNINSTALL.md)。
 
 Windows 服务器、诱饵、告警推送和其他选项见英文版 [Production quick start & reference](README.md#production-quick-start--reference)。
 

@@ -14,3 +14,8 @@ var ReadonlyCollect string
 //
 //go:embed kyuu-look.sh
 var Look string
+
+// TargetRemove takes off a server what kyuu-target-init.sh put on it.
+//
+//go:embed kyuu-target-remove.sh
+var TargetRemove string

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -30,6 +31,9 @@ const DefaultConfigPath = "kyuu.yaml"
 
 // DefaultVersion is the baseline release identifier when not overridden via ldflags.
 const DefaultVersion = "0.14.0"
+
+// The vault holds the login keys of the servers. One that exists opens with whatever passphrase it has.
+var errShortPassphrase = fmt.Errorf("app: the passphrase of a new vault has at least %d characters", minBackupPassword)
 
 // GlobalOptions holds cross-command CLI flags and injectable runtime dependencies.
 type GlobalOptions struct {
@@ -190,13 +194,14 @@ func knownPassphrase(g GlobalOptions, vaultPath string) string {
 // twice.
 func askPassphrase(g GlobalOptions, newVault bool) (string, error) {
 	if newVault {
-		return askHidden(g, "New vault passphrase: ", "The same passphrase again: ")
+		return askHidden(g, fmt.Sprintf("New vault passphrase, %d characters or more: ", minBackupPassword), "The same passphrase again: ", minBackupPassword)
 	}
-	return askHidden(g, "Vault passphrase: ", "")
+	return askHidden(g, "Vault passphrase: ", "", 0)
 }
 
-// askHidden asks for a secret on the terminal, which does not show it, and with again for the same one a second time.
-func askHidden(g GlobalOptions, first, again string) (string, error) {
+// askHidden asks for a secret on the terminal, which does not show it, and with again for the same one a second time. It
+// takes no secret with fewer characters than least.
+func askHidden(g GlobalOptions, first, again string, least int) (string, error) {
 	lines := bufio.NewReader(g.stdin())
 	ask := func(prompt string) (string, error) {
 		for {
@@ -222,6 +227,10 @@ func askHidden(g GlobalOptions, first, again string) (string, error) {
 	}
 	for {
 		pass, err := ask(first)
+		if err == nil && utf8.RuneCountInString(pass) < least {
+			_, _ = fmt.Fprintln(g.stderr(), "Too short.")
+			continue
+		}
 		if err != nil || again == "" {
 			return pass, err
 		}
@@ -305,6 +314,9 @@ func openVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*se
 	pass, err := ResolvePassphrase(g, vaultPath, !vaultExists)
 	if err != nil {
 		return nil, "", err
+	}
+	if !vaultExists && utf8.RuneCountInString(pass) < minBackupPassword {
+		return nil, "", errShortPassphrase
 	}
 	v, err := security.OpenVault(vaultPath, pass)
 	if err != nil {

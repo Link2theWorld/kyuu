@@ -26,6 +26,8 @@ const (
 	CodeNotAddress      = "address"     // what was entered is no address
 	CodeBusy            = "busy"        // the chat is still running
 	CodeNotServer       = "server"      // what was entered is not the address of a server
+	CodeSameHost        = "same_host"   // another server in kyuu.yaml has this address
+	CodeOtherHost       = "other_host"  // this address is known to be another server
 	CodeNoKeyFile       = "no_key_file" // the key file of the person cannot be read
 	CodePassphrase      = "passphrase"  // the passphrase does not open the vault
 	CodeHasBlocks       = "has_blocks"  // KYUU still blocks something on this server
@@ -49,7 +51,7 @@ const (
 	CodeNoEvent         = "no_event"         // recorded event could not be found
 	CodeBadPeriod       = "bad_period"       // start or end of period is invalid
 	CodeMailBad         = "mail_bad"         // mail settings are missing or invalid
-	CodeTooShort        = "too_short"        // the password for a new backup is too short
+	CodeTooShort        = "too_short"        // the password for a new backup or vault is too short
 	CodeNotBackup       = "not_backup"       // the file is no backup of KYUU
 	CodeBackupKey       = "backup_key"       // the password does not open the backup
 	CodeBackupDamaged   = "backup_damaged"   // the backup is not whole

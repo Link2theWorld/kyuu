@@ -101,6 +101,8 @@ final class Server {
     // The console reads them there, see sites.go.
     var pictures: URL { folder.appendingPathComponent(".kyuu/pictures") }
     var log: URL { folder.appendingPathComponent("kyuu.log") }
+    // The log of the run before this one, which may say why it ended.
+    var previousLog: URL { folder.appendingPathComponent("kyuu-previous.log") }
     // The page keeps its language and the finished levels per address, so the port stays the same where it can.
     let port: Int
     // Where the console answers. When decoys call this address from the internet, KYUU gives the console another port and
@@ -121,6 +123,10 @@ final class Server {
         // That of kyuu demo is public.
         let passphrase = shows == .sample ? "kyuu-demo-ephemeral-passphrase" : try vaultPassphrase()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if FileManager.default.fileExists(atPath: log.path) {
+            try? FileManager.default.removeItem(at: previousLog)
+            try? FileManager.default.moveItem(at: log, to: previousLog)
+        }
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
         let output = try FileHandle(forWritingTo: log)
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -707,11 +713,30 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         loginItem.target = self
         let quitItem = NSMenuItem(title: say("退出 KYUU", "Quit KYUU"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         quitItem.target = NSApp
-        menu.items = [label, openItem, loginItem, quitItem]
+        menu.items = [label, openItem, loginItem, .separator()] + helpItems() + [.separator(), quitItem]
         item.menu = menu
         statusLabel = label
         statusLoginItem = loginItem
         statusItem = item
+    }
+
+    private func helpItems() -> [NSMenuItem] {
+        let items = [
+            NSMenuItem(title: say("打开日志", "Show Logs"), action: #selector(showLogs), keyEquivalent: ""),
+            NSMenuItem(title: say("反馈问题", "Report a Problem"), action: #selector(reportProblem), keyEquivalent: ""),
+        ]
+        for own in items { own.target = self }
+        return items
+    }
+
+    @objc private func showLogs() {
+        let logs = [server.log, server.previousLog].filter { FileManager.default.fileExists(atPath: $0.path) }
+        NSWorkspace.shared.activateFileViewerSelecting(logs.isEmpty ? [server.folder] : logs)
+    }
+
+    // The page is public. Nothing goes along with it.
+    @objc private func reportProblem() {
+        NSWorkspace.shared.open(URL(string: "https://github.com/Link2theWorld/kyuu/issues/new/choose")!)
     }
 
     private func updateStatusMenu() {
@@ -930,6 +955,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             item(say("最小化", "Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
             item(say("关闭", "Close"), #selector(NSWindow.performClose(_:)), "w"),
         ])
+        add(say("帮助", "Help"), helpItems())
         return bar
     }
 }

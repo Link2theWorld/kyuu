@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -26,6 +27,8 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/wording"
+	"github.com/Link2theWorld/kyuu/scripts"
 )
 
 // setupPoll is how often kyuu serve looks whether the command for a new server is done. The tests wait less.
@@ -74,6 +77,9 @@ func (k *vaultKey) open(cfg *core.Config, typed string, create bool) (*security.
 	vault, passphrase, err := openVaultIfNeeded(g, cfg, create)
 	if errors.Is(err, security.ErrVaultDecryptFailed) {
 		return nil, &dashboard.CodedError{Code: dashboard.CodePassphrase, Err: err}
+	}
+	if errors.Is(err, errShortPassphrase) {
+		return nil, &dashboard.CodedError{Code: dashboard.CodeTooShort, Err: err}
 	}
 	if err == nil && passphrase != "" {
 		k.mu.Lock()
@@ -130,6 +136,7 @@ type serverDesk struct {
 type pendingServer struct {
 	dashboard.PendingServer
 	done  string // the script writes the host keys of the server to this file at its end
+	state string // the script empties this file when it begins, and writes into it when it fails, see connectFailure
 	known bool   // kyuu.yaml has the server: its setup is repeated
 }
 
@@ -217,6 +224,7 @@ func (d *serverDesk) ConnectServer(_ context.Context, req dashboard.ServerReques
 		return err
 	}
 	p.done = filepath.Join(home, "connect-"+attempt+".done")
+	p.state = p.done + ".state"
 	p.Script = connectScript(p, key, scripts, req.Lang)
 	if err := os.WriteFile(script, []byte(p.Script), 0o700); err != nil {
 		return err
@@ -260,10 +268,10 @@ func readServerRequest(req dashboard.ServerRequest) (*pendingServer, error) {
 
 // What the script says: before the login, at its end, and when a step fails. The program ssh asks in English.
 var connectCopy = map[string][3]string{
-	"zh": {"正在登录 %s。问 yes/no 时输入 yes；要密码时输入这台服务器的密码，输入时屏幕不显示。", "接好了。回到 KYUU 的页面。", "没有接上，原因在上面。改好后再运行一次这条命令。"},
-	"en": {"Logging in to %s. Answer yes to the question about the host. The password of the server stays hidden while you type.", "Connected. Go back to the page of KYUU.", "Not connected. The reason is above. Run the command again after the fix."},
-	"ko": {"%s에 로그인합니다. yes/no를 물으면 yes를 입력하세요. 서버 비밀번호는 입력해도 화면에 보이지 않습니다.", "연결했습니다. KYUU 페이지로 돌아가세요.", "연결하지 못했습니다. 원인은 위에 있습니다. 고친 뒤 이 명령을 다시 실행하세요."},
-	"ja": {"%s にログインします。yes/no を聞かれたら yes と入力します。サーバーのパスワードは、入力しても画面に表示されません。", "接続しました。KYUU のページに戻ってください。", "接続できませんでした。理由は上に出ています。直してから、このコマンドをもう一度実行します。"},
+	"zh": {"正在登录 %s。问 yes/no 时输入 yes；要密码时输入这台服务器的密码，输入时屏幕不显示。", "接好了。回到 KYUU 的页面。", "没有接上，原因在上面，KYUU 的页面上写了怎么办。改好后再运行一次这条命令。"},
+	"en": {"Logging in to %s. Answer yes to the question about the host. The password of the server stays hidden while you type.", "Connected. Go back to the page of KYUU.", "Not connected. The reason is above, and the page of KYUU says what to do. Run the command again after the fix."},
+	"ko": {"%s에 로그인합니다. yes/no를 물으면 yes를 입력하세요. 서버 비밀번호는 입력해도 화면에 보이지 않습니다.", "연결했습니다. KYUU 페이지로 돌아가세요.", "연결하지 못했습니다. 원인은 위에 있고, 해결 방법은 KYUU 페이지에 있습니다. 고친 뒤 이 명령을 다시 실행하세요."},
+	"ja": {"%s にログインします。yes/no を聞かれたら yes と入力します。サーバーのパスワードは、入力しても画面に表示されません。", "接続しました。KYUU のページに戻ってください。", "接続できませんでした。理由は上に、対処は KYUU のページに出ています。直してから、このコマンドをもう一度実行します。"},
 }
 
 // connectScript returns the script that sets up the server of p for key. All its steps share one login. The first step
@@ -288,31 +296,71 @@ func connectScript(p *pendingServer, key sshKey, scripts, lang string) string {
 	return fmt.Sprintf(`#!/bin/sh
 # Made by KYUU. Adds the account %[1]s to the server. That account can only run the read-only collector.
 set -eu
+umask 077
 done=%[2]s
 link=$(mktemp -d /tmp/kyuu.XXXXXX)
+step=login
 end() {
     status=$?
+    if [ "$status" -ne 0 ]; then
+        [ "$step" != login ] || wait
+        # The page of KYUU says what to do about it.
+        { echo "$step $status"; tail -c 2000 "$link/said" || true; } > "$done.why" 2>/dev/null && mv "$done.why" "$done.state" || true
+        printf '\n%%s\n' %[4]s
+    fi
     ssh -o ControlPath="$link/ssh" -O exit %[3]s 2>/dev/null || true
-    rmdir "$link" 2>/dev/null || true
-    [ "$status" -eq 0 ] || printf '\n%%s\n' %[4]s
+    rm -rf "$link" "$done.new"
 }
 trap end EXIT
 trap 'exit 130' INT TERM HUP
+: > "$done.state"
 printf '%%s\n' %[5]s
 
-# 1. Log in and read the identity of the server.
-ssh -p %[6]d %[7]s -o ControlMaster=yes -o ControlPersist=300 -o ConnectTimeout=20 %[3]s 'cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null || true' > "$done.new"
+# 1. Log in and read the identity of the server. What ssh says goes to the terminal, and into a file for end.
+mkfifo "$link/words"
+tee "$link/said" < "$link/words" >&2 &
+ssh -p %[6]d %[7]s -o ControlMaster=yes -o ControlPersist=300 -o ConnectTimeout=20 %[3]s 'cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null || true' 2> "$link/words" > "$done.new"
 # 2. Copy the three scripts to the server.
+step=copy
 scp -q -P %[6]d %[7]s %[8]s %[9]s %[13]s %[10]s
-# 3. Run the first of them there. It adds the account.
+# 3. Run the first of them there. It adds the account. The copies then go.
+step=setup
 ssh -t -p %[6]d %[7]s %[3]s %[11]s
+ssh -p %[6]d %[7]s %[3]s %[14]s || true
 
 mv "$done.new" "$done"
 printf '\n%%s\n' %[12]s
 `,
 		collectors.DefaultSSHCollectorUser, shellArg(p.done), shellArg(login), shellArg(say[2]), shellArg(fmt.Sprintf(say[0], login)),
 		p.Port, with, shellArg(filepath.Join(scripts, targetInitScriptName)), shellArg(filepath.Join(scripts, collectScriptName)), shellArg(copyTo),
-		shellArg(sudo+"sh "+targetInitScriptName+" --pubkey "+shellArg(key.authorizedKey())), shellArg(say[1]), shellArg(filepath.Join(scripts, lookScriptName)))
+		shellArg(sudo+"sh "+targetInitScriptName+" --pubkey "+shellArg(key.authorizedKey())), shellArg(say[1]), shellArg(filepath.Join(scripts, lookScriptName)),
+		shellArg("rm -f "+targetInitScriptName+" "+collectScriptName+" "+lookScriptName))
+}
+
+// connectFailure says why the script of connectScript failed: "" while it runs, or a name for which servers.js has copy.
+// state is what the script left: the step, its exit status, and in the next lines what ssh said.
+func connectFailure(state, login string) string {
+	first, said, _ := strings.Cut(state, "\n")
+	step, status, ok := strings.Cut(first, " ")
+	switch {
+	case !ok:
+		return ""
+	case status == "130":
+		return "stopped"
+	case step == "copy":
+		return "copy"
+	case step == "setup" && login != "root" && (status == "1" || status == "127"):
+		return "sudo"
+	case step == "setup":
+		return "setup"
+	case strings.Contains(said, "IDENTIFICATION HAS CHANGED"):
+		return "host_key_changed"
+	case strings.Contains(said, "Host key verification failed"):
+		return "host_key"
+	case strings.Contains(said, "Permission denied"), strings.Contains(said, "Too many authentication failures"):
+		return "login"
+	}
+	return firstNonEmpty(wording.Unreached(said), "other")
 }
 
 // watch adds the pending server once its script is done.
@@ -334,8 +382,17 @@ func (d *serverDesk) watch(ctx context.Context) {
 				} else {
 					d.pending = nil
 				}
-				_ = os.Remove(p.done) // a second run of the script tries again
+				_, _ = os.Remove(p.done), os.Remove(p.state) // a second run of the script tries again
 				d.changed()
+			} else if state, err := readFileLimit(p.state, 4096); err == nil {
+				why := connectFailure(string(state), p.Login)
+				if why != "" {
+					_ = os.Remove(p.state)
+				}
+				if why != p.Why || p.Failed {
+					p.Why, p.Failed = why, false
+					d.changed()
+				}
 			}
 		}
 		d.mu.Unlock()
@@ -401,13 +458,10 @@ func recordHostKeys(path, addr string, hostKeys []byte) error {
 	return errors.Join(err, f.Close())
 }
 
-func (d *serverDesk) RemoveServer(ctx context.Context, id string) error {
-	open, err := d.st.ListEnforcementRecords(ctx, core.EnforcementFilter{})
+func (d *serverDesk) MoveServer(_ context.Context, req dashboard.ServerMove) error {
+	p, err := readServerRequest(dashboard.ServerRequest{Host: req.Host, Port: req.Port})
 	if err != nil {
 		return err
-	}
-	if slices.ContainsFunc(open, func(r core.EnforcementRecord) bool { return r.TargetID == id && r.Open() }) {
-		return &dashboard.CodedError{Code: dashboard.CodeHasBlocks, Err: fmt.Errorf("app: KYUU still blocks something on %s", id)}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -416,18 +470,160 @@ func (d *serverDesk) RemoveServer(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	before := len(cfg.Targets)
-	cfg.Targets = slices.DeleteFunc(cfg.Targets, func(t core.TargetConfig) bool { return t.Type == core.TargetTypeSSH && t.ID == id })
-	if len(cfg.Targets) == before {
-		return fmt.Errorf("app: no server %q", id)
+	at := slices.IndexFunc(cfg.Targets, func(t core.TargetConfig) bool { return t.Type == core.TargetTypeSSH && t.ID == req.ID })
+	if at < 0 {
+		return fmt.Errorf("app: no server %q", req.ID)
 	}
+	t := &cfg.Targets[at]
+	if p.is(*t) {
+		return nil
+	}
+	if slices.ContainsFunc(cfg.Targets, p.is) {
+		return &dashboard.CodedError{Code: dashboard.CodeSameHost, Err: errors.New("app: another server has this address")}
+	}
+	from, to := net.JoinHostPort(t.Host, strconv.Itoa(cmp.Or(t.SSHPort, 22))), net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
+	if err := carryHostKeys(resolveKnownHostsPath(t.KnownHostsPath), from, to); err != nil {
+		return err
+	}
+	if t.PublicIP == t.Host {
+		if t.PublicIP = ""; net.ParseIP(p.Host) != nil {
+			t.PublicIP = p.Host
+		}
+	}
+	t.Host, t.SSHPort = p.Host, p.Port
 	if err := core.SaveConfig(file, cfg); err != nil {
 		return err
 	}
-	if err := d.clearUnusedAuditState(ctx, cfg); err != nil {
+	return d.restartWithConfig()
+}
+
+// carryHostKeys has KYUU expect at the address to the identity that the known_hosts file at path has for from. The next
+// login fails when another server answers there.
+func carryHostKeys(path, from, to string) error {
+	known, err := collectors.LoadKnownHosts(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the audit asks for the identity
+	}
+	if err != nil {
 		return err
 	}
-	return d.restartWithConfig()
+	var lines []byte
+	expected := map[string]bool{}
+	for _, key := range known.Keys(from) {
+		expected[string(key.Marshal())] = true
+		lines = append(lines, ssh.MarshalAuthorizedKey(key)...)
+	}
+	there := known.Keys(to)
+	if len(expected) > 0 && len(there) > 0 && !slices.ContainsFunc(there, func(k ssh.PublicKey) bool { return expected[string(k.Marshal())] }) {
+		return &dashboard.CodedError{Code: dashboard.CodeOtherHost, Err: fmt.Errorf("app: %s is another server in %s", to, path)}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	return recordHostKeys(path, to, lines)
+}
+
+func (d *serverDesk) RemoveServer(ctx context.Context, id, lang string) (dashboard.ServerCleanup, error) {
+	var cleanup dashboard.ServerCleanup
+	open, err := d.st.ListEnforcementRecords(ctx, core.EnforcementFilter{})
+	if err != nil {
+		return cleanup, err
+	}
+	if slices.ContainsFunc(open, func(r core.EnforcementRecord) bool { return r.TargetID == id && r.Open() }) {
+		return cleanup, &dashboard.CodedError{Code: dashboard.CodeHasBlocks, Err: fmt.Errorf("app: KYUU still blocks something on %s", id)}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	file := d.g.configFile()
+	cfg, err := core.LoadConfig(file)
+	if err != nil {
+		return cleanup, err
+	}
+	at := slices.IndexFunc(cfg.Targets, func(t core.TargetConfig) bool { return t.Type == core.TargetTypeSSH && t.ID == id })
+	if at < 0 {
+		return cleanup, fmt.Errorf("app: no server %q", id)
+	}
+	if !isWindowsTarget(cfg.Targets[at]) {
+		if cleanup, err = writeCleanup(cfg, cfg.Targets[at], lang); err != nil {
+			return cleanup, err
+		}
+	}
+	cfg.Targets = slices.Delete(cfg.Targets, at, at+1)
+	if err := core.SaveConfig(file, cfg); err != nil {
+		return cleanup, err
+	}
+	if err := d.clearUnusedAuditState(ctx, cfg); err != nil {
+		return cleanup, err
+	}
+	return cleanup, d.restartWithConfig()
+}
+
+// What the script of a removal asks and says: the account, the key file, a wrong account, its end, and a failure.
+var cleanupCopy = map[string][5]string{
+	"zh": {"用哪个账号登录 %s？直接回车就是 root：", "你的密钥文件（用密码登录就直接回车）：", "账号名不对。", "清干净了，服务器上不再有 KYUU 的东西。", "没有清完，原因在上面。改好后再运行一次这条命令。"},
+	"en": {"Log in to %s as (Enter for root):", "Your key file (Enter if you use a password):", "This is not the name of an account.", "Done. Nothing of KYUU is left on the server.", "Not finished. The reason is above. Run the command again after the fix."},
+	"ko": {"%s에 로그인할 계정 (Enter를 누르면 root):", "내 키 파일 (비밀번호로 로그인하면 Enter):", "계정 이름이 아닙니다.", "정리했습니다. 서버에 KYUU가 남긴 것이 없습니다.", "정리를 마치지 못했습니다. 원인은 위에 있습니다. 고친 뒤 이 명령을 다시 실행하세요."},
+	"ja": {"%s にログインするアカウント（Enter だけで root）:", "自分の鍵ファイル（パスワードでログインするなら Enter）:", "アカウント名ではありません。", "片付きました。サーバーに KYUU のものは残っていません。", "片付けが終わっていません。理由は上に出ています。直してから、このコマンドをもう一度実行します。"},
+}
+
+// writeCleanup writes the script that takes off a server what KYUU put on it, and returns the command that runs it. The
+// Mac app opens connect.sh in a terminal, so that one leads there as well.
+func writeCleanup(cfg *core.Config, t core.TargetConfig, lang string) (dashboard.ServerCleanup, error) {
+	home, err := filepath.Abs(filepath.Dir(cfg.Storage.VaultPath))
+	if err != nil {
+		return dashboard.ServerCleanup{}, err
+	}
+	name := strings.Map(func(r rune) rune {
+		if r < 0x80 && (r == '-' || r == '.' || unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			return r
+		}
+		return '_'
+	}, t.ID)
+	file := filepath.Join(home, "remove-"+name+".sh")
+	command := "sh " + shellArg(file)
+	if err := os.WriteFile(file, []byte(cleanupScript(t, lang)), 0o700); err != nil {
+		return dashboard.ServerCleanup{}, err
+	}
+	err = os.WriteFile(filepath.Join(home, "connect.sh"), []byte("#!/bin/sh\nexec "+command+"\n"), 0o700)
+	return dashboard.ServerCleanup{Command: command, Script: scripts.TargetRemove}, err
+}
+
+// cleanupScript logs in to t with the rights of the person, whom KYUU does not know, and runs kyuu-target-remove.sh there.
+func cleanupScript(t core.TargetConfig, lang string) string {
+	say, ok := cleanupCopy[lang]
+	if !ok {
+		say = cleanupCopy["en"]
+	}
+	return fmt.Sprintf(`#!/bin/sh
+# Made by KYUU. Logs in to the server with your own account, and takes off what KYUU put on it.
+set -eu
+printf '%%s ' %[1]s
+read -r login || true
+login=${login:-root}
+case "$login" in
+    -* | *[!A-Za-z0-9_.-]*)
+        printf '%%s\n' %[3]s >&2
+        exit 2
+        ;;
+esac
+printf '%%s ' %[2]s
+read key || true # a file that is dragged into the terminal comes with backslashes
+set -- -t -p %[6]d
+case "$key" in
+    '') ;;
+    '~/'*) set -- "$@" -o IdentitiesOnly=yes -i "$HOME/${key#??}" ;;
+    *) set -- "$@" -o IdentitiesOnly=yes -i "$key" ;;
+esac
+sudo='sudo '
+[ "$login" != root ] || sudo=
+if ssh "$@" "$login"@%[7]s "$sudo"%[8]s; then
+    printf '\n%%s\n' %[4]s
+else
+    printf '\n%%s\n' %[5]s
+    exit 1
+fi
+`, shellArg(fmt.Sprintf(say[0], t.Host)), shellArg(say[1]), shellArg(say[2]), shellArg(say[3]), shellArg(say[4]),
+		cmp.Or(t.SSHPort, 22), shellArg(t.Host), shellArg("sh -c "+shellArg(scripts.TargetRemove)))
 }
 
 // isSample reports whether cfg is that of kyuu demo. Its servers are files that come with KYUU.

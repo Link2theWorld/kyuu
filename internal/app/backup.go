@@ -512,7 +512,7 @@ func backupPassword(g GlobalOptions, given string, making bool) (password string
 		if making {
 			again = "The same password again: "
 		}
-		if password, err = askHidden(g, "Password of the backup: ", again); err != nil {
+		if password, err = askHidden(g, "Password of the backup: ", again, 0); err != nil {
 			return "", err
 		}
 	}
