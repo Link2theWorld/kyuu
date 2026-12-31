@@ -337,7 +337,7 @@ export function createSettings(box, { send, show: redraw, words }) {
     backup: () => html`<h2>${say(t, 'make')}</h2><p class="muted">${say(t, 'makeSub')}</p>
       <section>${secret('password', 'filePass', html`minlength="10" autofocus`)}${secret('same', 'again')}<p class="muted">${say(t, 'filePassNote')}</p>${vault()}</section>${foot('make')}`,
     ready() {
-      return html`<h2>${icon('okRing', 26, 2)} ${say(t, 'ready')}</h2><p class="muted">${say(t, 'readySub')}</p><div>${fetchIt(t, d.upkeep.backup)}<button type="button" class="btn quiet" data-act="close">${say(t, 'later')}</button></div>`;
+      return html`<h2 class="ok">${icon('okRing', 26, 2)} ${say(t, 'ready')}</h2><p class="muted">${say(t, 'readySub')}</p><div>${fetchIt(t, d.upkeep.backup)}<button type="button" class="btn quiet" data-act="close">${say(t, 'later')}</button></div>`;
     },
     restore: () => html`<h2>${say(t, 'restore')}</h2><p class="muted">${say(t, 'restoreSub')}</p>
       <section><label><span>${say(t, 'file')}</span><input name="file" type="file" required autofocus></label>${secret('password', 'filePassOld')}</section>${foot('openIt')}`,
@@ -349,7 +349,7 @@ export function createSettings(box, { send, show: redraw, words }) {
     ping: () => html`<h2>${say(t, 'ping')}</h2><p class="muted">${say(t, 'pingWhere')}</p>
       <section><label><span>${say(t, 'pingAddress')}</span><input name="url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus></label>${vault(true)}</section>${foot('pingTry')}`,
     notify: () => html`<h2>${say(t, 'to', { where: channel(t, kind) })}</h2><p class="muted">${say(t, `h:${kind}`)}</p><section>${FIELDS[kind]?.() ?? hook()}${vault(true)}</section>${foot('tryIt')}`,
-    sent: () => html`<h2>${icon('okRing', 26, 2)} ${say(t, 'sentIt')}</h2><p class="muted">${say(t, 'sentSub', { where: channel(t, kind) })}</p><div><button type="button" class="btn" data-act="close" autofocus>${say(t, 'gotIt')}</button><button type="button" class="btn quiet" data-act="again">${say(t, 'notGot')}</button></div>`,
+    sent: () => html`<h2 class="ok">${icon('okRing', 26, 2)} ${say(t, 'sentIt')}</h2><p class="muted">${say(t, 'sentSub', { where: channel(t, kind) })}</p><div><button type="button" class="btn" data-act="close" autofocus>${say(t, 'gotIt')}</button><button type="button" class="btn quiet" data-act="again">${say(t, 'notGot')}</button></div>`,
   };
   const typed = (name, label, rest = '') => html`<label><span>${say(t, label)}</span><input name="${name}" autocomplete="off" autocapitalize="off" spellcheck="false" ${rest}></label>`;
   const hook = () => typed('secret', 'hookUrl', html`type="url" required autofocus`);
