@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -272,35 +273,58 @@ func markOwnKey(facts []core.Fact, fingerprint string) {
 func SSHHandshake(ctx context.Context, conn net.Conn, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 	context.AfterFunc(ctx, func() { _ = conn.Close() })
 	_ = conn.SetDeadline(time.Now().Add(4 * cfg.Timeout))
-	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	heard := &heardConn{Conn: conn}
+	c, chans, reqs, err := ssh.NewClientConn(heard, addr, cfg)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
 	client := ssh.NewClient(c, chans, reqs)
-	go hangUpWhenSilent(client, cfg.Timeout)
+	go hangUpWhenSilent(client, heard, cfg.Timeout)
 	return client, nil
 }
 
+// heardConn knows when the last byte came.
+type heardConn struct {
+	net.Conn
+	last atomic.Int64
+}
+
+func (c *heardConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+func (c *heardConn) silence() time.Duration { return time.Since(time.Unix(0, c.last.Load())) }
+
 // hangUpWhenSilent closes the connection of a server that is gone, such as after a change of the network. A script can take
-// minutes: sshd answers beside it.
-func hangUpWhenSilent(client *ssh.Client, every time.Duration) {
+// minutes: sshd answers beside it. On a slow line the answer waits behind the output of the script, which is a sign of life too.
+func hangUpWhenSilent(client *ssh.Client, conn *heardConn, every time.Duration) {
 	over := make(chan struct{})
 	go func() {
 		defer close(over)
 		_ = client.Wait()
 	}()
+	var asked atomic.Bool
 	for {
 		select {
 		case <-over:
 			return
 		case <-time.After(every):
 		}
-		late := time.AfterFunc(2*every, func() { _ = client.Close() })
-		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
-		if late.Stop(); err != nil {
+		switch silence := conn.silence(); {
+		case silence >= 3*every:
+			_ = client.Close()
 			return
+		case silence >= every && !asked.Swap(true):
+			go func() {
+				_, _, _ = client.SendRequest("keepalive@openssh.com", true, nil)
+				asked.Store(false)
+			}()
 		}
 	}
 }
