@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
+	"github.com/Link2theWorld/kyuu/internal/traps"
 )
 
 const backupTestPassword = "a password for the tests"
@@ -170,11 +173,91 @@ func TestRestoreThatFailsPutsBack(t *testing.T) {
 	// The ledger of the backup cannot go to a place below a file.
 	broken := *cfg
 	broken.Storage.LedgerPath = filepath.Join(to.ConfigPath, "ledger")
-	if _, _, err := b.install(to, &broken, to.Passphrase); err == nil {
+	if _, _, err := b.install(t.Context(), to, &broken, to.Passphrase); err == nil {
 		t.Fatal("installed over a file")
 	}
 	if server, secret, console := whatIsThere(t, to); server != "old" || secret != "secret-of-old" || !strings.Contains(console, "old") {
 		t.Errorf("after a restore that failed: %s, %s, %s", server, secret, console)
+	}
+}
+
+// A restore changes no file on a server. KYUU goes on with the decoys as they are now, and reads again who used them since.
+func TestRestoreKnowsTheDecoysOfToday(t *testing.T) {
+	g, cfg := backupHome(t, "a passphrase", "web", "secret")
+	opts := BackupOptions{File: filepath.Join(t.TempDir(), "kyuu.backup"), Password: backupTestPassword}
+	now := time.Now().UTC().Truncate(time.Second)
+	with := func(do func(st *store.Store) error) {
+		t.Helper()
+		st, err := store.Open(cfg.Storage.DBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(do(st), st.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	place := func(st *store.Store, id, server, to string) error {
+		d := core.LoginDecoy{TrapID: id, Server: server, PointsTo: to, NameSum: "sum of " + id, File: "/etc/default/" + id, ContentSum: "x", State: core.LoginDecoyWaiting, MadeAt: now}
+		trap := core.IssuedTrap{TokenID: "token-" + id, PluginID: traps.PluginIDLogin, Tier: core.TrapTierInternal, TargetID: server, Host: server}
+		return errors.Join(st.SaveLoginDecoy(t.Context(), d, trap), st.SetLoginDecoyState(t.Context(), id, core.LoginDecoyPlaced, now))
+	}
+	with(func(st *store.Store) error {
+		return errors.Join(place(st, "old", "web", "web"), st.WatchLogins(t.Context(), "web"),
+			st.SaveLoginRead(t.Context(), core.LoginWatch{Server: "web", ReadUntil: now.Add(-time.Hour), ReadAt: now.Add(-time.Hour)}))
+	})
+	if _, err := RunBackupCreate(t.Context(), g, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	// Since then the server got another name here, KYUU a second server, and both servers new decoys.
+	cfg.Targets[0].ID = "shop"
+	second := cfg.Targets[0]
+	second.ID, second.Host = "db", "203.0.113.8"
+	cfg.Targets = append(cfg.Targets, second)
+	waits := filepath.Join(filepath.Dir(cfg.Storage.VaultPath), decoysFileName)
+	if err := errors.Join(core.SaveConfig(g.ConfigPath, cfg), os.WriteFile(waits, []byte("{}"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	with(func(st *store.Store) error {
+		return errors.Join(st.SetLoginDecoyState(t.Context(), "old", core.LoginDecoyRetired, now), place(st, "new", "shop", "db"), place(st, "far", "db", "shop"),
+			st.WatchLogins(t.Context(), "shop"), st.SaveLoginRead(t.Context(), core.LoginWatch{Server: "shop", ReadUntil: now, ReadAt: now}), st.MarkLoginUse(t.Context(), "far", "shop", "198.51.100.9", now))
+	})
+	if _, err := RunBackupRestore(t.Context(), g, opts); err != nil {
+		t.Fatal(err)
+	}
+	with(func(st *store.Store) error {
+		decoys, err := st.LoginDecoys(t.Context())
+		if err != nil {
+			return err
+		}
+		got := map[string]string{}
+		for _, d := range decoys {
+			trap, err := st.GetTrap(t.Context(), d.TrapID)
+			if err != nil {
+				return err
+			}
+			got[d.TrapID] = fmt.Sprintf("%s %s %s, trap on %s: %v", d.State, d.Server, d.PointsTo, trap.Host, trap.Active)
+		}
+		want := map[string]string{
+			"old": "retired web web, trap on web: false",
+			"new": "placed web 203.0.113.8:2222, trap on web: true",
+			"far": "retired db web, trap on db: false", // the backup does not have that server, and whoever read the file can still use it
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("after the restore: %v", got)
+		}
+		watches, err := st.LoginWatches(t.Context())
+		if w := watches["web"]; len(watches) != 1 || !w.Watched || !w.ReadUntil.Equal(now.Add(-time.Hour)) {
+			t.Errorf("the logins are read from %+v", watches)
+		}
+		told, seenErr := st.SeenLoginUse(t.Context(), "far", "web", "198.51.100.9", now)
+		if told {
+			t.Error("KYUU will not tell again of a use that the backup does not know")
+		}
+		return errors.Join(err, seenErr)
+	})
+	if there(waits) {
+		t.Error("KYUU still waits for the command from before the restore")
 	}
 }
 

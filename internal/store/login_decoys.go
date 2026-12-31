@@ -137,6 +137,37 @@ func (s *Store) RepointLoginDecoys(ctx context.Context, server, address string) 
 	return err
 }
 
+// CarryLoginDecoys writes what another database knows about decoys and about the servers with their logins over what s
+// knows. How far the logins were read, and which uses KYUU told about, stays: s has no event of the later ones.
+func (s *Store) CarryLoginDecoys(ctx context.Context, decoys []core.LoginDecoy, traps map[string]core.IssuedTrap, watches []core.LoginWatch) error {
+	for _, d := range decoys {
+		trap := traps[d.TrapID]
+		trap.Active = d.State == core.LoginDecoyPlaced
+		if err := s.SaveTrap(ctx, trap); err != nil {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, `
+INSERT INTO login_decoys (trap_id, server, points_to, name_sha256, file, content_sha256, state, made_at, placed_at, retired_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(trap_id) DO UPDATE SET server = excluded.server, points_to = excluded.points_to, state = excluded.state,
+	placed_at = excluded.placed_at, retired_at = excluded.retired_at`,
+			d.TrapID, d.Server, d.PointsTo, d.NameSum, d.File, d.ContentSum, d.State,
+			formatTime(d.MadeAt), formatTimeOrEmpty(d.PlacedAt), formatTimeOrEmpty(d.RetiredAt)); err != nil {
+			return fmt.Errorf("store: carry login decoy: %w", err)
+		}
+	}
+	for _, w := range watches {
+		if _, err := s.db.ExecContext(ctx, `
+INSERT INTO login_watch (server, login, key_file, watched, cut_at, tested_at) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(server) DO UPDATE SET login = excluded.login, key_file = excluded.key_file, watched = excluded.watched,
+	cut_at = excluded.cut_at, tested_at = excluded.tested_at, error = ''`,
+			w.Server, w.Login, w.KeyFile, w.Watched, formatTimeOrEmpty(w.CutAt), formatTimeOrEmpty(w.TestedAt)); err != nil {
+			return fmt.Errorf("store: carry login watch: %w", err)
+		}
+	}
+	return nil
+}
+
 // LoginWatches returns what is known about the logins of each server, by its ID.
 func (s *Store) LoginWatches(ctx context.Context) (map[string]core.LoginWatch, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT server, login, key_file, watched, read_until, read_at, cut_at, tested_at, error FROM login_watch`)

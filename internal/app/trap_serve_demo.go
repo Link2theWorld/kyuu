@@ -740,7 +740,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		case run.next != nil:
 			cfg, g.Passphrase, read = run.next.cfg, run.next.passphrase, run.next.read
 			if r := run.next.restore; r != nil {
-				if cfg = r.install(g, cfg, load); r.undo != nil {
+				if cfg = r.install(ctx, g, cfg, load); r.undo != nil {
 					restored = r
 				}
 			}

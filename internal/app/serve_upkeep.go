@@ -812,10 +812,10 @@ type restore struct {
 }
 
 // install returns the config to go on with: that of the backup, or cfg when nothing changed.
-func (r *restore) install(g GlobalOptions, cfg *core.Config, load func(GlobalOptions) (*core.Config, error)) *core.Config {
+func (r *restore) install(ctx context.Context, g GlobalOptions, cfg *core.Config, load func(GlobalOptions) (*core.Config, error)) *core.Config {
 	var err error
 	r.before = cfg
-	if r.kept, r.undo, err = r.b.install(g, cfg, g.Passphrase); err != nil {
+	if r.kept, r.undo, err = r.b.install(ctx, g, cfg, g.Passphrase); err != nil {
 		r.end(g, err)
 		return cfg
 	}

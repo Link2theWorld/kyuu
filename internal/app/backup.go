@@ -264,7 +264,7 @@ func blocksActive(ctx context.Context, st *store.Store, cfg *core.Config) error 
 // install puts the backup in the place of the data of cfg, which moves to the folder kept. Nothing else may use the data:
 // with an error everything is as it was. undo makes it so again later, until the backup is dropped. The new vault gets
 // passphrase.
-func (b *openedBackup) install(g GlobalOptions, cfg *core.Config, passphrase string) (kept string, undo func(), err error) {
+func (b *openedBackup) install(ctx context.Context, g GlobalOptions, cfg *core.Config, passphrase string) (kept string, undo func(), err error) {
 	release, err := holdState(cfg, true)
 	if err != nil {
 		return "", nil, err
@@ -315,6 +315,9 @@ func (b *openedBackup) install(g GlobalOptions, cfg *core.Config, passphrase str
 			}
 		}
 	}
+	if err := b.carryDecoys(ctx, g.nowUTC(), cfg, &restored); err != nil {
+		return "", nil, err
+	}
 
 	kept, err = filepath.Abs(filepath.Join(upkeepDir(cfg), "before-restore", g.nowUTC().Local().Format("20060102-150405")))
 	if err != nil {
@@ -358,6 +361,8 @@ func (b *openedBackup) install(g GlobalOptions, cfg *core.Config, passphrase str
 		// What these two hold belongs to the database that moves away.
 		{"", cfg.Storage.DBPath + "-wal", "kyuu.db-wal"},
 		{"", cfg.Storage.DBPath + "-shm", "kyuu.db-shm"},
+		// Nobody waits for the command any more, so the next start takes it away.
+		{"", filepath.Join(filepath.Dir(cfg.Storage.VaultPath), decoysFileName), decoysFileName},
 	}
 	for name, file := range ledgerFiles(cfg) {
 		places = append(places, place{filepath.Join(b.dir, filepath.FromSlash(name)), file, filepath.Base(filepath.FromSlash(name))})
@@ -384,6 +389,61 @@ func (b *openedBackup) install(g GlobalOptions, cfg *core.Config, passphrase str
 		_ = os.Remove(cfg.Storage.DBPath + "-shm")
 		moveBack()
 	}, nil
+}
+
+// carryDecoys has the backup know the decoys as they are now: a restore changes no file on a server, and somebody may still
+// use one that was placed since. What was used since is read again, because the backup has no record of it.
+func (b *openedBackup) carryDecoys(ctx context.Context, at time.Time, cfg, restored *core.Config) error {
+	if _, err := os.Stat(cfg.Storage.DBPath); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	now, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		return err
+	}
+	defer now.Close()
+	decoys, err := now.LoginDecoys(ctx)
+	if err != nil {
+		return err
+	}
+	watches, err := now.LoginWatches(ctx)
+	if err != nil || len(decoys) == 0 && len(watches) == 0 {
+		return err
+	}
+
+	ids, named := make(map[string]string), make(map[string]string)
+	for _, t := range cfg.Targets {
+		named[t.ID] = shownAddress(decoyAddress(t), t.SSHPort)
+		if i := slices.IndexFunc(restored.Targets, func(r core.TargetConfig) bool { return serverAddress(r) == serverAddress(t) }); i >= 0 {
+			ids[t.ID], named[t.ID] = restored.Targets[i].ID, restored.Targets[i].ID
+		}
+	}
+	issued := make(map[string]core.IssuedTrap, len(decoys))
+	for i, d := range decoys {
+		trap, err := now.GetTrap(ctx, d.TrapID)
+		if err != nil {
+			return err
+		}
+		if id, ok := ids[d.Server]; ok {
+			decoys[i].Server, trap.TargetID, trap.Host = id, id, id
+		} else if d.State != core.LoginDecoyRetired { // the backup does not have this server
+			decoys[i].State, decoys[i].RetiredAt = core.LoginDecoyRetired, at
+		}
+		issued[d.TrapID] = *trap
+		decoys[i].PointsTo = firstNonEmpty(named[d.PointsTo], d.PointsTo)
+	}
+	var known []core.LoginWatch
+	for id, w := range watches {
+		if to, ok := ids[id]; ok {
+			w.Server = to
+			known = append(known, w)
+		}
+	}
+	st, err := store.Open(filepath.Join(b.dir, filepath.FromSlash(backupDBName)))
+	if err != nil {
+		return err
+	}
+	return errors.Join(st.CarryLoginDecoys(ctx, decoys, issued, known), st.Close())
 }
 
 // holdState marks the data of cfg as in use. kyuu serve holds it with others, and a restore holds it alone.
@@ -492,7 +552,7 @@ func RunBackupRestore(ctx context.Context, g GlobalOptions, opts BackupOptions) 
 			return nil, err
 		}
 	}
-	kept, _, err := b.install(g, cfg, passphrase)
+	kept, _, err := b.install(ctx, g, cfg, passphrase)
 	if err != nil {
 		return nil, err
 	}
