@@ -230,6 +230,9 @@ func openFirewalls(eval core.EvalContext) []openFirewall {
 		if unattached, _ := boolVal(f.Data, "unattached"); unattached {
 			continue // it guards nothing
 		}
+		if overruled, _ := boolVal(f.Data, "overruled"); overruled {
+			continue // another rule denies the same
+		}
 		switch strings.ToLower(strings.TrimSpace(strVal(f.Data, "direction"))) {
 		case "inbound", "in", "ingress":
 		default:

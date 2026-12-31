@@ -41,6 +41,7 @@ type Tool struct {
 	About       func(ctx context.Context, args map[string]any) string
 	Description string
 	Schema      map[string]any
+	ReadOnly    bool // a CLI may call it several times at once
 	Run         func(ctx context.Context, args map[string]any) (any, error)
 }
 
@@ -185,7 +186,11 @@ func (b *Bridge) handle(ctx context.Context, req request) (any, *rpcError) {
 	case "tools/list":
 		list := make([]map[string]any, 0, len(b.tools))
 		for _, t := range b.tools {
-			list = append(list, map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Schema})
+			about := map[string]any{"name": t.Name, "description": t.Description, "inputSchema": t.Schema}
+			if t.ReadOnly {
+				about["annotations"] = map[string]any{"readOnlyHint": true}
+			}
+			list = append(list, about)
 		}
 		return map[string]any{"tools": list}, nil
 	case "tools/call":

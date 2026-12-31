@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ const sectionHostArtifacts = "host_artifacts"
 const (
 	FactForensicHostArtifactScan = "forensics.host_artifact_scan"
 	FactForensicWebScript        = "forensics.web_script"
+	FactForensicPaymentPage      = "forensics.payment_page"
 	FactForensicNamedArtifact    = "forensics.named_artifact"
 	FactForensicDatabaseLog      = "forensics.database_log_setting"
 	FactForensicResolvedName     = "forensics.resolved_name"
@@ -35,9 +37,11 @@ const (
 
 // Named artifact kinds.
 const (
-	NamedProbeFile    = "probe_file"
-	NamedProbeAccount = "probe_account"
-	NamedToolFile     = "tool_file"
+	NamedProbeFile      = "probe_file"
+	NamedProbeAccount   = "probe_account"
+	NamedNumberedFile   = "numbered_file"
+	NamedAgentContainer = "agent_container"
+	NamedToolFile       = "tool_file"
 )
 
 // Bounds on what is kept from the section. The full script listing stays in the raw evidence section.
@@ -56,6 +60,7 @@ const (
 // collector did not run it: Not assessed.
 type HostArtifacts struct {
 	WebScripts     string   `json:"web_scripts"`
+	PaymentPages   string   `json:"payment_pages"`
 	ProbeAndTools  string   `json:"probe_and_tool_files"`
 	DatabaseLogs   string   `json:"database_logs"`
 	ResolverNames  string   `json:"resolver_names"`
@@ -68,6 +73,7 @@ type HostArtifacts struct {
 
 	Roots    []WebRoot            `json:"roots,omitempty"`
 	Scripts  []WebScript          `json:"scripts,omitempty"`
+	Pages    []WebScript          `json:"pages,omitempty"` // that ask for card numbers and send data to a hidden address
 	Named    []NamedArtifact      `json:"named,omitempty"`
 	Database []DatabaseLogSetting `json:"database,omitempty"`
 	Names    []ResolvedName       `json:"names,omitempty"`
@@ -142,6 +148,7 @@ func (h *HostArtifacts) clone() *HostArtifacts {
 	cp.WebServerUsers = append([]string(nil), h.WebServerUsers...)
 	cp.Roots = append([]WebRoot(nil), h.Roots...)
 	cp.Scripts = append([]WebScript(nil), h.Scripts...)
+	cp.Pages = append([]WebScript(nil), h.Pages...)
 	cp.Named = append([]NamedArtifact(nil), h.Named...)
 	cp.Database = append([]DatabaseLogSetting(nil), h.Database...)
 	cp.Names = append([]ResolvedName(nil), h.Names...)
@@ -198,6 +205,7 @@ func parseHostArtifactsSection(block string, processes []ProcessRecord) (*HostAr
 		ended         bool
 		incomplete    bool
 		namedStatus   = HostCheckNotAssessed
+		pageStatus    = HostCheckNotAssessed
 		dbRead, dbDen int
 		cacheRead     bool
 	)
@@ -238,6 +246,15 @@ func parseHostArtifactsSection(block string, processes []ProcessRecord) (*HostAr
 			if f, ok := parseWebFile(kv); ok {
 				files = append(files, f)
 			}
+		case "HA_PAGE":
+			if len(h.Pages) < maxHostNamed {
+				h.addPage(kv)
+			}
+		case "HA_PAGE_STATE":
+			pageStatus = HostCheckAssessed
+			if kv["status"] != "ok" {
+				pageStatus = HostCheckPartial
+			}
 		case "HA_NAMED":
 			if a, ok := parseNamedArtifact(kv); ok && len(h.Named) < maxHostNamed {
 				h.Named = append(h.Named, a)
@@ -246,6 +263,11 @@ func parseHostArtifactsSection(block string, processes []ProcessRecord) (*HostAr
 			namedStatus = HostCheckAssessed
 			if kv["status"] != "ok" {
 				namedStatus = HostCheckPartial
+			}
+		case "HA_CONTAINER":
+			// Some hosts keep the settings of containers that are gone.
+			if isAgentWorker(kv["name"], kv["image"]) && kv["running"] == "yes" && len(h.Named) < maxHostNamed {
+				h.Named = append(h.Named, NamedArtifact{Kind: NamedAgentContainer, Path: hostText(kv["name"], 128), Tool: hostText(kv["image"], 256)})
 			}
 		case "HA_ACCOUNT":
 			if len(h.Named) < maxHostNamed && kv["name"] != "" {
@@ -309,9 +331,15 @@ func parseHostArtifactsSection(block string, processes []ProcessRecord) (*HostAr
 	h.Names = names
 
 	h.ScriptsListed = len(files)
+	h.Named = slices.DeleteFunc(h.Named, func(a NamedArtifact) bool { return a.Kind == NamedNumberedFile && !h.temporaryOrWeb(a.Path) })
 	for _, f := range files {
 		if f.ContentRead {
 			h.ScriptsRead++
+		}
+		known := func(a NamedArtifact) bool { return a.Path == f.Path }
+		if isNumberedName(path.Base(f.Path), false) && len(h.Named) < maxHostNamed && !slices.ContainsFunc(h.Named, known) {
+			h.Named = append(h.Named, NamedArtifact{Kind: NamedNumberedFile, Path: f.Path, Owner: f.Owner, Mode: f.Mode, Size: f.Size,
+				SHA256: f.SHA256, ModifiedAt: f.ModifiedAt, ChangedAt: f.ChangedAt})
 		}
 	}
 	webUsers := webServerUsers(processes)
@@ -329,6 +357,7 @@ func parseHostArtifactsSection(block string, processes []ProcessRecord) (*HostAr
 		}
 	}
 	h.WebScripts = status(scanned, incomplete || len(h.Limits) > 0)
+	h.PaymentPages = status(pageStatus != HostCheckNotAssessed, pageStatus == HostCheckPartial)
 	h.ProbeAndTools = status(namedStatus != HostCheckNotAssessed, namedStatus == HostCheckPartial)
 	h.DatabaseLogs = status(ended && (dbRead > 0 || dbDen == 0), dbDen > 0)
 	h.ResolverNames = status(cacheRead, false)
@@ -366,6 +395,28 @@ func parseWebFile(kv map[string]string) (webFile, bool) {
 	return f, true
 }
 
+// addPage keeps a template or script of a website that asks for card numbers and sends data to a hidden address, unless it
+// came with a release.
+func (h *HostArtifacts) addPage(kv map[string]string) {
+	f, ok := parseWebFile(kv)
+	if !ok {
+		return
+	}
+	for _, r := range h.Roots {
+		dir := strings.TrimSuffix(r.Path, "/pub")
+		if !strings.HasPrefix(f.Path, dir+"/") {
+			continue
+		}
+		if len(f.Root) < len(r.Path) {
+			f.Root = r.Path
+		}
+		if slices.ContainsFunc(r.deploys, func(t int64) bool { return t >= f.ctime-deployClusterWindow && t <= f.ctime+deployClusterWindow }) {
+			return
+		}
+	}
+	h.Pages = append(h.Pages, f.WebScript)
+}
+
 func parseNamedArtifact(kv map[string]string) (NamedArtifact, bool) {
 	p := kv["path"]
 	a := NamedArtifact{
@@ -384,11 +435,41 @@ func parseNamedArtifact(kv map[string]string) (NamedArtifact, bool) {
 		a.Kind = NamedProbeFile
 		return a, true
 	}
+	if isNumberedName(path.Base(p), kv["kind"] == "dir") {
+		a.Kind = NamedNumberedFile
+		return a, true
+	}
 	if m, ok := egress.MatchTunnelTool(egress.ToolObservation{File: p}); ok && kv["kind"] == "file" {
 		a.Kind, a.Tool = NamedToolFile, m.Tool.Name
 		return a, true
 	}
 	return a, false
+}
+
+var (
+	numberedMarkRe   = regexp.MustCompile(`^zz[0-9]{3,8}[_-]?(?:probe|cfg|perm)(?:\.[a-z0-9]{1,5})?$`)
+	numberedScriptRe = regexp.MustCompile(`^zz[0-9]{3,8}(?:[_-]?[a-z]{1,8})?(?:\.(?:php[0-9]?|phtml|phar|jspx?|aspx?|sh|py|pl))?$`)
+	agentWorkerRe    = regexp.MustCompile(`^(?:.*[-_/])?cairn-worker(?:[-_:@.].*)?$`)
+)
+
+// isNumberedName reports whether a file has a name such as zz11694probe or zz11965_cfg, which was reported for an
+// automated attack framework. Without such a word at its end the name counts for programs and for files without an
+// extension only: shops call pictures by the number of the product.
+func isNumberedName(base string, dir bool) bool {
+	return numberedMarkRe.MatchString(base) || !dir && numberedScriptRe.MatchString(base)
+}
+
+// temporaryOrWeb reports whether a file is where everybody can write, or in a website.
+func (h *HostArtifacts) temporaryOrWeb(file string) bool {
+	in := func(dir string) bool { return strings.HasPrefix(file, strings.TrimRight(dir, "/")+"/") }
+	return slices.ContainsFunc([]string{"/tmp", "/var/tmp", "/dev/shm", "/var/www"}, in) ||
+		slices.ContainsFunc(h.Roots, func(r WebRoot) bool { return in(r.Path) })
+}
+
+// isAgentWorker reports whether one of the names is the one that Cairn, an automated attack framework, gives to the
+// programs and containers that work for it.
+func isAgentWorker(names ...string) bool {
+	return slices.ContainsFunc(names, func(name string) bool { return agentWorkerRe.MatchString(strings.ToLower(strings.TrimSpace(name))) })
 }
 
 var databaseLogArgRe = regexp.MustCompile(`--(?:loose[-_])?(general[-_]log[-_]file|slow[-_]query[-_]log[-_]file)[=\s]\s*(\S+)`)
@@ -452,12 +533,15 @@ func addHostArtifactFacts(h *HostArtifacts, add func(kind, key string, data map[
 		return
 	}
 	scan := *h
-	scan.Scripts, scan.Named, scan.Database, scan.Names = nil, nil, nil, nil
+	scan.Scripts, scan.Pages, scan.Named, scan.Database, scan.Names = nil, nil, nil, nil, nil
 	data := toFactData(scan)
 	data["collected"] = true
 	add(FactForensicHostArtifactScan, "scan", data)
 	for _, s := range h.Scripts {
 		add(FactForensicWebScript, s.Path, toFactData(s))
+	}
+	for _, s := range h.Pages {
+		add(FactForensicPaymentPage, s.Path, toFactData(s))
 	}
 	for _, a := range h.Named {
 		add(FactForensicNamedArtifact, a.Kind+":"+a.Path, toFactData(a))
@@ -477,7 +561,7 @@ func (s *Snapshot) addHostArtifactFact(f core.Fact) {
 		}
 		if h, ok := fromFactData[HostArtifacts](f.Data); ok {
 			if prev := s.HostArtifacts; prev != nil {
-				h.Scripts, h.Named, h.Database, h.Names = prev.Scripts, prev.Named, prev.Database, prev.Names
+				h.Scripts, h.Pages, h.Named, h.Database, h.Names = prev.Scripts, prev.Pages, prev.Named, prev.Database, prev.Names
 			}
 			s.HostArtifacts = &h
 		}
@@ -491,6 +575,10 @@ func (s *Snapshot) addHostArtifactFact(f core.Fact) {
 	case FactForensicWebScript:
 		if v, ok := fromFactData[WebScript](f.Data); ok {
 			h.Scripts = append(h.Scripts, v)
+		}
+	case FactForensicPaymentPage:
+		if v, ok := fromFactData[WebScript](f.Data); ok {
+			h.Pages = append(h.Pages, v)
 		}
 	case FactForensicNamedArtifact:
 		if v, ok := fromFactData[NamedArtifact](f.Data); ok {
@@ -533,6 +621,7 @@ func (s Snapshot) HostArtifactCoverage() []HostCheck {
 	}
 	return []HostCheck{
 		{"web scripts", h.WebScripts},
+		{"payment pages", h.PaymentPages},
 		{"probe and tool files", h.ProbeAndTools},
 		{"database log settings", h.DatabaseLogs},
 		{"resolver names", h.ResolverNames},
@@ -541,7 +630,7 @@ func (s Snapshot) HostArtifactCoverage() []HostCheck {
 
 func newUnassessedHostArtifacts() *HostArtifacts {
 	return &HostArtifacts{
-		WebScripts: HostCheckNotAssessed, ProbeAndTools: HostCheckNotAssessed,
+		WebScripts: HostCheckNotAssessed, PaymentPages: HostCheckNotAssessed, ProbeAndTools: HostCheckNotAssessed,
 		DatabaseLogs: HostCheckNotAssessed, ResolverNames: HostCheckNotAssessed,
 	}
 }

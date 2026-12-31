@@ -16,7 +16,7 @@ import (
 func TestLevelCopyIsCompleteInFourLanguages(t *testing.T) {
 	runScript(t, `
 import assert from 'node:assert/strict';
-import * as levels from './levels/levels.js';
+import * as nights from './levels/nights.js';
 import * as copy from './levels/copy.js';
 
 const vars = (s) => (s.match(/\{\w+\}/g) || []).sort().join();
@@ -35,16 +35,18 @@ const check = (at, text) => {
   assert.doesNotMatch(ja, /[\uac00-\ud7af]/, at + ' is not Japanese: ' + ja);
 };
 const walk = (at, v) => {
-  if (at.endsWith('.fixes')) return;
   if (Array.isArray(v) && v.every((x) => typeof x === 'string')) check(at, v);
   else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(at + '.' + k, x);
 };
-for (const file of [levels, copy]) for (const [name, v] of Object.entries(file)) walk(name, v);
-assert.ok(texts > 200, 'found only ' + texts + ' texts');
+for (const file of [nights, copy]) for (const [name, v] of Object.entries(file)) walk(name, v);
+assert.ok(texts > 400, 'found only ' + texts + ' texts');
+// The progress keeps the ids of questions.
+const ids = nights.NIGHTS.flatMap((n) => [...n.lessons.flat(), ...n.boss]).map((x) => x.id);
+assert.equal(new Set(ids).size, ids.length, 'two questions share an id');
 `)
 	// Text in the scripts themselves would be missing from the tables above.
 	comment := regexp.MustCompile(`(?s)/\*.*?\*/|(?m)//.*$`)
-	for _, name := range []string{"levels/main.js", "levels/own.js", "levels/play.js", "levels/stage.js", "levels/record.js"} {
+	for _, name := range []string{"levels/main.js", "levels/own.js", "levels/play.js", "levels/stage.js", "levels/sound.js", "levels/record.js"} {
 		js := dashboard.EmbeddedScripts()[name]
 		if js == "" {
 			t.Fatalf("%s is missing", name)
@@ -76,10 +78,11 @@ import assert from 'node:assert/strict';
 const page = {};
 const element = () => ({
   dataset: {}, style: { setProperty() {} }, innerHTML: '',
-  addEventListener() {}, toggleAttribute() {}, contains: () => false, close() {}, focus() {}, scrollIntoView() {},
+  classList: { add() {}, remove() {}, toggle() {} }, querySelector: () => element(),
+  addEventListener() {}, setAttribute() {}, toggleAttribute() {}, append() {}, remove() {}, contains: () => false, close() {}, focus() {}, scrollIntoView() {},
 });
 const get = (selector) => (page[selector] ??= element());
-globalThis.document = { ...element(), body: element(), documentElement: element(), activeElement: null, querySelector: get, querySelectorAll: () => [], getElementById: (id) => get('#' + id) };
+globalThis.document = { ...element(), body: element(), documentElement: element(), activeElement: null, querySelector: get, querySelectorAll: () => [], getElementById: (id) => get('#' + id), createElement: element };
 document.body.dataset.locale = '';
 document.documentElement.dataset.theme = 'light';
 globalThis.location = { search: '?lang=en', hash: '' };
@@ -348,23 +351,23 @@ assert.ok(whole.includes(why) && !inPart.includes(why) && !other.includes(why), 
 `))
 }
 
-// The map knows a server that was not read, and does not call it fine.
-func TestMapSaysWhatWasNotChecked(t *testing.T) {
+// The town knows a server that was not read, and does not call it fine.
+func TestTownSaysWhatWasNotChecked(t *testing.T) {
 	runScript(t, levelsPage(t, "const homes = "+missedHomes(t)+`;
 let home = homes.missed;
 globalThis.fetch = async () => ({ ok: true, json: async () => home });
-const best = () => JSON.parse(localStorage.kyuuLevels || '{"best":{}}').best[6];
+const best = () => JSON.parse(localStorage.kyuuLevels || '{}').home;
 const go = (hash) => { location.hash = hash; route(); };
 const drawn = () => page['#page'].innerHTML;
-location.hash = '#level-6';
+location.hash = '#mine';
 await import('./levels/main.js');
 await until(() => news, 'first screen');
 assert.ok(!best(), 'a server that was not read ended the level');
 home = homes.unread;
 news();
 await until(best, 'a server without a problem');
-go('#map');
-assert.match(drawn(), /class="end done"[^]*Nothing to fix/);
+go('#town');
+assert.match(drawn(), /class="slab end done"[^]*Nothing to fix/);
 for (const [d, text] of [
   [homes.missed, 'Not fully checked'], [homes.stopped, 'The last check did not finish'], [homes.never, 'Not checked'],
   [{ ...homes.never, servers: [], audit: 'running' }, 'Running the first check'],
@@ -373,7 +376,7 @@ for (const [d, text] of [
   home = d;
   news();
   await until(() => drawn().includes(text), text);
-  assert.doesNotMatch(drawn(), /class="end done"|Nothing to fix|onnect (your|my) server/);
+  assert.doesNotMatch(drawn(), /class="slab end done"|Nothing to fix|onnect (your|my) server/);
 }
 home = { ...homes.never, servers: [], audit: 'none' };
 news();
@@ -388,19 +391,19 @@ func TestFixIsToldOnTheNextVisit(t *testing.T) {
 const [gone, ...rest] = quiet.alerts.filter((a) => a.cmd.length);
 localStorage.kyuuLevels = JSON.stringify({ best: {}, own: gone });
 globalThis.fetch = async (path) => ({ ok: true, json: async () => (path.includes('/findings/') ? { status: 'fixed' } : { ...quiet, servers: [server], alerts: rest, fixed: 1 }) });
-location.hash = '#level-6';
+location.hash = '#mine';
 await import('./levels/main.js');
 await until(() => news, 'first screen');
 assert.match(page['#page'].innerHTML, /class="good"/);
-assert.equal(JSON.parse(localStorage.kyuuLevels).best[6], 'done');
+assert.equal(JSON.parse(localStorage.kyuuLevels).home, 'done');
 route();
 assert.match(page['#page'].innerHTML, new RegExp('<button class="btn" data-fix="' + rest[0].id));
 process.exit(0); // the page would go on
 `))
 }
 
-// The map tells a fix from a server that never had a problem.
-func TestMapSaysHowTheOwnServerEnded(t *testing.T) {
+// The town tells a fix from a server that never had a problem.
+func TestTownSaysHowTheOwnServerEnded(t *testing.T) {
 	runScript(t, levelsPage(t, `
 const own = { ...quiet, servers: [server], checked: 1, audit: '', alerts: [] };
 const [a, ...rest] = quiet.alerts.filter((x) => x.cmd.length);
@@ -408,20 +411,20 @@ let home = own;
 globalThis.fetch = async (path) => ({ ok: true, json: async () => (path.includes('/findings/') ? { status: 'fixed' } : home) });
 const go = (hash) => { location.hash = hash; route(); };
 const shows = (text) => () => page['#page'].innerHTML.includes(text);
-location.hash = '#level-6';
+location.hash = '#mine';
 await import('./levels/main.js');
 await until(() => news, 'first screen');
-go('#map');
-assert.match(page['#page'].innerHTML, /class="end done"[^]*Nothing to fix/);
+go('#town');
+assert.match(page['#page'].innerHTML, /class="slab end done"[^]*Nothing to fix/);
 home = { ...own, alerts: [a, ...rest] };
 news();
 await until(shows('Fix your first real problem'), 'the first problem');
-go('#level-6');
+go('#mine');
 (await import('./levels/own.js')).choose(a);
 home = { ...own, alerts: rest, fixed: 1 };
 news();
 await until(shows('class="good"'), 'the end');
-go('#map');
+go('#town');
 assert.match(page['#page'].innerHTML, /Your first real problem is fixed/);
 home = { ...own, alerts: [a, ...rest] };
 news();
@@ -452,13 +455,13 @@ process.exit(0); // the page would go on
 `))
 }
 
-// A real break-in takes the place of the game at once, also in the middle of a level.
+// A real break-in takes the place of the game at once, also in the middle of a round.
 func TestIntrusionStopsTheLevels(t *testing.T) {
 	runScript(t, levelsPage(t, `
 let home = quiet;
 globalThis.fetch = async () => ({ ok: true, json: async () => home });
 const drawn = () => page['#top'].innerHTML + page['#page'].innerHTML;
-const GAME = /class="(town|bird|hearts|scene|path|lv-head)|#level-|#map/;
+const GAME = /class="(town|bird|poster|game|tabs|purse)|#go-|#town/;
 const stopped = () => {
   assert.ok(page['#page'].innerHTML.includes('href="/#intrusions"'));
   assert.ok(page['#page'].innerHTML.includes(seeded.intrusions[0].host));
@@ -470,20 +473,20 @@ await until(() => news, 'first screen');
 assert.equal(document.body.dataset.screen, 'start');
 assert.match(drawn(), GAME);
 
-location.hash = '#level-1';
+location.hash = '#go-1-1';
 route();
-assert.equal(document.body.dataset.screen, 'level');
+assert.equal(document.body.dataset.screen, 'play');
 home = seeded;
 news();
 await until(() => document.body.dataset.screen === 'stop', 'the end of the game');
 stopped();
-location.hash = '#level-6';
+location.hash = '#mine';
 route();
 stopped();
 
 home = { ...seeded, intrusions: seeded.intrusions.map((x) => ({ ...x, steps: [true, true, true, true] })) };
 news();
-await until(() => document.body.dataset.screen === 'own', 'the game after the last step');
+await until(() => document.body.dataset.screen === 'mine', 'the game after the last step');
 process.exit(0); // the page would go on
 `))
 }
@@ -526,7 +529,7 @@ globalThis.fetch = async (path) => {
 };
 let click;
 document.addEventListener = (kind, work) => { if (kind === 'click') click = work; };
-location.hash = '#map';
+location.hash = '#record';
 await import('./levels/main.js');
 await until(() => page['#board-slot'].innerHTML.includes('data-board'), 'the button');
 assert.equal(asked, 0);

@@ -251,9 +251,10 @@ func (r *ModelAPIConnectionRule) Evaluate(ctx context.Context, eval core.EvalCon
 		return nil, nil
 	}
 	forensic, aiTargets := forensicTargets(eval), aiWorkloadTargets(eval)
+	relays := relayTest(eval)
 	groups := make(map[string]*modelAPIGroup)
 	for _, rec := range RecordsFromFacts(facts) {
-		if forensic[rec.TargetID] {
+		if forensic[rec.TargetID] || relays(rec) {
 			continue
 		}
 		api, host, basis, ok := r.destination(rec)

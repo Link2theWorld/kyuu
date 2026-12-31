@@ -2,9 +2,13 @@ package nday
 
 import (
 	"cmp"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // kernel is the Linux kernel that a host runs. Every version of it is a package of its own, and the old ones stay
@@ -105,4 +109,103 @@ func (k *kernel) describe(ev map[string]any, fixed string) {
 			ev["waits_for_restart"] = v
 		}
 	}
+}
+
+var (
+	// everyHost matches the summaries of holes in the parts of the kernel that get the packets of strangers on every host
+	// with an open port.
+	everyHost = regexp.MustCompile(`^(ipv4|ipv6|tcp|udp|icmp|icmpv6|inet|ip|netfilter: nf_conntrack)\b[^:]*:`)
+	// setUp matches those that only concern hosts whose owner has set something up, like a tunnel.
+	setUp    = regexp.MustCompile(`(?i)\b((ip6?_?|nv)?gre\w*|\w*(vti|tunnel|tnl|ipcomp)\w*|sit|esp[46]?|ah[46]?|seg6\w*|rpl|ioam6?|ip6?mr|l2tp|multicast)\b`)
+	overIPv6 = regexp.MustCompile(`(?i)ipv6|\bip6`)
+)
+
+// kernelServers are the parts of the kernel that listen themselves, and their ports.
+var kernelServers = []struct {
+	part string
+	port int
+}{{"ksmbd:", 445}, {"smb: server:", 445}, {"nfsd:", 2049}}
+
+// fromAfar reports whether everybody who can send packets to a host can use the hole.
+func (s cveScore) fromAfar() bool {
+	return strings.Contains(s.Vector, "/AV:N/") && strings.Contains(s.Vector, "/PR:N/UI:N/")
+}
+
+// server returns the port of the server in the kernel that has the hole.
+func (s cveScore) server() (port int, ok bool) {
+	for _, server := range kernelServers {
+		if strings.HasPrefix(strings.ToLower(s.Summary), server.part) {
+			return server.port, true
+		}
+	}
+	return 0, false
+}
+
+// everyHost reports whether every host uses the part of the kernel with the hole.
+func (s cveScore) everyHost() bool {
+	return everyHost.MatchString(s.Summary) && !setUp.MatchString(s.Summary)
+}
+
+// waysToKernel returns how attackers reach a hole in the kernel of the host, and unsure when nobody can tell whether the
+// host uses the part of the kernel with the hole. Most holes need an account on the host, which is what local says.
+func (p *program) waysToKernel(db *IntelDB, eval core.EvalContext, local core.Reachability) func(core.VulnIntel) (at core.Reachability, unsure bool) {
+	best := func(match func(core.Fact) bool) core.Reachability {
+		out := local
+		for _, f := range eval.TargetFacts(p.targetID, collectors.FactHostSocket) {
+			if match(f) {
+				if at := ClassifySocketReachability(p.targetID, f, eval); isHigherReachability(at, out) {
+					out = at
+				}
+			}
+		}
+		return out
+	}
+	open := best(func(core.Fact) bool { return true })
+	open6 := best(func(f core.Fact) bool { return strings.ContainsAny(core.SocketAddress(f.Data), ":*") })
+	used6, public6 := usesIPv6(eval.TargetFacts(p.targetID, collectors.FactHostNetwork))
+
+	return func(v core.VulnIntel) (core.Reachability, bool) {
+		s := db.score(holeID(v))
+		if !s.fromAfar() {
+			return local, false
+		}
+		if port, ok := s.server(); ok {
+			at := best(func(f core.Fact) bool {
+				return intVal(f.Data["port"]) == port && !strings.HasPrefix(strVal(f.Data["process"]), "smbd")
+			})
+			return at, at.Level == local.Level
+		}
+		switch {
+		case !s.everyHost():
+			return local, true
+		case !overIPv6.MatchString(s.Summary):
+			return open, false
+		case !used6:
+			return local, true
+		case !public6 && open6.IsPublic():
+			// The port is open to the internet, and only neighbours in the same network can send it IPv6.
+			return core.Reachability{Level: core.ReachInternalOnly, Sources: append([]string{"host_network"}, open6.Sources...), Detail: "no public IPv6 address"}, false
+		}
+		return open6, false
+	}
+}
+
+// usesIPv6 reports whether a host has IPv6 addresses that others can send to, and one that the whole internet can. Both
+// are true when the audit did not read its addresses.
+func usesIPv6(network []core.Fact) (used, public bool) {
+	read := false
+	for _, f := range network {
+		for _, a := range strSliceVal(f.Data["addresses"]) {
+			prefix, err := netip.ParsePrefix(a[strings.LastIndex(a, " ")+1:])
+			if err != nil {
+				continue
+			}
+			read = true
+			if ip := prefix.Addr(); ip.Is6() && !ip.IsLoopback() {
+				used = true
+				public = public || ip.IsGlobalUnicast() && !ip.IsPrivate()
+			}
+		}
+	}
+	return used || !read, public || !read
 }

@@ -75,6 +75,14 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		// What the logs show
 		"live": {"KYUU 提醒", "KYUU notice", "KYUU 알림", "KYUU からのお知らせ"},
 
+		// KYUU itself: a new version or a time it did not run
+		"upkeepRelease":    {"KYUU {v} 已发布", "KYUU {v} is out", "KYUU {v} 버전이 출시되었습니다", "KYUU {v} が公開されました"},
+		"upkeepSecurity":   {"KYUU {v} 修复了安全问题", "KYUU {v} fixes a security problem", "KYUU {v} 버전이 보안 문제를 고칩니다", "KYUU {v} にセキュリティの修正があります"},
+		"upkeepPause":      {"KYUU 在 {from} 到 {to} 之间没有运行", "KYUU did not run from {from} to {to}", "KYUU가 {from}부터 {to}까지 실행되지 않았습니다", "KYUU は {from} から {to} まで動いていませんでした"},
+		"upkeepCrashed":    {"KYUU 意外停止了", "KYUU ended unexpectedly", "KYUU가 비정상 종료되었습니다", "KYUU が異常終了しました"},
+		"upkeepSlept":      {"电脑休眠了", "The computer slept", "컴퓨터가 절전 모드였습니다", "パソコンがスリープしていました"},
+		"upkeepNotWatched": {"那段时间里没有查看任何服务器", "Nothing was watched in that time", "그 시간 동안 서버를 확인하지 않았습니다", "その時間はサーバーを確認していませんでした"},
+
 		// Actions: to be decided, done and undone
 		"block_source?":          {"在 {host} 上封锁 {x}？", "Block {x}{where}?", "{host}에서 {x}을(를) 차단할까요?", "{host} で {x} をブロックしますか？"},
 		"block_source+":          {"已在 {host} 上封锁 {x}", "Blocked {x}{where}", "{host}에서 {x}을(를) 차단했습니다", "{host} で {x} をブロックしました"},
@@ -91,6 +99,9 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		"waf_rule?":              {"在 {host} 上为 {x} 添加网站拦截规则？", "Add a website rule for {x}{where}?", "{host}에 {x}에 대한 웹사이트 차단 규칙을 추가할까요?", "{host} に {x} へのサイトのブロック規則を追加しますか？"},
 		"waf_rule+":              {"已在 {host} 上为 {x} 添加网站拦截规则", "Added a website rule for {x}{where}", "{host}에 {x}에 대한 웹사이트 차단 규칙을 추가했습니다", "{host} に {x} へのサイトのブロック規則を追加しました"},
 		"waf_rule-":              {"已从 {host} 上删除针对 {x} 的网站拦截规则", "Removed the website rule for {x}{where}", "{host}에서 {x}에 대한 웹사이트 차단 규칙을 삭제했습니다", "{host} から {x} へのサイトのブロック規則を削除しました"},
+		"decoy?":                 {"把 {x} 转进 {host} 的假网站？", "Send {x} to the decoy site{where}?", "{x}을(를) {host}의 가짜 사이트로 보낼까요?", "{x} を {host} の偽サイトへ送りますか？"},
+		"decoy+":                 {"已把 {x} 转进 {host} 的假网站", "Sent {x} to the decoy site{where}", "{x}을(를) {host}의 가짜 사이트로 보냈습니다", "{x} を {host} の偽サイトへ送りました"},
+		"decoy-":                 {"{x} 又能打开 {host} 的真网站了", "{x} sees the real website again{where}", "{x}에게 {host}의 실제 사이트가 다시 보입니다", "{x} に {host} の本物のサイトが再び表示されます"},
 		"disable_chat_ui_item?":  {"停用 {host} 上的 {x}？", "Disable {x}{where}?", "{host}의 {x}을(를) 비활성화할까요?", "{host} の {x} を無効化しますか？"},
 		"disable_chat_ui_item+":  {"已停用 {host} 上的 {x}", "Disabled {x}{where}", "{host}의 {x}을(를) 비활성화했습니다", "{host} の {x} を無効化しました"},
 		"disable_chat_ui_item-":  {"已重新启用 {host} 上的 {x}", "Enabled {x}{where}", "{host}의 {x}을(를) 다시 활성화했습니다", "{host} の {x} を再び有効にしました"},
@@ -110,6 +121,7 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		"takeCare":      {"注意", "Take care", "주의", "注意"},
 		"why":           {"原因：{reason}", "Why: {reason}", "이유: {reason}", "理由: {reason}"},
 		"until":         {"自动解除时间", "Until", "자동 해제", "自動解除"},
+		"heldUntil":     {"已先封到", "Blocked meanwhile until", "우선 차단 기한", "先にブロック中（期限）"},
 		"waitsUntil":    {"最晚回复时间", "Waits until", "응답 기한", "回答期限"},
 		"newUntil":      {"做同样事情的新地址也会封锁，直到", "New ones that do the same are blocked until", "같은 행동을 하는 새 주소도 차단하는 기한", "同じことをする新しいアドレスもブロックする期限"},
 		"alsoNew":       {Chinese.Blocking("later", nil), "The answer also holds for new addresses that do the same.", Korean.Blocking("later", nil), Japanese.Blocking("later", nil)},

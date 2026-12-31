@@ -259,7 +259,7 @@ func evalNotProtectedUsers(eval core.EvalContext) []core.Finding {
 	doms := domainViews(eval)
 	byDomain := make(map[string][]userView)
 	for _, u := range usersOf(eval) {
-		if !u.enabled || !u.privileged || u.inProtectedUsers || u.spnCount > 0 || u.rid == ridAdministrator || !u.interactiveUser() {
+		if !u.canSignIn() || !u.privileged || u.inProtectedUsers || u.spnCount > 0 || u.rid == ridAdministrator || !u.interactiveUser() {
 			continue
 		}
 		if !fbool(doms[u.dom.target].data, "protected_users_found") {

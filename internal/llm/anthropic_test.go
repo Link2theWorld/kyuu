@@ -70,8 +70,8 @@ func TestAnthropicClientComplete(t *testing.T) {
 	if !strings.Contains(got.beta, "server-side-fallback-2026-07-01") || got.body["fallbacks"] != "default" {
 		t.Errorf("refusal fallbacks not requested for claude-opus-5-5: beta=%q fallbacks=%v", got.beta, got.body["fallbacks"])
 	}
-	if got.body["model"] != "claude-opus-5-5" {
-		t.Errorf("model = %v, want claude-opus-5-5", got.body["model"])
+	if got.body["model"] != "claude-opus-5-6" {
+		t.Errorf("model = %v, want the default without a list of models", got.body["model"])
 	}
 	if mt, _ := got.body["max_tokens"].(float64); mt < 4096 {
 		t.Errorf("max_tokens = %v, want the 4096 floor that leaves room for thinking", got.body["max_tokens"])

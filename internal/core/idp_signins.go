@@ -38,8 +38,9 @@ type IdPSignInLogsConfig struct {
 	Lookback string `json:"lookback,omitempty" yaml:"lookback,omitempty"`
 	// MaxEvents bounds the events read from each log per audit round, newest first (default 50000, at most 200000).
 	MaxEvents int `json:"max_events,omitempty" yaml:"max_events,omitempty"`
-	// ServicePrincipalsBeta reads service principal sign-ins. Cost: Microsoft Graph returns them only from
-	// the beta endpoint, which Microsoft does not support for production use.
+	// ServicePrincipalsBeta reads service principal sign-ins and remembers for 90 days which networks each
+	// application signed in from. Cost: Microsoft Graph returns them only from the beta endpoint, which
+	// Microsoft does not support for production use.
 	ServicePrincipalsBeta bool                `json:"service_principals_beta,omitempty" yaml:"service_principals_beta,omitempty"`
 	Thresholds            IdPSignInThresholds `json:"thresholds,omitzero" yaml:"thresholds,omitempty"`
 }
@@ -123,6 +124,24 @@ func (c IdPSignInLogsConfig) Resolve() (IdPSignInSettings, error) {
 		*f.dst = v
 	}
 	return s, nil
+}
+
+// IdPAppInventoryConfig configures the optional read-only list of the applications of one Entra ID entry of
+// cloud.idps: which company runs each one, what it may do in the tenant, and the keys that it has. It is off by
+// default.
+//
+//	cloud:
+//	  idps:
+//	    - provider: entra_id
+//	      token_vault_ref: entra_ro
+//	      app_inventory:
+//	        enabled: true # Application.Read.All
+type IdPAppInventoryConfig struct {
+	// Enabled reads the applications that have application permissions or keys. Of a key it reads the ID and the
+	// dates, never the value. Cost: Entra ID needs the Application.Read.All permission, with which the token can
+	// read every application of the tenant:
+	// https://learn.microsoft.com/en-us/graph/permissions-reference#applicationreadall
+	Enabled bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
 }
 
 // validateSignInLogs checks sign_in_logs of one cloud.idps entry.

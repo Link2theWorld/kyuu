@@ -144,7 +144,7 @@ func evaluateHostPackages(ruleID string, db *IntelDB, eval core.EvalContext, wan
 	for _, p := range installedPrograms(eval) {
 		var affected []installedPackage
 		for _, pkg := range p.packages {
-			if pkg.holes = db.reportable(pkg.Package); len(pkg.holes) > 0 {
+			if pkg.holes = db.reportable(pkg.Package, p.unfixed(db, eval, pkg)); len(pkg.holes) > 0 {
 				affected = append(affected, pkg)
 			}
 		}
@@ -170,9 +170,11 @@ func evaluateHostPackages(ruleID string, db *IntelDB, eval core.EvalContext, wan
 }
 
 // reportable returns the holes in p that an update ends, and those that attackers use. The others wait for a fixed
-// version: nobody can end them.
-func (db *IntelDB) reportable(p Package) []core.VulnIntel {
-	return slices.DeleteFunc(db.MatchPackage(p), func(v core.VulnIntel) bool { return v.FixedVersion == "" && !v.KEV && !IsMalicious(v) })
+// version: nobody can end them, and only those count that also names. It can be nil.
+func (db *IntelDB) reportable(p Package, also func(core.VulnIntel) bool) []core.VulnIntel {
+	return slices.DeleteFunc(db.MatchPackage(p), func(v core.VulnIntel) bool {
+		return v.FixedVersion == "" && !v.KEV && !IsMalicious(v) && (also == nil || !also(v)) || slices.Contains(p.Patched, holeID(v))
+	})
 }
 
 // openHoles returns the holes that no update ends.
@@ -307,15 +309,29 @@ func (p *program) mostExposed(pkgs []installedPackage, eval core.EvalContext) (b
 }
 
 func (p *program) finding(ruleID string, db *IntelDB, eval core.EvalContext, affected []installedPackage, pkg installedPackage, holes []core.VulnIntel, reach core.Reachability, sock *SocketMatch) core.Finding {
-	vuln, ids := db.Summarize(pkg.Package, holes)
+	wayTo := func(core.VulnIntel) (at core.Reachability, unsure bool) { return reach, false }
+	if p.kernel != nil {
+		wayTo = p.waysToKernel(db, eval, reach)
+	}
+	means := func(v core.VulnIntel) core.RiskLevel {
+		at, unsure := wayTo(v)
+		s := ClassifyNdaySeverity(v, at)
+		if v.FixedVersion == "" && !at.IsPublic() && s.Weight() > core.RiskMedium.Weight() {
+			s = core.RiskMedium // there is nothing to do but wait
+		}
+		// Nobody knows whether the program uses the part of a library that has the hole. An update would settle it.
+		unsure = unsure || v.FixedVersion == "" && sock != nil && sock.LoadedBy != ""
+		if unsure && !v.KEV && s.Weight() > core.RiskMedium.Weight() {
+			s = core.RiskMedium
+		}
+		return s
+	}
+	vuln, ids := db.Summarize(pkg.Package, holes, means)
+	reach, _ = wayTo(vuln)
 	open := openHoles(holes)
 	severity := core.RiskLow
 	for _, v := range holes {
-		s := ClassifyNdaySeverity(v, reach)
-		if v.FixedVersion == "" && !reach.IsPublic() && s.Weight() > core.RiskMedium.Weight() {
-			s = core.RiskMedium // there is nothing to do but wait
-		}
-		if s.Weight() > severity.Weight() {
+		if s := means(v); s.Weight() > severity.Weight() {
 			severity = s
 		}
 	}
@@ -349,6 +365,9 @@ func (p *program) finding(ruleID string, db *IntelDB, eval core.EvalContext, aff
 	}
 	if len(open) > 0 {
 		ev["open_holes"] = open
+	}
+	if vuln.FixedVersion == "" && !vuln.Published.IsZero() {
+		ev["published"] = vuln.Published.Format(time.DateOnly)
 	}
 	if held := p.held(); len(held) > 0 {
 		ev["held"] = held
@@ -502,23 +521,30 @@ const maxHolesListed = 50
 // DependencyHoles returns the worst hole of a dependency with the version that ends its holes, the IDs of all holes,
 // and those of the holes that stay. For a version that an attacker published, nothing else counts.
 func (db *IntelDB) DependencyHoles(pkg Package) (worst core.VulnIntel, ids, open []string) {
-	holes := db.reportable(pkg)
+	holes := db.reportable(pkg, nil)
 	if malicious := slices.DeleteFunc(slices.Clone(holes), func(v core.VulnIntel) bool { return !IsMalicious(v) }); len(malicious) > 0 {
 		holes = malicious
 	}
 	if len(holes) == 0 {
 		return worst, nil, nil
 	}
-	worst, ids = db.Summarize(pkg, holes)
+	worst, ids = db.Summarize(pkg, holes, nil)
 	return worst, ids, openHoles(holes)
 }
+
+// composerPrograms are packages of Composer whose advisories go by another name.
+var composerPrograms = map[string]string{"magento/product-community-edition": "magento/community-edition"}
+
+// patchesFrom says who closes holes in a program with patches that leave its version as it is.
+var patchesFrom = map[string]string{"magento/community-edition": "Adobe"}
 
 func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext) []core.Finding {
 	var out []core.Finding
 	seen := map[string]bool{}
 	for _, fact := range eval.FactsOfKind(collectors.FactRepoDependency) {
 		str := func(key string) string { return strings.TrimSpace(strVal(fact.Data[key])) }
-		pkg := Package{Ecosystem: str("ecosystem"), Name: str("package"), Version: str("version")}
+		pkg := Package{Ecosystem: str("ecosystem"), Name: str("package"), Version: str("version"), Patched: strSliceVal(fact.Data["patched"])}
+		pkg.Source = composerPrograms[pkg.Name]
 		if pkg.Ecosystem == "" {
 			continue
 		}
@@ -546,19 +572,30 @@ func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext)
 			"hole_count":        len(holes),
 			"holes":             holes[:min(len(holes), maxHolesListed)],
 		})
-		if len(open) > 0 {
-			ev["open_holes"] = open
+		patches := patchesFrom[pkg.Source]
+		if patches != "" && vuln.FixedVersion != "" {
+			// Some records only list versions with the hole, and not the one that ends it.
+			next := pkg
+			next.Version = vuln.FixedVersion
+			_, still, _ := db.DependencyHoles(next)
+			open = slices.DeleteFunc(open, func(id string) bool { return !slices.Contains(still, id) })
 		}
+		if len(open) == 0 {
+			patches = ""
+		} else if ev["open_holes"] = open; patches != "" {
+			ev["patches_from"] = patches
+		}
+		name := cmp.Or(str("program"), pkg.Name)
 		f := core.Finding{
 			RuleID:   ruleID,
 			Module:   ModuleName,
-			Title:    truncateTitle72(fmt.Sprintf("%s %s · %s", pkg.Name, pkg.Version, holesLabel(vuln, holes))),
+			Title:    truncateTitle72(fmt.Sprintf("%s %s · %s", name, pkg.Version, holesLabel(vuln, holes))),
 			Severity: ClassifyNdaySeverity(vuln, reach),
 			Impact:   vuln.Impact,
 			Asset: core.Asset{
 				Type:     "dependency",
 				ID:       fmt.Sprintf("%s:repo:%s:%s", targetID, manifest, pkg.Name),
-				Name:     pkg.Name,
+				Name:     name,
 				Host:     targetID,
 				Location: manifest,
 				Scope:    core.AssetScopeRepo,
@@ -574,7 +611,7 @@ func evaluateRepoDependencies(ruleID string, db *IntelDB, eval core.EvalContext)
 				"fixed_version":     vuln.FixedVersion,
 				"cve":               holeID(vuln),
 			}},
-			Explanation: buildDependencyExplanation(targetID, manifest, pkg.Name, pkg.Version, vuln, holes, open, reach),
+			Explanation: buildDependencyExplanation(targetID, manifest, name, pkg.Version, vuln, holes, open, patches, reach),
 			Status:      core.StatusNew,
 			FirstSeenAt: eval.Now,
 			LastSeenAt:  eval.Now,
@@ -695,25 +732,30 @@ func buildPackageExplanation(targetID, pkgName, pkgVer string, vuln core.VulnInt
 	switch {
 	case sock != nil && sock.LoadedBy != "":
 		return fmt.Sprintf("%s %s on %s is loaded by %s, which listens on %s:%d (%s), and matches %s.",
-			pkgName, pkgVer, targetID, sock.LoadedBy, sock.BindAddress, sock.Port, reach.Level, describeHoles(vuln, holes, open))
+			pkgName, pkgVer, targetID, sock.LoadedBy, sock.BindAddress, sock.Port, reach.Level, describeHoles(vuln, holes, open, ""))
 	case sock != nil && sock.Port > 0:
 		return fmt.Sprintf("%s %s on %s listens on %s:%d (%s) and matches %s.",
-			pkgName, pkgVer, targetID, sock.BindAddress, sock.Port, reach.Level, describeHoles(vuln, holes, open))
+			pkgName, pkgVer, targetID, sock.BindAddress, sock.Port, reach.Level, describeHoles(vuln, holes, open, ""))
 	}
-	return fmt.Sprintf("%s %s on %s (%s) matches %s.", pkgName, pkgVer, targetID, reach.Level, describeHoles(vuln, holes, open))
+	return fmt.Sprintf("%s %s on %s (%s) matches %s.", pkgName, pkgVer, targetID, reach.Level, describeHoles(vuln, holes, open, ""))
 }
 
-func buildDependencyExplanation(targetID, manifestPath, depName, depVer string, vuln core.VulnIntel, holes, open []string, reach core.Reachability) string {
-	return fmt.Sprintf("%s %s in %s on %s (%s) matches %s.", depName, depVer, manifestPath, targetID, reach.Level, describeHoles(vuln, holes, open))
+func buildDependencyExplanation(targetID, manifestPath, depName, depVer string, vuln core.VulnIntel, holes, open []string, patches string, reach core.Reachability) string {
+	return fmt.Sprintf("%s %s in %s on %s (%s) matches %s.", depName, depVer, manifestPath, targetID, reach.Level, describeHoles(vuln, holes, open, patches))
 }
 
-// describeHoles names the worst of the holes and the version that ends all of them but open.
-func describeHoles(worst core.VulnIntel, holes, open []string) string {
+// describeHoles names the worst of the holes and the version that ends all of them but open. patches is who publishes
+// patches for these, or "".
+func describeHoles(worst core.VulnIntel, holes, open []string, patches string) string {
 	text := fmt.Sprintf("%s (EPSS %.4f)", holeID(worst), worst.EPSS)
 	if n := len(holes) - 1; n > 0 {
 		text += fmt.Sprintf(" and %d more", n)
 	}
 	switch {
+	case patches != "" && worst.FixedVersion == "":
+		return text + ", fixed by security patches of " + patches
+	case patches != "" && len(open) > 0:
+		return text + ", fixed in " + worst.FixedVersion + ", and for " + strings.Join(open, ", ") + " by security patches of " + patches
 	case worst.FixedVersion == "":
 		return text + ", no fixed version yet"
 	case len(open) > 0:

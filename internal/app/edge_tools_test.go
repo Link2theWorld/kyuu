@@ -74,6 +74,9 @@ func TestEdgeToolsRedactionGuardEnforcerAndUnderAttack(t *testing.T) {
 			"ssl_mode": "flexible", "always_use_https": false, "security_level": "essentially_off",
 			"waf_enabled": false, "managed_ruleset_enabled": false,
 		}),
+		core.NewFact(cloudflare.CollectorID, "cloudflare", cloudflare.FactCloudflareZoneSecurity, "z2", map[string]any{
+			"zone_id": "z2", "zone_name": "example.net", "ssl_mode": "strict", "security_level": "medium",
+		}),
 		core.NewFact(cloudflare.CollectorID, "cloudflare", cloudflare.FactCloudflareDNSRecord, "z1:A:origin.example.org:rec1", map[string]any{
 			"zone_id": "z1", "zone_name": "example.org", "name": "origin.example.org",
 			"record_type": "A", "target": "203.0.113.10", "proxied": false, "origin_ip_exposed": true,
@@ -227,6 +230,13 @@ func TestEdgeToolsRedactionGuardEnforcerAndUnderAttack(t *testing.T) {
 		if !strings.Contains(string(settingsJSON), want) {
 			t.Errorf("cloudflare_settings missing %q: %s", want, settingsJSON)
 		}
+	}
+
+	// What the token could not read is unknown, not off.
+	unread, err := settingsTool.Run(ctx, map[string]any{"zone": "z2"})
+	unreadJSON, _ := json.Marshal(unread)
+	if err != nil || !strings.Contains(string(unreadJSON), `"weaknesses":["always_use_https is unknown","waf is unknown"]`) || strings.Contains(string(unreadJSON), "waf_enabled") {
+		t.Errorf("cloudflare_settings of z2: %s, %v", unreadJSON, err)
 	}
 
 	// 3. cloudflare_block (change): goes through Enforcer.ProcessDirect.

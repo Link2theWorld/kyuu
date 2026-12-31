@@ -36,6 +36,7 @@ func aiReconRules() []core.Rule {
 		mk(RuleProxyMissingSSLRejectHandshake, evaluateProxyMissingSSLRejectHandshake),
 		mk(RuleProxyVersionShown, evaluateProxyVersionShown),
 		mk(RuleProxyVisitorsHidden, evaluateProxyVisitorsHidden),
+		mk(RuleProxyScriptsInUploads, evaluateProxyScriptsInUploads),
 		mk(RuleNetworkNonstandardOriginAPIExposed, evaluateNetworkNonstandardOriginAPIExposed),
 	}, webExposureRules(mk)...)
 }
@@ -66,6 +67,10 @@ func evaluateL0TLSIPCertLeak(eval core.EvalContext) ([]core.Finding, error) {
 		port, ok := intVal(f.Data, "port")
 		if !ok || port <= 0 {
 			port = 443
+		}
+		// Nobody looks for servers at an address of the inside.
+		if isLoopbackAddr(host) || isPrivateIP(host) {
+			continue
 		}
 		dedup := fmt.Sprintf("%s|%s:%d", f.TargetID, host, port)
 		explained := slices.ContainsFunc(servers, func(w publicWebServer) bool {
@@ -283,25 +288,46 @@ func collectCloudflareProxiedSignals(eval core.EvalContext) (domains []string, o
 	cfTargets = make(map[string]bool)
 	domainSet := make(map[string]bool)
 
+	var records []core.Fact
 	for _, kind := range []string{"cloudflare.dns_record", "cloudflare.record", "cloudflare.exposure", "cf.dns_record"} {
-		for _, f := range eval.FactsOfKind(kind) {
-			proxied, _ := boolVal(f.Data, "proxied")
-			tunnel, _ := boolVal(f.Data, "tunnel")
-			content := strings.TrimSpace(strVal(f.Data, "content"))
-			if strings.Contains(strings.ToLower(content), "cfargotunnel.com") {
-				tunnel = true
+		records = append(records, eval.FactsOfKind(kind)...)
+	}
+	dnsName := func(s string) string { return strings.ToLower(strings.Trim(s, ". ")) }
+	content := func(f core.Fact) string {
+		return dnsName(firstNonEmptyStr(strVal(f.Data, "content"), strVal(f.Data, "target")))
+	}
+	pointsTo := make(map[string][]string)
+	for _, f := range records {
+		name := dnsName(strVal(f.Data, "name"))
+		pointsTo[name] = append(pointsTo[name], content(f))
+	}
+	for _, f := range records {
+		proxied, _ := boolVal(f.Data, "proxied")
+		tunnel, _ := boolVal(f.Data, "tunnel")
+		if !proxied || tunnel || strings.Contains(content(f), "cfargotunnel.com") {
+			continue
+		}
+		// A name that stands for another one is followed to the addresses behind it.
+		ends := []string{content(f)}
+		var addresses []string
+		for i := 0; i < len(ends) && i < 20; i++ {
+			if addr, err := netip.ParseAddr(ends[i]); err == nil {
+				addresses = append(addresses, addr.Unmap().String())
+			} else if ends[i] != "" {
+				ends = append(ends, pointsTo[ends[i]]...)
 			}
-			if !proxied || tunnel {
-				continue
-			}
-			name := strings.ToLower(strings.TrimSpace(strVal(f.Data, "name")))
-			if name != "" && !domainSet[name] {
-				domainSet[name] = true
-				domains = append(domains, name)
-			}
-			if addr, err := netip.ParseAddr(content); err == nil {
-				originIPs[addr.Unmap().String()] = true
-			}
+		}
+		// What stands for a name of somebody else is at a hosting company, not on a server that is looked at here.
+		if len(addresses) == 0 && ends[0] != "" {
+			continue
+		}
+		name := dnsName(strVal(f.Data, "name"))
+		if name != "" && !domainSet[name] {
+			domainSet[name] = true
+			domains = append(domains, name)
+		}
+		for _, ip := range addresses {
+			originIPs[ip] = true
 		}
 	}
 

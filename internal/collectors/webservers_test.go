@@ -1,6 +1,7 @@
 package collectors_test
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -53,6 +54,36 @@ func TestWebServers(t *testing.T) {
 		}
 		if !reflect.DeepEqual(w, want) {
 			t.Errorf("%s\ngot  %+v\nwant %+v", name, w, want)
+		}
+	}
+}
+
+// The programs in the directories of websites are packages of Composer. Those of a container go by their place on the host.
+func TestShopsAreDependencies(t *testing.T) {
+	const found = "\npackage|magento/product-enterprise-edition|2.4.8-p5|/etc/nginx/shop/composer.lock\npackage|magento/product-community-edition|2.4.8-p5|/etc/nginx/shop/composer.lock" +
+		"\npackage|guzzlehttp/guzzle|7.4.0|/etc/nginx/shop/composer.lock\npatched|CVE-2099-0001|/etc/nginx/shop\npackage|woocommerce/woocommerce|9.4.2|/srv/wp/woocommerce.php"
+	section := func(container string) string {
+		return "===KYUU_SECTION:websites===" + strings.Repeat("\nserver|nginx|/usr/sbin/nginx|/etc/nginx/nginx.conf|"+container+"|root\nconf|/etc/nginx/nginx.conf"+found, 2)
+	}
+	for name, c := range map[string]struct {
+		sections []string
+		want     map[string]string
+	}{
+		"on the host": {[]string{section("-")}, map[string]string{
+			"/etc/nginx/shop/composer.lock:magento/product-community-edition@2.4.8-p5": "Adobe Commerce [CVE-2099-0001]",
+			"/etc/nginx/shop/composer.lock:guzzlehttp/guzzle@7.4.0":                    "<nil> <nil>",
+			"/srv/wp/woocommerce.php:woocommerce/woocommerce@9.4.2":                    "WooCommerce <nil>"}},
+		"in a container": {[]string{container(), section(boxID)}, map[string]string{
+			"/opt/web/conf/shop/composer.lock:magento/product-community-edition@2.4.8-p5": "Adobe Commerce [CVE-2099-0001]",
+			"/opt/web/conf/shop/composer.lock:guzzlehttp/guzzle@7.4.0":                    "<nil> <nil>",
+			"web:/srv/wp/woocommerce.php:woocommerce/woocommerce@9.4.2":                   "WooCommerce <nil>"}},
+	} {
+		got := map[string]string{}
+		for key, data := range factsOf(appHost(t, c.sections...), "repo.dependency") {
+			got[key] = fmt.Sprint(data["program"], " ", data["patched"])
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s\ngot  %v\nwant %v", name, got, c.want)
 		}
 	}
 }

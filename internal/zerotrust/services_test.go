@@ -100,7 +100,7 @@ func exposuresIn(t *testing.T, facts []core.Fact) []core.Finding {
 	eval := core.NewEvalContext(facts, nil, time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC))
 	var out []core.Finding
 	for _, r := range zerotrust.DefaultRules() {
-		if r.ID() != zerotrust.RuleZT02PublicDatabase && r.ID() != zerotrust.RuleZT02PublicManagementPanel {
+		if r.ID() != zerotrust.RuleZT02PublicDatabase && r.ID() != zerotrust.RuleZT02PublicManagementPanel && r.ID() != zerotrust.RuleZT02PrivateCache {
 			continue
 		}
 		found, err := r.Evaluate(context.Background(), eval)
@@ -232,6 +232,10 @@ func TestExposedServices(t *testing.T) {
 		}},
 		{"on the server only", new(server).program("redis-server", "tcp", "127.0.0.1", 6379, "").program("1panel-core", "tcp", "127.0.0.1", 34567, ""), nil},
 		{"in a private network", new(server).program("redis-server", "tcp", "10.0.0.5", 6379, ""), nil},
+		{"a cache in a private network", new(server).program("memcached", "tcp", "10.0.0.5", 11211, ""), []string{"MEDIUM Memcached 11211 listening on 10.0.0.5"}},
+		{"a cache for the host", new(server).program("memcached", "tcp", "127.0.0.1", 11211, ""), nil},
+		{"a cache for containers", (&server{network: "[ip -o addr show]\n5: br-1c2d    inet 172.18.0.1/16 brd 172.18.255.255 scope global br-1c2d"}).program("memcached", "tcp", "172.18.0.1", 11211, ""), nil},
+		{"a cache with a password", new(server).container("cache", "memcached:1.6", "11211:11211").set("arg", "--enable-sasl"), []string{"HIGH Memcached 11211 open to the internet"}},
 	} {
 		if got := titles(tc.s.findings(t)); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s:\n got %q\nwant %q", tc.about, got, tc.want)

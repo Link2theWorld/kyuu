@@ -459,7 +459,7 @@ func (c *WakeController) checkPreGates(ev AnomalyEvent) (string, WakeDecisionSta
 			addr = addr.Unmap()
 			for _, pfx := range c.policy.IgnoreCIDRs {
 				if pfx.Contains(addr) {
-					return fmt.Sprintf("source %s matches auto_defense.ignore_cidrs %s", ev.SourceIP, pfx.String()), DecisionSuppressedAllowlist
+					return fmt.Sprintf("source %s is in %s of ignore_cidrs or allow_cidrs", ev.SourceIP, pfx.String()), DecisionSuppressedAllowlist
 				}
 			}
 		}
@@ -468,7 +468,7 @@ func (c *WakeController) checkPreGates(ev AnomalyEvent) (string, WakeDecisionSta
 		if cidr, err := core.ParseAddrOrPrefix(ev.SourceCIDR); err == nil {
 			for _, pfx := range c.policy.IgnoreCIDRs {
 				if pfx.Overlaps(cidr) {
-					return fmt.Sprintf("source %s overlaps auto_defense.ignore_cidrs %s", ev.SourceCIDR, pfx.String()), DecisionSuppressedAllowlist
+					return fmt.Sprintf("source %s overlaps %s of ignore_cidrs or allow_cidrs", ev.SourceCIDR, pfx.String()), DecisionSuppressedAllowlist
 				}
 			}
 		}

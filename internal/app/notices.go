@@ -139,6 +139,9 @@ func (p *liveProblem) title() string {
 		}
 		return fmt.Sprintf("%s signed in after %v wrong passwords", who, ev["count"])
 	case core.RuleLiveOwnServer:
+		if ev["ssh"] == true {
+			return fmt.Sprintf("Your server %v keeps failing to sign in to this one", ev["own_server"])
+		}
 		return fmt.Sprintf("Your server %v attacks this website", ev["own_server"])
 	case core.RuleLiveBehindProxy:
 		if who == "" {
@@ -233,16 +236,16 @@ func noticeFindings(notices []anomaly.Notice, server func(anomaly.Notice) string
 }
 
 // fromOwnServer returns a notice when an attack comes from a server of the user. KYUU does not block that one. Somebody uses
-// it for the attack, or it passes on the requests of others.
+// it for the attack, or it passes on the requests of others. Over SSH it can also be a program with an old password.
 func fromOwnServer(targets []core.TargetConfig, ev anomaly.AnomalyEvent) (anomaly.Notice, bool) {
 	source, err := netip.ParseAddr(ev.SourceIP)
-	if err != nil || ev.Severity.Weight() < core.RiskHigh.Weight() {
+	if err != nil || ev.Severity.Weight() < core.RiskHigh.Weight() || slices.Contains(ev.Signals, "ssh_login_after_web_probe") { // the website told
 		return anomaly.Notice{}, false
 	}
 	for _, t := range targets {
 		if slices.Contains(enforcementTargetAddrs([]core.TargetConfig{t}), source.Unmap()) {
 			return anomaly.Notice{Rule: core.RuleLiveOwnServer, At: ev.ObservedAt, Client: ev.SourceIP, TargetID: ev.TargetID, Hostname: ev.Hostname,
-				LogHost: ev.Metadata[anomaly.MetaLogHost], Evidence: map[string]any{"own_server": t.ID}}, true
+				LogHost: ev.Metadata[anomaly.MetaLogHost], Evidence: map[string]any{"own_server": t.ID, "ssh": ev.Source == anomaly.SourceSSHLog}}, true
 		}
 	}
 	return anomaly.Notice{}, false

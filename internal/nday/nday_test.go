@@ -1,6 +1,7 @@
 package nday_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -391,6 +392,19 @@ func TestVersionComparators(t *testing.T) {
 		if got := nday.CompareSemver(tc.a, tc.b); got != tc.want {
 			t.Errorf("CompareSemver(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
 		}
+	}
+
+	// Each is newer than the one before it.
+	composer := []string{"2.4.8-alpha1", "2.4.8-beta2", "2.4.8-RC1", "v2.4.8", "2.4.8-p1", "2.4.8-p5", "2.4.8-p10", "2.4.9", "2.4.10"}
+	for i, a := range composer {
+		for j, b := range composer {
+			if got := nday.CompareEcosystemVersions("Packagist", "ECOSYSTEM", a, b); got != cmp.Compare(i, j) {
+				t.Errorf("Composer: %s and %s = %d", a, b, got)
+			}
+		}
+	}
+	if nday.CompareEcosystemVersions("Packagist", "ECOSYSTEM", "8.1.0", "8.1.0.0") != 0 {
+		t.Error("Composer: 8.1.0 is not 8.1.0.0")
 	}
 
 	apkCases := []struct {

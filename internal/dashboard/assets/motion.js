@@ -66,8 +66,9 @@ function count(from, start) {
   step();
 }
 
-// Rows that open and close: the row takes its new height, and everything below follows.
-const lines = () => new Map(all('#page li:has(> [data-open])').map((li) => [li.firstElementChild.dataset.open, { li, top: li.offsetTop, height: li.offsetHeight, open: !!li.querySelector(':scope > .more') }]));
+// Rows that open and close, or that a filter takes away: a row takes its new height, and everything below follows.
+const name = (row) => row.dataset.open || row.getAttribute('href');
+const lines = () => new Map(all('#page li:has(> :is([data-open], a.row))').map((li) => [name(li.firstElementChild), { li, top: li.offsetTop, height: li.offsetHeight, open: !!li.querySelector(':scope > .more') }]));
 function fold(before) {
   const after = lines();
   const turned = [...after].filter(([id, a]) => before.has(id) && before.get(id).open !== a.open);
@@ -136,6 +137,28 @@ export function morph(work, arriving = false) {
 export function watchFocus() {
   addEventListener('focus', rest);
   addEventListener('blur', rest);
+}
+
+// Going into a thing enlarges it to its page, and going back shrinks the page to where the thing is. work draws the page
+// at the address to.
+export function zoom(from, to, work) {
+  const into = to.startsWith(`${from}/`);
+  if (still.matches || !document.startViewTransition || !(into || from.startsWith(`${to}/`))) return work();
+  const thing = (address) => document.querySelector(`#page a[href="#${CSS.escape(address)}"]`);
+  const page = () => document.querySelector('#page > .grid > *');
+  if (thing(into ? to : from)?.closest('.tabs')) return work(); // the two lists stand side by side
+  const mark = (el) => { if (el) el.style.viewTransitionName = 'thing'; };
+  const root = document.documentElement;
+  mark(into ? thing(to) : page());
+  root.dataset.zoom = '';
+  const done = () => {
+    delete root.dataset.zoom;
+    for (const el of all('#page [style*="view-transition-name"]')) el.style.viewTransitionName = '';
+  };
+  return document.startViewTransition(() => {
+    work();
+    mark(into ? page() : thing(from));
+  }).finished.then(done, done);
 }
 
 // The colors of the page run into those of the other theme.

@@ -218,7 +218,7 @@ func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
-	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"] + scripts["ai.js"] + scripts["cloudflare.js"]
+	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"] + scripts["ai.js"] + scripts["cloudflare.js"] + scripts["honeypots.js"] + scripts["assets.js"] + scripts["protection.js"] + scripts["settings.js"]
 	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
 	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
 	variable := regexp.MustCompile(`\{\w+\}`)
@@ -409,6 +409,11 @@ func (s *stubChat) SetAPI(_ context.Context, api dashboard.ChatAPI) error {
 	return nil
 }
 
+func (s *stubChat) SetModel(_ context.Context, id, actor string) error {
+	s.log("model", id, actor)
+	return nil
+}
+
 func (s *stubChat) SetEngine(_ context.Context, id, actor string) error {
 	s.log("engine", id, actor)
 	if id == "codex" {
@@ -418,6 +423,10 @@ func (s *stubChat) SetEngine(_ context.Context, id, actor string) error {
 }
 func (s *stubChat) SetBlockingMode(_ context.Context, mode, actor string) error {
 	s.log("blocking", mode, actor)
+	return nil
+}
+func (s *stubChat) SetHold(_ context.Context, value, actor string) error {
+	s.log("hold", value, actor)
 	return nil
 }
 func (s *stubChat) IntrusionSteps() map[string]dashboard.IntrusionProgress { return s.steps }

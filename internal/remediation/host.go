@@ -83,6 +83,8 @@ type HostSSHD struct {
 	// IncludeDir is true when a file in sshd_config.d overrides sshd_config.
 	IncludeDir  bool
 	MatchBlocks int
+	// KeysOnly is true when the audit read that a password alone lets nobody in, and that no Match block can say otherwise.
+	KeysOnly    bool
 	AllowUsers  []string
 	AllowGroups []string
 	DenyUsers   []string
@@ -449,6 +451,9 @@ func sshdFromFact(f core.Fact) *HostSSHD {
 			}
 		}
 	}
+	_, read := f.Data["password_auth"].(bool)
+	open, counted := toInt(f.Data["match_open"])
+	s.KeysOnly = read && counted && open == 0 && !s.AcceptsPasswords()
 	return s
 }
 

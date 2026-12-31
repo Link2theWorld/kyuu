@@ -29,7 +29,7 @@ var (
 	}
 	userAttributes = []string{
 		"sAMAccountName", "userPrincipalName", "objectSid", "userAccountControl", "lastLogonTimestamp",
-		"pwdLastSet", "whenCreated", "servicePrincipalName", "adminCount", "primaryGroupID",
+		"pwdLastSet", "accountExpires", "whenCreated", "servicePrincipalName", "adminCount", "primaryGroupID",
 		"isCriticalSystemObject", "msDS-SupportedEncryptionTypes",
 	}
 	computerAttributes = []string{
@@ -79,6 +79,7 @@ type userObj struct {
 	hasLastLogon bool
 	pwdSet       time.Time
 	hasPwdSet    bool
+	expires      time.Time // zero when it never does
 	created      time.Time
 	hasCreated   bool
 	spnCount     int
@@ -296,6 +297,7 @@ func (s *snapshot) addUser(e Entry) {
 	u.uac, _ = parseIntAttr(e.str("useraccountcontrol"))
 	u.lastLogon, u.hasLastLogon = ParseFiletime(e.str("lastlogontimestamp"))
 	u.pwdSet, u.hasPwdSet = ParseFiletime(e.str("pwdlastset"))
+	u.expires, _ = ParseFiletime(e.str("accountexpires"))
 	u.created, u.hasCreated = parseGeneralizedTime(e.str("whencreated"))
 	spns := e.strs("serviceprincipalname")
 	u.spnCount = len(spns)
@@ -625,6 +627,7 @@ func (u *userObj) data(now time.Time) map[string]any {
 		"sid":                    u.sid,
 		"rid":                    int(u.rid),
 		"enabled":                u.enabled(),
+		"expired":                !u.expires.IsZero() && u.expires.Before(now),
 		"uac":                    u.uac,
 		"uac_flags":              UACFlagNames(u.uac),
 		"privileged":             len(u.privGroups) > 0,

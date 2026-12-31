@@ -96,8 +96,8 @@ type hetznerFirewallsResponse struct {
 			Server *struct {
 				ID int64 `json:"id"`
 			} `json:"server,omitempty"`
-			// Matching holds the servers that a label selector picks.
-			Matching []struct {
+			// Matching holds the servers that a label selector picks. It is empty when no server has the label.
+			Matching *[]struct {
 				Server *struct {
 					ID int64 `json:"id"`
 				} `json:"server,omitempty"`
@@ -165,11 +165,17 @@ func (c *HetznerCollector) Collect(ctx context.Context, target core.TargetConfig
 	for _, fw := range fwResp.Firewalls {
 		fwID := strconv.FormatInt(fw.ID, 10)
 		var attached []string
+		guards := false
 		for _, ap := range fw.AppliedTo {
 			if ap.Server != nil && ap.Server.ID > 0 {
 				attached = append(attached, strconv.FormatInt(ap.Server.ID, 10))
 			}
-			for _, m := range ap.Matching {
+			if ap.Server != nil || ap.Matching == nil {
+				guards = true
+				continue
+			}
+			for _, m := range *ap.Matching {
+				guards = true
 				if m.Server != nil {
 					attached = mergeUniqueStrings(attached, []string{strconv.FormatInt(m.Server.ID, 10)})
 				}
@@ -209,7 +215,7 @@ func (c *HetznerCollector) Collect(ctx context.Context, target core.TargetConfig
 					"rule_description": r.Description,
 					"action":           "allow",
 					"attached_targets": attached,
-					"unattached":       len(fw.AppliedTo) == 0,
+					"unattached":       !guards,
 				}))
 			}
 		}
@@ -778,44 +784,90 @@ func (c *GCPCollector) ID() string { return CollectorIDGCP }
 
 type gcpFirewallsResponse struct {
 	Items []struct {
-		ID                    string   `json:"id"`
-		Name                  string   `json:"name"`
-		Direction             string   `json:"direction"`
-		Disabled              bool     `json:"disabled"`
-		SourceRanges          []string `json:"sourceRanges"`
-		SourceTags            []string `json:"sourceTags"`
-		SourceServiceAccounts []string `json:"sourceServiceAccounts"`
-		DestinationRanges     []string `json:"destinationRanges"`
-		TargetTags            []string `json:"targetTags"`
-		Allowed               []struct {
-			IPProtocol string   `json:"IPProtocol"`
-			Ports      []string `json:"ports"`
-		} `json:"allowed"`
-		Denied []struct {
-			IPProtocol string   `json:"IPProtocol"`
-			Ports      []string `json:"ports"`
-		} `json:"denied"`
+		ID                    string     `json:"id"`
+		Name                  string     `json:"name"`
+		Direction             string     `json:"direction"`
+		Network               string     `json:"network"`
+		Priority              *int       `json:"priority"`
+		Disabled              bool       `json:"disabled"`
+		SourceRanges          []string   `json:"sourceRanges"`
+		SourceTags            []string   `json:"sourceTags"`
+		SourceServiceAccounts []string   `json:"sourceServiceAccounts"`
+		DestinationRanges     []string   `json:"destinationRanges"`
+		TargetTags            []string   `json:"targetTags"`
+		TargetServiceAccounts []string   `json:"targetServiceAccounts"`
+		Allowed               []gcpPorts `json:"allowed"`
+		Denied                []gcpPorts `json:"denied"`
 	} `json:"items"`
+}
+
+type gcpPorts struct {
+	IPProtocol string   `json:"IPProtocol"`
+	Ports      []string `json:"ports"`
+}
+
+// denies reports whether a rule for the whole network keeps out what another rule lets in. The lower number goes first,
+// and of two equal numbers the one that denies: https://cloud.google.com/firewall/docs/firewalls#priority_order_for_firewall_rules
+func (r gcpFirewallsResponse) denies(network string, priority int, proto string, from, to int, cidr string) bool {
+	for _, fw := range r.Items {
+		if fw.Disabled || !strings.EqualFold(fw.Direction, "INGRESS") || gcpPath(fw.Network) != gcpPath(network) || gcpPriority(fw.Priority) > priority ||
+			len(fw.TargetTags)+len(fw.TargetServiceAccounts) > 0 || !slices.Contains(fw.SourceRanges, cidr) {
+			continue
+		}
+		for _, d := range fw.Denied {
+			if p := normalizeSimpleProto(d.IPProtocol); p != "all" && p != proto {
+				continue
+			}
+			if len(d.Ports) == 0 || slices.ContainsFunc(d.Ports, func(ports string) bool {
+				lo, hi := parsePortRangeString(ports)
+				return lo <= from && to <= hi
+			}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// gcpPath returns the part of a link to a resource that names it, and not the version of the API.
+func gcpPath(link string) string {
+	_, path, _ := strings.Cut(link, "/projects/")
+	return cmp.Or(path, link)
+}
+
+func gcpPriority(p *int) int {
+	if p == nil {
+		return 1000
+	}
+	return *p
 }
 
 type gcpAggregatedInstancesResponse struct {
 	Items map[string]struct {
 		Instances []struct {
-			ID                string `json:"id"`
-			Name              string `json:"name"`
-			NetworkInterfaces []struct {
-				AccessConfigs []struct {
-					NatIP string `json:"natIP"`
-				} `json:"accessConfigs"`
-				Ipv6AccessConfigs []struct {
-					ExternalIpv6 string `json:"externalIpv6"`
-				} `json:"ipv6AccessConfigs"`
-			} `json:"networkInterfaces"`
-			Tags struct {
+			ID                string         `json:"id"`
+			Name              string         `json:"name"`
+			NetworkInterfaces []gcpInterface `json:"networkInterfaces"`
+			Tags              struct {
 				Items []string `json:"items"`
 			} `json:"tags"`
+			ServiceAccounts []gcpAccount `json:"serviceAccounts"`
 		} `json:"instances"`
 	} `json:"items"`
+}
+
+type gcpInterface struct {
+	Network       string `json:"network"`
+	AccessConfigs []struct {
+		NatIP string `json:"natIP"`
+	} `json:"accessConfigs"`
+	Ipv6AccessConfigs []struct {
+		ExternalIpv6 string `json:"externalIpv6"`
+	} `json:"ipv6AccessConfigs"`
+}
+
+type gcpAccount struct {
+	Email string `json:"email"`
 }
 
 type gcpServiceAccountsResponse struct {
@@ -868,8 +920,6 @@ func (c *GCPCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 
 	// 1. Compute instances -> external IP inventory + active target tag map.
 	var instResp gcpAggregatedInstancesResponse
-	allInstanceNames := []string{}
-	instancesByTag := make(map[string][]string)
 	seenIPs := make(map[string]bool)
 
 	instURL := fmt.Sprintf("%s/projects/%s/aggregated/instances", computeBase, url.PathEscape(project))
@@ -879,10 +929,6 @@ func (c *GCPCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 	for zoneKey, bucket := range instResp.Items {
 		zone := strings.TrimPrefix(zoneKey, "zones/")
 		for _, inst := range bucket.Instances {
-			allInstanceNames = mergeUniqueStrings(allInstanceNames, []string{inst.Name})
-			for _, tag := range inst.Tags.Items {
-				instancesByTag[tag] = mergeUniqueStrings(instancesByTag[tag], []string{inst.Name})
-			}
 			for _, nic := range inst.NetworkInterfaces {
 				for _, ac := range nic.AccessConfigs {
 					ip := strings.TrimSpace(ac.NatIP)
@@ -942,13 +988,21 @@ func (c *GCPCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 			}
 		}
 		var attached []string
-		if len(fw.TargetTags) == 0 {
-			attached = allInstanceNames
-		} else {
-			for _, t := range fw.TargetTags {
-				attached = mergeUniqueStrings(attached, instancesByTag[t])
+		for _, bucket := range instResp.Items {
+			for _, inst := range bucket.Instances {
+				// A rule is for one network, and there for all of it or for what has a tag or runs as a service account.
+				in := fw.Network == "" || slices.ContainsFunc(inst.NetworkInterfaces, func(nic gcpInterface) bool {
+					return nic.Network == "" || gcpPath(nic.Network) == gcpPath(fw.Network)
+				})
+				meant := len(fw.TargetTags)+len(fw.TargetServiceAccounts) == 0 ||
+					slices.ContainsFunc(inst.Tags.Items, func(tag string) bool { return slices.Contains(fw.TargetTags, tag) }) ||
+					slices.ContainsFunc(inst.ServiceAccounts, func(a gcpAccount) bool { return slices.Contains(fw.TargetServiceAccounts, a.Email) })
+				if in && meant {
+					attached = mergeUniqueStrings(attached, []string{inst.Name})
+				}
 			}
 		}
+		slices.Sort(attached)
 		fwID := fw.ID
 		if fwID == "" {
 			fwID = fw.Name
@@ -996,6 +1050,7 @@ func (c *GCPCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 						"action":           "allow",
 						"attached_targets": attached,
 						"unattached":       len(attached) == 0,
+						"overruled":        dir == "inbound" && fwResp.denies(fw.Network, gcpPriority(fw.Priority), proto, fromPort, toPort, cidr),
 					}))
 				}
 			}

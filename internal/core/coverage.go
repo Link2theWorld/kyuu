@@ -27,6 +27,9 @@ const HostMetaFilesUncollected = "app_files_uncollected"
 // HostMetaDrivesGone lists in the Data of a host.meta fact the directories whose network drive did not answer.
 const HostMetaDrivesGone = "drives_gone"
 
+// HostMetaDecoyLogs is set to true in the Data of a host.meta fact when the owner of the host named logs of honeypots there.
+const HostMetaDecoyLogs = "decoy_logs"
+
 // HostMetaUnread lists in the Data of a host.meta fact the parts of the host that the collector had no
 // access to, with the reason: "firewall: needs root (nft list ruleset)".
 const HostMetaUnread = "unread"

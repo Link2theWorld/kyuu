@@ -39,6 +39,7 @@ type HotDeployConfig struct {
 	Enforcer               *Enforcer
 	CloudflareGate         *cloudflare.WAFApprovalGate
 	LocalWAF               *cloudflare.LocalWAFDriver
+	DecoyTargets           []string // the servers with the websites behind LocalWAF, see sendToDecoy
 	WAFGuard               cloudflare.WAFRuleGuard
 	WAFApproverID          string // defaults to cloudflare.AutoDefenseApproverID
 	Store                  EnforcementStore
@@ -397,6 +398,9 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 
 	spec := req.Spec
 	spec.Backend = resolvedBackend
+	if isKYUUIdentity(firstNonEmpty(spec.Actor, c.cfg.Actor)) {
+		spec = c.withDecoy(spec, req)
+	}
 	guard := c.cfg.WAFGuard
 	norm, guardNotes, err := cloudflare.ValidateWAFRuleSpec(spec, guard)
 	if err != nil {
@@ -612,8 +616,13 @@ func (c *HotDeployController) DeployWAFRule(ctx context.Context, req WAFRuleDepl
 			baseRes.Status, baseRes.Error = "failed", err.Error()
 			return baseRes, err
 		}
-		if tell && c.cfg.Enforcer != nil {
-			c.cfg.Enforcer.notify(ctx, rec, core.NoticePending)
+		if c.cfg.Enforcer != nil {
+			if asks == "" && isKYUUIdentity(actor) {
+				_ = c.cfg.Enforcer.holdSources(ctx, &rec, norm) // its own record says what became of it
+			}
+			if tell && rec.Status == core.EnforcementPending {
+				c.cfg.Enforcer.notify(ctx, rec, core.NoticePending)
+			}
 		}
 		baseRes.Status = "queued_approval"
 		baseRes.ExpiresAt = &approvalExp
@@ -872,6 +881,10 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 			LedgerHash:    entry.Hash,
 			Summary:       fmt.Sprintf("Firewall rule refused by anti-lockout guard (%s)", decision.Reason),
 		}, nil
+	}
+
+	if res, ok := c.sendToDecoy(ctx, cand, req, mode, actor); ok {
+		return res, nil
 	}
 
 	if !c.cfg.AllowFirewallHotDeploy && mode != ModeObserve && mode != ModeDryRun {

@@ -56,6 +56,23 @@ handle /api/v3/infra/* {
 }
 ```
 
+### Answer like your website
+
+A tarpit next to a website should have its headers, cookies and error page. On any computer:
+
+```sh
+kyuu tarpit learn https://shop.example.com --out look.json
+docker cp look.json kyuu-tarpit-isolated:/var/lib/kyuu-tarpit/look.json
+```
+
+`learn` sends GET requests without a login: the start page and up to 8 pages it links to, each twice, and 2 addresses that do not exist. The file holds the headers, the cookies, these pages and the error page. What differs between two answers, such as a session or a token, is stored as random characters. Run it again after a change of the website.
+
+Then set `KYUU_TARPIT_LIKE` to that file and `KYUU_TARPIT_CLIENT_IP_HEADER` to `X-Real-IP` in `docker-compose.isolated.yml`. Your proxy has to set that header on every request that it forwards, or a client can claim any address: in nginx `proxy_set_header X-Real-IP $remote_addr;`, in Caddy `header_up X-Real-IP {client_ip}`.
+
+`kyuu tarpit entries` prints a line for a script and one for the API description of your website that lead into the tarpit, and the paths to forward. No visitor sees them on a page.
+
+To send an attacker there in place of a block, see [An attacker sees a decoy site](../../docs/AGENTIC_DEFENSE.md#an-attacker-sees-a-decoy-site).
+
 Keep the seed file with the database: without it, earlier tracking values cannot be traced.
 
 Start the isolated container:

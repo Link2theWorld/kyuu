@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -165,6 +166,10 @@ func (c *GitHubOrgCollector) withoutSecondFactor(ctx context.Context, authHeader
 	return without, true
 }
 
+// managedByCompany reports an account of GitHub that a company runs. It has no password at GitHub: its owner signs in at the
+// company, and the second factor is asked for there. Only such a name has an underscore.
+func managedByCompany(login string) bool { return strings.Contains(login, "_") }
+
 type githubUserKeyItem struct {
 	ID  int64  `json:"id"`
 	Key string `json:"key"`
@@ -244,7 +249,7 @@ func (c *GitHubOrgCollector) Collect(ctx context.Context, target core.TargetConf
 			"suspended":  suspended,
 			"offboarded": suspended,
 			"server":     server,
-		}, !without[lowerLogin], known)))
+		}, !without[lowerLogin], known && !managedByCompany(login))))
 
 		// Automatic pull of org members' SSH public keys:
 		// - Active members emit BOTH trust.github_key (feeding orphan SSH key detection) and org.member_ssh_key.
@@ -308,7 +313,7 @@ func (c *GitHubOrgCollector) Collect(ctx context.Context, target core.TargetConf
 				"org":      org,
 				"username": login,
 				"server":   server,
-			}, !outsideWithout[strings.ToLower(login)], outsideKnown)))
+			}, !outsideWithout[strings.ToLower(login)], outsideKnown && !managedByCompany(login))))
 		}
 	}
 
@@ -416,8 +421,13 @@ type gitlabUserDetail struct {
 	Email            string `json:"email"`
 	State            string `json:"state"`
 	External         bool   `json:"external"`
+	Bot              bool   `json:"bot"`
 	TwoFactorEnabled *bool  `json:"two_factor_enabled"`
 }
+
+// gitlabTokenUser matches the member that GitLab makes for the access token of a project or group:
+// https://docs.gitlab.com/user/project/settings/project_access_tokens/
+var gitlabTokenUser = regexp.MustCompile(`^(project|group)_\d+_bot(_?[0-9a-f]+)?$`)
 
 type gitlabProjectItem struct {
 	ID                int64  `json:"id"`
@@ -484,6 +494,7 @@ func (c *GitLabGroupCollector) Collect(ctx context.Context, target core.TargetCo
 		state := strings.ToLower(strings.TrimSpace(m.State))
 		external := m.External
 		twoFA := m.TwoFactorEnabled
+		bot := gitlabTokenUser.MatchString(username)
 
 		// Optionally enrich 2FA and external flag via /users/{id} when available to auditor token.
 		if twoFA == nil && m.ID > 0 {
@@ -491,6 +502,7 @@ func (c *GitLabGroupCollector) Collect(ctx context.Context, target core.TargetCo
 			uURL := fmt.Sprintf("%s/users/%d", base, m.ID)
 			if doAuthJSONGet(ctx, c.cfg.HTTPClient, authHeader, uURL, nil, &detail) == nil {
 				twoFA = detail.TwoFactorEnabled
+				bot = bot || detail.Bot
 				if email == "" {
 					email = strings.TrimSpace(detail.Email)
 				}
@@ -503,6 +515,9 @@ func (c *GitLabGroupCollector) Collect(ctx context.Context, target core.TargetCo
 			}
 		}
 
+		if state == "blocked_pending_approval" || state == "awaiting" { // nobody has let them in yet
+			continue
+		}
 		suspended := state != "" && state != "active"
 		active := !suspended
 		role := "member"
@@ -510,7 +525,8 @@ func (c *GitLabGroupCollector) Collect(ctx context.Context, target core.TargetCo
 			role = "admin"
 		}
 
-		with, known := required || twoFA != nil && *twoFA, required || twoFA != nil
+		// A bot has a token and no password, so there is no second factor to ask for.
+		with, known := required || twoFA != nil && *twoFA, required || twoFA != nil && !bot
 		if external {
 			facts = append(facts, core.NewFact(c.ID(), targetID, FactKindOrgOutsideCollaborator,
 				fmt.Sprintf("gitlab:%s:%s", group, username), withSecondFactor(map[string]any{

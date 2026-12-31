@@ -119,6 +119,7 @@ type sshSourceWindow struct {
 	events   []sshProbeEntry
 	guesses  []sshGuess
 	accounts map[sshAccountDigest]sshTried // accounts with unsettled failures
+	unknown  []time.Time                   // the last connections of a day for accounts that the server does not have
 	logins   map[sshAccountDigest]*sshLogin
 
 	runReportedAt time.Time // last ssh_auth_success_after_failures from this source
@@ -165,6 +166,7 @@ func (win *sshSourceWindow) prune(now time.Time) {
 	cutoff := now.Add(-defaultSSHWindow)
 	win.events = dropWhile(win.events, func(e sshProbeEntry) bool { return e.ts.Before(cutoff) })
 	win.guesses = dropWhile(win.guesses, func(g sshGuess) bool { return g.ts.Before(cutoff) })
+	win.unknown = dropWhile(win.unknown, func(ts time.Time) bool { return ts.Before(now.Add(-24 * time.Hour)) })
 	for acct, tried := range win.accounts {
 		if tried.last.Before(cutoff) {
 			delete(win.accounts, acct)
@@ -205,6 +207,7 @@ func (win *sshSourceWindow) recordFailure(rec sshAuthRecord, acct sshAccountDige
 
 	switch {
 	case rec.kind == sshKindInvalidUser:
+		win.unknown = keepLast(append(win.unknown, rec.ts), sshRunMinFailures)
 		win.guesses = append(win.guesses, sshGuess{ts: rec.ts, account: acct, port: rec.port, pending: true})
 	case rec.kind == sshKindFailedAuth && !key:
 		n := rec.count
@@ -245,22 +248,25 @@ func (win *sshSourceWindow) knownAccount() bool {
 	return false
 }
 
-// attempts returns the events with the refused keys of one connection, and the disconnect that follows them,
-// merged into the first refusal. Refusals beyond sshKeyOffersPerConn stay, so a long list of keys on one
-// connection still counts.
+// attempts returns the events with what sshd logs about one connection counted once: the line about a name that the server
+// does not have, the refusal that follows it, the refused keys, and the disconnect at the end. Every wrong password counts,
+// and so do refusals beyond sshKeyOffersPerConn, so a long list of keys on one connection still does.
 func (win *sshSourceWindow) attempts() []sshProbeEntry {
 	type conn struct {
 		port    int
 		account sshAccountDigest
 	}
 	offers := make(map[conn]int)
+	unnamed := make(map[conn]bool) // the server does not have the account, and no refusal followed yet
+	logged := make(map[conn]bool)
 	out := make([]sshProbeEntry, 0, len(win.events))
 	for _, e := range win.events {
 		c := conn{e.port, e.account}
 		seen := offers[c]
-		if e.kind == sshKindPreauthClose && seen > 0 {
+		if e.kind == sshKindPreauthClose && logged[c] {
 			continue
 		}
+		logged[c] = true
 		if e.key {
 			offers[c] = seen + e.count
 			over := maxInt(0, seen+e.count-sshKeyOffersPerConn) - maxInt(0, seen-sshKeyOffersPerConn)
@@ -270,6 +276,15 @@ func (win *sshSourceWindow) attempts() []sshProbeEntry {
 			case over > 0:
 				e.count = over
 			default:
+				continue
+			}
+		}
+		switch {
+		case e.kind == sshKindInvalidUser:
+			unnamed[c] = true
+		case e.kind == sshKindFailedAuth && unnamed[c]:
+			delete(unnamed, c)
+			if e.count--; e.count == 0 {
 				continue
 			}
 		}

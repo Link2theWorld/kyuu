@@ -321,6 +321,39 @@ classify_exe_flags() {
     fi
 }
 
+# Updates also move the running file aside before they delete it (.name.old), and keep each version in a directory of its
+# own. updated_beside says whether the file at a path below a root is gone for such a reason.
+updated_beside() {
+    ub_left="$2"
+    ub_name="${2##*/}"
+    case "$ub_name" in
+        .?*.old)
+            ub_name="${ub_name#.}"
+            [ ! -f "$1${2%/*}/${ub_name%.old}" ] || return 0
+            ;;
+    esac
+    ub_rest=""
+    while [ -n "$ub_left" ]; do
+        ub_part="${ub_left##*/}"
+        ub_left="${ub_left%/*}"
+        case "${ub_part##*-}" in
+            [0-9]*.[0-9]* | v[0-9]*.[0-9]*) ub_like='*[0-9].[0-9]*' ;;
+            *[!0-9a-f]*) ub_like="" ;;
+            ????????????*) ub_like='*[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*' ;;
+            *) ub_like="" ;;
+        esac
+        if [ -n "$ub_like" ]; then
+            # The pattern is one of the two above, and is to match file names.
+            # shellcheck disable=SC2231
+            for ub_other in "$1$ub_left"/$ub_like"$ub_rest"; do
+                [ ! -f "$ub_other" ] || [ ! -x "$ub_other" ] || return 0
+            done
+        fi
+        ub_rest="/$ub_part$ub_rest"
+    done
+    return 1
+}
+
 ETC_DIR="${ROOT_PREFIX}/etc"
 VAR_DIR="${ROOT_PREFIX}/var"
 PROC_DIR="${ROOT_PREFIX}/proc"
@@ -473,7 +506,9 @@ collect_procfs_processes() {
         if [ "$flags" = deleted ]; then
             exe_root="${pdir}/root"
             [ -z "$ROOT_PREFIX" ] || exe_root="$ROOT_PREFIX"
-            [ ! -f "${exe_root}${exe_norm% (deleted)}" ] || flags="replaced"
+            if [ -f "${exe_root}${exe_norm% (deleted)}" ] || updated_beside "$exe_root" "${exe_norm% (deleted)}"; then
+                flags="replaced"
+            fi
         fi
         exe_hash="none"
         if [ "$flags" != "none" ]; then
@@ -956,6 +991,18 @@ ha_markers() {
         'database_log_header (mysqld|mariadbd)[^[:cntrl:]]{0,200}started with:'
 }
 
+# What a browser runs to send card numbers to an address that it writes in base64.
+HA_CARD='cc[_-](number|cid|exp)|card[_-]?(number|cvc|cvv)|[^a-z]cvv2?[^a-z]'
+HA_HIDDEN='((websocket|fetch|sendbeacon)[[:space:]]*\(|\.open[[:space:]]*\([^;,]{0,10},|\.(src|action)[[:space:]]*=)[^;,]{0,20}atob[[:space:]]*\('
+
+# ha_find_pages ROOT. Shops write the directories left out by themselves, one file at a time.
+ha_find_pages() {
+    { $HA_TIMEOUT find -H "$1" -maxdepth 14 \
+        \( -name .git -o -name .svn -o -name node_modules -o -name _cache -o -name cache -o -name view_preprocessed \) -prune -o \
+        -type f \( -iname '*.js' -o -iname '*.phtml' -o -iname '*.tpl' -o -iname '*.twig' -o -iname '*.html' -o -iname '*.htm' \) \
+        -print0 </dev/null 2>/dev/null || printf '\000!incomplete\000'; } | one_line
+}
+
 # ha_find_scripts ROOT [find arguments that prune roots listed before]
 ha_find_scripts() {
     hfs_root="$1"
@@ -1125,6 +1172,12 @@ for ha_ctr in "${VAR_DIR}/lib/docker/containers"/*/config.v2.json; do
         }
     }' | head -n 16 || true)
     ha_add_roots "container:$(clean "$ha_cid" | cut -c 1-12)" "$ha_mroots"
+    # Containers with the name that an automated attack framework uses.
+    tr ',' '\n' < "$ha_ctr" 2>/dev/null | awk '
+        /"Running":true/ { running = "yes" }
+        match($0, /"Name":"\/[^"]*"/) { name = substr($0, RSTART + 9, RLENGTH - 10) }
+        image == "" && match($0, /"Image":"[^"]*"/) { image = substr($0, RSTART + 9, RLENGTH - 10); if (image ~ /^sha256:/) image = "" }
+        END { if (tolower(name " " image) ~ /cairn-worker/) printf "HA_CONTAINER\tname=%s\timage=%s\trunning=%s\n", substr(name, 1, 128), substr(image, 1, 256), running }' || true
 done
 
 for ha_r in \
@@ -1273,11 +1326,12 @@ for ha_d in /tmp /var/tmp /dev/shm /root /home /opt /srv /usr/local /var/www /us
         /usr/bin|/usr/sbin) ha_dep_max=1 ;;
     esac
     ha_hits=$($HA_TIMEOUT find -H "$ha_real" -maxdepth "$ha_dep_max" \( \
-        -name 'artex-probe-*' -o -name chisel -o -name 'chisel_[0-9]*' -o -name frpc -o -name frps \
+        -name 'artex-probe-*' -o -name 'zz[0-9][0-9][0-9]*' -o -name chisel -o -name 'chisel_[0-9]*' -o -name frpc -o -name frps \
         -o -name vpnserver -o -name vpnbridge -o -name vpnclient -o -name hamcore.se2 \
         -o -name adaptixserver -o -name AdaptixClient \) -print0 </dev/null 2>/dev/null \
         | one_line | awk -v passwd="${ETC_DIR}/passwd" -v pre="$ROOT_PREFIX" '
             BEGIN { while ((getline line < passwd) > 0) { split(line, s, ":"); home[pre s[6]] = 1 } } # part of an account
+            /\/zz[0-9]+[^\/]*\.[^\/]*$/ && !/\/zz[0-9]+[_-]?(probe|cfg|perm)\.[a-z0-9]+$/ && !/\.(php[0-9]?|phtml|phar|jspx?|aspx?|sh|py|pl)$/ { next } # a picture or a list of a shop
             !($0 in home) && !/[\001-\037\177\\]/ && /^\// && length($0) <= 512 { print; n++; if (n >= 200) exit }' || true)
     [ -n "$ha_hits" ] || continue
     {
@@ -1391,6 +1445,52 @@ if [ -n "$ha_cache" ]; then
 else
     printf 'HA_NAME_STATE\tresolver_cache=unavailable\n'
 fi
+# Templates and scripts for browsers that ask for card numbers, send data to a hidden address and were changed on their
+# own. A release changes many at once, and those are left out.
+HA_PAGES=$(printf '%s\n' "$HA_ROOTS" | awk -F'\t' '
+    $1 != "" { print $1; if (sub(/\/pub$/, "", $1)) { print $1 "/app/design"; print $1 "/app/code" } }' | sort | awk '
+    { for (r in kept) if (index($0 "/", r "/") == 1) next; kept[$0] = 1; print }' | while IFS= read -r ha_rp; do
+        [ -d "${ROOT_PREFIX}${ha_rp}" ] || continue
+        ha_expired && { echo "!incomplete"; break; }
+        ha_find_pages "${ROOT_PREFIX}${ha_rp}"
+    done | awk '
+        $0 == "!incomplete" { late = 1; next }
+        /[\001-\037\177\\]/ || !/^\// || length($0) > 512 { next }
+        n >= 50000 { late = 1; exit }
+        { n++; print }
+        END { if (late) print "!incomplete" }' || true)
+ha_stats=$(printf '%s\n' "$HA_PAGES" | awk '/^\//' | ha_batches ha_stat_files | sort -t "$HA_TAB" -k3,3n | awk -F'\t' -v cap="$HA_MAX_READ_BYTES" '
+    $1 == "T" { print "!incomplete"; next }
+    $1 == "S" { n++; at[n] = $3; size[n] = $7; line[n] = $0 }
+    END {
+        for (i = 1; i <= n; i++) {
+            while (at[i] - at[lo + 1] > 3600) lo++
+            while (hi < n && at[hi + 1] - at[i] <= 3600) hi++
+            if (hi - lo <= 5 && size[i] + 0 <= cap) print line[i]
+        }
+    }' || true)
+HA_PATTERN=$HA_CARD
+ha_cards=$(printf '%s\n' "$ha_stats" | awk -F'\t' '$1 == "S" { print $8 }' | ha_batches ha_mark_files)
+HA_PATTERN=$HA_HIDDEN
+ha_found=$(printf '%s\n' "$ha_cards" | awk '/^\//' | ha_batches ha_mark_files)
+case "$HA_STAT$HA_PAGES$ha_stats$ha_cards$ha_found$HA_NL" in
+    none*|*"!incomplete"*|*"T${HA_TAB}time$HA_NL"*) echo "HA_PAGE_STATE${HA_TAB}status=partial" ;;
+    *) echo "HA_PAGE_STATE${HA_TAB}status=ok" ;;
+esac
+{
+    printf '%s\n' "$ha_found" | awk '/^\// && ++n <= 100' | while IFS= read -r ha_h; do
+        printf 'H\t%s\t%s\n' "$(sha256_file "$ha_h" </dev/null)" "$ha_h"
+    done
+    printf '%s\n' "$ha_stats"
+} | awk -F'\t' -v pre="$ROOT_PREFIX" '
+    $1 == "H" { sha[$3] = $2; next }
+    $1 == "S" && ($8 in sha) {
+        p = $8
+        if (pre != "" && index(p, pre) == 1) p = substr(p, length(pre) + 1)
+        gsub(/-----/, "?????", p)
+        printf "HA_PAGE\tmtime=%s\tctime=%s\tmode=%s\towner=%s\tuid=%s\tsize=%s\tsha256=%s\tpath=%s\n", $2, $3, $4, $5, $6, $7, sha[$8], p
+    }' || true
+
 printf 'HA_END\tlimits=%s\n' "${HA_LIMITS:-none}"
 
 # ---------------------------------------------------------------------------

@@ -28,9 +28,11 @@ type IntelSyncOptions struct {
 	// Inventory adds package names and versions from local scan results to the OSV query.
 	// Off by default: it sends that inventory to the OSV API.
 	Inventory bool
-	OSVAPI    string
-	KEVURL    string
-	EPSSAPI   string
+	// Exposed limits the sync to those programs of the inventory that strangers reach.
+	Exposed bool
+	OSVAPI  string
+	KEVURL  string
+	EPSSAPI string
 }
 
 // StateIntelDir returns the writable directory for synced feeds: `.kyuu/intel`, shared by every target state
@@ -113,8 +115,12 @@ func RunIntelSync(ctx context.Context, g GlobalOptions, opts IntelSyncOptions) (
 	defer cleanup()
 
 	pkgs := append([]nday.PackageRef(nil), nday.AIInfraWatchlist...)
-	if opts.Inventory {
-		inv, invErr := inventoryPackages(ctx, cfg)
+	list := nday.Inventory
+	if opts.Exposed {
+		pkgs, list = nil, nday.Exposed
+	}
+	if opts.Inventory || opts.Exposed {
+		inv, invErr := inventoryPackages(ctx, cfg, list)
 		if invErr != nil {
 			return nil, invErr
 		}
@@ -131,6 +137,8 @@ func RunIntelSync(ctx context.Context, g GlobalOptions, opts IntelSyncOptions) (
 		KEVURL:     opts.KEVURL,
 		EPSSAPI:    opts.EPSSAPI,
 		Packages:   pkgs,
+		Part:       opts.Exposed,
+		Unfixed:    cfg.Upkeep.ReportUnfixed,
 		Now:        g.nowUTC,
 	})
 	if err != nil && rep.Dir == "" {
@@ -168,8 +176,8 @@ func RunIntelStatus(ctx context.Context, g GlobalOptions) (*nday.Freshness, erro
 	return &fr, nil
 }
 
-// inventoryPackages lists distinct packages from host.package and repo.dependency facts in local state databases.
-func inventoryPackages(ctx context.Context, cfg *core.Config) ([]nday.PackageRef, error) {
+// inventoryPackages lists the packages of the servers and repositories in local state databases.
+func inventoryPackages(ctx context.Context, cfg *core.Config, list func([]core.Fact) []nday.PackageRef) ([]nday.PackageRef, error) {
 	paths := stateDBPaths(cfg)
 	if len(paths) == 0 {
 		return nil, errors.New("app: no local scan results yet (run kyuu audit or kyuu defend first)")
@@ -180,7 +188,7 @@ func inventoryPackages(ctx context.Context, cfg *core.Config) ([]nday.PackageRef
 		if err != nil {
 			return nil, err
 		}
-		pkgs, err := packagesFromStore(ctx, st)
+		pkgs, err := packagesFromStore(ctx, st, list)
 		_ = st.Close()
 		if err != nil {
 			return nil, err
@@ -217,16 +225,20 @@ func stateDBPaths(cfg *core.Config) []string {
 	return out
 }
 
-func packagesFromStore(ctx context.Context, st *store.Store) ([]nday.PackageRef, error) {
+func packagesFromStore(ctx context.Context, st *store.Store, list func([]core.Fact) []nday.PackageRef) ([]nday.PackageRef, error) {
 	var facts []core.Fact
-	for _, kind := range []string{collectors.FactHostMeta, collectors.FactHostPackage, collectors.FactRepoDependency} {
+	for _, kind := range []string{
+		collectors.FactHostMeta, collectors.FactHostPackage, collectors.FactRepoDependency,
+		// How strangers reach them.
+		collectors.FactHostSocket, collectors.FactHostTunnel, collectors.FactHostProxyRoute, collectors.FactContainerRuntime, collectors.FactExternalExposure,
+	} {
 		found, err := st.ListFacts(ctx, "", kind)
 		if err != nil {
 			return nil, err
 		}
 		facts = append(facts, found...)
 	}
-	return nday.Inventory(facts), nil
+	return list(facts), nil
 }
 
 func renderIntelSync(w io.Writer, rep nday.SyncReport, inventory bool) {
@@ -257,6 +269,9 @@ func renderIntelSync(w io.Writer, rep nday.SyncReport, inventory bool) {
 		kev += " · released " + shortDate(rep.KEVReleased)
 	}
 	feedLine("KEV", kev)
+	if msg := rep.FeedErrors["cve"]; msg != "" || rep.KernelScores > 0 {
+		feedLine("CVE", fmt.Sprintf("%d severities of holes", rep.KernelScores))
+	}
 	epss := fmt.Sprintf("%d scores", rep.EPSSScores)
 	if rep.EPSSScoreDate != "" {
 		epss += " · " + rep.EPSSScoreDate

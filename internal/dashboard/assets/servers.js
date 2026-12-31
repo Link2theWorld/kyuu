@@ -1,6 +1,7 @@
 // Connecting a server: a form, then the one command that a person runs in a terminal, and what the window of the Mac
 // app can do about both.
-import { fill } from './i18n.js';
+import { sameDialog, showDialog } from './dialog.js';
+import { fill, nameOf } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
 import { command } from './page.js';
@@ -76,7 +77,7 @@ export function createServers(box, { send, words }) {
         ${input('key_file', 'key', html`placeholder="~/.ssh/id_ed25519"`)}
         ${passphrase === 'new' ? html`${secret('passphrase', 'newPass')}${secret('same', 'samePass')}<p class="muted">${say(t, 'passNote')}</p>` : passphrase === 'old' ? secret('passphrase', 'oldPass') : ''}</section>
         ${trouble()}<div><button class="btn">${say(t, 'next')}</button>${quiet('close', t('cancel'))}</div>
-        ${connected.length ? html`<details><summary>${say(t, 'connected')} ${connected.length}</summary><ul class="rows">${connected.map((s) => html`<li class="row"><span class="grow"><b>${s.id}</b><span class="sub">${s.address}</span></span><button type="button" class="btn small quiet" data-act="ask" data-id="${s.id}">${say(t, 'remove')}</button></li>`)}</ul></details>` : ''}</form>`;
+        ${connected.length ? html`<details><summary>${say(t, 'connected')} ${connected.length}</summary><ul class="rows">${connected.map((s) => html`<li class="row"><span class="grow"><b>${nameOf(s.id)}</b><span class="sub">${s.address}</span></span><button type="button" class="btn small quiet" data-act="ask" data-id="${s.id}">${say(t, 'remove')}</button></li>`)}</ul></details>` : ''}</form>`;
     },
     command() {
       const p = d.setup.pending;
@@ -88,17 +89,14 @@ export function createServers(box, { send, words }) {
         <details><summary>${say(t, 'script')}</summary><pre class="mono">${p.script}</pre></details>
         <div>${quiet('back', say(t, 'change'))}${quiet('close', t('cancel'))}</div></form>`;
     },
-    remove: () => html`<form><h2>${say(t, 'removeAsk', { id: leaving })}</h2><p>${say(t, 'removeSub')}</p>${trouble()}
+    remove: () => html`<form><h2>${say(t, 'removeAsk', { id: nameOf(leaving) })}</h2><p>${say(t, 'removeSub')}</p>${trouble()}
       <div><button class="btn">${say(t, 'remove')}</button>${quiet('back', t('cancel'))}</div></form>`,
   };
   function show(next, why = '') {
     view = next;
     failed = why;
     put(box, DRAW[view]());
-    if (!box.open) {
-      box.showModal();
-      box.onclose = () => { view = ''; };
-    }
+    if (!box.open) showDialog(box, () => { view = ''; });
     box.querySelector('[autofocus]')?.focus();
   }
 
@@ -116,15 +114,16 @@ export function createServers(box, { send, words }) {
       }
     }
     button.disabled = true;
+    const here = sameDialog(box);
     try {
       if (was === 'remove') await send('servers/remove', { id: leaving });
       else d = await send('servers', { ...rest, port: Number(rest.port) || 0, passphrase, lang: t.lang.id });
     } catch (err) {
       console.warn(err);
-      if (view === was) show(was, words(err.code));
+      if (here() && view === was) show(was, words(err.code));
       return;
     }
-    if (view !== was) return;
+    if (!here() || view !== was) return;
     if (was === 'remove') box.close();
     else show('command');
   });

@@ -289,6 +289,7 @@ type ContainerRuntimeEntry struct {
 	ComposePath         string
 	User                string
 	RunningAsRoot       bool
+	Built               bool `json:"-" yaml:"-"` // from a Dockerfile, which names the user
 	Privileged          bool
 	PrivilegedLine      int `json:"-" yaml:"-"`
 	DockerSockMounted   bool
@@ -373,6 +374,7 @@ type composeDoc struct {
 
 type composeService struct {
 	Image         string   `yaml:"image"`
+	Build         any      `yaml:"build"`
 	ContainerName string   `yaml:"container_name"`
 	User          string   `yaml:"user"`
 	Privileged    YAMLBool `yaml:"privileged"`
@@ -397,13 +399,15 @@ var dangerousCapabilities = map[string]bool{
 	"BPF":             true,
 }
 
-var knownDefaultNonRootImages = []string{
-	"postgres:",
-	"redis:",
-	"grafana/grafana",
-	"memcached:",
-	"rabbitmq:",
-}
+// nonRootImages run their program as an ordinary user when nobody says otherwise: the image names one, or its entrypoint
+// leaves root behind. A name with an account counts under that account, and "bitnami/" stands for all that is in it.
+var nonRootImages = strings.Fields(`postgres postgis/postgis pgvector/pgvector timescale/timescaledb redis valkey memcached rabbitmq mysql mariadb mongo
+	mssql/server cassandra couchdb neo4j clickhouse-server zookeeper apache/kafka confluentinc/cp-kafka elasticsearch kibana logstash
+	opensearchproject/opensearch opensearchproject/opensearch-dashboards solr varnish haproxy nginx-unprivileged cloudflare/cloudflared
+	grafana/grafana grafana/grafana-oss grafana/grafana-enterprise grafana/grafana-image-renderer grafana/loki prom/prometheus prom/alertmanager
+	prom/node-exporter prometheus/prometheus prometheus/alertmanager prometheus/node-exporter keycloak/keycloak jenkins/jenkins sonarqube
+	n8nio/n8n ghost adminer dpage/pgadmin4 metabase/metabase hashicorp/vault hashicorp/consul apache/airflow apache/superset
+	chainguard/static chainguard/node chainguard/python chainguard/nginx chainguard/jre bitnami/ bitnamilegacy/ selenium/`)
 
 // ParseComposeFile parses a Docker Compose YAML file into ContainerRuntimeEntry items. When a field has
 // another type than Compose gives it, the entries are returned without it, together with the error.
@@ -481,6 +485,7 @@ func ParseComposeFile(composePath, content string) ([]ContainerRuntimeEntry, err
 			ComposePath:         composePath,
 			User:                user,
 			RunningAsRoot:       asRoot,
+			Built:               svc.Build != nil,
 			Privileged:          svc.Privileged.Value,
 			PrivilegedLine:      svc.Privileged.Line,
 			DockerSockMounted:   dockerSock,
@@ -530,14 +535,12 @@ func IsContainerRunningAsRoot(userSpec, image string, privileged bool) bool {
 	if privileged {
 		return true
 	}
-	lowerImg := strings.ToLower(strings.TrimSpace(image))
-	baseImg := filepath.Base(lowerImg)
-	for _, prefix := range knownDefaultNonRootImages {
-		if strings.HasPrefix(lowerImg, prefix) || strings.HasPrefix(baseImg, prefix) {
-			return false
-		}
-	}
-	return true
+	parts := strings.Split(core.ImageRepository(image), "/")
+	name := parts[len(parts)-1]
+	account := strings.Join(parts[max(0, len(parts)-2):len(parts)-1], "") + "/"
+	says := func(word string) bool { return strings.Contains(strings.ToLower(image), word) }
+	return !slices.Contains(nonRootImages, name) && !slices.Contains(nonRootImages, account) && !slices.Contains(nonRootImages, account+name) &&
+		!says("nonroot") && !says("rootless") && !says("chiseled") && !says("nanoserver")
 }
 
 // bindMounts are the directories and files of the host that a container sees.

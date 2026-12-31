@@ -453,16 +453,51 @@ func (c *AWSCollector) collectEC2SecurityGroups(
 		groups = parsed.SecurityGroups
 	}
 
+	used, known := c.usedSecurityGroups(ctx, creds)
 	var facts []core.Fact
 	for _, sg := range groups {
 		attached := sg.AttachedTargets
 		if extra := attachedBySG[sg.GroupID]; len(extra) > 0 {
 			attached = mergeUniqueStrings(attached, extra)
 		}
-		facts = append(facts, buildAWSFirewallFacts(c.ID(), targetID, accountID, c.cfg.Region, sg.GroupID, sg.GroupName, "inbound", sg.IpPermissions, attached)...)
-		facts = append(facts, buildAWSFirewallFacts(c.ID(), targetID, accountID, c.cfg.Region, sg.GroupID, sg.GroupName, "outbound", sg.IpPermissionsEgress, attached)...)
+		rules := append(buildAWSFirewallFacts(c.ID(), targetID, accountID, c.cfg.Region, sg.GroupID, sg.GroupName, "inbound", sg.IpPermissions, attached),
+			buildAWSFirewallFacts(c.ID(), targetID, accountID, c.cfg.Region, sg.GroupID, sg.GroupName, "outbound", sg.IpPermissionsEgress, attached)...)
+		for _, f := range rules {
+			if known {
+				f.Data["unattached"] = len(attached) == 0 && !used[sg.GroupID]
+			}
+		}
+		facts = append(facts, rules...)
 	}
 	return facts, nil
+}
+
+// usedSecurityGroups returns the security groups that a network interface has. Servers, databases, load balancers and
+// functions all have one. known is false when AWS does not let the key read them, or has more than it lists at once.
+func (c *AWSCollector) usedSecurityGroups(ctx context.Context, creds awsResolvedCreds) (used map[string]bool, known bool) {
+	raw, err := c.doReadOnlyQuery(ctx, creds, c.cfg.EC2BaseURL, "ec2", url.Values{"Action": {"DescribeNetworkInterfaces"}, "Version": {"2016-11-15"}})
+	if err != nil {
+		return nil, false
+	}
+	var parsed struct {
+		XMLName    xml.Name `xml:"DescribeNetworkInterfacesResponse"`
+		Interfaces *struct {
+			Items []struct {
+				Groups []string `xml:"groupSet>item>groupId"`
+			} `xml:"item"`
+		} `xml:"networkInterfaceSet"`
+		NextToken string `xml:"nextToken"`
+	}
+	if xml.Unmarshal(raw, &parsed) != nil || parsed.Interfaces == nil || parsed.NextToken != "" {
+		return nil, false
+	}
+	used = map[string]bool{}
+	for _, i := range parsed.Interfaces.Items {
+		for _, id := range i.Groups {
+			used[id] = true
+		}
+	}
+	return used, true
 }
 
 func convertXMLPerms(in []awsIPPermXML) []awsIPPermJSON {

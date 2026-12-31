@@ -37,6 +37,9 @@ func TestApplicationFiles(t *testing.T) {
 	password := credfile.Entry{KeyName: "DB_PASSWORD", Line: 3, Status: credfile.StatusInline, ValueKind: credfile.ValueOther}
 	stripe := credfile.Entry{KeyName: "STRIPE_KEY", Line: 5, Status: credfile.StatusInline, ValueKind: credfile.ValueSK}
 	reference := credfile.Entry{KeyName: "DB_PASSWORD", Line: 3, Status: credfile.StatusRef}
+	entry := func(name, value string) []credfile.Entry {
+		return []credfile.Entry{{KeyName: name, Line: 3, Status: credfile.StatusInline, ValueKind: credfile.ValueOther, Fingerprint: credfile.Fingerprint([]byte(value))}}
+	}
 	open := []credfile.DirInfo{{Path: "/srv", Mode: "0755"}, {Path: "/srv/shop", Mode: "0755"}}
 	closed := []credfile.DirInfo{{Path: "/srv", Mode: "0755"}, {Path: "/srv/shop", Mode: "0750"}}
 	site := func(public bool) map[string]any {
@@ -52,6 +55,9 @@ func TestApplicationFiles(t *testing.T) {
 		".env open":                {file: credfile.FileRecord{Path: "/srv/shop/.env", Mode: "0644", Parents: open, Entries: []credfile.Entry{password}}, want: "static_env_token .env DB_PASSWORD MEDIUM"},
 		".env with a key to money": {file: credfile.FileRecord{Path: "/srv/shop/.env", Mode: "0644", Parents: open, Entries: []credfile.Entry{password, stripe}}, want: "static_env_token .env DB_PASSWORD+STRIPE_KEY HIGH"},
 		".env without secrets":     {file: credfile.FileRecord{Path: "/srv/shop/.env", Mode: "0644", Parents: open, Entries: []credfile.Entry{reference}}},
+		".env with a key for all":  {file: credfile.FileRecord{Path: "/srv/shop/.env", Mode: "0644", Parents: open, Entries: entry("NEXT_PUBLIC_MAPS_API_KEY", "x")}},
+		".env with a key of none":  {file: credfile.FileRecord{Path: "/srv/shop/.env", Mode: "0644", Parents: open, Entries: entry("OPENAI_API_KEY", "not-needed")}},
+		".env with a weak secret":  {file: credfile.FileRecord{Path: "/srv/shop/.env", Mode: "0644", Parents: open, Entries: entry("LITELLM_MASTER_KEY", "dummy")}, want: "static_env_token .env LITELLM_MASTER_KEY MEDIUM"},
 		"sample":                   {file: credfile.FileRecord{Path: "/srv/shop/.env.example", Mode: "0644", Parents: open, Entries: []credfile.Entry{password}}},
 		"Compose file closed":      {file: credfile.FileRecord{Path: "/srv/shop/compose.yml", Mode: "0600", Parents: open, Closed: true}},
 		"Compose file open":        {file: credfile.FileRecord{Path: "/srv/shop/compose.yml", Mode: "0644", Parents: open, Entries: []credfile.Entry{password}}, want: "plaintext_compose_credential compose.yml DB_PASSWORD HIGH"},

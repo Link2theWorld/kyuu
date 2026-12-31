@@ -146,6 +146,9 @@ func (e *Enforcer) beginTrial(ctx context.Context, rec *core.EnforcementRecord, 
 		if owner != nil && begun {
 			return errors.New(owner.Whose()) // the next check takes it back
 		}
+		if rec.Hold != "" && (owner != nil || blind && !begun) {
+			return refusal{errors.New("KYUU only asks: it may be an address of the owner, or nobody can say who is logged in there")}
+		}
 		if owner != nil || blind && !begun {
 			why := string(core.AskLoginsUnread)
 			if owner != nil {
@@ -221,6 +224,11 @@ func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c
 		return string(core.AskUndoneBefore), err
 	}
 	earlier, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: rec.Key})
+	if err == nil {
+		var held []core.EnforcementRecord
+		held, err = e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Key: holdKey + c.Key})
+		earlier = append(earlier, held...)
+	}
 	for _, r := range earlier {
 		if r.Trial != nil && r.Trial.Result == core.TrialWorse {
 			rec.Trial = r.Trial // for the one who decides

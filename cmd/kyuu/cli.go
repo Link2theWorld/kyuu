@@ -183,6 +183,9 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "ad":
 		return runADCmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "backup":
+		return runBackupCmd(ctx, &g, cmdArgs, stdout, stderr)
+
 	case "vault":
 		return runVaultCmd(ctx, &g, cmdArgs, stdin, stdout, stderr)
 
@@ -495,6 +498,7 @@ func runShowCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 	fs.BoolVar(&opts.Accept, "accept", false, "Mark finding as accepted (requires --expires)")
 	fs.BoolVar(&opts.Allowlist, "allowlist", false, "Mark finding as allowlisted")
 	fs.StringVar(&opts.Expires, "expires", "", "Expiration duration (e.g. 24h, 30d) or RFC3339 timestamp")
+	apps := fs.Bool("apps", false, "List the applications of the identity service with their permissions and keys")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
@@ -505,13 +509,19 @@ func runShowCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdout
 		printTopicHelp(stdout, "show")
 		return app.ExitOK
 	}
-	if len(pos) > 1 || len(pos) == 0 && (opts.Accept || opts.Allowlist || opts.Expires != "") {
-		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu show [<id> [--ai] [--accept --expires <dur>] [--allowlist [--expires <dur>]]] [--json]"), app.ExitUsageError)
+	if len(pos) > 1 || len(pos) == 0 && (opts.Accept || opts.Allowlist || opts.Expires != "") || *apps && len(pos) > 0 {
+		printOperationalErrorCode(*g, stderr, errors.New("usage: kyuu show [--apps | <id> [--ai] [--accept --expires <dur>] [--allowlist [--expires <dur>]]] [--json]"), app.ExitUsageError)
 		return app.ExitUsageError
 	}
 	applyHeadlessStdin(g)
 	if len(pos) == 0 {
-		if _, err := app.RunShowList(ctx, *g); err != nil {
+		var err error
+		if *apps {
+			_, err = app.RunShowApps(ctx, *g)
+		} else {
+			_, err = app.RunShowList(ctx, *g)
+		}
+		if err != nil {
 			code := exitCodeForErr(err)
 			printOperationalErrorCode(*g, stderr, err, code)
 			return code
@@ -959,6 +969,10 @@ func runTarpitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 		switch args[0] {
 		case "trace":
 			return runTarpitTraceCmd(ctx, g, args[1:], stdout, stderr)
+		case "learn":
+			return runTarpitLearnCmd(ctx, g, args[1:], stdout, stderr)
+		case "entries":
+			return runTarpitEntriesCmd(g, args[1:], stdout, stderr)
 		case "decoy-hashes":
 			return runTarpitDecoyHashesCmd(ctx, g, args[1:], stdout, stderr)
 		}
@@ -973,6 +987,8 @@ func runTarpitCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdo
 	fs.IntVar(&opts.PerIPRPM, "per-ip-rpm", 30, "Per-source-IP dynamic synthesis calls per minute")
 	fs.BoolVar(&opts.AllowUnisolatedDevTest, "allow-unisolated-dev-test", false, "Test-only bypass for container isolation preflight")
 	bindTarpitFakeConsoleFlags(fs, &opts.FakeConsole)
+	fs.StringVar(&opts.Like, "like", "", "File of kyuu tarpit learn: answer like that website")
+	fs.StringVar(&opts.ClientIPHeader, "client-ip-header", "", "Header in which the reverse proxy in front names the client")
 
 	pos, helpReq, err := parseInterspersedFlags(fs, args)
 	if err != nil {
@@ -1088,6 +1104,7 @@ Commands:
   ask "<query>"         Execute strictly read-only natural-language search over findings
   intel sync|status     Refresh OSV, CISA KEV, and FIRST EPSS intelligence or show its age
   ad check              Test connection and bind to configured Active Directory domains
+  backup                Write everything KYUU knows into one encrypted file, or restore it
   vault set|list|delete Store, list, or remove secrets referenced by *_vault_ref
   version               Print KYUU version
   help [command]        Show command usage reference
@@ -1173,12 +1190,15 @@ Flags:
 	case "show":
 		_, _ = fmt.Fprint(w, `Usage:
   kyuu show [--json]
+  kyuu show --apps [--json]
   kyuu show <id> [--ai] [--json]
                  [--accept --expires <dur|RFC3339>] [--allowlist [--expires <dur|RFC3339>]]
 
 Without an ID, lists the active findings of the last audit.
 
 Flags:
+  --apps                    List the applications of Entra ID that can sign in by themselves: who runs each one,
+                            its permissions, keys and last sign-in. The key to replace first comes first.
   --ai                      Expand optional AI explanation block (folded by default)
   --json                    Emit sanitized finding as JSON
   --accept                  Mark finding as accepted (requires --expires)
@@ -1307,6 +1327,8 @@ Flags:
 		_, _ = fmt.Fprint(w, enforceHelp)
 	case "abuse":
 		_, _ = fmt.Fprint(w, abuseHelp)
+	case "backup":
+		_, _ = fmt.Fprint(w, backupHelp)
 	case "waf":
 		printWAFTopicHelp(w)
 	case "capabilities":

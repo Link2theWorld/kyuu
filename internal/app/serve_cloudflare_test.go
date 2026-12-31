@@ -108,7 +108,9 @@ func TestConsoleCloudflareConnectSaveRemoveAndSecretBoundary(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{"data":null,"errors":[{"message":"not authorized"}]}`)
 					return
 				}
-				_, _ = fmt.Fprintf(w, `{"data":{"viewer":{"zones":[{"firewallEventsAdaptive":[{"rayName":"r1","clientIP":"203.0.113.7","clientCountryName":"DE","datetime":%q,"action":"block","source":"firewallManaged","clientRequestPath":"/wp-login.php?x=1","ruleId":"rule-1"}]}]}},"errors":null}`, now.Add(-10*time.Minute).Format(time.RFC3339))
+				_, _ = fmt.Fprintf(w, `{"data":{"viewer":{"zones":[{"firewallEventsAdaptive":[{"rayName":"r1","clientIP":"203.0.113.7","clientCountryName":"DE","datetime":%[1]q,"action":"block","source":"firewallManaged","clientRequestPath":"/wp-login.php?x=1","ruleId":"rule-1"},
+					{"rayName":"r2","clientIP":"203.0.113.8","clientCountryName":"KR","datetime":%[1]q,"action":"managed_challenge_bypassed","source":"firewallCustom","clientRequestPath":"/","ruleId":"rule-2"},
+					{"rayName":"r3","clientIP":"203.0.113.8","clientCountryName":"KR","datetime":%[1]q,"action":"managed_challenge_non_interactive_solved","source":"firewallCustom","clientRequestPath":"/","ruleId":"rule-2"}]}]}},"errors":null}`, now.Add(-10*time.Minute).Format(time.RFC3339)) // r2 and r3 passed
 			default:
 				w.WriteHeader(http.StatusNotFound)
 			}
@@ -235,7 +237,7 @@ func TestConsoleCloudflareConnectSaveRemoveAndSecretBoundary(t *testing.T) {
 	// Wait for the zone card to show up with the refreshed attack aggregate.
 	s.wait("cloudflare zone card", func() bool {
 		home, _ := s.fullHome()
-		return len(home.Cloudflare) == 1 && home.Cloudflare[0].Stopped24h == 1 && home.Cloudflare[0].ReadAt != ""
+		return len(home.Cloudflare) == 1 && home.Cloudflare[0].Stopped24h == 1 && len(home.Cloudflare[0].Countries) == 1 && home.Cloudflare[0].ReadAt != ""
 	})
 
 	// Check secret boundary across kyuu.yaml, API response, ledger and serve log.
@@ -301,10 +303,22 @@ func TestConsoleCloudflareConnectSaveRemoveAndSecretBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = st.Close()
+	pictures := filepath.Join(dir, ".kyuu", "pictures")
+	if err := os.Mkdir(pictures, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"example.org.jpg", "holiday.jpg"} {
+		if err := os.WriteFile(filepath.Join(pictures, name), []byte("picture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	code, body = s.postRaw("cloudflare/remove", dashboard.CloudflareRemoveRequest{})
 	if code != http.StatusOK {
 		t.Fatalf("remove after rollback = %d %s", code, body)
+	}
+	if left, err := filepath.Glob(filepath.Join(pictures, "*")); err != nil || len(left) != 1 || filepath.Base(left[0]) != "holiday.jpg" {
+		t.Fatalf("pictures after remove = %v %v", left, err)
 	}
 	s.openedAgain(3)
 

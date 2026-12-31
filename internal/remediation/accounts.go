@@ -20,6 +20,9 @@ var (
 	keyFile        = regexp.MustCompile(`^/[^'\\$[:cntrl:]]+$`)
 )
 
+// IsKeyFingerprint reports whether s is the fingerprint of an SSH key as ssh-keygen prints it.
+func IsKeyFingerprint(s string) bool { return keyFingerprint.MatchString(s) }
+
 // fileName is the name of an account inside the names of files. sudo ignores files with a dot in the name.
 func fileName(account string) string { return strings.ReplaceAll(account, ".", "_") }
 

@@ -87,6 +87,7 @@ const press = (dataset) => {
   return document.click({ target: button });
 };
 globalThis.location = { search: '?lang=en', hash };
+globalThis.history = { replaceState: (state, title, address) => { location.hash = address; } };
 globalThis.navigator ??= { language: 'en' };
 let turn;
 globalThis.addEventListener = (_, work) => { turn = work; };
@@ -185,7 +186,9 @@ for (const [name, address, shown, never] of [
   ['missed', '#overview',
     [t('heroMissedAny', { n: 6 }), 'web-2', t('w:login'), 'web-3', t('w:unreachable'), 'aws:prod', t('w:permission'), 'kyuu audit', '2/5', t('missed'), t('partly'), t('unreadOn', { n: 1 })],
     [t('heroSafe'), t('noAlerts'), t('scoreHigh')]],
-  ['missed', '#assets', ['2/5', t('w:login'), t('w:ports'), t('partly'), t('w:no_results'), t('u:firewall'), t('u:services'), 'GitHub', t('k:trust')], []],
+  ['missed', '#assets', [t('heroMissedAny', { n: 6 }), 'web-2', 'web-3', t('missed'), t('partly'), 'GitHub'], []],
+  ['missed', '#assets/web-2', [t('missed'), t('w:login')], [t('ok') + '<']],
+  ['missed', '#assets/web-1/unread', [t('u:firewall'), t('u:services')], []],
   ['missed', '#alerts', [t('partly')], [t('noAlerts')]],
   ['missed', '#protection', [t('uMissed', { hosts: 'db-1, new-1, web-2, web-3, ' + t('more', { n: 2 }) })], []],
   ['urgent', '#overview',
@@ -193,11 +196,13 @@ for (const [name, address, shown, never] of [
     [t('heroMissedAny', { n: 6 })]],
   ['urgent', '#assets', [t('missed') + ' · ' + t('w:login')], []],
   ['stopped', '#overview', [t('firstCheckFailed'), 'kyuu audit', t('notChecked'), '0/5'], [t('heroSafe'), t('noAlerts'), t('ok'), '/ 100']],
-  ['stopped', '#assets', ['0/5', t('w:no_results')], [t('ok')]],
+  ['stopped', '#assets', [t('w:no_results')], [t('ok')]],
   ['never', '#overview', [t('heroMissed', { n: 2 }), t('w:no_results'), 'kyuu audit', t('notChecked'), '0/2'], [t('heroSafe'), t('noAlerts'), t('ok'), t('seeWhy'), '/ 100']],
   ['unread', '#overview', [t('heroSafe'), t('unreadOn', { n: 1 })], [t('missed'), t('partly')]],
-  ['unread', '#assets', [t('unread'), t('u:firewall'), t('ok')], [t('missed'), 'intel sync']],
-  ['lookup', '#assets', [t('unread'), t('u:advisories'), t('lookUp'), 'kyuu intel sync --inventory'], [t('u:other')]],
+  ['unread', '#assets', [t('unread') + ' 1'], [t('missed')]],
+  ['unread', '#assets/web-1', [t('unread'), t('ok')], [t('missed')]],
+  ['unread', '#assets/web-1/unread', [t('u:firewall')], ['intel sync']],
+  ['lookup', '#assets/web-1/unread', [t('u:advisories'), t('lookUp'), 'kyuu intel sync --inventory'], [t('u:other')]],
 ]) {
   const text = await show(homes[name], address);
   for (const s of shown) assert.ok(text.includes(s), name + ' ' + address + ' lacks "' + s + '"');
@@ -265,13 +270,13 @@ const hash = '#overview';
 `+openPage+showPage+`
 const fine = { ...homes.unread, score: 95 };
 assert.ok((await show(fine, '#overview')).includes(t('scoreHigh')));
-assert.ok((await show(fine, '#protection')).includes('stroke="var(--good)"'));
+assert.ok((await show(fine, '#protection')).includes(t('scoreHigh')));
 const urgent = { ...fine, alerts: homes.urgent.alerts };
 assert.equal(urgent.alerts[0].u, 'now');
 const intruded = { ...fine, intrusions: [{ id: 'i1', count: 1, host: 'web-1', ip: '192.0.2.1', cc: '', at: '2026-06-01T10:00:00Z', decoy: 'dEnv', file: '.env', steps: [false, false, false, false] }] };
 for (const d of [urgent, intruded]) {
   assert.ok(!(await show(d, '#overview')).includes(t('scoreHigh')));
-  assert.ok(!(await show(d, '#protection')).includes('stroke="var(--good)"'));
+  assert.ok(!(await show(d, '#protection')).includes(t('scoreHigh')));
 }
 `)
 }
@@ -340,6 +345,71 @@ await chat.changed({ chat_id: 'B' });
 finish(chats[2]);
 await last;
 selected('C');
+`)
+}
+
+func TestSettingsReplyAfterReopeningSameForm(t *testing.T) {
+	runScript(t, `
+import assert from 'node:assert/strict';
+import { makeT } from './i18n.js';
+globalThis.location = { search: '' };
+const { createSettings } = await import('./settings.js');
+
+const box = {
+  addEventListener(name, listener) { this[name] = listener; },
+  set innerHTML(_) { this.form = { button: {}, why: {}, url: '' }; },
+  querySelector(selector) { return { '.btn': this.form.button, '[data-why]': this.form.why }[selector]; },
+  contains(form) { return form === this.form; },
+  showModal() { this.open = true; },
+  close() { this.open = false; this.onclose(); },
+};
+globalThis.FormData = class { constructor(form) { return [['url', form.url]]; } };
+const sent = [];
+const settings = createSettings(box, {
+  send: (path, body) => new Promise(resolve => sent.push({ path, body, resolve })),
+});
+const home = { upkeep: { passphrase: '' } };
+settings.bind(makeT('en'), home);
+const submit = () => box.submit({ target: box.form, preventDefault() {} });
+await settings.click('ping');
+box.form.url = 'https://first.example';
+const first = submit();
+box.close();
+await settings.click('ping');
+box.form.url = 'https://second.example';
+sent[0].resolve(home);
+await first;
+assert.equal(sent.length, 1);
+assert.equal(sent[0].body.url, 'https://first.example');
+assert.equal(box.open, true);
+assert.equal(box.form.url, 'https://second.example');
+
+const second = submit();
+assert.equal(sent[1].body.url, 'https://second.example');
+sent[1].resolve(home);
+await second;
+assert.equal(box.open, false);
+`)
+}
+
+// The forms share one dialog. What comes late for one of them must not touch the next.
+func TestLateAnswersLeaveTheNextDialogAlone(t *testing.T) {
+	runScript(t, `
+import assert from 'node:assert/strict';
+import { sameDialog, showDialog } from './dialog.js';
+const box = { showModal() { this.open = true; } };
+let closed = 0;
+showDialog(box, () => closed++);
+const first = sameDialog(box);
+assert.ok(first());
+box.open = false;
+assert.ok(!first(), 'a closed dialog still takes the answer');
+showDialog(box, () => closed++);
+box.onclose(); // of the first one
+assert.ok(!first() && sameDialog(box)() && closed === 0);
+box.open = false;
+box.onclose();
+assert.equal(closed, 1);
 `)
 }
 
@@ -421,12 +491,12 @@ chat.draft = 'second';
 await chat.send();
 const line = { textContent: '' };
 const find = () => ({ querySelector: () => line });
-const write = (at, text) => { chat.writes({ chat_id: 'c1', at, text }, find); while (tick) tick(); };
+const write = (after, text) => { chat.writes({ chat_id: 'c1', after, text }, find); while (tick) tick(); };
 
-write('10:00', 'text of the run that was stopped');
+write('1 10:00', 'text of the run that was stopped');
 assert.equal(line.textContent, '');
-write('10:02', 'an answer that breaks off');
-write('10:02', 'the second try');
+write('3 10:02', 'an answer that breaks off');
+write('3 10:02', 'the second try');
 assert.equal(line.textContent, 'the second try');
 `)
 }

@@ -21,6 +21,11 @@ type PageRule struct {
 	Seen  int `json:"seen,omitempty"`
 }
 
+// ToDecoy reports whether the action sends its source to the decoy site, see LocalWAFConfig.Decoy.
+func (r EnforcementRecord) ToDecoy() bool {
+	return r.Kind == "waf_rule" && r.Receipts["waf.action"] == "decoy"
+}
+
 // PageRule returns what the action does to a page, or nil for any other action.
 func (r EnforcementRecord) PageRule() *PageRule {
 	var rule struct {

@@ -1,6 +1,6 @@
 // Blocking: how the rules on the servers compare with the records, what a card says about an action, and the addresses
 // that KYUU does not block by itself.
-import { COPY_KEYS, fill } from './i18n.js';
+import { COPY_KEYS, fill, nameOf } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
 
@@ -40,6 +40,17 @@ const T = {
   'n:login': ['能不能登录服务器', 'logging in to the server', '서버 로그인', 'サーバーへのログイン'],
   'n:sites': ['网站', 'the sites', '사이트', 'サイト'],
   'n:logins': ['谁正登录着', 'who is logged in', '로그인 중인 사람', 'ログイン中の人'],
+
+  // A short block while a person decides
+  hold: ['先封 {n} 分钟再问', 'Block for {n} minutes, then ask', '{n}분 먼저 차단하고 확인', '{n} 分ブロックしてから確認'],
+  holdCost: ['看准的攻击先封，同时问你。认错的话，对方有一阵打不开网站。', 'Clear attacks are blocked while KYUU asks you. If it is wrong, that visitor cannot open the site for a while.', '확실한 공격은 먼저 차단하고 물어봅니다. 잘못 짚으면 그 방문자는 잠시 사이트를 열 수 없습니다.', '明らかな攻撃は先にブロックして確認します。誤りの場合、その訪問者はしばらくサイトを開けません。'],
+  on: ['开', 'On', '켬', 'オン'],
+  off: ['关', 'Off', '끔', 'オフ'],
+  held: ['已经先封着，{time}自动解除', 'Blocked for now. It lifts {time}', '우선 차단됨, {time} 자동 해제', '先にブロック中、{time}に自動解除'],
+  holding: ['等你决定时先封着', 'Blocked while you decide', '결정하는 동안 차단 중', '決定を待つ間ブロック中'],
+
+  // A client that sees the decoy site
+  decoyCost: ['认错的话，这位访客看到的是假内容，直到解除。', 'If it is wrong, that visitor sees made-up pages until it ends.', '잘못 짚으면 그 방문자는 해제될 때까지 가짜 내용을 봅니다.', '誤りの場合、その訪問者には解除まで偽の内容が表示されます。'],
 
   // Why an action was wrong
   'e:mistake': ['封错了，已撤回', 'Blocked by mistake, undone', '잘못 차단하여 되돌림', '誤ったブロックのため取り消し'],
@@ -114,6 +125,7 @@ const T = {
   'y:rule_ask': ['kyuu.yaml 里的规则要求先问你', 'A rule in kyuu.yaml asks you first', 'kyuu.yaml의 규칙에 따라 먼저 확인', 'kyuu.yaml のルールで先に確認します'],
 
   // Addresses that KYUU does not block by itself
+  ownersName: ['你的地址', 'Your addresses', '내 주소', 'あなたのアドレス'],
   yours: ['这些是你', 'These are you', '내 주소', 'あなたのアドレス'],
   asksFirst: ['要拦截这些地址，KYUU 会先问你', 'KYUU asks you before it blocks these addresses', '이 주소를 차단하기 전에 KYUU가 먼저 확인합니다', 'これらのアドレスをブロックする前に KYUU が確認します'],
   noneYours: ['还没有认出你的地址', 'None of your addresses is known yet', '아직 알아낸 내 주소가 없음', 'あなたのアドレスはまだ見つかっていません'],
@@ -147,7 +159,7 @@ const join = (list) => list.filter(Boolean).join(' · ').replace(/[。.] · /g, 
 export function comparison(t, { rules }, when) {
   const read = rules.filter((r) => r.read);
   const sum = (k) => read.reduce((n, r) => n + r[k], 0);
-  const rows = rules.filter((r) => !r.read || r.why || r.logins === 'old_script').map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${r.id}</b><span class="sub">${join([
+  const rows = rules.filter((r) => !r.read || r.why || r.logins === 'old_script').map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${nameOf(r.id)}</b><span class="sub">${join([
     r.read && r.differ && say(t, 'apart', { n: r.differ }),
     (r.why || r.logins === 'old_script') && failure(t, r.why || r.logins, r.id),
     !r.read && (r.at ? say(t, 'readLast', { time: when(r.at) }) : say(t, 'neverRead')),
@@ -207,16 +219,26 @@ export function lines(t, a, when) {
     ? join([say(t, a.state), unsettled(a) && a.failure && failure(t, a.failure, a.target_id)])
     : a.expires_at && t('lifts', { time: when(a.expires_at) });
   const skipped = (a.not_checked || []).map((n) => about(t, 'n', n)).join(t.at % 3 ? ', ' : '、');
-  return [state, because(t, a), skipped && say(t, 'skipped', { list: skipped })].filter(Boolean).map((x) => html`<small>${x}</small>`);
+  return [a.hold && say(t, 'holding'), state, because(t, a), skipped && say(t, 'skipped', { list: skipped })].filter(Boolean).map((x) => html`<small>${x}</small>`);
+}
+
+// Until when the source of a request is blocked already.
+export const held = (t, a, when) => a.held_until && say(t, 'held', { time: when(a.held_until) });
+// Whether KYUU blocks for a short time before it asks. Where it may not, kyuu.yaml has to say so.
+export function hold(t, { interactive, blocking: b }) {
+  if (b.mode !== 'approve_only' || !b.enabled || !b.hold && !b.hold_choice) return '';
+  const button = (v) => html`<button class="seg" data-hold="${v}" aria-pressed="${b.hold === (v === 'on')}"${interactive ? '' : ' disabled'}>${say(t, v)}</button>`;
+  return html`<div class="hold"><span><b>${say(t, 'hold', { n: b.hold_for })}</b><small class="muted">${say(t, 'holdCost')}</small></span><div class="segs">${['on', 'off'].map(button)}</div></div>`;
 }
 
 // What a rule about one page costs its visitors.
-export const cost = (t, a) => (a.page_rule ? [about(t, 'p', a.page_rule.engine, a.page_rule), a.page_rule.seen && say(t, 'p:seen', a.page_rule), say(t, 'p:lasts', a.page_rule)].filter(Boolean) : []);
+export const cost = (t, a) => (a.decoy ? [say(t, 'decoyCost')] : a.page_rule ? [about(t, 'p', a.page_rule.engine, a.page_rule), a.page_rule.seen && say(t, 'p:seen', a.page_rule), say(t, 'p:lasts', a.page_rule)].filter(Boolean) : []);
 
 // The addresses of a list.
 export const addresses = (t, a) => a.sources?.length > 1 && html`<details data-fold="${a.id} list"><summary>${say(t, 'showAll')}</summary><p>${a.sources.join(t.at % 3 ? ', ' : '、')}${a.count > a.sources.length ? html` ${t('more', { n: a.count - a.sources.length })}` : ''}</p></details>`;
 
 /* ---------- Addresses ---------- */
+export const ownersName = (t) => say(t, 'ownersName');
 const sign = (t, o) => about(t, 'h', o.how, { server: o.server });
 // A login that is open now has no last time, and an address added by hand was not seen.
 const seen = (t, o, when) => ['key', 'console', 'visitors'].includes(o.how) && say(t, 'lastSeen', { time: when(o.last) });
@@ -228,7 +250,7 @@ export function owners(t, d, head, when) {
   const visitors = all.filter((o) => o.how === 'visitors');
   const unread = rules.filter((r) => r.logins && r.logins !== 'old_script');
   return html`<section class="card c12">${head('person', say(t, 'yours'))}<p class="muted">${say(t, mine.length ? 'asksFirst' : 'noneYours')}</p>${list(mine, 'notMe')}
-    ${unread.length ? html`<ul class="rows">${unread.map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${r.id}</b><span class="sub">${failure(t, r.logins, r.id)}</span></span></li>`)}</ul>` : ''}
+    ${unread.length ? html`<ul class="rows">${unread.map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${nameOf(r.id)}</b><span class="sub">${failure(t, r.logins, r.id)}</span></span></li>`)}</ul>` : ''}
     ${visitors.length ? html`<h3 class="hint">${say(t, 'shared')}</h3>${list(visitors, 'takeOff')}` : ''}
     ${d.interactive ? html`<button class="btn small hint" data-owner="">${icon('plus', 18)}${say(t, 'addOne')}</button>` : ''}</section>`;
 }

@@ -38,6 +38,10 @@ func TestLive(t *testing.T) {
 		"index.php":        "<?php\n$id = $_GET['id'];\nmysqli_query($c, \"SELECT * FROM t WHERE id = $id\");\n",
 		"app.js":           "function f(db, id) {\n  db.query(`SELECT * FROM t WHERE id = ${id}`);\n}\n",
 		"main.go":          "package a\n\nimport \"crypto/tls\"\n\nvar c = &tls.Config{InsecureSkipVerify: true}\n",
+
+		"fine.go": "package a\n\nimport \"crypto/tls\"\n\nvar d = &tls.Config{InsecureSkipVerify: true, VerifyConnection: check}\n",
+		"fine.py": "from ruamel.yaml import YAML\nyaml = YAML()\nsettings = yaml.load(open('a.yml'))\n",
+		"fine.js": "app.post('/posts/:id', (req, res) => {\n  res.redirect('/posts/' + req.params.id);\n});\n",
 	} {
 		if err := os.MkdirAll(folder, 0o755); err != nil {
 			t.Fatal(err)
@@ -63,6 +67,10 @@ func TestLive(t *testing.T) {
 		if !strings.Contains(all, want) {
 			t.Errorf("no %q in\n%s", want, all)
 		}
+	}
+
+	if strings.Contains(all, "File:fine.") {
+		t.Errorf("a file without a mistake is reported:\n%s", all)
 	}
 
 	// A container that takes too long is gone afterwards.

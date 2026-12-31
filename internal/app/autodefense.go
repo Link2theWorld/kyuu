@@ -542,6 +542,11 @@ func NewAutoDefenseService(opts AutoDefenseServiceConfig) (*AutoDefenseService, 
 		}
 		opts.Policy.Mode = string(containment.Stricter(containmentModeFromAutoDefense(opts.Policy.Mode), mode))
 	}
+	own, err := ownAddressesOf(cfg, opts.Policy)
+	if err != nil {
+		return nil, err
+	}
+	opts.Policy.IgnoreCIDRs = own
 	ledger := opts.Ledger
 	if ledger == nil {
 		var err error
@@ -1474,14 +1479,7 @@ func RunWake(ctx context.Context, g GlobalOptions, opts WakeOptions) (*WakeComma
 		}
 		effCfg.LLM.APIKeyVaultRef = ephemeralDefendLLMKeyRef
 		if effCfg.LLM.Provider == "" || effCfg.LLM.Provider == "none" {
-			provider, defaultURL, defaultModel := inferEphemeralLLMDefaults(opts.LLMAPIKey)
-			effCfg.LLM.Provider = provider
-			if effCfg.LLM.BaseURL == "" {
-				effCfg.LLM.BaseURL = defaultURL
-			}
-			if effCfg.LLM.Model == "" {
-				effCfg.LLM.Model = defaultModel
-			}
+			effCfg.LLM.Provider = inferEphemeralLLMProvider(opts.LLMAPIKey)
 		}
 		effCfg.LLM.NoLLM = false
 	}

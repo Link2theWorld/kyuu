@@ -77,6 +77,21 @@ func persistenceSign(item PersistenceItem) string {
 	return commandSign(persistedCommand(item))
 }
 
+// agentLibraries are lines that agents for monitoring put into /etc/ld.so.preload, and the programs that run with them. No
+// package has these files.
+var agentLibraries = map[string][]string{
+	"/$LIB/libonion.so":        {"YDService", "YDEdr", "tat_agent", "barad_agent", "sgagent"}, // servers of Tencent Cloud
+	"/$LIB/liboneagentproc.so": {"oneagentwatchdog", "oneagentos"},                            // Dynatrace
+}
+
+// ofAgent reports whether an entry of /etc/ld.so.preload belongs to an agent that runs.
+func ofAgent(entry string, processes []ProcessRecord) bool {
+	programs := agentLibraries[strings.TrimSpace(entry)]
+	return slices.ContainsFunc(processes, func(p ProcessRecord) bool {
+		return slices.ContainsFunc(programs, func(name string) bool { return path.Base(p.ExePath) == name && inRootOnlyDir(p.ExePath) })
+	})
+}
+
 func isUnitLink(file string) bool {
 	return strings.HasSuffix(path.Dir(file), ".wants") || strings.HasSuffix(path.Dir(file), ".requires")
 }
@@ -95,7 +110,10 @@ var (
 	preloadRe     = regexp.MustCompile(`\bLD_PRELOAD=["']?([^\s"';]+)`)
 	sudoAliasRe   = regexp.MustCompile(`\balias\s+sudo=["']?\s*(\S*?)["']?(?:\s|$)`)
 	// realSudo are the first words of the aliases that people set for sudo itself.
-	realSudo     = stringSet("sudo", "/usr/bin/sudo", "doas", "command", "nocorrect", "noglob")
+	realSudo = stringSet("sudo", "/usr/bin/sudo", "doas", "command", "nocorrect", "noglob")
+	// portCheckRe matches how scripts wait for a port: they open it, and send nothing of worth.
+	portCheckRe  = regexp.MustCompile(`(?:\b(?:echo|true)|:|\bcat\s*<\s*/dev/null)\s*>\s*/dev/tcp/[^\s;|&)"']+|\b(?:ba)?sh\s+-c\s+["']?\s*<\s*/dev/tcp/[^\s;|&)"']+`)
+	localPortRe  = regexp.MustCompile(`/dev/(?:tcp|udp)/(?:localhost|127\.[0-9.]+|\[?::1\]?)/`)
 	commandEndRe = regexp.MustCompile("[;|&\n(){}`]+")
 	assignmentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
@@ -117,7 +135,7 @@ func commandSign(line string) string {
 		return signDownload
 	case encodedRe.MatchString(line):
 		return signEncoded
-	case remoteShellRe.MatchString(line):
+	case remoteShellRe.MatchString(localPortRe.ReplaceAllString(portCheckRe.ReplaceAllString(line, ""), "")):
 		return signRemoteShell
 	case temporaryRe.MatchString(line):
 		return signTemporary

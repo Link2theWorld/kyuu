@@ -241,14 +241,8 @@ Not tried: it has no commands: it names the setting, the file and the line.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | A service is connected to an unknown address, which its owner then puts into egress.malicious_ips | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
 | A shell that a page of a PHP website started is connected to an unknown address | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause | ✓ pause |
-| A service uses the bare address of a provider | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>1</sup> | no commands<sup>2</sup> | no commands<sup>2</sup> | no commands<sup>3</sup> | no commands<sup>4</sup> |
 | A service is connected to port 4444 of an unknown address | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft | ✓ nft |
 | A program in /var/tmp is connected to an unknown address | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft | ✓ pause+nft |
-
-1. updater is connected to 198.51.100.52:443. If you know this service, add 198.51.100.52:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.52 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
-2. updater is connected to 198.51.100.51:443. If you know this service, add 198.51.100.51:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.51 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
-3. updater is connected to 198.51.100.50:443. If you know this service, add 198.51.100.50:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.50 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
-4. updater is connected to 198.51.100.54:443. If you know this service, add 198.51.100.54:443 to egress.approved_endpoints in kyuu.yaml. If not, add 198.51.100.54 to egress.malicious_ips. Then run kyuu forensics capture again: for an address in the second list it has the commands that refuse it.
 
 ## A library that every program loads
 
@@ -317,6 +311,12 @@ Not tried: it has no commands: only the owner knows whether the program needs it
 `DFIR-17/move-database-log-out-of-web-root`
 
 Not tried: it has no commands: it names the setting, the file and the line.
+
+## Code in a payment page with a hidden address
+
+`DFIR-21/restore-page-from-release`
+
+Not tried: it has no commands: the file has to come from the release of the shop.
 
 ## Suspicious code in Open WebUI
 
@@ -587,6 +587,12 @@ Not tried: it is a change in the code of a program.
 | nginx package behind a proxy in the private network | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx | ✓ nginx |
 | nginx package behind Cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare | ✓ nginx_cloudflare |
 
+## Refuse scripts in a directory for uploads
+
+`PROXY-04/refuse-scripts-in-uploads`
+
+Not tried: it has no commands: it names the line for the settings and where it goes.
+
 ## Hide the description of an API
 
 `RECON-01/hide-api-description`
@@ -751,6 +757,6 @@ Not tried: it is a change in the code of a website.
 
 | Fixes | Why |
 | --- | --- |
-| `CLOUD-05/enforce-cloud-console-mfa`, `ORG-02/review-outside-collaborator`, `IDP-01/enforce-privileged-mfa`, `IDP-03/contain-password-spray`, `IDP-04/reset-account-after-spray`, `IDP-05/reset-service-principal`, `IDP-06/remove-added-credential` | The plans hold no commands. They name the page of the provider and what to do there. |
+| `CLOUD-05/enforce-cloud-console-mfa`, `ORG-02/review-outside-collaborator`, `IDP-01/enforce-privileged-mfa`, `IDP-03/contain-password-spray`, `IDP-04/reset-account-after-spray`, `IDP-05/reset-service-principal`, `IDP-06/remove-added-credential`, `IDP-07/replace-application-key` | The plans hold no commands. They name the page of the provider and what to do there. |
 | `WIN-02/enable-firewall-profile`, `WIN-05/require-rdp-nla`, `WIN-06/disable-smb1`, `WIN-07/enable-defender-realtime`, `WIN-08/restrict-autostart-acl` | The lab has no Windows. `internal/fixlab/windows.ps1` holds the checks, and the workflow `Fix lab for Windows` has not run yet. |
 | `AD/disable-stale-privileged`, `AD/renew-old-password`, `AD/password-required`, `AD/kerberoast-hardening`, `AD/require-preauth`, `AD/remove-unconstrained-delegation`, `AD/rotate-krbtgt`, `AD/machine-account-quota`, `AD/deploy-laps`, `AD/clear-admincount`, `AD/password-policy`, `AD/disable-reversible-encryption`, `AD/disable-des`, `AD/protected-users`, `AD/privileged-group-review` | The lab has no domain. The commands follow the reference of Microsoft. |

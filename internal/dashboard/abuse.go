@@ -59,6 +59,7 @@ type AbuseMailRequest struct {
 	Helo         string `json:"helo,omitempty"`          // name of this computer for direct
 	DKIMSelector string `json:"dkim_selector,omitempty"` // default "kyuu"
 	Passphrase   string `json:"passphrase,omitempty"`    // vault passphrase when needed
+	Lang         string `json:"lang,omitempty"`          // language of the page, for the test letter
 }
 
 // AbuseMailCheck is one part of a mail setup test.
@@ -91,6 +92,8 @@ type AbuseDesk interface {
 	Letter(core.AbuseReport) (string, error)
 	// TestMail checks mail settings without sending a letter. For direct mail it also creates the DKIM key if needed.
 	TestMail(ctx context.Context, req AbuseMailRequest) (AbuseMailTestResult, error)
+	// SendTestLetter sends one letter with these settings to the sender's own address.
+	SendTestLetter(ctx context.Context, req AbuseMailRequest) error
 	// SaveMail writes only the abuse section of kyuu.yaml and stores secrets in the vault.
 	SaveMail(ctx context.Context, req AbuseMailRequest) error
 }
@@ -271,7 +274,7 @@ func timestampOrNone(t time.Time) string {
 }
 
 // handleAPIAbuse serves GET /api/v1/abuse/{id}, POST /api/v1/abuse/prepare, /send, /{id}/done, /{id}/drop,
-// /mail/test and /mail/save.
+// /mail/test, /mail/letter and /mail/save.
 func (s *Server) handleAPIAbuse(w http.ResponseWriter, r *http.Request) {
 	what, verb, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/abuse/"), "/")
 	if s.cfg.Abuse == nil {
@@ -286,7 +289,7 @@ func (s *Server) handleAPIAbuse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := requestAuditActor(r)
-	if what == "mail" && (verb == "test" || verb == "save") {
+	if what == "mail" && (verb == "test" || verb == "save" || verb == "letter") {
 		s.handleAPIAbuseMail(w, r, verb, actor)
 		return
 	}
@@ -374,6 +377,14 @@ func (s *Server) handleAPIAbuseMail(w http.ResponseWriter, r *http.Request, verb
 			return
 		}
 		s.writeJSON(w, http.StatusOK, res)
+		return
+	}
+	if verb == "letter" {
+		if err := s.cfg.Abuse.SendTestLetter(r.Context(), req); err != nil {
+			s.writeCodedError(w, abuseErrorStatus(err), err)
+			return
+		}
+		s.writeJSON(w, http.StatusOK, map[string]bool{"sent": true})
 		return
 	}
 	if err := s.cfg.Abuse.SaveMail(r.Context(), req); err != nil {

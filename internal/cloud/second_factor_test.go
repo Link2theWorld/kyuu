@@ -68,6 +68,10 @@ func TestSignInWithoutSecondFactor(t *testing.T) {
 		"github does not say": {
 			provider: "github", answers: map[string]string{"/orgs/shop": "{}", "/orgs/shop/members?2fa_disabled": "403", "/orgs/shop/outside_collaborators?2fa_disabled": "403"},
 		},
+		"github, accounts of a company": {
+			provider: "github", answers: map[string]string{"/orgs/shop/members?all": `[{"login":"ann_shop"}]`, "/orgs/shop/members?admin": `[{"login":"ann_shop"}]`,
+				"/orgs/shop/members?2fa_disabled": `[{"login":"ann_shop"}]`, "/orgs/shop/outside_collaborators?2fa_disabled": `[]`},
+		},
 		"gitlab": {provider: "gitlab", want: []string{admin + "/web/ann", member + "/web/bo"}},
 		"gitlab requires it": {
 			provider: "gitlab", answers: map[string]string{"/groups/shop/web": `{"require_two_factor_authentication":true}`},
@@ -77,6 +81,12 @@ func TestSignInWithoutSecondFactor(t *testing.T) {
 		},
 		"gitlab does not say": {
 			provider: "gitlab", answers: map[string]string{"/groups/shop/web/members/all": `[{"id":1,"username":"ann","access_level":50,"state":"active"},{"id":2,"username":"bo","access_level":30,"state":"active"}]`},
+		},
+		"gitlab, tokens of projects and groups": {
+			provider: "gitlab", answers: map[string]string{
+				"/groups/shop/web/members/all": `[{"id":3,"username":"group_7_bot_0a1b2c3d","access_level":50,"state":"active","two_factor_enabled":false},{"id":4,"username":"deployer","access_level":40,"state":"active"}]`,
+				"/users/4":                     `{"id":4,"username":"deployer","bot":true,"two_factor_enabled":false}`,
+			},
 		},
 		"google": {provider: "google_workspace", want: []string{"CRITICAL Privileged IdP admin missing MFA · ann@example.com"}},
 		"entra":  {provider: "entra_id", want: []string{"CRITICAL Privileged IdP admin missing MFA · ann@example.com"}},

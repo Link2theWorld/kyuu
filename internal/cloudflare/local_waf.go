@@ -87,6 +87,7 @@ type LocalWAFConfig struct {
 	SnippetDir string // Dedicated drop-in directory (e.g. /etc/nginx/kyuu-waf.d)
 	ConfigPath string // Optional main config file passed to nginx -t -c / caddy validate --config
 	BinaryPath string // Optional allowlisted absolute binary path
+	Decoy      string // Address and port of the decoy site for WAFActionDecoy
 	Runner     LocalWAFRunner
 	Ledger     *security.Ledger
 	Clock      func() time.Time
@@ -199,6 +200,9 @@ func (d *LocalWAFDriver) CanRemove() bool {
 	return d != nil && d.binary != ""
 }
 
+// HasDecoy reports whether the proxy can send a client to the decoy site.
+func (d *LocalWAFDriver) HasDecoy() bool { return d.Enabled() && d.cfg.Decoy != "" }
+
 // Backend returns the resolved local WAF engine ("local_nginx" or "local_caddy").
 func (d *LocalWAFDriver) Backend() string {
 	if d == nil {
@@ -263,6 +267,9 @@ func (d *LocalWAFDriver) UpsertRule(ctx context.Context, spec WAFRuleSpec, guard
 	expr, err := CompileCloudflareExpression(norm)
 	if err != nil {
 		return WAFAppliedRule{}, err
+	}
+	if norm.Decoy = d.cfg.Decoy; norm.Action == WAFActionDecoy && norm.Decoy == "" {
+		return WAFAppliedRule{}, fmt.Errorf("%w: enforcement.local_waf.decoy is not set", ErrInvalidWAFRuleSpec)
 	}
 
 	now := d.clock().UTC()

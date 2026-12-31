@@ -302,6 +302,7 @@ const (
 	headerImplantToken     = "X-Implant-Token" // CyberStrikeAI beacon
 	headerCyberStrike      = "X-CyberStrike-*" // CyberStrike header family
 	headerCyberStrikeStart = "x-cyberstrike-"
+	headerCairnWorker      = "X-Cairn-Worker" // Cairn, as reported by others
 )
 
 func matchOffensiveHeaders(h http.Header) (offensive string, sessionToken bool) {
@@ -316,6 +317,8 @@ func matchOffensiveHeaders(h http.Header) (offensive string, sessionToken bool) 
 			match = headerARTXKey
 		case name == "x-implant-token":
 			match = headerImplantToken
+		case name == "x-cairn-worker":
+			match = headerCairnWorker
 		case strings.HasPrefix(name, headerCyberStrikeStart):
 			match = headerCyberStrike
 		case name == "x-session-token":

@@ -119,6 +119,9 @@ type EngineConfig struct {
 	// this process; tokens minted before a restart are then not recognized.
 	Seed string
 
+	// Look makes the answers resemble those of a website, see LearnLook.
+	Look *Look
+
 	// FakeConsole configures the optional console behind the sign-in lure (default off).
 	FakeConsole core.TarpitFakeConsoleConfig
 
@@ -173,6 +176,10 @@ type EngineConfig struct {
 	// TrustProxyHeaders allows reading X-Forwarded-For / X-Real-IP ONLY when running behind a trusted local reverse proxy.
 	// Defaults strictly to false so direct attackers cannot spoof X-Forwarded-For to bypass per-IP rate limiting.
 	TrustProxyHeaders bool
+
+	// ClientIPHeader is the header in which the reverse proxy in front names the client. The proxy has to set it on every
+	// request. Its last address counts: a client can send the header too, and a proxy that keeps that adds its own behind it.
+	ClientIPHeader string
 
 	// Clock optionally injects deterministic UTC timestamps for unit testing.
 	Clock func() time.Time
@@ -271,6 +278,7 @@ func NewEngine(cfg EngineConfig) (*Engine, error) {
 		cfg.Seed = RandomSeed()
 	}
 	templates := NewTemplateCatalog(cfg.Seed)
+	templates.wear(cfg.Look)
 	console, err := newFakeConsole(cfg.FakeConsole, cfg.DecoyCredentialSHA256, templates)
 	if err != nil {
 		return nil, err
@@ -307,6 +315,9 @@ func (e *Engine) nowUTC() time.Time {
 func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	now := e.nowUTC()
 	sourceIP := extractClientIP(r, e.cfg.TrustProxyHeaders)
+	if ip := lastAddress(r.Header, e.cfg.ClientIPHeader); ip != "" {
+		sourceIP = ip
+	}
 
 	var rawBodyBytes []byte
 	if r.Body != nil {
@@ -387,10 +398,15 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Passive hardened response headers (zero redirects, zero external script loads, zero active callbacks).
 	// The set follows the framework this deployment presents; HTML pages carry their own Content-Security-Policy.
-	for _, h := range e.templates.site.fw.headers {
-		w.Header().Set(h.k, fmt.Sprint(h.v))
+	look := e.templates.look
+	if look == nil {
+		for _, h := range e.templates.site.fw.headers {
+			w.Header().Set(h.k, fmt.Sprint(h.v))
+		}
 	}
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if look == nil {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+	}
 	w.Header().Set("Cache-Control", e.templates.site.cacheControl)
 	for hk, hv := range resp.Headers {
 		lowerHK := strings.ToLower(strings.TrimSpace(hk))
@@ -404,6 +420,10 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		contentType = "application/json; charset=utf-8"
 	}
 	w.Header().Set("Content-Type", contentType)
+	if look != nil {
+		look.dress(w.Header(), r, resp.sessionCookie != nil)
+		w.Header().Set("Cache-Control", "no-store") // no cache in front may give these pages to other visitors
+	}
 	if resp.sessionCookie != nil {
 		http.SetCookie(w, resp.sessionCookie)
 	}
@@ -1046,6 +1066,19 @@ func hashSensitiveJSONMap(in map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// lastAddress returns the last address in the header, or "".
+func lastAddress(h http.Header, name string) string {
+	values := h.Values(name)
+	if name == "" || len(values) == 0 {
+		return ""
+	}
+	last := values[len(values)-1]
+	if ip := net.ParseIP(strings.TrimSpace(last[strings.LastIndexByte(last, ',')+1:])); ip != nil {
+		return ip.String()
+	}
+	return ""
 }
 
 func extractClientIP(r *http.Request, trustProxy bool) string {

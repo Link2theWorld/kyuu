@@ -1,15 +1,15 @@
-// What the screens of /levels share: language, progress, houses, people, day and night.
-import { LEVELS, PROBLEMS, HOSTS } from './levels.js';
+// What the screens of /levels share: language, progress, pictures and movement.
+import { NIGHTS } from './nights.js';
 import { TEXT } from './copy.js';
 import { makeT } from '../i18n.js';
 import { html, put } from '../html.js';
-import { icon, mark } from '../icons.js';
 import { firstLang, firstTheme, saved } from '../page.js';
 
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 export const still = matchMedia('(prefers-reduced-motion: reduce)');
-export const wait = (ms) => new Promise((r) => { setTimeout(r, still.matches ? Math.min(ms, 200) : ms); });
+export const wait = (ms) => new Promise((r) => { setTimeout(r, still.matches ? Math.min(ms, 60) : ms); });
+export const mix = (list) => list.map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
 
 export const ui = { lang: firstLang(), theme: firstTheme(), menu: null, offline: false };
 export let t = makeT(ui.lang);
@@ -24,106 +24,108 @@ export const tx = (text, vars) => {
     line.split(/\{(\w+)\}/).map((s, i) => (i % 2 ? vars[s] : s.replace(/(^|\d) (?=[\u3040-\u9fff])/g, '$1\u00a0'))));
   return lines.length > 1 ? lines.map((line) => html`<span class="line">${line}</span>`) : lines[0];
 };
+export const plain = (text, vars) => tx(text, vars).join('');
 
 /* ---------- Progress, kept in the browser ---------- */
-// best: hearts left per level, and for the own server how it ended: done or clean. own: the problem chosen there.
-export const save = { best: {} };
+// stars: 1 to 3 for every stop that is done. missed: questions with a wrong answer. home: how the own server
+// ended, done or clean. own: the problem chosen there. patrol.day: the last day with a chest.
+const EMPTY = { v: 2, stars: {}, feathers: 0, cards: [], hats: [], hat: '', missed: [], patrol: { best: 0, day: '' }, home: '' };
+export const save = structuredClone(EMPTY);
 try {
-  const { best, own } = JSON.parse(saved('kyuuLevels'));
-  Object.assign(save, { best: { ...best }, own });
+  const old = JSON.parse(saved('kyuuLevels'));
+  // The first game had five levels of its own. Only the own server goes on.
+  if (old.v === EMPTY.v) Object.assign(save, old);
+  else save.own = old.own;
 } catch {
   // Nothing is kept yet.
 }
 export const keep = () => saved('kyuuLevels', JSON.stringify(save));
+export const forget = () => Object.assign(save, structuredClone(EMPTY));
 
-// Changes with every screen, so an animation of the screen before stops.
+// Four stops a night: two lessons, a chest and the showdown.
+export const STOPS = NIGHTS.flatMap((night) => ['1', '2', 'c', 'b'].map((kind) => ({ id: `${night.n}-${kind}`, night, kind })));
+export const nextStop = () => STOPS.find((s) => !save.stars[s.id]);
+// A chest opens once.
+export const isOpen = (stop) => Boolean(stop && (save.stars[stop.id] ? stop.kind !== 'c' : stop === nextStop()));
+export const held = (night) => Boolean(save.stars[`${night.n}-b`]);
+export const nights = () => NIGHTS.filter(held).length;
+
+// Changes with every screen, so work of the screen before stops.
 export let run = 0;
 export const newRun = () => { run += 1; };
 
-// The KYUU bird: colour rises in it, one part per level and one for the own server.
-export const OWN = LEVELS.length + 1;
-export const cleared = () => LEVELS.filter((l) => save.best[l.n]).length;
-export const parts = () => cleared() + (save.best[OWN] ? 1 : 0);
-export const bird = () => html`<span class="bird" role="img" aria-label="${tx(TEXT.progress, { n: parts(), m: OWN })}">${mark(116)}${mark(116)}</span>`;
-export const fill = (el, n) => el.style.setProperty('--fill', n ? 8.6 + (82.8 * n) / OWN : 0);
+/* ---------- Pictures ---------- */
+const file = (name) => `/assets/levels/art/${name}.webp`;
+export const art = (name, cls = '') => html`<img class="${cls}" src="${file(name)}" alt="" draggable="false">`;
+// Three of the pictures of the answers are people of the town.
+const PEOPLE = { bird: 'bird', coon: 'coon-laugh' };
+export const thing = (name, cls = 'toy') => art(PEOPLE[name] || name, cls);
+export const bird = (pose = 'bird', cls = '') =>
+  html`<span class="bird ${cls}">${art(pose)}${save.hat ? art(`hat-${save.hat}`, `hat ${save.hat}`) : ''}</span>`;
+export const pose = (el, name) => { $('img', el).src = file(name); };
+export const preload = (names) => { if (globalThis.Image) for (const n of names) new Image().src = file(n); };
 
-export const hearts = (n, size = 22) =>
-  html`<span class="hearts" role="img" aria-label="${tx(TEXT.hearts, { n })}">${[1, 2, 3].map((i) => html`<i class="${i <= n ? 'on' : ''}">${icon('heart', size, 2)}</i>`)}</span>`;
-
-/* ---------- Scene ---------- */
-export const roof = (h) => html`<svg class="roof" viewBox="0 0 100 ${h}" preserveAspectRatio="none" aria-hidden="true"><path d="M5 ${h - 3}L50 4L95 ${h - 3}Z"/></svg>`;
-// The windows of a house are its problems. lit: all of them shine and none can be picked.
-const house = (id, lit, fixed) => {
-  const list = PROBLEMS.filter((p) => p.host === id);
-  const wins = Array.from({ length: Math.max(6, list.length + (list.length % 2)) }, (_, i) => {
-    const p = list[i];
-    if (!p || fixed.includes(p.id)) return html`<span class="win"></span>`;
-    return lit ? html`<span class="win lit">${icon(p.icon, 22)}</span>` : html`<button class="win" data-p="${p.id}" disabled aria-label="${tx(p.t)}">${icon(p.icon, 22)}</button>`;
-  });
-  return html`<div class="home" data-host="${id}">${roof(30)}<div class="walls"><div class="wins">${wins}</div><b class="mono">${id}</b><div class="tiny" aria-hidden="true">${Array.from({ length: HOSTS[id] }, () => html`<i></i>`)}</div></div></div>`;
-};
-export const town = (lit, fixed = []) => html`<div class="town">${Object.keys(HOSTS).map((h) => house(h, lit, fixed))}</div>`;
-export const frame = (l, scene) => {
-  put($('#page'), html`<div class="lv-head"><h1>${tx(TEXT.level, { n: l.n })}<span>${tx(l.name)}</span></h1><p>${tx(l.goal)}</p><div id="hearts">${hearts(3)}</div></div>
-    <div class="play"><div class="scene">${scene}<div class="ground road" id="road"></div></div><div class="panel" id="panel" tabindex="-1" aria-live="polite"></div></div>`);
-};
-// Writes the panel. The focus stays in it, on the same button when there is one.
-export const say = (view) => {
-  const panel = $('#panel');
-  const at = document.activeElement;
-  const act = panel.contains(at) && (at.dataset.act || ' ');
-  put(panel, view);
-  if (act) ($(`[data-act="${act}"]:enabled`, panel) || $('button:enabled', panel) || panel).focus({ preventScroll: true });
-  panel.scrollIntoView({ block: 'nearest', behavior: still.matches ? 'auto' : 'smooth' }); // On a phone the panel can start below the fold.
-  if (!still.matches) panel.animate([{ opacity: .3 }, { opacity: 1 }], { duration: 160 });
-};
+export const starRow = (n) =>
+  html`<span class="stars" role="img" aria-label="${tx(TEXT.stars, { n })}">${[1, 2, 3].map((i) => html`<i class="${i <= n ? 'on' : ''}">${art('star')}</i>`)}</span>`;
+export const purse = (n = save.feathers) => html`<span class="purse" id="purse" role="img" aria-label="${tx(TEXT.feathers, { n })}">${art('feather')}<b class="num">${n}</b></span>`;
 export const note = (text, calm) => html`<p class="reply${calm ? ' calm' : ''}">${text}</p>`;
-// Out of hearts. The button begins the level again.
-export const fail = (title, why) => say(html`<h2>${title}</h2><p>${why}</p><button class="btn" data-again>${tx(TEXT.again)}</button>`);
-export const setHearts = (n) => put($('#hearts'), hearts(n));
-export const shake = (el) => {
-  if (!still.matches) el.animate([0, -7, 6, -4, 3, 0].map((x) => ({ transform: `translateX(${x}px)` })), { duration: 340 });
-};
 
-/* ---------- People on the road ---------- */
-export const FACE = { bad: 'thief', good: 'guest', staff: 'person', who: 'person' };
-const NAME = { bad: () => t('attacker'), good: () => tx(TEXT.guest), staff: () => tx(TEXT.colleague), who: () => '', kyuu: () => 'KYUU' };
-export const become = (el, kind, name = NAME[kind]()) => {
-  el.className = `walker ${kind}`;
-  put(el, html`<i>${FACE[kind] ? icon(FACE[kind], 28) : mark(34)}</i><small>${name}</small>`);
-};
-export const person = (kind, tag = 'span', name) => {
-  const el = document.createElement(tag);
-  become(el, kind, name);
-  $('#road').append(el);
+/* ---------- Movement ---------- */
+const go = (el, frames, options) => (still.matches || !el?.animate ? null : el.animate(frames, options));
+export const shake = (el) => go(el, [0, -9, 8, -6, 4, 0].map((x) => ({ transform: `translateX(${x}px)` })), { duration: 360 });
+export const hop = (el, high = 26) => go(el, [{ transform: 'translateY(0) scale(1, 1)' }, { transform: 'translateY(0) scale(1.08, .9)', offset: .18 }, { transform: `translateY(-${high}px) scale(.96, 1.06)`, offset: .5 }, { transform: 'translateY(0) scale(1.06, .94)', offset: .82 }, { transform: 'translateY(0) scale(1, 1)' }], { duration: 480, easing: 'ease-out' });
+export const pop = (el) => go(el, [1, 1.28, .94, 1].map((s) => ({ transform: `scale(${s})` })), { duration: 340, easing: 'ease-out' });
+
+const flying = (view, at) => {
+  const el = document.createElement('i');
+  el.className = 'flying';
+  put(el, view);
+  el.style.left = `${at.x}px`;
+  el.style.top = `${at.y}px`;
+  document.body.append(el);
   return el;
 };
-export const spot = (target) => {
-  const a = $('#road').getBoundingClientRect();
-  const b = target.getBoundingClientRect();
-  return b.left + b.width / 2 - a.left - 26;
+const middle = (el) => {
+  const r = el.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 };
-const move = async (el, to, ms = 380) => {
-  const from = el.dataset.at || 'translateX(-90px)';
-  el.dataset.at = to;
-  el.classList.add('walk');
-  const a = el.animate([{ transform: from }, { transform: to }], { duration: still.matches ? 1 : ms, easing: 'cubic-bezier(.4,0,.3,1)', fill: 'forwards' });
-  await a.finished;
-  el.style.transform = to;
-  a.cancel();
-  el.classList.remove('walk');
-};
-export const goTo = (el, x, ms) => move(el, `translateX(${x}px)`, ms);
-export const enter = async (el, x) => { await move(el, `translate(${x}px, -92px) scale(.5)`, 300); el.classList.add('gone'); };
-export const flee = async (el) => { el.classList.add('gone'); await goTo(el, -90, 420); };
-
-/* ---------- Day and night ---------- */
-export const sky = (night) => {
-  document.body.toggleAttribute('data-night', night);
-  const theme = night ? 'dark' : ui.theme;
-  const root = document.documentElement;
-  if (root.dataset.theme === theme) return;
-  const set = () => { root.dataset.theme = theme; };
-  if (document.startViewTransition && !still.matches) document.startViewTransition(set);
-  else set();
-};
+// Feathers fly from an element to the purse, and its number counts up.
+export function pay(from, count, total) {
+  const purseEl = $('#purse');
+  const show = () => { if (purseEl) $('b', purseEl).textContent = total; };
+  if (!purseEl || !from || still.matches) return show();
+  const [a, b] = [middle(from), middle(purseEl)];
+  for (let i = 0; i < Math.min(count, 8); i++) {
+    const el = flying(art('feather'), a);
+    const side = (Math.random() - .5) * 120;
+    const flight = el.animate([
+      { transform: 'translate(-50%, -50%) scale(.3) rotate(0deg)', opacity: 0 },
+      { transform: `translate(calc(-50% + ${side}px), calc(-50% - 60px)) scale(1) rotate(${side / 3}deg)`, opacity: 1, offset: .35 },
+      { transform: `translate(calc(-50% + ${b.x - a.x}px), calc(-50% + ${b.y - a.y}px)) scale(.5) rotate(60deg)`, opacity: 1 },
+    ], { duration: 720, delay: i * 70, easing: 'cubic-bezier(.4, 0, .3, 1)', fill: 'both' });
+    flight.onfinish = () => {
+      el.remove();
+      show();
+      pop(purseEl);
+    };
+  }
+  return undefined;
+}
+// Ribbons in the colours of the logo rain down once.
+export function ribbons(from) {
+  if (still.matches || !from) return;
+  const a = middle(from);
+  for (let i = 0; i < 34; i++) {
+    const el = flying('', a);
+    el.classList.add('strip', `s${i % 4}`);
+    const angle = -Math.PI / 2 + (Math.random() - .5) * 2.4;
+    const far = 140 + Math.random() * 240;
+    const x = Math.cos(angle) * far;
+    const y = Math.sin(angle) * far;
+    el.animate([
+      { transform: 'translate(-50%, -50%) rotate(0deg)', opacity: 1 },
+      { transform: `translate(${x}px, ${y}px) rotate(${Math.random() * 360}deg)`, opacity: 1, offset: .35, easing: 'ease-in' },
+      { transform: `translate(${x * 1.25}px, ${y + 460}px) rotate(${Math.random() * 900}deg)`, opacity: 0 },
+    ], { duration: 1500 + Math.random() * 900, easing: 'cubic-bezier(.1, .8, .3, 1)', fill: 'both' }).onfinish = () => el.remove();
+  }
+}

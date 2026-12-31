@@ -54,12 +54,28 @@ type LocalWAFConfig struct {
 	SnippetDir string `json:"snippet_dir,omitempty" yaml:"snippet_dir,omitempty"` // dedicated KYUU-managed drop-in dir
 	ConfigPath string `json:"config_path,omitempty" yaml:"config_path,omitempty"` // optional main config for syntax validation
 	BinaryPath string `json:"binary_path,omitempty" yaml:"binary_path,omitempty"` // optional allowlisted absolute binary path
+	// Decoy is where `kyuu tarpit` listens, such as 127.0.0.1:18080. With it, whoever attacks a website behind this proxy gets
+	// the decoy site in place of a block. Cost: a visitor whom KYUU takes for an attacker sees made-up pages until the rule
+	// ends, and the decoy has to run beside the website. Caddy also needs the named route kyuu_decoy.
+	Decoy string `json:"decoy,omitempty" yaml:"decoy,omitempty"`
+}
+
+// DefaultDecoyAddress is where deploy/tarpit/docker-compose.isolated.yml puts the decoy site.
+const DefaultDecoyAddress = "127.0.0.1:18080"
+
+// checkDecoyAddress accepts this machine and private networks only: the requests of a client go there.
+func checkDecoyAddress(raw string) error {
+	at, err := netip.ParseAddrPort(raw)
+	if err != nil || at.Port() == 0 || !at.Addr().IsLoopback() && !at.Addr().IsPrivate() {
+		return fmt.Errorf("core: enforcement.local_waf.decoy %q must be a port of this machine or of a private network, such as %s", raw, DefaultDecoyAddress)
+	}
+	return nil
 }
 
 // Configured reports whether local_waf has any field set.
 func (l LocalWAFConfig) Configured() bool {
 	return l.Enabled || strings.TrimSpace(l.Engine) != "" || strings.TrimSpace(l.SnippetDir) != "" ||
-		strings.TrimSpace(l.ConfigPath) != "" || strings.TrimSpace(l.BinaryPath) != ""
+		strings.TrimSpace(l.ConfigPath) != "" || strings.TrimSpace(l.BinaryPath) != "" || l.Decoy != ""
 }
 
 // Validate checks local reverse-proxy WAF settings.
@@ -74,6 +90,11 @@ func (l LocalWAFConfig) Validate() error {
 	}
 	if l.Enabled && strings.TrimSpace(l.SnippetDir) == "" {
 		return errors.New("core: enforcement.local_waf.snippet_dir is required when local_waf is enabled")
+	}
+	if l.Decoy != "" {
+		if err := checkDecoyAddress(l.Decoy); err != nil {
+			return err
+		}
 	}
 	for label, p := range map[string]string{
 		"snippet_dir": l.SnippetDir,
@@ -102,6 +123,25 @@ type EnforcementConfig struct {
 	ApprovalTTL string             `json:"approval_ttl,omitempty" yaml:"approval_ttl,omitempty"`
 	AIApps      []EnforcementAIApp `json:"ai_apps,omitempty" yaml:"ai_apps,omitempty"`
 	LocalWAF    LocalWAFConfig     `json:"local_waf,omitempty" yaml:"local_waf,omitempty"`
+	// Hold, such as 15m, lets KYUU block an attacker at once for this long while it asks, in the mode approve_only. Empty
+	// means that it only asks. Cost: a visitor whom KYUU takes for an attacker stays outside until then.
+	Hold string `json:"hold,omitempty" yaml:"hold,omitempty"`
+}
+
+// DefaultEnforcementHold is how long a hold lasts that a person switched on in the console.
+const DefaultEnforcementHold = 15 * time.Minute
+
+// EffectiveHold returns how long KYUU blocks an attacker while it asks, or zero.
+func (e EnforcementConfig) EffectiveHold() (time.Duration, error) {
+	raw := strings.TrimSpace(e.Hold)
+	if raw == "" || raw == "off" {
+		return 0, nil
+	}
+	d, err := ParseEnforcementDuration(raw)
+	if err != nil || d < 5*time.Minute || d > time.Hour {
+		return 0, fmt.Errorf("core: enforcement.hold %q must be from 5m to 1h, or off", raw)
+	}
+	return d.Truncate(time.Minute), nil
 }
 
 // EnforcementRules are operator overrides of the default judgement. Deny always wins, then ask, then allow.
@@ -126,7 +166,7 @@ type EnforcementAIApp struct {
 func (e EnforcementConfig) Configured() bool {
 	return strings.TrimSpace(e.Mode) != "" || len(e.Rules.Allow)+len(e.Rules.Ask)+len(e.Rules.Deny) > 0 ||
 		len(e.AllowCIDRs) > 0 || strings.TrimSpace(e.DefaultTTL) != "" || strings.TrimSpace(e.MaxTTL) != "" ||
-		strings.TrimSpace(e.ApprovalTTL) != "" || len(e.AIApps) > 0 || e.LocalWAF.Configured()
+		strings.TrimSpace(e.ApprovalTTL) != "" || len(e.AIApps) > 0 || e.LocalWAF.Configured() || strings.TrimSpace(e.Hold) != ""
 }
 
 // EffectiveMode returns the normalized mode. KYUU acts by itself only where the configuration says auto.
@@ -283,6 +323,9 @@ func (e EnforcementConfig) Validate() error {
 	if _, err := e.ParsedAllowCIDRs(); err != nil {
 		return err
 	}
+	if _, err := e.EffectiveHold(); err != nil {
+		return err
+	}
 	for group, rules := range map[string][]string{"allow": e.Rules.Allow, "ask": e.Rules.Ask, "deny": e.Rules.Deny} {
 		for i, r := range rules {
 			if err := ValidateEnforcementRule(r); err != nil {
@@ -381,6 +424,10 @@ type EnforcementRecord struct {
 	Auto bool `json:"auto,omitempty"`
 	// Ended is why the action is over, as in Undo.Why.
 	Ended string `json:"ended,omitempty"`
+	// Hold is set for a short block that KYUU makes while it asks. It is the ID of the request.
+	Hold string `json:"hold,omitempty"`
+	// HeldUntil is set on that request: its source is blocked until then, or until a person answers.
+	HeldUntil *time.Time `json:"held_until,omitempty"`
 }
 
 // Why an action that was wrong is over.
@@ -509,7 +556,10 @@ type EnforcementNotice struct {
 	Count    int      `json:"count,omitempty"`
 	Auto     bool     `json:"auto,omitempty"` // KYUU did it without a person
 	// Page is set for a rule about a page and all its visitors.
-	Page *PageRule `json:"page,omitempty"`
+	Page  *PageRule `json:"page,omitempty"`
+	Decoy bool      `json:"decoy,omitempty"` // the source sees the decoy site in place of the website
+	// HeldUntil is until when KYUU blocks the source, or all of the sources, while it waits for the answer.
+	HeldUntil *time.Time `json:"held_until,omitempty"`
 }
 
 // MaxNoticeSubjects is how many a notice names.
@@ -525,6 +575,12 @@ func JoinNotices(ns []EnforcementNotice) EnforcementNotice {
 	out.ActionID, out.Owner, out.ExpiresAt, out.Subjects = "", nil, nil, nil
 	seen, unnamed := make(map[string]bool), 0
 	for _, n := range ns {
+		out.Decoy = out.Decoy && n.Decoy
+		if n.HeldUntil == nil || out.HeldUntil == nil {
+			out.HeldUntil = nil // the message is about all of them
+		} else if n.HeldUntil.Before(*out.HeldUntil) {
+			out.HeldUntil = n.HeldUntil
+		}
 		names := []string{n.Subject}
 		if n.Kind == "block_sources" {
 			names = n.Subjects

@@ -69,6 +69,11 @@ type tokenPattern struct {
 var (
 	pemBeginPattern = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*)PRIVATE KEY-----`)
 	pemEndPattern   = regexp.MustCompile(`-----END ([A-Z0-9 ]*)PRIVATE KEY-----`)
+	// pemText and pemLine match the text of a key behind its header, and on a line of its own.
+	pemText = regexp.MustCompile(`PRIVATE KEY-----.*[A-Za-z0-9+/=]{32}`)
+	pemLine = regexp.MustCompile("^[\"'`+>\\s-]*[A-Za-z0-9+/=]{32,}(?:\\\\[nr])*[\"'`+,;)\\\\\\s]*$")
+	// pemBody matches what the lines between the header and the end can be, in quotes or with other signs around them.
+	pemBody = regexp.MustCompile(`^\W*(?:[A-Za-z0-9+/]*={0,2}(?:\\[nr])*|(?:Proc-Type|DEK-Info): .*)\W*$`)
 
 	dbConnURIPattern = regexp.MustCompile(`(?i)\b((?:postgres|postgresql|mysql|mariadb|mongodb|mongodb\+srv|redis|rediss|amqp|amqps)://([^/\s:@'"` + "`" + `]+):([^@\s/'"` + "`" + `]+)@[^\s'"` + "`" + `]+)`)
 
@@ -110,8 +115,13 @@ var (
 
 	// translations matches the files with the texts of an application in other languages.
 	translations = regexp.MustCompile(`(?i)(^|/)((locales?|i18n|l10n|langs?|languages?|translations?|intl|[^/]+\.lproj)/|messages/[a-z]{2}([-_][a-z]{2,4})?\.json$)`)
+	// sampleURI matches an address whose host or port is still to be filled in.
+	sampleURI = regexp.MustCompile(`@(?:(?i:host|hostname|server|your[-_][^:/]*)|[<{\[][^:/]*)(?:[:/]|$)|:(?i:port|dbport|db_port)(?:/|$)|:(?:PASSWORD|PASSWD|PASS|PWD)@`)
 	// sampleValue matches what a sample file has in place of a secret.
 	sampleValue = regexp.MustCompile(`(?i)^(your[-_ ].*|.*[-_ ]here|x+)$`)
+
+	// exampleToken matches the keys of documents: ghp_xxxxxxxx, AKIAIOSFODNN7EXAMPLE.
+	exampleToken = regexp.MustCompile(`(?i:x{8})|EXAMPLE(?:KEY)?$`)
 
 	secretNameEnd = regexp.MustCompile(`(?i)(passw(or)?d|passphrase|secret|token|key)s?$`)
 	secretWord    = regexp.MustCompile(`(?i)\b(passw(or)?d|passphrase|secret|token|key)s?\b`)
@@ -195,41 +205,45 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 	}
 
 	lines := strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n")
-	var python []pythonLine
-	if strings.EqualFold(filepath.Ext(location), ".py") {
-		python = splitPython(lines)
-	}
+	source := sourceFile{language: languageOf(location), lines: lines}
 	texts := translations.MatchString(location)
+	yaml := strings.HasSuffix(location, ".yml") || strings.HasSuffix(location, ".yaml")
 	var hits []SecretHit
 
 	inPEM := false
 	pemStartLine := 0
 	pemKeyName := "PRIVATE_KEY"
 	var pemBuf strings.Builder
+	closePEM := func() {
+		hits = append(hits, SecretHit{
+			Location:         location,
+			Line:             pemStartLine,
+			KeyName:          pemKeyName,
+			SecretKind:       KindPEMPrivateKey,
+			Scope:            scope,
+			ValueSHA256:      HashSecretValue(strings.TrimSpace(pemBuf.String())),
+			EstimatedAgeDays: estimatedAgeDays,
+		})
+		pemBuf.Reset()
+		inPEM = false
+	}
 
 	for idx, rawLine := range lines {
 		lineNo := idx + 1
 		trimmed := strings.TrimSpace(rawLine)
 
-		// 1. Multi-line PEM private key block tracking.
+		// 1. Multi-line PEM private key block tracking. A key that was cut off ends where other text begins.
 		if inPEM {
-			pemBuf.WriteString(trimmed)
-			pemBuf.WriteByte('\n')
-			if pemEndPattern.MatchString(trimmed) {
-				digest := HashSecretValue(strings.TrimSpace(pemBuf.String()))
-				pemBuf.Reset()
-				inPEM = false
-				hits = append(hits, SecretHit{
-					Location:         location,
-					Line:             pemStartLine,
-					KeyName:          pemKeyName,
-					SecretKind:       KindPEMPrivateKey,
-					Scope:            scope,
-					ValueSHA256:      digest,
-					EstimatedAgeDays: estimatedAgeDays,
-				})
+			ends := pemEndPattern.MatchString(trimmed)
+			if ends || pemBody.MatchString(trimmed) {
+				pemBuf.WriteString(trimmed)
+				pemBuf.WriteByte('\n')
+				if ends {
+					closePEM()
+				}
+				continue
 			}
-			continue
+			closePEM()
 		}
 
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") {
@@ -237,6 +251,9 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 		}
 
 		if pemBeginPattern.MatchString(trimmed) {
+			if !keyFollows(lines[idx:]) {
+				continue
+			}
 			inPEM = true
 			pemStartLine = lineNo
 			pemKeyName = "PRIVATE_KEY"
@@ -247,18 +264,7 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 			pemBuf.WriteString(trimmed)
 			pemBuf.WriteByte('\n')
 			if pemEndPattern.MatchString(trimmed) {
-				digest := HashSecretValue(strings.TrimSpace(pemBuf.String()))
-				pemBuf.Reset()
-				inPEM = false
-				hits = append(hits, SecretHit{
-					Location:         location,
-					Line:             pemStartLine,
-					KeyName:          pemKeyName,
-					SecretKind:       KindPEMPrivateKey,
-					Scope:            scope,
-					ValueSHA256:      digest,
-					EstimatedAgeDays: estimatedAgeDays,
-				})
+				closePEM()
 			}
 			continue
 		}
@@ -274,7 +280,7 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 		if m := dbConnURIPattern.FindStringSubmatch(scanTarget); len(m) == 4 {
 			fullURI := m[1]
 			embeddedPass := m[3]
-			if !isPlaceholderOrReference(embeddedPass) {
+			if !holdsNoSecret(location, keyName, embeddedPass) && !sampleURI.MatchString(fullURI) {
 				kName := keyName
 				if kName == "" {
 					kName = "DATABASE_URL"
@@ -302,7 +308,7 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 				continue
 			}
 			tok := m[1]
-			if isExampleVendorToken(tok) || isPlaceholderOrReference(tok) {
+			if holdsNoSecret(location, keyName, tok) {
 				continue
 			}
 			kName := keyName
@@ -326,38 +332,50 @@ func ScanContent(location string, scope core.AssetScope, content []byte, estimat
 		}
 
 		// 4. Key-value credential assignments in Compose, .env, CI YAML, or config files.
-		if hasKV && !texts && !isPlaceholderOrReference(rawVal) && !isStockText(location, keyName, rawVal) &&
-			(python == nil && !isText(keyName, rawVal) || python != nil && python[idx].holdsCredential(keyName, rawVal)) {
-			if kind, isSecret := classifySensitiveKeyName(keyName, rawVal); isSecret {
-				hits = append(hits, SecretHit{
-					Location:         location,
-					Line:             lineNo,
-					KeyName:          keyName,
-					SecretKind:       kind,
-					Scope:            scope,
-					ValueSHA256:      HashSecretValue(rawVal),
-					EstimatedAgeDays: estimatedAgeDays,
-				})
-			}
+		if !hasKV || texts || yaml && yamlLink.MatchString(rawLine) {
+			continue
+		}
+		kind, isSecret := classifySensitiveKeyName(keyName, rawVal)
+		if !isSecret || openName(keyName, kind) || holdsNoSecret(location, keyName, rawVal) || isStockText(location, keyName, rawVal) {
+			continue
+		}
+		if source.holdsCredential(idx, location, keyName, rawVal) {
+			hits = append(hits, SecretHit{
+				Location:         location,
+				Line:             lineNo,
+				KeyName:          keyName,
+				SecretKind:       kind,
+				Scope:            scope,
+				ValueSHA256:      HashSecretValue(rawVal),
+				EstimatedAgeDays: estimatedAgeDays,
+			})
 		}
 	}
 
 	// Flush unclosed PEM header if encountered at EOF.
-	if inPEM && pemBuf.Len() > 0 {
-		digest := HashSecretValue(strings.TrimSpace(pemBuf.String()))
-		pemBuf.Reset()
-		hits = append(hits, SecretHit{
-			Location:         location,
-			Line:             pemStartLine,
-			KeyName:          pemKeyName,
-			SecretKind:       KindPEMPrivateKey,
-			Scope:            scope,
-			ValueSHA256:      digest,
-			EstimatedAgeDays: estimatedAgeDays,
-		})
+	if inPEM {
+		closePEM()
 	}
 
 	return hits
+}
+
+// keyFollows reports whether the header of a private key on the first line has a key behind it. A program that looks for
+// keys has the header alone.
+func keyFollows(lines []string) bool {
+	if pemText.MatchString(lines[0]) {
+		return true
+	}
+	// An encrypted key has two more headers and an empty line first.
+	for _, line := range lines[1:min(len(lines), 6)] {
+		if pemEndPattern.MatchString(line) {
+			return false
+		}
+		if pemLine.MatchString(line) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseKeyValueLine(line string) (key, val string, ok bool) {
@@ -474,14 +492,25 @@ func isPlaceholderOrReference(val string) bool {
 		strings.HasPrefix(s, "os.environ/") {
 		return true
 	}
-	return false
+	return fillIn.MatchString(s) || fieldType.MatchString(s) && !fieldValue.MatchString(s) || credfile.IsPath(s) || keyFile.MatchString(s) || place.MatchString(s) && !credfile.IsRandom(s)
 }
 
 func isExampleVendorToken(tok string) bool {
-	return strings.HasSuffix(tok, "EXAMPLE") || strings.Contains(tok, "0000000000000000")
+	return exampleToken.MatchString(tok) || strings.Contains(tok, "0000000000000000")
 }
 
 func classifySensitiveKeyName(keyName, val string) (string, bool) {
+	if isSecretID(keyName, val) {
+		return KindStaticSecret, true
+	}
+	kind, ok := kindByName(keyName, val)
+	if !ok || namesNoSecret(keyName, val) {
+		return "", false
+	}
+	return kind, true
+}
+
+func kindByName(keyName, val string) (string, bool) {
 	upper := strings.ToUpper(strings.TrimSpace(keyName))
 	if upper == "" {
 		return "", false

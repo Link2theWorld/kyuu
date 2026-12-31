@@ -95,6 +95,7 @@ type ToolSpec struct {
 	ArgsSchema  string
 	Schema      map[string]any // ArgsSchema as JSON Schema, where the tool has one
 	Handler     ToolHandler
+	Hidden      bool // only the playbook uses it, the model does not see it
 }
 
 // ToolRegistry enforces per-agent least privilege so an agent can only see and invoke tools explicitly granted to its role.
@@ -153,7 +154,9 @@ func (r *ToolRegistry) Specs() []ToolSpec {
 	}
 	out := make([]ToolSpec, 0, len(r.order))
 	for _, name := range r.order {
-		out = append(out, r.tools[name])
+		if !r.tools[name].Hidden {
+			out = append(out, r.tools[name])
+		}
 	}
 	return out
 }

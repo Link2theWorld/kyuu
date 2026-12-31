@@ -285,6 +285,9 @@ func TestExposedServiceByName(t *testing.T) {
 		"frontend":     {443, ""},
 		"nginx-docker": {80, ""},
 		"lms":          {443, ""},
+		"gitlab":       {443, ""},
+		"minio":        {9000, ""},
+		"minio-panel":  {9001, "K8s LoadBalancer exposes MinIO · shop/minio-panel"},
 	} {
 		fact := core.NewFact("k8s", "cluster", k8s.FactKindK8sService, name, map[string]any{
 			"cluster": "one", "namespace": "shop", "name": name, "service_type": "LoadBalancer", "ports": []int{tc.port},

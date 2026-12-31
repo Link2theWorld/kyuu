@@ -833,3 +833,230 @@ func TestAbuseToolsRedactAndNeverSend(t *testing.T) {
 		t.Fatalf("list_reports output did not redact address: %s", listJSON)
 	}
 }
+
+// A test letter goes only to the sender's own address, never stores settings or password, and leaves at most once a minute.
+func TestSendTestLetterOnlyToSenderOwnAddress(t *testing.T) {
+	ctx := context.Background()
+	cfgPath, cfg := newPartialAuditConfig(t, core.TargetConfig{ID: "web-01", Host: "web-01.example.org", PublicIP: "203.0.113.10"})
+	cfg.Abuse = core.AbuseConfig{} // nothing saved yet; the letter must not save it
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	beforeYAML, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	srvTLS := httptest.NewUnstartedServer(nil)
+	srvTLS.StartTLS()
+	cert := srvTLS.TLS.Certificates[0]
+	srvTLS.Close()
+
+	const mailPass = "test-letter-app-password-777"
+	var mu sync.Mutex
+	var mailLines, rcpts, messages []string
+	var authPayload string
+
+	fakeSMTP := func(m *abuse.Mailer) {
+		m.TLS = &tls.Config{InsecureSkipVerify: true}
+		m.Dial = func(_ context.Context, _, _ string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func(raw net.Conn) {
+				defer func() { _ = raw.Close() }()
+				c := textproto.NewConn(raw)
+				_ = c.PrintfLine("220 smtp.example.org ready")
+				for {
+					line, err := c.ReadLine()
+					if err != nil {
+						return
+					}
+					verb, rest, _ := strings.Cut(line, " ")
+					switch verb {
+					case "EHLO":
+						_ = c.PrintfLine("250-smtp.example.org\r\n250-STARTTLS\r\n250 AUTH PLAIN")
+					case "STARTTLS":
+						_ = c.PrintfLine("220 go ahead")
+						secure := tls.Server(raw, &tls.Config{Certificates: []tls.Certificate{cert}})
+						c = textproto.NewConn(secure)
+					case "AUTH":
+						mu.Lock()
+						if fields := strings.Fields(line); len(fields) == 3 {
+							if plain, derr := base64.StdEncoding.DecodeString(fields[2]); derr == nil {
+								authPayload = string(plain)
+							}
+						}
+						mu.Unlock()
+						_ = c.PrintfLine("235 authenticated")
+					case "MAIL":
+						mu.Lock()
+						mailLines = append(mailLines, rest)
+						mu.Unlock()
+						_ = c.PrintfLine("250 ok")
+					case "RCPT":
+						mu.Lock()
+						rcpts = append(rcpts, rest)
+						mu.Unlock()
+						_ = c.PrintfLine("250 ok")
+					case "DATA":
+						_ = c.PrintfLine("354 go on")
+						body, rerr := io.ReadAll(c.DotReader())
+						if rerr != nil {
+							return
+						}
+						mu.Lock()
+						messages = append(messages, string(body))
+						mu.Unlock()
+						_ = c.PrintfLine("250 2.0.0 queued")
+					case "QUIT":
+						_ = c.PrintfLine("221 bye")
+						return
+					default:
+						_ = c.PrintfLine("250 ok")
+					}
+				}
+			}(server)
+			return client, nil
+		}
+	}
+
+	g := partialAuditGlobals(cfgPath, io.Discard)
+	g.Passphrase = "vault-pass-test"
+	clock := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	g.Now = func() time.Time { return clock }
+	svc := newAbuseService(ctx, g, &cfg, st, AbuseOptions{Mailer: fakeSMTP}, func(string) {}, func() {})
+	defer svc.Close()
+
+	// Smuggle recipient-like fields and a subject through JSON: none of them may steer the letter.
+	const bodyJSON = `{"name":"Ada","from":"ada@example.org","method":"smtp","smtp":"smtp.example.org:587","user":"login-box@example.org","password":"` + mailPass + `","to":"stranger@example.net","recipient":"stranger@example.net","cc":"copy@example.net","subject":"free text"}`
+	var req dashboard.AbuseMailRequest
+	if err := json.Unmarshal([]byte(bodyJSON), &req); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SendTestLetter(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	gotRCPTs := slices.Clone(rcpts)
+	gotMAILs := slices.Clone(mailLines)
+	gotMsgs := slices.Clone(messages)
+	gotAuth := authPayload
+	mu.Unlock()
+
+	if len(gotRCPTs) != 1 || !strings.Contains(gotRCPTs[0], "<ada@example.org>") {
+		t.Fatalf("RCPT commands = %v, want exactly one to ada@example.org", gotRCPTs)
+	}
+	if len(gotMAILs) != 1 || !strings.Contains(gotMAILs[0], "<ada@example.org>") {
+		t.Fatalf("MAIL commands = %v", gotMAILs)
+	}
+	if !strings.Contains(gotAuth, "login-box@example.org") || !strings.Contains(gotAuth, mailPass) {
+		t.Fatalf("SMTP login did not use the settings login user and password: %q", gotAuth)
+	}
+	if len(gotMsgs) != 1 {
+		t.Fatalf("messages = %d, want 1", len(gotMsgs))
+	}
+	msg := strings.ReplaceAll(gotMsgs[0], "\r\n", "\n")
+	if !strings.Contains(msg, "To: ada@example.org") || strings.Contains(msg, "stranger@example.net") || strings.Contains(msg, "copy@example.net") || strings.Contains(msg, "\nCc:") {
+		t.Fatalf("letter headers name another recipient:\n%s", msg)
+	}
+	var textBody string
+	for _, chunk := range strings.Split(msg, "\n\n")[1:] {
+		chunk, _, _ = strings.Cut(chunk, "\n--")
+		if plain, derr := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(chunk), "")); derr == nil && strings.Contains(string(plain), "KYUU") {
+			textBody = string(plain)
+		}
+	}
+	if !strings.Contains(msg, "Subject: KYUU test letter") ||
+		!strings.Contains(textBody, "This letter is from KYUU") || !strings.Contains(textBody, "Abuse reports will be sent this way") {
+		t.Fatalf("unexpected fixed letter text: body=%q msg=%s", textBody, msg)
+	}
+	for _, forbidden := range []string{"web-01", "203.0.113.10", "smtp.example.org", "free text", mailPass} {
+		if strings.Contains(textBody, forbidden) || strings.Contains(msg, forbidden) {
+			t.Fatalf("letter leaked %q: %q", forbidden, textBody)
+		}
+	}
+
+	// An immediate second try is refused with busy and nothing else leaves.
+	err = svc.SendTestLetter(ctx, req)
+	var coded *dashboard.CodedError
+	if !errors.As(err, &coded) || coded.Code != dashboard.CodeBusy {
+		t.Fatalf("second letter within a minute = %v, want coded busy", err)
+	}
+	mu.Lock()
+	if len(messages) != 1 || len(rcpts) != 1 {
+		mu.Unlock()
+		t.Fatalf("rate-limited call still sent mail: messages=%d rcpts=%d", len(messages), len(rcpts))
+	}
+	mu.Unlock()
+
+	// A minute later it goes again, in the language asked for, and still only to the sender.
+	clock = clock.Add(time.Minute)
+	var reqZh dashboard.AbuseMailRequest
+	zhJSON := strings.Replace(bodyJSON, `"method":"smtp"`, `"method":"smtp","lang":"zh"`, 1)
+	if err := json.Unmarshal([]byte(zhJSON), &reqZh); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SendTestLetter(ctx, reqZh); err != nil {
+		t.Fatalf("letter after a minute: %v", err)
+	}
+	mu.Lock()
+	gotMsgs = slices.Clone(messages)
+	gotRCPTs = slices.Clone(rcpts)
+	mu.Unlock()
+	if len(gotMsgs) != 2 || len(gotRCPTs) != 2 {
+		t.Fatalf("after a minute: messages=%d rcpts=%d", len(gotMsgs), len(gotRCPTs))
+	}
+	foundZh := false
+	for _, chunk := range strings.Split(strings.ReplaceAll(gotMsgs[1], "\r\n", "\n"), "\n\n")[1:] {
+		chunk, _, _ = strings.Cut(chunk, "\n--")
+		if plain, derr := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(chunk), "")); derr == nil && strings.Contains(string(plain), "这封信来自 KYUU") {
+			foundZh = true
+		}
+	}
+	if !foundZh {
+		t.Fatalf("zh test letter body missing: %s", gotMsgs[1])
+	}
+
+	// Invalid settings fail their usual check and send nothing.
+	if err := svc.SendTestLetter(ctx, reqZh); err == nil { // still inside the second minute window
+		t.Fatal("third letter inside one minute was not refused")
+	}
+	bad := req
+	bad.From = "not-an-address"
+	if err := sendTestAbuseLetter(ctx, svc.key, &cfg, bad, AbuseOptions{Mailer: fakeSMTP}); err == nil {
+		t.Fatal("invalid sender settings passed")
+	} else if errorCodeOf(err) != dashboard.CodeMailBad {
+		t.Fatalf("invalid settings code = %v, want mail_bad", err)
+	}
+
+	// Nothing was stored: kyuu.yaml is byte-identical and the password never entered the vault.
+	afterYAML, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(beforeYAML, afterYAML) {
+		t.Fatalf("test letter changed kyuu.yaml:\n%s", afterYAML)
+	}
+	vault, err := security.OpenVault(cfg.Storage.VaultPath, g.Passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vault.Has(abuseVaultEntry) {
+		t.Fatal("test letter stored the password in the vault")
+	}
+	if strings.Contains(string(afterYAML), mailPass) {
+		t.Fatal("password in kyuu.yaml")
+	}
+}
+
+func errorCodeOf(err error) string {
+	var coded *dashboard.CodedError
+	if errors.As(err, &coded) {
+		return coded.Code
+	}
+	return ""
+}

@@ -1,7 +1,9 @@
 package website
 
 import (
+	"cmp"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -41,7 +43,7 @@ func (sc nginxScope) enter(block []*directive, location string) nginxScope {
 	return sc
 }
 
-func (s *Server) nginx() func(file string) []Site {
+func (s *Server) nginx() func(file string, run bool) []Site {
 	type block struct {
 		http    nginxScope
 		srv     *directive
@@ -57,12 +59,13 @@ func (s *Server) nginx() func(file string) []Site {
 		http := nginxScope{}.enter(d.block, "")
 		for _, srv := range d.block {
 			if srv.name() == "server" && srv.opens {
+				srv.replaceVariables()
 				folders, taken := s.nginxFolders(http, srv)
 				blocks = append(blocks, block{http, srv, folders, taken})
 			}
 		}
 	}
-	return func(file string) []Site {
+	return func(file string, run bool) []Site {
 		var out []Site
 		for _, b := range blocks {
 			for _, dir := range b.taken {
@@ -76,7 +79,7 @@ func (s *Server) nginx() func(file string) []Site {
 				if !fits || !ok {
 					continue
 				}
-				served, open := s.nginxServes(b.http, b.srv, uri, file)
+				served, open := s.nginxServes(b.http, b.srv, uri, file, run)
 				if !served {
 					continue
 				}
@@ -89,7 +92,7 @@ func (s *Server) nginx() func(file string) []Site {
 				hidden := *b.srv
 				hidden.block = append([]*directive{{words: []string{"location", "~", Hide(path.Base(file))},
 					block: []*directive{{words: []string{"return", "404"}}}, opens: true}}, b.srv.block...)
-				served, _ = s.nginxServes(b.http, &hidden, uri, file)
+				served, _ = s.nginxServes(b.http, &hidden, uri, file, run)
 				site.Fits = b.srv.alone && !served
 				if out = append(out, site); len(out) == maxSites {
 					return out
@@ -171,10 +174,40 @@ func (s *Server) nginxFolders(http nginxScope, srv *directive) (out []folder, ta
 	return out, taken
 }
 
-// nginxServes reports whether a server block answers a request for a path with the content of a file. open is set when
-// that depends on a variable.
-func (s *Server) nginxServes(scope nginxScope, srv *directive, uri, file string) (served, open bool) {
-	if s.nginxAnswers(srv.block, uri) {
+// replaceVariables puts the directory that a server block gives to a variable in its place, the way the settings that
+// come with Magento name theirs. A variable that gets more than one value stays what it is.
+func (d *directive) replaceVariables() {
+	values := map[string]string{}
+	var walk func(block []*directive, visit func(d *directive, top bool), top bool)
+	walk = func(block []*directive, visit func(d *directive, top bool), top bool) {
+		for _, d := range block {
+			visit(d, top)
+			walk(d.block, visit, false)
+		}
+	}
+	walk(d.block, func(d *directive, top bool) {
+		if name := d.arg(1); d.name() == "set" && name != "" {
+			if _, again := values[name]; again || !top || !strings.HasPrefix(d.arg(2), "/") || strings.Contains(d.arg(2), "$") {
+				values[name] = ""
+			} else {
+				values[name] = d.arg(2)
+			}
+		}
+	}, true)
+	walk(d.block, func(d *directive, _ bool) {
+		if d.name() != "root" && d.name() != "alias" || len(d.words) < 2 {
+			return
+		}
+		d.words[1] = variable.ReplaceAllStringFunc(d.words[1], func(v string) string {
+			return cmp.Or(values["$"+strings.Trim(v, "${}")], v)
+		})
+	}, true)
+}
+
+// nginxServes reports whether a server block answers a request for a path with the content of a file, or with run, by
+// having PHP run it. open is set when that depends on a variable.
+func (s *Server) nginxServes(scope nginxScope, srv *directive, uri, file string, run bool) (served, open bool) {
+	if s.nginxAnswers(srv.block, uri) || run && refusesSome(srv.block) {
 		return false, false
 	}
 	chain, _, known := s.nginxLocate(srv.block, uri)
@@ -191,26 +224,43 @@ func (s *Server) nginxServes(scope nginxScope, srv *directive, uri, file string)
 	if last != srv && s.nginxAnswers(last.block, uri) || scope.closed || scope.login {
 		return false, false
 	}
+	passed, script := false, false
 	for _, d := range last.block {
 		switch name := d.name(); {
+		case run && name == "fastcgi_pass":
+			passed = true
+		case run && name == "fastcgi_param" && d.arg(2) == "engine":
+			return false, false // it turns PHP off
+		case run && name == "fastcgi_param":
+			script = d.arg(2) == "file"
 		case last != srv && (strings.HasSuffix(name, "_pass") || strings.HasPrefix(name, "content_by_") || name == "internal" || name == "perl" || name == "stub_status"):
 			return false, false
 		case name == "try_files":
 			tried := false
 			for i := 1; i < len(d.words)-1; i++ {
-				tried = tried || d.words[i] == "$uri" || d.words[i] == "$request_uri"
+				tried = tried || d.words[i] == "$uri" || d.words[i] == "$request_uri" || run && d.words[i] == "$fastcgi_script_name"
 			}
 			if !tried {
 				return false, false
 			}
 		}
 	}
-	if scope.root == "" || len(uri) < scope.alias {
+	if scope.root == "" || len(uri) < scope.alias || run && (!passed || !script || refusesSome(last.block)) {
 		return false, false
 	}
 	root := s.real(scope.root)
 	dir, fits := s.fit(root, file)
 	return fits && path.Join(dir, "/", uri[scope.alias:]) == file, dir != root
+}
+
+// refusesSome reports whether a block turns visitors away on a condition that nobody can tell from the settings. It can
+// be about scripts.
+func refusesSome(block []*directive) bool {
+	return slices.ContainsFunc(block, func(d *directive) bool {
+		return d.name() == "if" && len(d.words) < 4 && slices.ContainsFunc(d.block, func(x *directive) bool {
+			return x.name() == "return" && strings.HasPrefix(x.arg(1), "4") || x.name() == "rewrite"
+		})
+	})
 }
 
 // nginxAnswers reports whether the return, rewrite and if directives of a block take a request before a file is

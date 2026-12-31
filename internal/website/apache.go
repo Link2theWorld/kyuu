@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-func (s *Server) apache() func(file string) []Site {
+func (s *Server) apache() func(file string, run bool) []Site {
 	main := s.apacheTree(s.Conf, s.files[s.Conf], map[string]string{}, 0)
 	aliases, root := s.apacheFolders(main)
 	type host struct {
@@ -26,7 +26,7 @@ func (s *Server) apache() func(file string) []Site {
 	if len(hosts) == 0 {
 		hosts = append(hosts, host{&directive{file: s.Conf, block: main}, []folder{root}})
 	}
-	return func(file string) []Site {
+	return func(file string, run bool) []Site {
 		var out []Site
 		rule := &directive{words: []string{"redirectmatch", "404", Hide(path.Base(file))}}
 		for _, h := range hosts {
@@ -34,7 +34,7 @@ func (s *Server) apache() func(file string) []Site {
 			for _, f := range slices.Concat(aliases, h.folders) {
 				dir, fits := s.fit(f.dir, file)
 				uri, ok := folder{dir, f.prefix}.address(file)
-				if f.dir == "" || !fits || !ok || !s.apacheServes(main, h.directive, uri, file) {
+				if f.dir == "" || !fits || !ok || !s.apacheServes(main, h.directive, uri, file, run) {
 					continue
 				}
 				if dir != f.dir {
@@ -43,7 +43,7 @@ func (s *Server) apache() func(file string) []Site {
 				}
 				site := Site{Server: s, Path: uri, File: h.file, Line: h.line}
 				site.apacheAddress(h.directive, main)
-				site.Fits = !s.apacheServes(append([]*directive{rule}, main...), h.directive, uri, file)
+				site.Fits = !s.apacheServes(append([]*directive{rule}, main...), h.directive, uri, file, run)
 				if out = append(out, site); len(out) == maxSites {
 					return out
 				}
@@ -119,10 +119,11 @@ func (s *Server) apacheTree(file string, lines []string, vars map[string]string,
 		case strings.HasPrefix(w[0], "</"):
 			if len(stack) > 1 {
 				stack = stack[:len(stack)-1]
-				// A module that is asked for is there, one that must be missing is not.
+				// A module that is asked for is there, one that must be missing is not. Without the module of PHP, the
+				// server passes scripts on to PHP-FPM.
 				if n := top.name(); n == "ifmodule" || n == "ifversion" || n == "ifdefine" || strings.HasPrefix(n, "require") {
 					up := stack[len(stack)-1]
-					if up.block = up.block[:len(up.block)-1]; !strings.HasPrefix(top.arg(1), "!") {
+					if up.block = up.block[:len(up.block)-1]; !strings.HasPrefix(top.arg(1), "!") || strings.Contains(top.arg(1), "php") && setsHandler(top.block) {
 						up.block = append(up.block, top.block...)
 					}
 				}
@@ -153,15 +154,23 @@ func (s *Server) apacheTree(file string, lines []string, vars map[string]string,
 	return root.block
 }
 
+func setsHandler(block []*directive) bool {
+	return slices.ContainsFunc(block, func(d *directive) bool { return d.name() == "sethandler" || setsHandler(d.block) })
+}
+
 // apacheBelow returns the directives in the .htaccess file of a directory.
 func (s *Server) apacheBelow(dir string) []*directive {
 	file := strings.TrimRight(dir, "/") + "/.htaccess"
-	if s.Outside != nil {
+	lines, mine := s.below[file]
+	if s.Outside != nil && !mine {
 		file = s.Outside(file)
 	}
 	tree, known := s.trees[file]
 	if !known {
-		tree = s.apacheTree(file, s.htaccess[file], map[string]string{}, 0)
+		if !mine {
+			lines = s.htaccess[file]
+		}
+		tree = s.apacheTree(file, lines, map[string]string{}, 0)
 		s.trees[file] = tree
 	}
 	return tree
@@ -180,8 +189,11 @@ func (s *Server) apacheFolders(block []*directive) (aliases []folder, root folde
 	return aliases, root
 }
 
-// apacheServes reports whether a virtual host answers a request for a path with the content of a file.
-func (s *Server) apacheServes(main []*directive, h *directive, uri, file string) bool {
+// apacheServes reports whether a virtual host answers a request for a path with the content of a file, or with run, by
+// having PHP run it.
+func (s *Server) apacheServes(main []*directive, h *directive, uri, file string, run bool) bool {
+	var php phpState
+	php.read(slices.DeleteFunc(slices.Concat(main, h.block), func(d *directive) bool { return d.opens }))
 	blocks := [][]*directive{main}
 	if len(h.words) > 0 {
 		blocks = append(blocks, h.block)
@@ -203,6 +215,7 @@ func (s *Server) apacheServes(main []*directive, h *directive, uri, file string)
 	}
 	access := ""
 	apply := func(block []*directive) {
+		php.read(block)
 		if a := apacheAccess(block); a != "" {
 			access = a
 		}
@@ -303,7 +316,7 @@ func (s *Server) apacheServes(main []*directive, h *directive, uri, file string)
 			}
 		}
 	}
-	return access != "denied"
+	return access != "denied" && (!run || php.runs && !php.stopped)
 }
 
 // apacheAccess returns what the access rules of a section mean for a visitor from anywhere: granted, denied, or "" when

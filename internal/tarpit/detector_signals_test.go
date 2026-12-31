@@ -110,6 +110,8 @@ func TestUserAgentProfileMarkers(t *testing.T) {
 		{"ai-mass-rce/2.0", userAgentProfile{artex: true}},
 		{"$ARTEX_UA", userAgentProfile{artex: true}},
 		{"Fuzz Faster U Fool v2.1.0-dev", userAgentProfile{scanner: true}},
+		{"OpenMapView/2.1", userAgentProfile{}},
+		{"Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)", userAgentProfile{scanner: true}},
 		{"norma/2.1", userAgentProfile{artex: true}},
 		{"normal-client/1.0", userAgentProfile{}},
 		{"Mozilla/5.0 (X11; Linux x86_64) normandy", userAgentProfile{}},

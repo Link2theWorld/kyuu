@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"cmp"
 	"fmt"
 	"net"
 	"net/netip"
@@ -407,8 +408,8 @@ func BuildAssetGraphFromInput(in GraphInput) AssetGraph {
 
 		case "cloudflare.dns_record", "cloudflare.record", "cf.dns_record":
 			recName := normalizeDomainToken(strVal(f.Data, "name"))
-			recType := strings.ToUpper(strings.TrimSpace(strVal(f.Data, "type")))
-			content := strings.TrimSpace(strVal(f.Data, "content"))
+			recType := strings.ToUpper(strings.TrimSpace(cmp.Or(strVal(f.Data, "record_type"), strVal(f.Data, "type"))))
+			content := strings.TrimSpace(cmp.Or(strVal(f.Data, "target"), strVal(f.Data, "content")))
 			proxied, _ := boolVal(f.Data, "proxied")
 			if recName == "" {
 				continue

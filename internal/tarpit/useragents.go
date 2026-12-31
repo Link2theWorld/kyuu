@@ -306,7 +306,7 @@ func profileUserAgent(raw string) userAgentProfile {
 	}
 	p := userAgentProfile{
 		crawler: matchCrawlerIdentity(uaLower),
-		scanner: containsAnyMarker(uaLower, scannerUAMarkers),
+		scanner: slices.ContainsFunc(scannerUAMarkers, func(m string) bool { return startsWord(uaLower, m) }),
 		artex:   strings.Contains(uaLower, "artex_ua"), // the name of the setting, sent in place of its value
 	}
 	p.declaredBot = p.crawler == "" && !p.scanner && strings.Contains(uaLower, "http") && reDeclaredBot.MatchString(uaLower)
@@ -380,6 +380,20 @@ func ClassifyUserAgent(raw string) UserAgentAssessment {
 		out.Signals = append(out.Signals, "generic_http_client_ua")
 	}
 	return out
+}
+
+// startsWord reports whether a word of the User-Agent begins with marker. "openmap" is no nmap.
+func startsWord(uaLower, marker string) bool {
+	for from := 0; ; {
+		i := strings.Index(uaLower[from:], marker)
+		if i < 0 {
+			return false
+		}
+		if from += i; from == 0 || uaLower[from-1] < 'a' || uaLower[from-1] > 'z' {
+			return true
+		}
+		from++
+	}
 }
 
 func containsAnyMarker(uaLower string, markers []string) bool {

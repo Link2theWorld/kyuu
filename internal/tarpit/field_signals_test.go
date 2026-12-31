@@ -130,6 +130,7 @@ func TestOffensiveToolHeader(t *testing.T) {
 	const secret = "value-that-must-not-be-kept"
 	for name, want := range map[string]string{
 		"X-ARTX-KEY": "X-ARTX-KEY", "X-Implant-Token": "X-Implant-Token", "X-CyberStrike-Session": "X-CyberStrike-*",
+		"X-Cairn-Worker": "X-Cairn-Worker",
 	} {
 		h := http.Header{}
 		h.Set(name, secret)

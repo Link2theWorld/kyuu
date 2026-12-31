@@ -42,6 +42,9 @@ func enforcementTitle(l wording.Lang, n *core.EnforcementNotice) string {
 	if kind == "block_sources" {
 		kind = "block_source"
 	}
+	if n.Decoy {
+		kind = "decoy"
+	}
 	switch count := (wording.Vars{"n": n.Count}); {
 	case n.Count < 2:
 		v["x"] = subjectOf(l, n.Kind, n.Subject)
@@ -94,6 +97,9 @@ func enforcementStory(l wording.Lang, n *core.EnforcementNotice) []string {
 			left = ""
 		}
 		out := []string{what}
+		if n.Decoy {
+			out = append(out, l.Blocking("decoyCost", nil))
+		}
 		if n.Page != nil && n.Count < 2 {
 			out = append(out, pageCost(l, n.Page)...)
 		}
@@ -109,6 +115,9 @@ func enforcementStory(l wording.Lang, n *core.EnforcementNotice) []string {
 		lines = append(lines, who+" "+n.Deed.String()+".")
 	case n.Summary != "" && n.Count < 2:
 		lines = append(lines, n.Summary)
+	}
+	if n.Decoy {
+		lines = append(lines, l.Blocking("decoyCost", nil))
 	}
 	if n.Page != nil && n.Count < 2 {
 		lines = append(lines, n.Page.Cost()...)
@@ -240,6 +249,9 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 		} else if n.Attack != "" {
 			out.SummaryLines = append(out.SummaryLines, l.Say("alsoNew", nil))
 		}
+	}
+	if n.Event == core.NoticePending && n.HeldUntil != nil {
+		field("heldUntil", noticeTime(*n.HeldUntil))
 	}
 	if until != "" && n.ExpiresAt != nil && !n.ExpiresAt.IsZero() {
 		field(until, noticeTime(*n.ExpiresAt))

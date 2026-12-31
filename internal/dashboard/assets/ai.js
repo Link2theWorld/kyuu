@@ -1,4 +1,5 @@
 // Entering the API key of an AI provider. KYUU tries it before it keeps it in its vault.
+import { sameDialog, showDialog } from './dialog.js';
 import { fill } from './i18n.js';
 import { html, put } from './html.js';
 
@@ -49,23 +50,23 @@ export function createKeyForm(box, { send, words }) {
       <details${typed.provider === 'openai_compatible' || typed.base_url || typed.model || typed.daily ? ' open' : ''}><summary>${say(t, 'more')}</summary><section>${field('base_url', html`placeholder="api.example.com/v1" inputmode="url"`)}${field('model', html`placeholder="${say(t, 'usual')}"`)}${field('daily', html`type="number" min="1000" step="1000" placeholder="${own.daily || ''}"`)}</section></details>
       ${why ? html`<p class="bad" role="alert">${why}</p>` : ''}
       <div><button class="btn">${say(t, 'save')}</button>${own.own ? html`<button type="button" class="btn quiet" data-act="remove">${say(t, 'remove')}</button>` : ''}<button type="button" class="btn quiet" data-act="close">${t('cancel')}</button></div></form>`);
-    if (!box.open) box.showModal();
+    if (!box.open) showDialog(box, () => { on = false; });
     on = true;
-    box.onclose = () => { on = false; };
     box.querySelector('[autofocus]').focus();
   }
   async function change(body) {
     const button = box.querySelector('.btn');
     button.disabled = true;
     put(button, say(t, 'trying'));
+    const here = sameDialog(box);
     try {
       await send('settings/api', body);
     } catch (err) {
       console.warn(err);
-      if (on) show(words(err.code));
+      if (here()) show(words(err.code));
       return;
     }
-    if (on) box.close();
+    if (here()) box.close();
   }
   box.addEventListener('submit', (e) => {
     if (!on) return;

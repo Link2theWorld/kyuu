@@ -70,6 +70,48 @@ func TestWhichRoutesAndTokensAreReported(t *testing.T) {
 		"payload of another function": {"a.js", "function sign(payload) {\n\treturn jwt.sign(payload, key);\n}\n", nil},
 		"claims without an end":       {"a.py", "claims = {\"sub\": user}\nreturn jwt.encode(claims, key)\n", []string{expiry + " a.py:2"}},
 		"no options":                  {"a.js", "const t = jwt.sign({ sub }, key);\n", []string{expiry + " a.js:1"}},
+
+		"Caddy asks for a certificate":      {"Caddyfile", "grafana.example.com {\n\ttls {\n\t\tclient_auth {\n\t\t\ttrust_pool file ca.pem\n\t\t}\n\t}\n\treverse_proxy grafana:3000\n}\n", nil},
+		"Caddy refuses strangers":           {"Caddyfile", "grafana.example.com {\n\t@strangers not remote_ip 10.0.0.0/8\n\tabort @strangers\n\treverse_proxy grafana:3000\n}\n", nil},
+		"Caddy refuses strangers on a path": {"Caddyfile", "example.com {\n\t@strangers {\n\t\tpath /admin/*\n\t\tnot remote_ip 10.0.0.0/8\n\t}\n\trespond @strangers 403\n\thandle /admin/* {\n\t\treverse_proxy app:3000\n\t}\n\thandle /metrics {\n\t\treverse_proxy app:3000\n\t}\n}\n", []string{route + " Caddyfile:11"}},
+		"Caddy refuses some strangers":      {"Caddyfile", "grafana.example.com {\n\t@strangers {\n\t\tnot remote_ip 10.0.0.0/8\n\t\tmethod POST\n\t}\n\tabort @strangers\n\treverse_proxy grafana:3000\n}\n", []string{route + " Caddyfile:7"}},
+		"Caddy, matcher of another site":    {"Caddyfile", "a.example.com {\n\t@in remote_ip 10.0.0.0/8\n\thandle @in {\n\t\treverse_proxy grafana:3000\n\t}\n}\ngrafana.example.com {\n\t@in path /x\n\thandle @in {\n\t\treverse_proxy grafana:3000\n\t}\n}\n", []string{route + " Caddyfile:10"}},
+		"Caddy lets the office in":          {"Caddyfile", "grafana.example.com {\n\t@office remote_ip 10.0.0.0/8\n\thandle @office {\n\t\treverse_proxy grafana:3000\n\t}\n}\n", nil},
+		"Caddy imports a login":             {"Caddyfile", "grafana.example.com {\n\timport /etc/caddy/authelia.caddy\n\treverse_proxy grafana:3000\n}\n", nil},
+		"Caddy leads to a login proxy":      {"Caddyfile", "grafana.example.com {\n\treverse_proxy oauth2-proxy:4180\n}\n", nil},
+		"login page of an admin area":       {"Caddyfile", "example.com {\n\thandle /admin/login {\n\t\treverse_proxy app:3000\n\t}\n\thandle /admin/static/* {\n\t\treverse_proxy app:3000\n\t}\n\thandle /internal/healthz {\n\t\treverse_proxy app:3000\n\t}\n\thandle /admin/users {\n\t\treverse_proxy app:3000\n\t}\n}\n", []string{route + " Caddyfile:12"}},
+		"program that writes a Caddyfile":   {"caddy.go", "const site = `grafana.example.com {\n\treverse_proxy grafana:3000\n}`\n", nil},
+
+		"nginx asks for a certificate":  {"nginx.conf", "server {\n  ssl_verify_client on;\n  location /metrics {\n    proxy_pass http://127.0.0.1:9100;\n  }\n}\n", nil},
+		"nginx limits every site":       {"nginx.conf", "http {\n  limit_req_zone $binary_remote_addr zone=all:10m rate=5r/s;\n  limit_req zone=all burst=10;\n  server {\n    location /api/ {\n      proxy_pass http://127.0.0.1:3000;\n    }\n  }\n}\n", nil},
+		"nginx has a zone and no limit": {"nginx.conf", "http {\n  limit_req_zone $binary_remote_addr zone=all:10m rate=5r/s;\n  server {\n    location /api/ {\n      proxy_pass http://127.0.0.1:3000;\n    }\n  }\n}\n", []string{limit + " nginx.conf:4"}},
+
+		"Traefik with a chain":         {"traefik.yml", "http:\n  middlewares:\n    default:\n      chain:\n        middlewares: [headers, gate]\n    gate:\n      basicAuth: {users: [a]}\n  routers:\n    ops:\n      rule: Host(`grafana.example.com`)\n      middlewares: [default]\n      service: grafana\n", nil},
+		"Traefik sends on to HTTPS":    {"traefik.yml", "http:\n  routers:\n    ops:\n      rule: Host(`grafana.example.com`)\n      entryPoints: [web]\n      middlewares: [redirect-to-https]\n      service: grafana\n", nil},
+		"Traefik on HTTPS, redirect":   {"traefik.yml", "http:\n  routers:\n    ops:\n      rule: Host(`grafana.example.com`)\n      entryPoints: [websecure]\n      middlewares: [redirect-to-https]\n      service: grafana\n", []string{route + " traefik.yml:4"}},
+		"Ingress for some addresses":   {"ingress.yaml", "kind: Ingress\nmetadata:\n  annotations:\n    nginx.ingress.kubernetes.io/whitelist-source-range: 10.0.0.0/8\nspec:\n  rules:\n    - host: grafana.example.com\n      http:\n        paths:\n          - path: /\n            backend: {service: {name: grafana}}\n", nil},
+		"Ingress for all addresses":    {"ingress.yaml", "kind: Ingress\nmetadata:\n  annotations:\n    nginx.ingress.kubernetes.io/whitelist-source-range: 0.0.0.0/0\nspec:\n  rules:\n    - host: grafana.example.com\n      http:\n        paths:\n          - path: /\n            backend: {service: {name: grafana}}\n", []string{route + " ingress.yaml:3"}},
+		"Ingress of a private network": {"ingress.yaml", "kind: Ingress\nmetadata:\n  annotations: {}\nspec:\n  ingressClassName: nginx-internal\n  rules:\n    - host: x.example.com\n      http:\n        paths:\n          - path: /api\n            backend: {service: {name: api}}\n", nil},
+
+		"no options, several lines":        {"a.js", "const t = jwt.sign(\n\t{ sub },\n\tkey,\n);\n", []string{expiry + " a.js:1"}},
+		"options, several lines":           {"a.js", "const t = jwt.sign(\n\t{ sub },\n\tkey,\n\toptions,\n);\n", nil},
+		"options without an end":           {"a.js", "const t = jwt.sign({ sub }, key, { algorithm: 'HS256' });\n", []string{expiry + " a.js:1"}},
+		"claims with others in them":       {"a.js", "const t = jwt.sign({ ...claims, sub }, key);\n", nil},
+		"claims from a call":               {"a.js", "const t = jwt.sign(claimsOf(user), key);\n", nil},
+		"end by its name":                  {"a.js", "const exp = now + 3600;\nconst t = jwt.sign({ sub, exp }, key);\n", nil},
+		"end in a comment alone":           {"a.js", "// TODO: exp\nconst t = jwt.sign({ sub }, key);\n", []string{expiry + " a.js:2"}},
+		"signing in a comment":             {"a.js", "// const t = jwt.sign({ sub }, key);\n", nil},
+		"jwt of a framework":               {"a.js", "const t = fastify.jwt.sign({ sub });\n", nil},
+		"end checked":                      {"a.js", "jwt.verify(t, key, { ignoreExpiration: false, complete: true });\n", nil},
+		"end not checked":                  {"a.js", "jwt.verify(t, key, { ignoreExpiration: true });\n", []string{expiry + " a.js:1"}},
+		"Python checks the end":            {"a.py", "jwt.decode(t, key, options={\"verify_exp\": True, \"verify_aud\": False})\n", nil},
+		"claims in Python by name":         {"a.py", "return jwt.encode(dict(sub=user, exp=end), key)\n", nil},
+		"session until the browser closes": {".env", "SESSION_MAX_AGE=0\n", nil},
+		"end of an invitation":             {"a.yaml", "invite:\n  expiresIn: never\n", nil},
+		"plugin that calls an API":         {"a.go", "func f() { plugin.Open(\"x\"); get(\"/api/v1/x\") }\n", nil},
+		"API in Go":                        {"a.go", "http.HandleFunc(\"/api/v1/x\", f)\n", []string{limit + " a.go:1"}},
+		"API in Go, a word like limit":     {"a.go", "http.Handle(\"/api/v1/x\", split(delimiter)) // TODO: rate limit\n", []string{limit + " a.go:1"}},
+		"API in Go with a limit":           {"a.go", "http.Handle(\"/api/v1/x\", throttle(f))\n", nil},
 	} {
 		facts, err := NewStaticAuthCollector(StaticAuthCollectorConfig{Files: map[string]string{tc.file: tc.content}}).Collect(context.Background(), core.TargetConfig{ID: "app"})
 		if err != nil {
@@ -89,7 +131,8 @@ func TestStaticAuthReadsWhatTheOwnerWrote(t *testing.T) {
 	const sign = "_ = jwt.NewWithClaims(m, jwt.MapClaims{\"sub\": %d})"
 	for i, file := range []struct{ name, content string }{
 		{"etc/nginx/nginx.conf", route}, {"usr/share/doc/nginx.conf", route}, {"var/lib/docker/overlay2/x/diff/etc/nginx.conf", route},
-		{"proc/1/nginx.conf", route}, {"srv/shop/login.go", sign}, {"srv/shop/login_test.go", sign},
+		{"proc/1/nginx.conf", route}, {"srv/shop/login.go", sign}, {"srv/shop/login_test.go", sign}, {"srv/shop/testdata/login.go", sign},
+		{"etc/nginx/nginx.conf.default", route}, {"etc/nginx/conf.d/example.conf", route}, {"etc/nginx/nginx.conf.example", route}, {"etc/nginx/sites-available/old.conf", route}, {"etc/nginx/sites-enabled/README", ""},
 	} {
 		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(file.name)), 0o755); err != nil {
 			t.Fatal(err)
@@ -103,7 +146,8 @@ func TestStaticAuthReadsWhatTheOwnerWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.ToSlash(root)
-	want := []string{RuleZT05MissingTokenExpiry + " HIGH " + dir + "/srv/shop/login.go:1", RuleZT05UnauthAdminRoute + " HIGH " + dir + "/etc/nginx/nginx.conf:1"}
+	want := []string{RuleZT05MissingTokenExpiry + " HIGH " + dir + "/srv/shop/login.go:1", RuleZT05UnauthAdminRoute + " HIGH " + dir + "/etc/nginx/conf.d/example.conf:1",
+		RuleZT05UnauthAdminRoute + " HIGH " + dir + "/etc/nginx/nginx.conf:1"}
 	if got := staticFindings(t, facts); !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
@@ -129,6 +173,7 @@ func TestWhichNamesLeadToManagement(t *testing.T) {
 		"SSH":                             {record("ssh.example.com", "A", "203.0.113.5", false), true},
 		"database behind the proxy":       {record("db.example.com", "A", "203.0.113.5", true), false},
 		"private address":                 {record("db.example.com", "A", "10.0.0.5", false), false},
+		"name of Tailscale":               {record("grafana.example.com", "CNAME", "box.tail1234.ts.net", false), false},
 		"text record":                     {record("grafana.example.com", "TXT", "[TXT_OMITTED]", false), false},
 		"proof of the name":               {record("_acme-challenge.grafana.example.com", "CNAME", "x.example.net", false), false},
 		"letters that happen to be there": {record("crosshatch.example.com", "A", "203.0.113.5", false), false},
