@@ -541,7 +541,7 @@ a.chip:hover { background: var(--hover); }
 .leg b { display: block; font-size: 26px; line-height: 1.15; font-weight: 700; color: var(--ink); }
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; }
 .tabs .seg { background: var(--card); }
-.tabs .seg:hover { background: var(--inset); }
+.tabs .seg:not([aria-current]):hover { background: var(--inset); }
 .seg[aria-current] { background: var(--accent); color: #fff; }
 [data-theme="dark"] .seg[aria-current] { color: #2b0a19; }
 

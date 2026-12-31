@@ -126,8 +126,12 @@ func TestConsoleBacksUpAndRestores(t *testing.T) {
 		t.Fatalf("restore = %d %s", code, why)
 	}
 	s.openedAgain(2)
-	if up := s.upkeepNow(); up == nil || up.Restored == nil || up.Restored.Kept == "" {
-		t.Fatalf("after the restore: %+v\n%s", up, s.out)
+	now := s.upkeepNow() // the page answers a moment before KYUU has read its notes
+	for end := time.Now().Add(10 * time.Second); (now == nil || now.Restored == nil) && time.Now().Before(end); now = s.upkeepNow() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if now == nil || now.Restored == nil || now.Restored.Kept == "" {
+		t.Fatalf("after the restore: %+v\n%s", now, s.out)
 	}
 	vault, err := security.OpenVault(cfg.Storage.VaultPath, g.Passphrase)
 	if err != nil {

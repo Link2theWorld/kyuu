@@ -495,6 +495,9 @@ func shortValueHash(s string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// RedactSecrets takes the passwords and keys out of a text that a person or a program wrote.
+func RedactSecrets(s string) string { return redactSecretPatternsInString(s) }
+
 func redactSecretPatternsInString(s string) string {
 	if isAlreadyRedacted(s) {
 		return s

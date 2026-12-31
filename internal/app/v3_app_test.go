@@ -25,6 +25,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/chatops"
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/security"
@@ -579,6 +580,17 @@ func TestV3_Approve_SeparateToken_CrossProcessRevoke_CrowdSec_AndChatOps(t *test
 		Approver: "mallory",
 	}); !errors.Is(err, cloudflare.ErrUnauthorizedApprover) {
 		t.Fatalf("expected ErrUnauthorizedApprover, got %v", err)
+	}
+	own := cfg
+	own.Enforcement.AllowCIDRs = []string{"198.51.100.0/28"}
+	if err := core.SaveConfig(cfgPath, &own); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RunApprove(context.Background(), g, ApproveOptions{IP: "198.51.100.9", Approver: "alice"}); !errors.Is(err, containment.ErrProtectedIP) {
+		t.Fatalf("the address of the owner: %v", err)
+	}
+	if err := core.SaveConfig(cfgPath, &cfg); err != nil {
+		t.Fatal(err)
 	}
 
 	// Seed an internal canary intrusion event + a finding in SQLite for CrowdSec and ChatOps tests.

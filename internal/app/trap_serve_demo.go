@@ -1526,8 +1526,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	if opts.FlushRecon {
 		if err := flushRecon(true); err != nil {
-			_ = ln.Close()
-			return err
+			writeOut(" KYUU serve · error · " + core.SanitizeUntrustedText(err.Error(), 240))
 		}
 	}
 

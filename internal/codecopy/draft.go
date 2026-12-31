@@ -74,7 +74,7 @@ type Change struct {
 
 // NewDraft copies the source code in folder.
 func NewDraft(ctx context.Context, folder string) (*Draft, error) {
-	c, err := Make(ctx, folder)
+	c, err := Make(ctx, folder, "wp-admin", "wp-includes") // an update of WordPress would undo a change there
 	if err != nil {
 		return nil, err
 	}

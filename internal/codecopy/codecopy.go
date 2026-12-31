@@ -48,7 +48,7 @@ var (
 	// ErrNotProject says that the folder is not one to hand to an AI.
 	ErrNotProject = errors.New("not a folder with source code")
 
-	skipDirs = []string{"node_modules", "vendor", "venv", "dist", "build", "target", "__pycache__", "bower_components", "Pods", "DerivedData", "wp-admin", "wp-includes"}
+	skipDirs = []string{"node_modules", "vendor", "venv", "dist", "build", "target", "__pycache__", "bower_components", "Pods", "DerivedData"}
 	keepDots = []string{".github", ".gitlab", ".circleci", ".gitlab-ci.yml", ".dockerignore", ".gitignore"}
 
 	secretName = regexp.MustCompile(`(?i)(^\.?env($|[._-])|\.env$|\.(pem|key|p8|p12|pfx|jks|keystore|kdbx?|ppk|ovpn|asc|gpg|tfstate|tfvars|sqlite3?|db|sql|dump|bak|log|har)(\.|$)|^id_(rsa|dsa|ecdsa|ed25519)|credential|^secrets?(\.|$)|service[-_]?account.*\.json$|kubeconfig|^(htpasswd|shadow|vault|kyuu\.yaml|netrc|npmrc|pypirc)|wp-config\.php$)`)
@@ -117,8 +117,8 @@ type Copy struct {
 // Close deletes the copy.
 func (c *Copy) Close() error { return os.RemoveAll(c.Dir) }
 
-// Make copies the source code in folder.
-func Make(ctx context.Context, folder string) (*Copy, error) {
+// Make copies the source code in folder, without the folders with a name in skip.
+func Make(ctx context.Context, folder string, skip ...string) (*Copy, error) {
 	root, err := Check(folder)
 	if err != nil {
 		return nil, err
@@ -128,7 +128,7 @@ func Make(ctx context.Context, folder string) (*Copy, error) {
 		return nil, err
 	}
 	c := &Copy{Dir: dir}
-	if err := c.fill(ctx, root); err != nil {
+	if err := c.fill(ctx, root, skip); err != nil {
 		_ = c.Close()
 		return nil, err
 	}
@@ -225,7 +225,7 @@ func (f themesFirst) ReadDir(name string) ([]fs.DirEntry, error) {
 	return list, err
 }
 
-func (c *Copy) fill(ctx context.Context, root string) error {
+func (c *Copy) fill(ctx context.Context, root string, skip []string) error {
 	seen, total := 0, 0
 	// Opened below root, so that a link cannot lead out of it while KYUU reads.
 	in, err := os.OpenRoot(root)
@@ -243,7 +243,7 @@ func (c *Copy) fill(ctx context.Context, root string) error {
 		base := e.Name()
 		dotted := strings.HasPrefix(base, ".") && !slices.Contains(keepDots, base)
 		if e.IsDir() {
-			if dotted || slices.Contains(skipDirs, base) {
+			if dotted || slices.Contains(skipDirs, base) || slices.Contains(skip, base) {
 				return fs.SkipDir
 			}
 			return nil

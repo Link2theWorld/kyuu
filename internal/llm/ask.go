@@ -239,7 +239,7 @@ func coverageOfPlan(cov core.Coverage, plan AskFilterPlan, findings []core.Findi
 
 func (a *AskEngine) translateWithLLM(ctx context.Context, query string, now time.Time) (AskFilterPlan, bool) {
 	redactor := NewRedactor()
-	redactedQuery := redactor.RedactText(SanitizeAttackerPayload(query, 400))
+	redactedQuery := redactor.RedactText(SanitizeAttackerPayload(core.RedactSecrets(query), 400))
 	sysPrompt := AskSystemPrompt()
 	userBlock := WrapUntrustedText(redactedQuery, 450)
 

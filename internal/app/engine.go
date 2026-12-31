@@ -492,11 +492,15 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			MinimalDetail: effCfg.Notifiers.MinimalDetail,
 			Notifiers:     registeredNotifiers,
 		}
+		news := *report
+		if opts.OnlyNew && !opts.Notify {
+			news.ActiveIntrusions = nil
+		}
 		var sent []core.NotificationEvent
 		sent, notSent = disp.Deliver(ctx, core.NotificationEvent{
 			Kind:          core.NotifyAuditSummary,
 			MinimalDetail: effCfg.Notifiers.MinimalDetail,
-			Report:        report,
+			Report:        &news,
 		})
 		if notSent != nil && opts.NotSent != nil {
 			opts.NotSent(notSent)
