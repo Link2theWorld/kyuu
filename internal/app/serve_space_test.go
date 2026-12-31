@@ -52,13 +52,13 @@ func TestCleaningKeepsWhatCounts(t *testing.T) {
 		}
 		return path
 	}
-	needed, unknown := filepath.Join("state/sites/shop.example", stamp(90)), filepath.Join("state/sites/shop.example", stamp(60))
+	needed, unknown := "state/sites/shop.example/undo-"+stamp(90), "state/sites/shop.example/undo-"+stamp(60)
 	goes := []string{
 		write("kyuu-previous.log"), write(unknown + "/0001"), write("tmp/kyuu-inference-1/out"), write("tmp/kyuu-ai-db-2/history.db"),
 	}
 	stays := []string{
-		write("kyuu.log"), write(needed + "/0001"), write(filepath.Join("state/sites/shop.example", stamp(3)) + "/0001"),
-		write("state/sites/shop.example/draft/page.html"), write("state/sites/shop.example/notes/0001"), write(filepath.Join("state/sites/mine", stamp(60)) + "/0001"),
+		write("kyuu.log"), write(needed + "/0001"), write("state/sites/shop.example/undo-" + stamp(3) + "/0001"), write("state/sites/shop.example/" + stamp(60) + "/index.html"),
+		write("state/sites/shop.example/draft/page.html"), write("state/sites/shop.example/notes/0001"), write("state/sites/mine/undo-" + stamp(60) + "/0001"),
 		write("state/upkeep/before-restore/20261220-101500/vault.enc"), write("state/forensics/case-1/log"), write("state/abuse/report.txt"),
 		write("state/holiday.jpg"), write("tmp/kyuu-inference-new/out"), write("tmp/kyuu-demo-work-3/x"), write("tmp/other-app-4/x"),
 		cfg.Storage.VaultPath, cfg.Storage.LedgerPath, cfg.Storage.DBPath, g.ConfigPath,

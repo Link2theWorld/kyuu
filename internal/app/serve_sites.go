@@ -581,7 +581,7 @@ func (d *siteDesk) apply(s *siteState, site, seal string, files []string, actor 
 		return nil, &dashboard.CodedError{Code: dashboard.CodeWorkChanged, Err: errors.New("these are not the changes that the person saw")}
 	}
 	now := d.now().UTC()
-	done := &siteApplied{Folder: s.draft.Root, Engine: s.Fix.Engine, At: now, Keep: filepath.Join(d.dir, site, now.Format("20060102-150405"))}
+	done := &siteApplied{Folder: s.draft.Root, Engine: s.Fix.Engine, At: now, Keep: filepath.Join(d.dir, site, undoFolder+now.Format("20060102-150405"))}
 	wanted := make(map[string]bool)
 	for _, c := range changes {
 		if slices.Contains(files, c.File) {

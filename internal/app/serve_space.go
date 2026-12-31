@@ -28,6 +28,7 @@ const (
 	diskLow     = int64(1_000_000_000)
 	diskFine    = int64(1_500_000_000) // the warning goes away here, so it does not come and go
 	previousLog = "kyuu-previous.log"
+	undoFolder  = "undo-" // and when: a person who has the database among websites can have folders that are only a time
 )
 
 var (
@@ -170,10 +171,11 @@ func (u *upkeeper) oldUndo(sites []store.SiteCheck) (out []string) {
 		dir := filepath.Join(sitesDir(u.cfg), s.Site)
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
-			if !e.IsDir() || used[e.Name()] || !stampName.MatchString(e.Name()) {
+			stamp, ours := strings.CutPrefix(e.Name(), undoFolder)
+			if !e.IsDir() || !ours || used[e.Name()] || !stampName.MatchString(stamp) {
 				continue
 			}
-			if at, err := time.Parse("20060102-150405", e.Name()); err == nil && u.g.nowUTC().Sub(at) > undoWaits {
+			if at, err := time.Parse("20060102-150405", stamp); err == nil && u.g.nowUTC().Sub(at) > undoWaits {
 				out = append(out, filepath.Join(dir, e.Name()))
 			}
 		}
