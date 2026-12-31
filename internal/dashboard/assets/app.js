@@ -5,16 +5,17 @@ import { alertRow, alertsPage, alertsTrail } from './alertpage.js';
 import { alertCopy, alertRows } from './alerts.js';
 import { assetOpen, assetsPage, assetsTrail } from './assets.js';
 import { ask, askOwner, askUndo } from './blocking.js';
-import { badge, dial, serverBadge } from './charts.js';
+import { badge, dial, serverBadge, spoken } from './charts.js';
 import { createChat } from './chat.js';
 import { createCloudflare } from './cloudflare.js';
-import { html, put } from './html.js';
+import { watchDialog } from './dialog.js';
+import { html, put, renew } from './html.js';
 import { icon, mark } from './icons.js';
 import { doneCount, intrusionsPage, intrusionsTrail } from './intrusions.js';
 import { QUESTION } from './keys.js';
 import { createLabels, renameButton } from './labels.js';
 import { morph, still, turnTheme, watchFocus, zoom } from './motion.js';
-import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, inOrder, isNew, keepFocus, languages, menu as choices, missed, missedTitle, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
+import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, hideTrouble, inOrder, isNew, keepFocus, languages, menu as choices, menuButton, missed, missedTitle, nameList, onNews, openIntrusion, pick, placeTrouble, plan, saved, showTips, showTrouble, story, themes, undo, unsure, whyMissed } from './page.js';
 import { protectionPage, protectionTrail } from './protection.js';
 import { addSite, createSearch, forgetSite } from './search.js';
 import { createSettings, settingsPage, settingsTrail, upkeepAsks, upkeepNews } from './settings.js';
@@ -110,9 +111,10 @@ async function act(el, work) {
     await work();
   } catch (e) {
     console.warn(e);
-    showTip(el, reason(e.code, d.actions.find((a) => a.id === el.dataset.id)));
+    showTrouble(el, reason(e.code, d.actions.find((a) => a.id === el.dataset.id)), t('dismiss'));
     return false;
   }
+  hideTrouble();
   return true;
 }
 
@@ -244,7 +246,9 @@ function columns(values, { label, hits = [], tall = false }) {
     const tip = `${label(i)}\n${t('probe')} ${t('times', { n: v })}${hits[i] ? `\n${t('intrusion')} ${t('times', { n: hits[i] })}` : ''}`;
     return html`<div class="col${hits[i] ? ' hit' : ''}" data-tip="${tip}"><i data-h="${(v / max) * 88}"></i></div>`;
   });
-  return html`<div class="cols${tall ? ' tall' : ''}">${cols}</div>`;
+  const hit = hits.reduce((n, x) => n + x, 0);
+  const says = [`${t('probe')}: ${spoken(t, values, label)}`, hit && `${t('intrusion')}: ${t('times', { n: hit })}`].filter(Boolean).join('. ');
+  return html`<div class="cols${tall ? ' tall' : ''}" role="img" aria-label="${says}">${cols}</div>`;
 }
 // Intrusions per slot, where the last slot is the current hour or day.
 const hitsBy = (size, n) => {
@@ -387,7 +391,7 @@ const kit = {
 };
 // The names of the open levels of a page, from the outside to the inside. An address that leads nowhere has none.
 const TRAILS = { intrusions: intrusionsTrail, alerts: alertsTrail, assets: assetsTrail, protection: protectionTrail, settings: settingsTrail };
-const trail = () => TRAILS[ui.page]?.(kit, ui.path) || [];
+const trail = () => attempt(() => TRAILS[ui.page]?.(kit, ui.path), () => []) || [];
 /* ---------- Pages ---------- */
 const VIEWS = {
   overview() {
@@ -470,6 +474,16 @@ async function change(b, k) {
 }
 
 /* ---------- Render ---------- */
+// What cannot be drawn leaves the rest of the console in place.
+function attempt(work, otherwise) {
+  try {
+    return work();
+  } catch (e) {
+    console.error(e);
+    return otherwise();
+  }
+}
+const stuck = (title, sub = '') => html`<section class="card c12"><div class="empty stuck" role="alert">${icon('warn', 44, 1.6)}<span>${title}</span>${sub ? html`<small class="muted">${sub}</small>` : ''}<button class="btn small" data-retry>${t('retryNow')}</button></div></section>`;
 function addControl() {
   if (ui.page === 'assets') {
     const open = assetOpen(d, ui.path);
@@ -490,11 +504,12 @@ function addControl() {
 function back(names) {
   if (!names.length) return '';
   const up = [ui.page, ...ui.path.slice(0, names.length - 1)].map(encodeURIComponent).join('/');
-  return html`<a class="round back" href="#${up}">${icon('chev', 20, 2.2)}<span>${names.at(-2) ?? t(ui.page)}</span></a>`;
+  const name = names.at(-2) ?? t(ui.page);
+  return html`<a class="round back" href="#${up}" aria-label="${name}">${icon('chev', 20, 2.2)}<span>${name}</span></a>`;
 }
 function topBar() {
   const names = trail();
-  put($('top'), html`${back(names)}<h1>${names.at(-1) ?? t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
+  renew($('top'), html`${back(names)}<h1 tabindex="-1">${names.at(-1) ?? t(ui.page)}</h1>${ui.offline ? html`<span class="pill soon">${t('offline')}</span>` : ''}${ui.missing === 'page' ? html`<span class="pill">${t('noPage')}</span>` : ''}
     ${samplePill(t, d)}${toMine(t, d, 'round')}
     ${addControl()}
     ${ui.page === 'overview' || (ui.page === 'alerts' && !names.length) ? auditButton(t, d, 'round') : ''}
@@ -510,21 +525,25 @@ function render() {
   ui.path = ui.page === page ? path : landing === 'alerts' && boot.open ? [boot.open] : [];
   const arriving = address !== onShow;
   onShow = address;
-  morph(draw, arriving);
+  morph(() => draw(arriving), arriving);
 }
-function draw() {
+function draw(arriving) {
+  const tabs = arriving ? undefined : document.querySelector('.tabs')?.scrollLeft;
   document.documentElement.lang = t.lang.tag;
   document.documentElement.dataset.theme = ui.theme;
-  document.title = `${trail().at(-1) ?? t(ui.page)} · KYUU`;
   document.body.dataset.page = ui.page;
+  // The title and the pages use what these know.
   chat.bind(t, d);
   settings.bind(t, d);
   search.bind(t, d);
   updateAbuse(t, d);
-  side();
-  topBar();
-  put($('page'), VIEWS[ui.page]());
-  if (ui.page === 'chat' && d.interactive) chat.toEnd($);
+  document.title = `${trail().at(-1) ?? t(ui.page)} · KYUU`;
+  attempt(side, plainSide);
+  attempt(topBar, plainTop);
+  attempt(() => {
+    put($('page'), VIEWS[ui.page]());
+    if (ui.page === 'chat' && d.interactive) chat.toEnd($);
+  }, () => put($('page'), stuck(t('notDrawn'))));
   // The text box is new and holds the draft.
   composing = false;
   stale = 0;
@@ -534,16 +553,27 @@ function draw() {
   });
   for (const el of document.querySelectorAll('[data-w]')) el.style.width = `${el.dataset.w}%`;
   for (const el of document.querySelectorAll('[data-grow]')) el.style.flexGrow = el.dataset.grow;
+  showTab(tabs);
   $('tip').hidden = true;
+  placeTrouble();
 }
+// On a phone the filters are wider than the screen. The chosen one is in sight, until the person moves the row.
+function showTab(left) {
+  const row = document.querySelector('.tabs');
+  const on = row?.querySelector('[aria-current]');
+  if (on) row.scrollLeft = left ?? on.getBoundingClientRect().left - row.getBoundingClientRect().left - (row.clientWidth - on.offsetWidth) / 2;
+}
+// A person without a mouse goes on from the title of a page that is new.
+const toTitle = () => document.querySelector('#top h1')?.focus({ preventScroll: true });
 // Redraws after new data without moving the focus or the text being typed.
 function repaint(from) {
-  if (ui.page !== 'chat' || !d.interactive) return keepFocus(render, from);
+  if (ui.page !== 'chat' || !d.interactive || !$('log')) return keepFocus(render, from);
   return morph(() => keepFocus(() => {
     chat.bind(t, d);
-    chat.repaint($);
-    side();
-    topBar();
+    attempt(() => chat.repaint($), () => put($('page'), stuck(t('notDrawn'))));
+    attempt(side, plainSide);
+    attempt(topBar, plainTop);
+    placeTrouble();
   }, from));
 }
 let composing = false; // an IME is at work in the text box
@@ -565,17 +595,34 @@ function dropStale() {
   $('saybox').setRangeText('', 0, stale);
   stale = 0;
 }
+const navLink = (p, count = '') => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${count}</a>`;
+const putSide = (links, fast = '') => put($('side'), html`<div class="brand">${mark(34, `beat${fast}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${links}</nav>`);
+// The ways to the other pages, without any data.
+const plainSide = () => putSide(PAGES.map((p) => navLink(p)));
+const plainTop = () => renew($('top'), html`<h1 tabindex="-1">${t(ui.page)}</h1>${waiting ? html`<span class="pill" role="status">${icon('again', 14, 2.2, 'turn')}${t('reading')}</span>` : ''}`);
 function side() {
   const open = d.incidents.filter((i) => !i.handled).length;
   const counts = { chat: chat.waiting(), intrusions: open, alerts: rowsNow().length, protection: chat.waitingElsewhere() + waitingReports(d) };
   const tone = { chat: ' ask', intrusions: ' intr', alerts: '', protection: ' ask' };
-  put($('side'), html`<div class="brand">${mark(34, `beat${d.intrusion ? ' fast' : ''}`)}<span class="word" role="img" aria-label="KYUU"></span></div><nav class="nav">${PAGES.map((p) => html`<a href="#${p}"${p === ui.page ? html` aria-current="page"` : ''}>${icon(p, 21)}<span>${t(p)}</span>${counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''}</a>`)}${levelsLink()}${d.upkeep ? html`<a class="to-settings" href="#settings"${ui.page === 'settings' ? html` aria-current="page"` : ''}>${icon('settings', 21)}<span>${t('settings')}</span>${d.upkeep.release ? html`<span class="count">1</span>` : ''}</a>` : ''}</nav>`);
+  putSide(html`${PAGES.map((p) => navLink(p, counts[p] ? html`<span class="count${tone[p]}">${counts[p]}</span>` : ''))}${levelsLink()}${d.upkeep ? html`<a class="to-settings" href="#settings"${ui.page === 'settings' ? html` aria-current="page"` : ''}>${icon('settings', 21)}<span>${t('settings')}</span>${d.upkeep.release ? html`<span class="count">1</span>` : ''}</a>` : ''}`, d.intrusion ? ' fast' : '');
 }
 
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
   if (e.target.closest('dialog')) return;
   const k = b?.dataset;
+  if (b && 'close' in k) { hideTrouble(); return; }
+  if (b && 'retry' in k) {
+    b.disabled = true;
+    if (onShow === undefined) await start();
+    else {
+      await refresh();
+      repaint(b);
+    }
+    if (document.activeElement === document.body) toTitle();
+    return;
+  }
+  const from = menuButton(b) || b; // the entries of a menu go away with it
   const wasOpen = ui.menu;
   ui.menu = null;
   if (!b) { if (wasOpen) repaint(); return; }
@@ -597,23 +644,23 @@ document.addEventListener('click', async (e) => {
     ui.theme = saved('kyuuTheme', ui.theme === 'dark' ? 'light' : 'dark');
   }
   else if ('server' in k) {
-    if (wasOpen) repaint();
+    if (wasOpen) repaint(from);
     servers.open(t, d, k.server);
     return;
   } else if (k.label) {
-    if (wasOpen) repaint();
+    if (wasOpen) repaint(from);
     labels.open(t, d, k.label, k.id);
     return;
   } else if ('cloudflare' in k) {
-    if (wasOpen) repaint();
+    if (wasOpen) repaint(from);
     cloudflare.open(t, d);
     return;
   } else if (k.find) {
-    if (wasOpen) repaint();
+    if (wasOpen) repaint(from);
     await act(b, () => search.click(k));
     return;
   } else if ('apikey' in k) {
-    repaint();
+    repaint(from);
     keyForm.open(t, d);
     return;
   } else if (k.shell) {
@@ -647,11 +694,31 @@ document.addEventListener('click', async (e) => {
       return;
     }
   }
-  if (k.lang || 'themeToggle' in k) keepFocus(render, b);
-  else repaint(b);
+  if (k.lang || 'themeToggle' in k) keepFocus(render, from);
+  else repaint(from);
 });
+// Up and down go through a menu, and open one that is closed.
+function walkMenu(e, step) {
+  const button = menuButton(e.target);
+  if (!button) return;
+  e.preventDefault();
+  if (ui.menu !== button.dataset.menu) {
+    ui.menu = button.dataset.menu;
+    repaint(button);
+  }
+  const items = [...document.querySelectorAll('.menu button:enabled')];
+  const at = items.indexOf(document.activeElement);
+  items.at((at < 0 && step < 0 ? -1 : at + step) % items.length)?.focus();
+}
 document.addEventListener('keydown', async (e) => {
-  if (e.key === 'Escape' && ui.menu) { ui.menu = null; repaint(); }
+  if (e.key === 'Escape') {
+    hideTrouble();
+    const from = ui.menu && document.querySelector(`[data-menu="${ui.menu}"]`);
+    ui.menu = null;
+    if (from) repaint(from);
+  }
+  if (e.key === 'ArrowDown') walkMenu(e, 1);
+  if (e.key === 'ArrowUp') walkMenu(e, -1);
   if (e.target.id === 'saybox' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     if (await act(e.target, chat.send)) drawSent();
@@ -665,18 +732,23 @@ document.addEventListener('compositionend', () => { composing = false; setTimeou
 
 showTips();
 watchFocus();
+watchDialog($('ask'));
+addEventListener('resize', placeTrouble);
 document.addEventListener('kyuushell', () => { if (d) repaint(); });
 document.addEventListener('kyuupicture', refresh);
 // Going up shows the page where the person left it.
 const tops = new Map();
 addEventListener('hashchange', () => {
+  if (onShow === undefined) { frame(); return; } // start draws this address once there is data
   const from = onShow;
   const to = location.hash.slice(1);
   tops.set(from, globalThis.scrollY || 0);
   ui.open = null;
   ui.missing = '';
+  hideTrouble();
   zoom(from, to, () => {
     render();
+    toTitle();
     scrollTo(0, from.startsWith(`${to}/`) ? tops.get(to) || 0 : 0);
   });
 });
@@ -692,18 +764,44 @@ setInterval(async () => {
   await refresh();
   await chat.catchUp().catch(() => {});
 }, 60000);
+// The page before there is data: where its parts will be, or why they are not here yet.
+let early;
+let waiting = false; // for so long that the page says so
+let again; // the next try
+const bones = () => html`<div class="grid bones" aria-hidden="true">${['c8', 'c4', 'c12'].map((c) => html`<section class="card ${c}"><i></i><i></i><i></i></section>`)}</div>`;
+function frame(next = early) {
+  early = next;
+  document.documentElement.lang = t.lang.tag;
+  document.documentElement.dataset.theme = ui.theme;
+  ui.page = pick(parts(location.hash.slice(1))[0], [...PAGES, 'settings'], landing);
+  keepFocus(() => {
+    plainSide();
+    plainTop();
+    put($('page'), early);
+  });
+}
 async function start() {
   history.scrollRestoration = 'manual';
+  if (!early) frame(bones());
+  clearTimeout(again);
+  const slow = setTimeout(() => { waiting = true; frame(); }, 3000);
   try {
     await load();
     if (d.interactive) await chat.load();
   } catch (e) {
     console.warn(e);
-    put($('page'), html`<section class="card empty">${reason(e.code)}</section>`);
-    setTimeout(start, 5000);
+    waiting = false;
+    frame(stuck(e.code === 'offline' ? t('noAnswerYet') : reason(e.code), t('retrySoon')));
+    again = setTimeout(start, 5000);
     return;
+  } finally {
+    clearTimeout(slow);
   }
-  render();
-  listen();
+  waiting = false;
+  try {
+    keepFocus(render);
+  } finally {
+    listen();
+  }
 }
 start();

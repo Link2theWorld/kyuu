@@ -33,7 +33,8 @@ var shellTemplate = template.Must(template.New("shell").Parse(`<!DOCTYPE html>
     </div>
   </div>
   <div class="tip" id="tip" role="status" hidden></div>
-  <dialog id="ask"></dialog>
+  <div class="trouble" id="trouble" role="alert" hidden></div>
+  <dialog id="ask" aria-labelledby="ask-title"></dialog>
 </body>
 </html>
 `))

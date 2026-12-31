@@ -505,7 +505,7 @@ func (r *cloudflareRefresher) refreshWithStore(ctx context.Context, st *store.St
 			})
 		}
 		if err := st.RecordCloudflareEdgeBatch(ctx, store.CloudflareZoneStatus{
-			ZoneID: z.ID, ZoneName: z.Name, Plan: z.Plan,
+			ZoneID: z.ID, ZoneName: z.Name, Plan: z.Plan, Since: since,
 		}, batch, capped, now); err != nil {
 			recordFailure(z.ID, z.Name, z.Plan, err)
 		}

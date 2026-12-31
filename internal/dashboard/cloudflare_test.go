@@ -214,8 +214,10 @@ let home = {
       id: 'z2', name: 'shop.example.org', plan: 'Pro',
       stopped_24h: 10000, capped_24h: true, stopped_7d: 12000, capped_7d: true,
       blocked: 9000, challenged: 3000, logged: 40,
-      hours: Array(24).fill(10), days: [100, 200, 300, 0, 0, 0, 10000],
+      hours: Array(24).fill(10), days: [0, 0, 0, 0, 0, 0, 10000],
       countries: [{ cc: 'DE', n: 500 }],
+      day: { blocked: 7000, challenged: 2990, logged: 5, countries: [] },
+      since: new Date(Date.now() - 36e5 * 2).toISOString(),
       why: 'permission',
     },
   ],
@@ -235,11 +237,14 @@ text = await show(home, '#assets/example.org');
 assert.ok(text.includes('Free'), 'plan missing');
 assert.ok(text.includes('>0</b>'), 'zero state must display 0, not empty');
 text = await show(home, '#assets/shop.example.org/cloudflare');
-assert.ok(text.includes('At least 10000'), 'capped count missing "At least"');
 assert.ok(text.includes('Could not read: No permission'), 'error reason missing');
-assert.ok(text.includes('>9000</b><span>Blocked<'), 'blocked count missing');
-assert.ok(text.includes('>3000</b><span>Challenged<'), 'challenged count missing');
-assert.ok(text.includes('>40</b><span>Logged only<'), 'logged count missing');
+// All four numbers are of the time that the person chose, and the time before the first record is not a zero.
+const facts = (...numbers) => ['Blocked or challenged', 'Blocked', 'Challenged', 'Logged only'].forEach((name, i) => assert.ok(text.includes('>' + numbers[i] + '</b><span>' + name + '<'), name + ' is not ' + numbers[i]));
+facts('At least 10,000', '7,000', '2,990', '5');
+await press({ span: 'days' });
+text = page.page.innerHTML;
+facts('At least 12,000', '9,000', '3,000', '40');
+assert.equal(text.split('Not recorded yet').length - 1, 6, 'days before the first record');
 
 // Top bar Add menu offers both Server and Cloudflare.
 await show(home, '#assets');

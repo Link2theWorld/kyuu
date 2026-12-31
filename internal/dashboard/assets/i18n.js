@@ -59,7 +59,7 @@ const T = {
   law6: ['容器权限', 'Container privileges', '컨테이너 권한', 'コンテナの権限'],
 
   // Urgency
-  now: ['立即处理', 'Fix now', '즉시 처리', '今すぐ対応'],
+  now: ['立即处理', 'Urgent', '즉시 처리', '今すぐ対応'],
   soon: ['尽快处理', 'Fix soon', '빨리 처리', '早めに対応'],
   later: ['有空处理', 'Fix later', '나중에 처리', '後で対応'],
   all: ['全部', 'All', '전체', 'すべて'],
@@ -131,6 +131,12 @@ const T = {
 
   // Connection and empty states
   offline: ['连接断开', 'Disconnected', '연결 끊김', '接続が切れました'],
+  reading: ['正在读取', 'Loading', '불러오는 중', '読み込み中'],
+  noAnswerYet: ['连不上 KYUU', 'Cannot reach KYUU', 'KYUU에 연결할 수 없습니다', 'KYUU に接続できません'],
+  retrySoon: ['5 秒后再试', 'Trying again in 5 seconds', '5초 뒤 다시 시도', '5 秒後に再試行'],
+  retryNow: ['现在重试', 'Try now', '지금 다시 시도', '今すぐ再試行'],
+  notDrawn: ['这一页没能显示', 'This page could not be shown', '이 페이지를 표시하지 못했습니다', 'このページを表示できませんでした'],
+  dismiss: ['关闭', 'Close', '닫기', '閉じる'],
   noPage: ['没有这个页面', 'Page not found', '페이지가 없습니다', 'ページがありません'],
   noAlert: ['没有这条告警', 'Alert not found', '해당 경고가 없습니다', 'このアラートはありません'],
   alertGone: ['这条告警已处理', 'This alert is resolved', '이미 처리된 경고입니다', 'このアラートは対応済みです'],

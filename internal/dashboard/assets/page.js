@@ -1,7 +1,7 @@
 // What the pages of the console share: language, theme, data and the parts of a fix.
 import { COPY_KEYS, LANGS, nameOf } from './i18n.js';
 import { noteCopy } from './notes.js';
-import { html } from './html.js';
+import { html, put } from './html.js';
 import { icon } from './icons.js';
 
 const q = new URLSearchParams(globalThis.location?.search);
@@ -131,6 +131,26 @@ export function showTip(el, text) {
   tip.style.left = `${Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8)}px`;
   tip.style.top = `${r.top - tip.offsetHeight - 8 < 8 ? r.bottom + 8 : r.top - tip.offsetHeight - 8}px`;
 }
+// Why something did not work. It stays next to its button, also over a redraw, until the person closes it or something
+// works.
+let failed = []; // finds the button, or the one of its menu
+const troubleBox = () => document.getElementById('trouble');
+export function showTrouble(el, text, close) {
+  failed = [el.id ? () => document.getElementById(el.id) : twinOf(el), twinOf(menuButton(el))];
+  put(troubleBox(), html`${icon('warn', 20)}<p>${text}</p><button type="button" data-close aria-label="${close}">${icon('cross', 17, 2.4)}</button>`);
+  troubleBox().hidden = false;
+  placeTrouble();
+}
+export function placeTrouble() {
+  const box = troubleBox();
+  const el = !box.hidden && failed.map((find) => find()).find(Boolean);
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  const below = r.bottom + 8 + box.offsetHeight < innerHeight;
+  box.style.left = `${Math.min(Math.max(8, r.left), innerWidth - box.offsetWidth - 8) + scrollX}px`;
+  box.style.top = `${(below ? r.bottom + 8 : Math.max(8, r.top - box.offsetHeight - 8)) + scrollY}px`;
+}
+export const hideTrouble = () => { troubleBox().hidden = true; };
 // Copies the commands next to a copy button. Without access to the clipboard they are selected instead.
 export async function copyNear(button, t) {
   const text = button.parentElement.querySelector('pre');
@@ -142,19 +162,27 @@ export async function copyNear(button, t) {
   }
 }
 // Redraws without moving the focus or folding what is open.
-export function keepFocus(work, from = document.activeElement?.closest('button, a, summary')) {
-  const again = from && twin(from);
-  const place = again ? [...document.querySelectorAll(again)].indexOf(from) : 0;
+export function keepFocus(work, from = document.activeElement?.closest('button, a, summary, h1')) {
+  const now = twinOf(from);
   const open = [...document.querySelectorAll('details[open]')].map((el) => el.dataset.fold);
   work();
   for (const el of document.querySelectorAll('details')) el.open = open.includes(el.dataset.fold);
-  if (!again) return;
-  const found = document.querySelectorAll(again);
-  (found[place] || found[0])?.focus({ preventScroll: true });
+  now()?.focus({ preventScroll: true });
 }
-// The selector that finds a button, link or summary again after a redraw.
+// Returns a function that finds a button, link, summary or the title again after a redraw.
+export function twinOf(el) {
+  const again = el && twin(el);
+  const place = again ? [...document.querySelectorAll(again)].indexOf(el) : 0;
+  return () => {
+    const found = again ? document.querySelectorAll(again) : [];
+    return found[place] || found[0];
+  };
+}
+// The button that opens the menu around el.
+export const menuButton = (el) => el?.closest('.pick')?.querySelector('[data-menu]');
 function twin(el) {
   if (el.tagName === 'A') return `a[href="${CSS.escape(el.getAttribute('href'))}"]`;
+  if (el.tagName === 'H1') return 'h1';
   if (el.tagName === 'SUMMARY') return `details[data-fold="${CSS.escape(el.parentElement.dataset.fold)}"] > summary`;
   const mark = Object.entries(el.dataset).find(([n]) => n !== 'tip');
   return mark && `button[data-${mark[0].replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(mark[1])}"]`;

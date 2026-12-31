@@ -120,8 +120,18 @@ type HomeCloudflareZone struct {
 	Hours      []int        `json:"hours"`
 	Days       []int        `json:"days"`
 	Countries  []HomeSource `json:"countries"`
+	Day        HomeEdgeDay  `json:"day"`
+	Since      string       `json:"since,omitempty"` // hour of the first record
 	ReadAt     string       `json:"read_at,omitempty"`
 	Why        string       `json:"why,omitempty"`
+}
+
+// HomeEdgeDay holds for the last 24 hours what a zone otherwise holds for seven days.
+type HomeEdgeDay struct {
+	Blocked    int          `json:"blocked"`
+	Challenged int          `json:"challenged"`
+	Logged     int          `json:"logged"`
+	Countries  []HomeSource `json:"countries"`
 }
 
 // handleAPICloudflare serves POST /api/v1/cloudflare, /save, /remove and /try.
@@ -309,15 +319,6 @@ func (s *Server) homeCloudflareZones(ctx context.Context, facts []core.Fact, now
 		if err != nil {
 			return nil, err
 		}
-		countries := make([]HomeSource, 0, min(len(sum7d.Countries), maxHomeSources))
-		for _, c := range sum7d.Countries {
-			if len(countries) == maxHomeSources {
-				break
-			}
-			if cc := countryCode(c.Key); cc != "" {
-				countries = append(countries, HomeSource{Country: cc, Count: c.Count})
-			}
-		}
 		view := HomeCloudflareZone{
 			ID:         escapeUntrustedField(zid, 64),
 			Name:       escapeUntrustedField(firstNonEmpty(z.ZoneName, factName[zid], zid), 128),
@@ -332,11 +333,20 @@ func (s *Server) homeCloudflareZones(ctx context.Context, facts []core.Fact, now
 			Logged:     sum7d.Logged,
 			Hours:      sum24.Hours,
 			Days:       sum7d.Days,
-			Countries:  countries,
-			Why:        escapeUntrustedField(z.LastWhy, 32),
+			Countries:  edgeCountries(sum7d),
+			Day: HomeEdgeDay{
+				Blocked:    sum24.Blocked,
+				Challenged: sum24.Challenged,
+				Logged:     sum24.Logged,
+				Countries:  edgeCountries(sum24),
+			},
+			Why: escapeUntrustedField(z.LastWhy, 32),
 		}
 		if !z.LastReadAt.IsZero() {
 			view.ReadAt = z.LastReadAt.UTC().Format(time.RFC3339)
+		}
+		if !z.Since.IsZero() {
+			view.Since = z.Since.UTC().Format(time.RFC3339)
 		}
 		out = append(out, view)
 	}
@@ -347,4 +357,17 @@ func (s *Server) homeCloudflareZones(ctx context.Context, facts []core.Fact, now
 		return cmp.Compare(a.ID, b.ID)
 	})
 	return out, nil
+}
+
+func edgeCountries(sum store.CloudflareEdgeSummary) []HomeSource {
+	out := make([]HomeSource, 0, min(len(sum.Countries), maxHomeSources))
+	for _, c := range sum.Countries {
+		if len(out) == maxHomeSources {
+			break
+		}
+		if cc := countryCode(c.Key); cc != "" {
+			out = append(out, HomeSource{Country: cc, Count: c.Count})
+		}
+	}
+	return out
 }
