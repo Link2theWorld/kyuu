@@ -45,6 +45,9 @@ type cliClient struct {
 	model    string
 }
 
+// cliWaitDelay is how long KYUU waits for the output after the end of a CLI: what it started can hold that open for ever.
+const cliWaitDelay = 2 * time.Second
+
 func newCLIClient(provider, binary, model string) (*cliClient, error) {
 	path, err := exec.LookPath(binary)
 	if err != nil || !filepath.IsAbs(path) {
@@ -318,7 +321,7 @@ func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (Comple
 	cmd := exec.CommandContext(ctx, c.path, args...)
 	cmd.Dir, cmd.Env = dir, env
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(input), &output
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = cliWaitDelay
 	// Don't echo errors, prompts or authentication links from the child.
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {

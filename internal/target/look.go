@@ -195,6 +195,7 @@ func runLocalLook(ctx context.Context, req LookRequest) (LookResult, error) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
 	cmd.Stdin = strings.NewReader(scripts.Look)
 	cmd.Env = []string{"PATH=" + lookLocalPATH}
+	cmd.WaitDelay = time.Second // for what the script started, which can hang
 	out, err := cmd.Output()
 	parsed, parseErr := parseLookOutput(req, string(out))
 	if parseErr == nil {
