@@ -484,6 +484,7 @@ const T = {
   // Chat: what the team reports. The server sends these keys.
   cIntrAsk: ['{host} 被入侵了，帮我处理', '{host} was broken into. Handle it.', '{host}에 침입이 있었어요. 처리해 주세요', '{host} に侵入されました。対応して'],
   uDecoy: ['{ip} 用了 {file} 里的假密码', '{ip} used the fake password in {file}', '{ip}에서 {file}의 가짜 비밀번호를 사용했습니다', '{ip} が {file} の偽パスワードを使いました'],
+  uLogin: ['{ip} 用了 {host} 上的假登录信息，在 {on} 试着登录', '{ip} tried the fake login from {host} on {on}', '{ip}에서 {host}의 가짜 로그인 정보로 {on}에 로그인을 시도했습니다', '{ip} が {host} の偽ログイン情報で {on} へのログインを試みました'],
   uLure: ['{ip} 碰了诱饵', '{ip} touched a decoy', '{ip}에서 미끼를 건드렸습니다', '{ip} がおとりに触れました'],
   uNet: ['检查了 {n} 个对外开放的端口', 'Checked {n} public port{s}', '외부에 열린 포트 {n}개를 점검했습니다', '公開ポート {n} 個を点検しました'],
   uAcc: ['检查了 {n} 台服务器的账号', 'Checked accounts on {n} server{s}', '서버 {n}대의 계정을 점검했습니다', 'サーバー {n} 台のアカウントを点検しました'],

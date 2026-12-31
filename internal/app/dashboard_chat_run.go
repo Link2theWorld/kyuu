@@ -926,6 +926,8 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 		switch {
 		case x.FromServer != "":
 			text = attackText("iFirst", x)
+		case x.SeenOn != "":
+			text = copyText("uLogin", "ip", x.IP, "host", x.Host, "on", x.SeenOn)
 		case x.Decoy == "dEnv":
 			text = copyText("uDecoy", "ip", x.IP, "file", x.File)
 		}

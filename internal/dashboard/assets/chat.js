@@ -47,7 +47,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     return { id: '', title: '', running: false, agents: {}, messages: [] };
   }
   const actionById = (id) => d.actions.find((a) => a.id === id);
-  const vars = (v) => ({ ...v, ...(v?.links && { links: v.links.split(',').map((w) => t(`y:${w}`)).join(' · ') }), ...(v?.from && { from: nameOf(v.from), on: nameOf(v.on) }) });
+  const vars = (v) => ({ ...v, ...(v?.links && { links: v.links.split(',').map((w) => t(`y:${w}`)).join(' · ') }), ...(v?.from && { from: nameOf(v.from) }), ...(v?.on && { on: nameOf(v.on) }) });
   const line = (x) => x.raw ?? t(x.k, COPY_KEYS.includes(`w:${x.vars?.code}`) ? { ...x.vars, why: t(`w:${x.vars.code}`) } : vars(x.vars));
 
   c.bind = (nextT, nextD) => { t = nextT; d = nextD; };
