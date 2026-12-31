@@ -288,6 +288,7 @@ import { plain } from "./stage.js";
         await goes(hash, "stop");
         check(get('#page a[href="/#intrusions"]') && get("#page").innerText.includes(d.intrusions[0].host), "the way to the intrusion");
         check(!get(".town, .bird, .coon, .game, .poster, .tabs, .purse, dialog[open]"), "a piece of the game next to an intrusion");
+        check(get("#page .btn").offsetHeight < 80 && innerWidth - get("#top").lastElementChild.getBoundingClientRect().right < 140, "the layout of the intrusion page");
       }
       root.dataset.review ||= "passed";
       return;
