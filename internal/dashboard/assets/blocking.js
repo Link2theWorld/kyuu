@@ -26,6 +26,7 @@ const T = {
   'f:ss': ['看不到现在谁登录着', 'Who is logged in now cannot be read', '지금 누가 로그인해 있는지 읽을 수 없음', '今ログインしている人を読み取れません'],
   'f:flock': ['服务器缺少 flock 命令，装上 util-linux', 'The command flock is missing on the server. Install util-linux', '서버에 flock 명령이 없습니다. util-linux를 설치하세요', 'サーバーに flock コマンドがありません。util-linux をインストールしてください'],
   'f:sources': ['名单里的地址都不能封', 'None of the addresses in the list can be blocked', '목록의 주소를 모두 차단할 수 없음', 'リストのアドレスはどれもブロックできません'],
+  'f:edge_rules': ['Cloudflare 套餐的规则用完了，删掉几条再试', 'The site has used all rules of its Cloudflare plan. Delete some, then try again', 'Cloudflare 요금제의 규칙을 모두 사용했습니다. 몇 개를 삭제한 뒤 다시 시도하세요', 'Cloudflare プランのルールを使い切っています。いくつか削除してからやり直します'],
   'f:other': ['运行 kyuu enforce status 看原因', 'Run kyuu enforce status for the reason', 'kyuu enforce status를 실행해 원인 확인', 'kyuu enforce status を実行して原因を確認'],
 
   // The firewall of a Mac that does not read the rules

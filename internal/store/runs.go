@@ -142,6 +142,26 @@ func (s *Store) TrackUnread(ctx context.Context, kind string, targets []string, 
 	return out, tx.Commit()
 }
 
+// LastRead says when KYUU last read each server. The time of a fact is another one: that of its last change.
+func (s *Store) LastRead(ctx context.Context) (map[string]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT target_id, updated_at FROM facts WHERE kind = 'host.meta' AND json_extract(data_json, '$.' || ?) IS NULL`, core.HostMetaUnreached)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		if at, err := parseTime(raw); err == nil && at.After(out[id]) {
+			out[id] = at
+		}
+	}
+	return out, rows.Err()
+}
+
 // FactTargets lists the targets that have stored facts.
 func (s *Store) FactTargets(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT target_id FROM facts ORDER BY target_id`)

@@ -212,6 +212,7 @@ func RunTrapInferenceListen(ctx context.Context, g GlobalOptions, opts TrapInfer
 			out:       writeOut,
 			inner:     reg.Notifiers(),
 			nowFn:     g.Now,
+			ending:    ctx.Done(),
 		}},
 		MinimalDetail:    cfg.Notifiers.MinimalDetail,
 		HMACSecret:       hmacSecret,
@@ -221,6 +222,7 @@ func RunTrapInferenceListen(ctx context.Context, g GlobalOptions, opts TrapInfer
 	if err != nil {
 		return err
 	}
+	defer sendAlerts(receiver)
 	if len(imported) > 0 {
 		if err := receiver.SetInferenceKeys(imported); err != nil {
 			return err

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/llm"
@@ -109,6 +110,7 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 			out:       writeOut,
 			inner:     reg.Notifiers(),
 			nowFn:     g.Now,
+			ending:    ctx.Done(),
 		}},
 		MinimalDetail: cfg.Notifiers.MinimalDetail,
 		HMACSecret:    hmacSecret,
@@ -117,6 +119,7 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 	if err != nil {
 		return err
 	}
+	defer sendAlerts(receiver) // after the listeners below have ended
 	listener, err := traps.NewProtocolListener(traps.ListenerConfig{
 		Receiver:   receiver,
 		MaxConns:   maxConns,
@@ -160,6 +163,19 @@ func RunTrapListen(ctx context.Context, g GlobalOptions, opts TrapListenOptions)
 		return err
 	}
 }
+
+// sendAlerts waits, for a while, until the alerts of receiver are on their way.
+func sendAlerts(receiver *traps.Receiver) {
+	sent := make(chan struct{})
+	go func() { receiver.Wait(); close(sent) }()
+	select {
+	case <-sent:
+	case <-time.After(alertsAtEnd):
+	}
+}
+
+// alertsAtEnd is how long the end of a decoy waits for its alerts.
+const alertsAtEnd = 15 * time.Second
 
 // trapListenNoEnforcementLine is printed by kyuu trap listen when enforcement is configured: only the
 // process that owns enforcement may act on decoy logins.

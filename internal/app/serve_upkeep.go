@@ -1,14 +1,17 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -131,13 +134,18 @@ func (u *upkeeper) start(ctx context.Context, vault *security.Vault) {
 		u.paused(ctx, pause)
 		minute := time.NewTicker(time.Minute)
 		defer minute.Stop()
+		var woke wakeUps
 		for {
 			if u.alive != nil {
-				pause, err := u.alive.Beat(u.g.nowUTC())
+				now := u.g.nowUTC()
+				pause, err := u.alive.Beat(now)
 				if err != nil {
 					u.failed(err)
 				}
 				u.paused(ctx, pause)
+				if u.audits != nil && woke.settled(now, pause, func() bool { return serverAnswers(ctx, u.cfg.Targets) }) {
+					u.audits.refresh() // its ticker slept too
+				}
 			}
 			u.sendPing(ctx)
 			u.checkRelease(ctx, false)
@@ -151,6 +159,57 @@ func (u *upkeeper) start(ctx context.Context, vault *security.Vault) {
 			}
 		}
 	})
+}
+
+// wakeUps tells a computer that is in use again from one that wakes for some seconds in its sleep, or that has no network
+// yet. An audit at such a time reads nothing and reports every server as lost.
+type wakeUps struct {
+	at time.Time // the last one, until it is dealt with
+}
+
+const (
+	wakeSettles = 50 * time.Second // less than a beat
+	wakeGivesUp = 5 * time.Minute  // servers that do not answer by then are news
+)
+
+// settled is called at every beat, and is true once after each sleep. online reports whether a server can be reached.
+func (w *wakeUps) settled(now time.Time, p *upkeep.Pause, online func() bool) bool {
+	now = now.Round(0)
+	if p != nil && p.Why == upkeep.Slept {
+		w.at = now
+	}
+	if w.at.IsZero() || now.Sub(w.at) < wakeSettles || now.Sub(w.at) < wakeGivesUp && !online() {
+		return false
+	}
+	w.at = time.Time{}
+	return true
+}
+
+// serverAnswers reports whether one of the first servers takes a connection. Without a server to call there is nothing to wait for.
+func serverAnswers(ctx context.Context, targets []core.TargetConfig) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	calls := 0
+	done := make(chan bool, len(targets))
+	for _, t := range targets {
+		if t.Type != core.TargetTypeSSH || strings.TrimSpace(t.Host) == "" || calls == 5 {
+			continue
+		}
+		calls++
+		go func() {
+			conn, err := new(net.Dialer).DialContext(ctx, "tcp", net.JoinHostPort(t.Host, strconv.Itoa(cmp.Or(t.SSHPort, 22))))
+			if err == nil {
+				_ = conn.Close()
+			}
+			done <- err == nil
+		}()
+	}
+	for range calls {
+		if <-done {
+			return true
+		}
+	}
+	return calls == 0
 }
 
 // stop waits for the work to end, after its ctx is done.
@@ -200,9 +259,6 @@ func (u *upkeeper) paused(ctx context.Context, p *upkeep.Pause) {
 		return
 	}
 	u.note(func(n *upkeepNotes) { n.Pause = p })
-	if p.Why == upkeep.Slept && u.audits != nil {
-		u.audits.start() // its ticker slept too
-	}
 	if p.Why != upkeep.Crashed {
 		return
 	}

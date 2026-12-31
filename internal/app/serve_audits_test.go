@@ -65,6 +65,18 @@ func TestServeAuditsRunOneAtATime(t *testing.T) {
 	if got := a.State(); !got.Last.Equal(last) || got.Failed != "disk" {
 		t.Errorf("after an audit that a full disk stopped: %+v", got)
 	}
+	// The computer slept during an audit: another one follows, which nobody asked for.
+	a.start()
+	<-began
+	a.refresh()
+	end <- errors.New("a server did not answer")
+	a.finish(<-a.done)
+	<-began
+	if a.State().Requested {
+		t.Error("the audit after a sleep counts as asked for")
+	}
+	end <- nil
+	a.finish(<-a.done)
 	select {
 	case <-began:
 		t.Error("two requests during one audit started two more")

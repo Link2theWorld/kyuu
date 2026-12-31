@@ -178,7 +178,8 @@ func TestBehaviorRuleModes(t *testing.T) {
 			}
 			if tc.writes == 1 {
 				live := lab.behaviorRulesLive()
-				if len(live) != 1 || live[0]["expression"] != p.Expression || live[0]["action"] != "managed_challenge" {
+				until := "(" + p.Expression + ") and http.request.timestamp.sec lt " // it ends without KYUU, too
+				if len(live) != 1 || !strings.HasPrefix(fmt.Sprint(live[0]["expression"]), until) || live[0]["action"] != "managed_challenge" {
 					t.Fatalf("unexpected live rules %+v", live)
 				}
 			}

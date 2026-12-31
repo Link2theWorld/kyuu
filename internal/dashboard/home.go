@@ -50,6 +50,7 @@ type AuditState struct {
 	Requested bool      // the audit from Request has not ended
 	Last      time.Time // when the last audit whose results are here began
 	Failed    string    // why the latest one has no results, as the copy under "w:", when the store does not say it
+	FailedAt  time.Time
 }
 
 // HomeResponse is returned by GET /api/v1/home. It carries everything the Web Console pages draw.
@@ -334,10 +335,17 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	case !cov.Audited:
 		audit = AuditNone
 	}
+	read, err := s.cfg.Store.LastRead(ctx)
+	if err != nil {
+		return HomeResponse{}, err
+	}
 	lastRead := map[string]time.Time{}
-	for _, f := range facts {
-		if id := serverID(f.TargetID); f.Kind == "host.meta" && f.Data[core.HostMetaUnreached] == nil && f.CollectedAt.After(lastRead[id]) {
-			lastRead[id] = f.CollectedAt
+	for target, at := range read {
+		if id := serverID(target); at.After(lastRead[id]) {
+			lastRead[id] = at
+		}
+		if at.After(audits.FailedAt) {
+			audits.Failed = "" // another KYUU has audited since, as in a terminal
 		}
 	}
 	facts, findings = cov.Read(facts, findings)

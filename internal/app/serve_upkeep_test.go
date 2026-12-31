@@ -17,6 +17,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/upkeep"
 )
 
 func (s *servedConsole) upkeep(what, contentType string, body io.Reader) (int, dashboard.HomeUpkeep, string) {
@@ -216,5 +217,41 @@ func TestComparePaces(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// A computer that wakes for seconds in its sleep, or that has no network yet, starts no audit: it would report every server
+// as lost.
+func TestAuditAfterSleepWaits(t *testing.T) {
+	start := time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)
+	slept := func(at time.Time) *upkeep.Pause {
+		return &upkeep.Pause{From: at.Add(-time.Hour), To: at, Why: upkeep.Slept}
+	}
+	online := false
+	var w wakeUps
+	beat := func(at time.Time, p *upkeep.Pause) bool { return w.settled(at, p, func() bool { return online }) }
+	at := start
+	for range 4 { // it falls asleep again before the next beat
+		if beat(at, slept(at)) {
+			t.Fatal("an audit began as the computer woke")
+		}
+		at = at.Add(time.Hour)
+	}
+	beat(at, slept(at))
+	if beat(at.Add(time.Minute), nil) {
+		t.Error("an audit began without a network")
+	}
+	online = true
+	if !beat(at.Add(2*time.Minute), nil) {
+		t.Error("no audit after the network came back")
+	}
+	if beat(at.Add(3*time.Minute), nil) {
+		t.Error("a second audit for the same sleep")
+	}
+	online = false
+	at = at.Add(time.Hour)
+	beat(at, slept(at))
+	if beat(at.Add(4*time.Minute), nil) || !beat(at.Add(5*time.Minute), nil) {
+		t.Error("servers that do not answer for five minutes are not looked at")
 	}
 }

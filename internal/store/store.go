@@ -407,7 +407,7 @@ func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.
 		return stats, err
 	}
 
-	if err := pruneEnforcementTx(ctx, tx, cutoffStr); err != nil {
+	if err := pruneEnforcementTx(ctx, tx, cutoff, now); err != nil {
 		return stats, err
 	}
 
@@ -430,19 +430,51 @@ func (s *Store) shrink(ctx context.Context) {
 	}
 }
 
+// The key in enforcement_state under which ClockAhead keeps a clock that it does not trust: the last time that it did trust,
+// and the time that the clock showed then.
+const clockDoubtKey = "store.clock_doubt"
+
+// clockProven is how long a clock has to go on from a doubtful time until it is right after all: KYUU was off that long.
+const clockProven = 7 * 24 * time.Hour
+
 // ClockAhead reports whether now is so long after everything in the store that the clock is more likely wrong than KYUU was
-// off. What PruneRetention deletes at such a time does not come back.
+// off. What PruneRetention deletes at such a time does not come back. What KYUU stores meanwhile has the wrong time too, so
+// the doubt stays until the clock is back or has gone on for a week.
 func (s *Store) ClockAhead(ctx context.Context, retentionDays int, now time.Time) (bool, error) {
 	if retentionDays <= 0 {
 		retentionDays = core.DefaultRetentionDays
 	}
-	var raw sql.NullString
-	if err := s.db.QueryRowContext(ctx, `SELECT MAX(at) FROM (
-SELECT MAX(updated_at) AS at FROM facts UNION ALL SELECT MAX(last_seen_at) FROM findings UNION ALL SELECT MAX(triggered_at) FROM trap_events)`).Scan(&raw); err != nil || !raw.Valid {
+	states, err := s.EnforcementStates(ctx, clockDoubtKey)
+	if err != nil {
 		return false, err
 	}
-	latest, err := parseTime(raw.String)
-	return err == nil && now.Sub(latest) > time.Duration(retentionDays)*12*time.Hour, err
+	var trusted, shown time.Time
+	if last, first, ok := strings.Cut(states[clockDoubtKey], " "); ok {
+		if trusted, err = parseTime(last); err == nil {
+			shown, err = parseTime(first)
+		}
+		if err != nil {
+			return false, err
+		}
+	} else {
+		var raw sql.NullString
+		if err := s.db.QueryRowContext(ctx, `SELECT MAX(at) FROM (
+SELECT MAX(updated_at) AS at FROM facts UNION ALL SELECT MAX(last_seen_at) FROM findings UNION ALL SELECT MAX(triggered_at) FROM trap_events)`).Scan(&raw); err != nil || !raw.Valid {
+			return false, err
+		}
+		if trusted, err = parseTime(raw.String); err != nil {
+			return false, err
+		}
+		shown = now
+	}
+	ahead := now.Sub(trusted) > time.Duration(retentionDays)*12*time.Hour && now.Sub(shown) < clockProven
+	switch known := len(states) > 0; {
+	case ahead && !known:
+		err = s.SetEnforcementState(ctx, clockDoubtKey, formatTime(trusted)+" "+formatTime(now))
+	case !ahead && known:
+		err = s.SetEnforcementState(ctx, clockDoubtKey, "")
+	}
+	return ahead, err
 }
 
 // formatTime formats timestamps using fixed-width 9-digit nanoseconds in UTC so lexicographical SQLite comparisons match chronological order.

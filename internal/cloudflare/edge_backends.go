@@ -170,6 +170,9 @@ type edgeAPIError struct {
 }
 
 func (e *edgeAPIError) Error() string {
+	if strings.Contains(strings.ToLower(e.message), "maximum number of rules") {
+		return "cloudflare: the site has as many rules as its plan allows"
+	}
 	return fmt.Sprintf("cloudflare: edge API rejected request (HTTP %d, API code %d)", e.status, e.code)
 }
 

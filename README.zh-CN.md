@@ -46,7 +46,7 @@
 
 KYUU 是自托管的持续威胁暴露管理（CTEM）平台，通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、宝塔 / 1Panel / Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能封锁暴露的 AI 服务端口、带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
 
-无需 Elasticsearch、无需 Kafka、无需 Neo4j、无需在目标机常驻 Agent。单二进制 + 内置 SQLite，空闲时约占 35 MB 内存。
+无需 Elasticsearch、无需 Kafka、无需 Neo4j、无需在目标机常驻 Agent。单二进制 + 内置 SQLite，空闲时约占 50 MB 内存。
 
 </details>
 
@@ -338,7 +338,7 @@ KYUU 挑的是防守方花力气少、攻击者却要绕路的做法。下表说
 
 | 能力维度 | **KYUU** | Wazuh / ELK SIEM | Trivy / Vuls | Lynis | CrowdSec | OpenCanary / Canarytokens |
 |---|---|---|---|---|---|---|
-| **部署体量** | 单 Go 二进制 + SQLite（空闲时约 `35 MB` 内存） | 多节点索引集群 + 主机 Agent | CLI / CI 扫描器 | 本机脚本 | 主机 Agent + LAPI | 独立蜜罐/服务端 |
+| **部署体量** | 单 Go 二进制 + SQLite（空闲时约 `50 MB` 内存） | 多节点索引集群 + 主机 Agent | CLI / CI 扫描器 | 本机脚本 | 主机 Agent + LAPI | 独立蜜罐/服务端 |
 | **无 Agent 只读 SSH 审计** | 支持（强制命令 & 内存流式 `sh -s`） | 需装 Agent | Vuls 支持 · Trivy 偏镜像/仓库 | 本地执行 | 需装 Agent | 不支持 |
 | **公网可达 N-day 排序** | 支持（端口+防火墙+反代+云安全组） | 漏洞清点 | 支持（镜像/系统/依赖） | 部分支持 | 不支持 | 不支持 |
 | **孤立 SSH 密钥 + IdP 离职交叉审计** | 原生支持 | 需自写规则 | 不支持 | 仅本机 | 不支持 | 不支持 |

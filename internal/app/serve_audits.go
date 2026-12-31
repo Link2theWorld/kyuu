@@ -20,7 +20,8 @@ type serveAudits struct {
 
 	mu      sync.Mutex
 	running bool
-	again   bool      // asked for while an audit ran
+	again   bool      // another one follows the audit that runs
+	asked   bool      // a person asked for that one
 	began   time.Time // start of the latest audit
 	state   dashboard.AuditState
 }
@@ -38,7 +39,15 @@ func (a *serveAudits) Request() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.state.Requested = true
-	a.again = a.running
+	a.again, a.asked = a.running, a.running
+	a.launch()
+}
+
+// refresh has an audit read everything after now. One that runs may have stood still while the computer slept.
+func (a *serveAudits) refresh() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.again = a.again || a.running
 	a.launch()
 }
 
@@ -67,14 +76,14 @@ func (a *serveAudits) finish(err error) {
 	if stopped := (stoppedAudit{}); errors.As(err, &stopped) {
 		a.state = dashboard.AuditState{Last: a.state.Last}
 		if !stopped.noted {
-			a.state.Failed = cmp.Or(dashboard.FailureCode(err), "other")
+			a.state.Failed, a.state.FailedAt = cmp.Or(dashboard.FailureCode(err), "other"), a.now()
 		}
 	} else {
 		a.state = dashboard.AuditState{Last: a.began}
 	}
-	a.state.Requested = a.again
+	a.state.Requested = a.asked
 	if a.again {
-		a.again = false
+		a.again, a.asked = false, false
 		a.launch()
 	}
 }

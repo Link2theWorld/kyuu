@@ -208,6 +208,8 @@ func failureCode(text string) string {
 		return "flock"
 	case strings.Contains(text, "none of the sources can be blocked"):
 		return "sources"
+	case strings.Contains(text, "as many rules as its plan allows"):
+		return "edge_rules"
 	}
 	return wording.MissReason(text)
 }

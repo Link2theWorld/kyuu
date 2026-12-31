@@ -662,6 +662,7 @@ type intrusionEnrichingNotifier struct {
 	out       func(string)
 	inner     []core.Notifier
 	nowFn     func() time.Time
+	ending    <-chan struct{} // closed when KYUU ends: alerts wait for no AI then
 }
 
 func (n *intrusionEnrichingNotifier) ID() string { return "app.intrusion_pipeline" }
@@ -678,7 +679,16 @@ func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.Notific
 		alert := *ev.Intrusion
 		if n.explainer != nil && n.explainer.Enabled() {
 			aiCtx, cancel := context.WithTimeout(ctx, explainBeforeAlert)
+			explained := make(chan struct{})
+			go func() {
+				select {
+				case <-n.ending: // nil in a test: this waits for the other
+					cancel()
+				case <-explained:
+				}
+			}()
 			alert, _ = n.explainer.ExplainIntrusion(aiCtx, alert, now)
+			close(explained)
 			cancel()
 		}
 		ev.Intrusion = &alert
@@ -828,15 +838,18 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		out:       writeOut,
 		inner:     append(slices.Clip(reg.Notifiers()), own),
 		nowFn:     g.Now,
+		ending:    ctx.Done(),
 	}
 
-	// With a clock that is wrong by months, the history waits for the next day: an audit has run by then.
-	if ahead, err := st.ClockAhead(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil {
-		return err
-	} else if !ahead {
-		if _, err := st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil {
+	prune := func() error {
+		if ahead, err := st.ClockAhead(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil || ahead {
 			return err
 		}
+		_, err := st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
+		return err
+	}
+	if err := prune(); err != nil && !store.Passing(err) { // a full disk is no reason to watch nothing
+		return err
 	}
 
 	// With a broken ledger, KYUU still ends what is in effect and puts nothing new there.
@@ -1724,6 +1737,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	run.ready(boundAddr, activeDashAddr)
 	audits.start()
+	cfWG.Go(func() { _ = st.DropEdgeEvents(auditCtx) })
 	if keeper != nil {
 		keeper.start(ctx, vault)
 		defer func() {
@@ -1771,7 +1785,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				_ = autoDefSvc.ExpireWAF(ctx)
 			}
 		case <-dailyTicker.C:
-			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
+			_ = prune()
+			cfWG.Go(func() { _ = st.DropEdgeEvents(auditCtx) })
 			_ = purgeInferenceCaptures(ctx, cfg, st, g.nowUTC())
 			_ = flushRecon(false)
 		}
