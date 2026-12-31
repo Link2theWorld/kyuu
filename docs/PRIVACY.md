@@ -13,7 +13,7 @@ KYUU 在你自己的电脑上运行，没有自己的服务器。它不向项目
 | When · 什么时候 | What is sent · 发什么 | To whom · 发给谁 |
 |---|---|---|
 | A check, every 15 minutes with `kyuu serve` · 体检，`kyuu serve` 开着时每 15 分钟一次 | A login and read-only commands · 登录和只读命令 | Your servers · 你的服务器 |
-| Before and after a block, once an hour while KYUU reads the log of a website, and with `kyuu defend` · 封锁前后；KYUU 在读网站日志时每小时一次；以及 `kyuu defend` | Requests to your own websites · 访问你自己的网站 | Your websites · 你的网站 |
+| Before and after a block, once an hour while KYUU reads the log of a website, and with `kyuu defend` · 拦截前后；KYUU 在读网站日志时每小时一次；以及 `kyuu defend` | Requests to your own websites · 访问你自己的网站 | Your websites · 你的网站 |
 
 ## Only after you turn it on · 你打开之后才有
 
@@ -25,7 +25,7 @@ KYUU 在你自己的电脑上运行，没有自己的服务器。它不向项目
 | Alerts · 通知渠道 | The names of your servers, the problems found, the addresses of attackers. With `notifiers.minimal_detail: true` only what kind of message it is and how many problems, and when it happened if the message comes more than an hour late · 服务器名、发现的问题、攻击者的地址；设了 `notifiers.minimal_detail: true` 就只发消息类型和数量，晚了一小时以上的再加上发生时间 | The channel you set up · 你设的渠道 |
 | Daily summary · 每日小结 | "Send it to me": the names of servers and the problems found, or only the numbers with `notifiers.minimal_detail: true`. "Let the AI write it": numbers and kinds of alerts · 选“发给我”：服务器名和发现的问题，设了 `notifiers.minimal_detail: true` 就只有件数；选“让 AI 写”：件数和告警类型 | The channels you set up, and the company of the AI you chose · 你设的渠道；你选的那家 AI 公司 |
 | Calls to a monitoring service · 向监测服务报到 | An empty request every 5 minutes · 每 5 分钟一次，不带内容 | The address you enter · 你填的网址 |
-| Cloudflare, cloud, GitHub, GitLab and identity accounts · Cloudflare、云、代码托管和身份账号 | Read-only questions with the key that you gave. Blocks, where you allowed them · 用你给的钥匙做只读查询；你允许了封锁，才会写入规则 | That provider · 那家服务商 |
+| Cloudflare, cloud, GitHub, GitLab and identity accounts · Cloudflare、云、代码托管和身份账号 | Read-only questions with the key that you gave. Blocks, where you allowed them · 用你给的钥匙做只读查询；你允许了拦截，才会写入规则 | That provider · 那家服务商 |
 | Login keys of `trust.github_users` · 按 GitHub 用户名认钥匙 | The user names · 用户名 | `github.com` |
 | `external_view: shodan_internetdb` | The public addresses of your servers · 服务器的公网地址 | `internetdb.shodan.io` |
 | `external_view: external_probe` | The same, and the ports to try · 同上，加上要试的端口 | The address you enter · 你填的地址 |

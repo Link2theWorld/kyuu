@@ -19,9 +19,9 @@ const T = {
   unable: ['没能拦下', 'Not blocked', '차단하지 못함', 'ブロックできず'],
 
   account: ['KYUU 会在服务器上再建一个账号 kyuu-enforce，它只能改防火墙规则。', 'KYUU adds one more account to the server, kyuu-enforce. It can only change firewall rules.', 'KYUU가 서버에 kyuu-enforce 계정을 하나 더 만듭니다. 이 계정은 방화벽 규칙만 바꿀 수 있습니다.', 'KYUU がサーバーにもう 1 つアカウント kyuu-enforce を作ります。このアカウントはファイアウォールのルールしか変更できません。'],
-  'in:auto': ['工作模式是“自动”：KYUU 会直接封锁攻击者，再告诉你。', 'The working mode is Automatic: KYUU blocks attackers by itself, then tells you.', '작업 모드가 ‘자동’입니다. KYUU가 공격자를 바로 차단한 뒤 알립니다.', '動作モードは「自動」です。KYUU が攻撃者をすぐにブロックし、その後で知らせます。'],
-  'in:approve_only': ['工作模式是“先问我”：每次封锁都等你同意。', 'The working mode is Ask me first: every block waits for your OK.', '작업 모드가 ‘먼저 확인’입니다. 차단할 때마다 동의를 기다립니다.', '動作モードは「確認してから」です。ブロックのたびに同意を待ちます。'],
-  'in:observe': ['工作模式是“只读”：换成别的模式才会封锁。', 'The working mode is Read only: nothing is blocked until you change it.', '작업 모드가 ‘읽기 전용’입니다. 다른 모드로 바꿔야 차단합니다.', '動作モードは「読み取りのみ」です。別のモードに変えるまでブロックしません。'],
+  'in:auto': ['工作模式是“自动”：KYUU 会直接拦截攻击者，再告诉你。', 'The working mode is Automatic: KYUU blocks attackers by itself, then tells you.', '작업 모드가 ‘자동’입니다. KYUU가 공격자를 바로 차단한 뒤 알립니다.', '動作モードは「自動」です。KYUU が攻撃者をすぐにブロックし、その後で知らせます。'],
+  'in:approve_only': ['工作模式是“先问我”：每次拦截都等你同意。', 'The working mode is Ask me first: every block waits for your OK.', '작업 모드가 ‘먼저 확인’입니다. 차단할 때마다 동의를 기다립니다.', '動作モードは「確認してから」です。ブロックのたびに同意を待ちます。'],
+  'in:observe': ['工作模式是“只读”：换成别的模式才会拦截。', 'The working mode is Read only: nothing is blocked until you change it.', '작업 모드가 ‘읽기 전용’입니다. 다른 모드로 바꿔야 차단합니다.', '動作モードは「読み取りのみ」です。別のモードに変えるまでブロックしません。'],
   waiting: ['运行完，KYUU 会检查能不能拦', 'KYUU checks the server when the command is done', '명령이 끝나면 KYUU가 차단 가능 여부를 확인합니다', 'コマンドが終わると、ブロックできるか KYUU が確認します'],
   notSaved: ['账号建好了，但 KYUU 没能把它记下来。再运行一次这条命令。', 'The account is ready, but KYUU could not save it. Run the command again.', '계정은 만들었지만 KYUU가 저장하지 못했습니다. 이 명령을 다시 실행하세요.', 'アカウントはできましたが、KYUU が保存できませんでした。このコマンドをもう一度実行します。'],
   checking: ['正在检查 {host} 的防火墙', 'Checking the firewall of {host}', '{host}의 방화벽 확인 중', '{host} のファイアウォールを確認中'],

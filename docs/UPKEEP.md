@@ -114,7 +114,7 @@ One encrypted file holds `kyuu.yaml`, the results, the audit ledger, the secrets
 letters, and the host keys of your servers. Advisories are left out, since they can be fetched again. The file is
 encrypted with AES-256-GCM. Its key comes from your password through Argon2id.
 
-一个加密文件，装着 `kyuu.yaml`、体检结果、操作记录、保险箱里的钥匙、封锁和举报的状态，以及服务器的主机指纹。漏洞资料可以重新下载，不在里面。
+一个加密文件，装着 `kyuu.yaml`、体检结果、操作记录、保险箱里的钥匙、拦截和举报的状态，以及服务器的主机指纹。漏洞资料可以重新下载，不在里面。
 
 **Whoever has the file and its password can log in to your servers as KYUU does.** Nobody can recover the password.
 **拿到文件和口令的人，能像 KYUU 一样登录你的服务器。** 口令忘了没法找回。

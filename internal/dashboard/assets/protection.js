@@ -31,8 +31,8 @@ const T = {
   unused: ['你的环境用不上', 'Does not apply to your setup', '내 환경에는 해당 없음', 'この環境には当てはまりません'],
   without: ['没有这些，你的环境就用不上这一项。', 'Without these, it does not apply to your setup.', '이런 것이 없다면 내 환경에는 해당하지 않습니다.', 'これらがなければ、この環境には当てはまりません。'],
   oneServer: ['只有 1 台服务器', 'There is only one server', '서버가 1대뿐입니다', 'サーバーは 1 台だけです'],
-  idle: ['能拦，现在没有封着的', 'Ready. Nothing is blocked now', '차단 준비됨. 지금 차단한 것 없음', 'ブロックできます。今ブロック中のものはありません'],
-  readOnly: ['工作模式是“只读”，不会封锁', 'The working mode is Read only. Nothing is blocked', '작업 모드가 ‘읽기 전용’이라 차단하지 않습니다', '動作モードが「読み取りのみ」のため、ブロックしません'],
+  idle: ['能拦，现在没有拦着的', 'Ready. Nothing is blocked now', '차단 준비됨. 지금 차단한 것 없음', 'ブロックできます。今ブロック中のものはありません'],
+  readOnly: ['工作模式是“只读”，不会拦截', 'The working mode is Read only. Nothing is blocked', '작업 모드가 ‘읽기 전용’이라 차단하지 않습니다', '動作モードが「読み取りのみ」のため、ブロックしません'],
 };
 const say = (t, key) => T[key][t.at];
 const SIGNS = ['key', 'open', 'person', 'wall', 'lock', 'box'];

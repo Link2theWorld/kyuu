@@ -44,7 +44,7 @@
 <details>
 <summary>给懂安全的人：完整能力</summary>
 
-KYUU 是自托管的持续威胁暴露管理（CTEM）平台，通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、宝塔 / 1Panel / Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能封锁暴露的 AI 服务端口、带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
+KYUU 是自托管的持续威胁暴露管理（CTEM）平台，通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、宝塔 / 1Panel / Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能收紧暴露的 AI 服务端口，拦截带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
 
 无需 Elasticsearch、无需 Kafka、无需 Neo4j、无需在目标机常驻 Agent。单二进制 + 内置 SQLite，空闲时约占 50 MB 内存。
 
@@ -58,7 +58,7 @@ KYUU 是自托管的持续威胁暴露管理（CTEM）平台，通过**只读 SS
   <img src="docs/brand/dashboard-dark.png" width="900" alt="KYUU 网页控制台：入侵路径、安全分、按紧急程度分的告警、服务器列表">
 </picture>
 
-<sub>网页控制台内置在同一个二进制里（<code>kyuu serve --dashboard</code>），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。加上 <code>--dashboard-interactive</code> 可以用对话派出智能体团队：检查服务器、顺着可疑进程一步步追查、读你的程序源代码、封地址。三种模式：只读、先问我（默认）、自动；拦截随时能撤回。读代码会把代码发给你选的 AI。来源、诱饵或工具对得上的多次攻击会归成一次安全事件，标为疑似同一伙并列出依据；每次事件一段对话，处理完自动归档。</sub>
+<sub>网页控制台内置在同一个二进制里（<code>kyuu serve --dashboard</code>），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。加上 <code>--dashboard-interactive</code> 可以用对话派出智能体团队：检查服务器、顺着可疑进程一步步追查、读你的程序源代码、拦截地址。三种模式：只读、先问我（默认）、自动；拦截随时能撤回。读代码会把代码发给你选的 AI。来源、诱饵或工具对得上的多次攻击会归成一次安全事件，标为疑似同一伙并列出依据；每次事件一段对话，处理完自动归档。</sub>
 
 </div>
 
@@ -124,7 +124,7 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 
 消息可以用中文、英文、韩文或日文（`notifiers.language: zh-CN | en | ko | ja`，默认 `en`；初始化时用 `kyuu init --message-language zh-CN` 设置）。邮件标题方括号里的标签也会跟着变。
 
-等待批准的封锁可以在 Slack 和 Discord 的消息下面直接点“批准”或“拒绝”，只有 `chatops.allowed_approvers` 名单里的人点了才算数。Discord 的频道 Webhook 不能带按钮，要用机器人发消息，配置步骤见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#buttons-in-discord)；只有 Webhook 时，消息里写着用来批准的命令。
+等待批准的拦截可以在 Slack 和 Discord 的消息下面直接点“批准”或“拒绝”，只有 `chatops.allowed_approvers` 名单里的人点了才算数。Discord 的频道 Webhook 不能带按钮，要用机器人发消息，配置步骤见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#buttons-in-discord)；只有 Webhook 时，消息里写着用来批准的命令。
 
 ---
 
@@ -154,7 +154,7 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.14.0/kyuu_v
 
 ### 在页面上接入 Cloudflare
 
-在「资产」页点「添加」→「Cloudflare」。第 1 步打开填好只读权限的 Cloudflare 令牌页面；KYUU 会验证令牌并列出站点。多数令牌能不能修改，Cloudflare 不会告诉 KYUU，所以请照填好的权限创建，不要多勾。第 2 步（可选）为单个站点填入独立的拦截令牌（勾选 `Firewall Services: Edit` 与 `Zone → Zone WAF → Edit`）。令牌只存在加密保险箱里，不写入 `kyuu.yaml` 或审计账本。接好后，每个站点会出现在「资产」页，显示 24 小时和 7 天拦下的攻击。在对话里可以问谁在攻击网站，也可以让它在 Cloudflare 上封地址；拦截只能用于一个站点。接好拦截后，再打开这个窗口点「试一下封锁」：KYUU 封一个没有人用的地址（`192.0.2.1`），确认规则生效，再撤掉。
+在「资产」页点「添加」→「Cloudflare」。第 1 步打开填好只读权限的 Cloudflare 令牌页面；KYUU 会验证令牌并列出站点。多数令牌能不能修改，Cloudflare 不会告诉 KYUU，所以请照填好的权限创建，不要多勾。第 2 步（可选）为单个站点填入独立的拦截令牌（勾选 `Firewall Services: Edit` 与 `Zone → Zone WAF → Edit`）。令牌只存在加密保险箱里，不写入 `kyuu.yaml` 或审计账本。接好后，每个站点会出现在「资产」页，显示 24 小时和 7 天拦下的攻击。在对话里可以问谁在攻击网站，也可以让它在 Cloudflare 上拦截地址；拦截只能用于一个站点。接好拦截后，再打开这个窗口点「试一下拦截」：KYUU 拦一个没有人用的地址（`192.0.2.1`），确认规则生效，再撤掉。
 
 ### 在页面上放诱饵
 
@@ -322,7 +322,7 @@ KYUU 按持续威胁暴露管理（CTEM）的五个阶段工作。`kyuu serve` �
 | **发现** | 通过只读 SSH 和只读 API 收集监听服务、软件包、SSH 公钥和 sudoers、组织与身份提供商成员、自建 AI 服务和出站连接。 |
 | **排序** | 用 OSV 发行版补丁数据、CISA KEV 和 EPSS 匹配 N-day 漏洞，按可达性排序，优先推送前 5 个。 |
 | **验证** | 逐条核对监听端口、防火墙、反向代理和云安全组，确认是否真的可达；金丝雀诱饵和 AI 蜜罐能看出攻击者实际碰了哪些暴露面。 |
-| **推动修复** | 生成修复命令和带回滚脚本的出站白名单，在 GitHub、GitLab、Jira、Linear 建工单，提供合并前 CI 门禁，经审批后通过 `kyuu-enforce` 下发会自动过期的封禁。 |
+| **推动修复** | 生成修复命令和带回滚脚本的出站白名单，在 GitHub、GitLab、Jira、Linear 建工单，提供合并前 CI 门禁，经审批后通过 `kyuu-enforce` 下发会自动过期的拦截。 |
 
 ## 对抗 ARTEX 等自主渗透代理（Agentic 攻击）
 
@@ -334,12 +334,12 @@ KYUU 坚持**零反攻（Strictly No Hack-Back）**红线，在暴露面管理�
 |---|---|
 | **机器速度侦察与 AI 服务探测** | 按公网真实可达性排序 N-day 漏洞（OSV + CISA KEV + EPSS），重点审计暴露的 **Ollama、Open WebUI、LiteLLM、vLLM 与 MCP Inspector**（`ZT-02`）及其认证配置（`ENABLE_SIGNUP`、`WEBUI_AUTH`、`DANGEROUSLY_OMIT_AUTH`）。 |
 | **抢占无鉴权端口** | `kyuu serve` 通过独立的 `kyuu-enforce` 写入身份收口公网可达的无鉴权 AI 端口，默认先经批准，内置防锁死保护、规则到期自动失效与一键回滚（`kyuu enforce rollback`）。 |
-| **自动化凭据窃取与秒级重放** | 布设两层内部金丝雀（假 `.env`、运维文档、LLM 网关密钥、Postgres `DATABASE_URL`、SMTP 账号）；已验证的外部来源一旦使用内部诱饵，立即在主机与 Cloudflare WAF 边缘双层封锁。 |
+| **自动化凭据窃取与秒级重放** | 布设两层内部金丝雀（假 `.env`、运维文档、LLM 网关密钥、Postgres `DATABASE_URL`、SMTP 账号）；已验证的外部来源一旦使用内部诱饵，立即在主机与 Cloudflare WAF 边缘双层拦截。 |
 | **自主代理持续试探循环** | 隔离式 DMZ `kyuu tarpit` 无任何出站权限并带每日 LLM Token 硬上限，用假后台、无限分页和 MFA 死循环消耗代理算力，同时识别爬虫 UA 轮换（`crawler_ua_rotation`）、跨网段重放（`distributed_replay`）与 AI API 探测（`ai_api_discovery`）。 |
 | **绕过技巧与口令猜解** | 从访问日志与 SSH 日志识别：先请求不存在的路径做基线、按 200/403 差异探测、批量试登录路径、滥用找回密码、伪造 OAuth 回调、变换路径写法绕过、大量失败后登录成功（[信号列表](docs/AGENTIC_DEFENSE.md#behaviour-signals)）。 |
-| **批量注册、改动网关与流量突增** | 只提醒，不封锁：同一来源接连注册账号、陌生地址改动 AI 网关、访问量突然变大（[清单](docs/AGENTIC_DEFENSE.md#told-not-blocked)）。 |
-| **带外回传与后门持久化** | 识别并阻断 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；停用被植入后门的 Open WebUI 工具与异常 LiteLLM 密钥；审计 AI / 云 CLI 凭据文件与 Active Directory / IdP 离职残留。 |
-| **事件取证与可审计闭环** | 遏制前通过 `kyuu forensics` 封存易失性证据为 Ed25519 + SHA-256 Merkle + OASIS STIX 2.1 取证包，每次封锁动作写入 SHA-256 哈希链审计账本。 |
+| **批量注册、改动网关与流量突增** | 只提醒，不拦截：同一来源接连注册账号、陌生地址改动 AI 网关、访问量突然变大（[清单](docs/AGENTIC_DEFENSE.md#told-not-blocked)）。 |
+| **带外回传与后门持久化** | 识别并拦截 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；停用被植入后门的 Open WebUI 工具与异常 LiteLLM 密钥；审计 AI / 云 CLI 凭据文件与 Active Directory / IdP 离职残留。 |
+| **事件取证与可审计闭环** | 遏制前通过 `kyuu forensics` 封存易失性证据为 Ed25519 + SHA-256 Merkle + OASIS STIX 2.1 取证包，每次拦截动作写入 SHA-256 哈希链审计账本。 |
 
 完整英文对抗映射与部署指南见 [docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md) 与官网专题页 [Agentic Defense](https://link2theworld.github.io/kyuu/agentic-defense/)。
 
@@ -363,7 +363,7 @@ KYUU 挑的是防守方花力气少、攻击者却要绕路的做法。下表说
 | **两层金丝雀诱饵** | 在薄弱路径旁放置假 `.env`、假运维文档与反代诱饵路由 | 攻击者进来后用了诱饵，就会触发 `INTRUSION` 告警 |
 | **隔离式 AI Tarpit 蜜罐** | 单个 DMZ 隔离容器 + 硬性每日 LLM Token 上限 | 把自动化扫描器与 AI 代理引到假后台、无限分页与 MFA 循环里，占用它们的时间和 token |
 | **多智能体加密取证（v0.4）** | 通过临时只读 SSH 运行 `kyuu defend` / `kyuu forensics` | 遏制前先将易失性证据封印为 Ed25519 + Merkle + STIX 2.1 取证包 |
-| **直接抵挡（v0.5）** | 在每台目标机上安装单独的 `kyuu-enforce` 写入身份 | 暴露的 AI 服务端口被收紧，带外出站被丢弃，使用内部诱饵的已验证地址被封锁 |
+| **直接抵挡（v0.5）** | 在每台目标机上安装单独的 `kyuu-enforce` 写入身份 | 暴露的 AI 服务端口被收紧，带外出站被丢弃，使用内部诱饵的已验证地址被拦截 |
 
 ---
 
@@ -413,22 +413,22 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 |---|---|---|
 | `traps.inference_decoy` | 像 OpenAI 兼容服务与 Ollama 一样应答被盗的诱饵 AI 密钥，记录对方发来的内容 | `capture: full` 会存下可能含第三方数据的请求正文，加密保存、到期删除；`responder: llm` 消耗 token，并把对方的提示词发给所配置的模型服务商 |
 | `tarpit.fake_console` | 诱饵登录成功，进入假后台；每条假数据可追溯到读取它的会话 | 对方可能宣称已攻破 |
-| `enforcement.hold` | 确认是攻击者就先封 15 分钟，同时问你；你不答，到点自己解开 | 认错的话，对方这段时间打不开你的服务器 |
-| `enforcement.local_waf.decoy` | 不封攻击网站的人，改把对方转进假网站 | 认错的话，对方看到的是假内容，直到解除 |
+| `enforcement.hold` | 确认是攻击者就先拦 15 分钟，同时问你；你不答，到点自己解开 | 认错的话，对方这段时间打不开你的服务器 |
+| `enforcement.local_waf.decoy` | 不拦攻击网站的人，改把对方转进假网站 | 认错的话，对方看到的是假内容，直到解除 |
 | `cloudflare.waf.behavior_rules` | 按路径、请求头、JA4、ASN 组合生成 Cloudflare 规则 | 可能质询到行为相同的正常访客；JA4 需要 Cloudflare Enterprise 与 Bot Management |
 | `cloud.idps[].sign_in_logs` | 读取 Entra ID、Okta 登录日志，识别密码喷洒与服务主体异常，包括应用用有效密钥从陌生网络登录 | 需要额外的只读权限；Entra ID 需要 P1 许可 |
 | `cloud.idps[].app_inventory` | 列出 Entra ID 里的应用：哪家公司在用、权限、密钥、最近登录，用 `kyuu show --apps` 看 | 需要 `Application.Read.All`，能读到租户里所有应用 |
 
 ## v0.5 自建 AI 基础设施防御与直接抵挡
 
-- **直接抵挡**：`kyuu serve` 把发现与诱饵事件转成可回滚的封锁动作：收紧公网可达的自建 AI 服务端口、阻断连往带外回连服务的出站流量、封锁使用内部诱饵的已验证地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥。主机防火墙动作经由运维在每台目标机上安装的 `kyuu-enforce` 写入身份执行；启用 Cloudflare WAF 后，诱饵来源地址也会在边缘被封锁；Open WebUI 与 LiteLLM 动作使用 `enforcement.ai_apps` 中的管理员密钥。默认每条都等你同意；写了 `enforcement.mode: auto` 之后，由确定性分类器逐条决定执行、等待审批或拒绝；防锁死保护不封锁 SSH 端口、KYUU 主机、目标地址与 `allow_cidrs`。你自己的地址（有人用密钥登录过、正登录着，或打开过控制台），以及很多访客共用的地址，KYUU 先问再封，名单见 `kyuu enforce owners`。KYUU 自己动手的封锁先试 5 分钟，登录或网站因此打不开就撤掉。一场攻击一小时内来了 12 个以上的地址时，其余的合成一份名单一起封；访问量突然暴涨时，先问你一次再封。封过的地址 30 天内再来，封 3 天，再来封 7 天。放出某一个地址用 `kyuu enforce rollback <地址>`。防火墙规则默认 24 小时后由系统内核自己结束，Cloudflare 上的封锁规则也写着结束时间，KYUU 关着也一样；`kyuu serve` 每分钟核对一次服务器上的规则和账本。每个动作执行前先写入审计账本，某一步失败时回滚已执行的步骤。直接抵挡不会先封存证据，`--auto-contain` 会。
+- **直接抵挡**：`kyuu serve` 把发现与诱饵事件转成可回滚的拦截动作：收紧公网可达的自建 AI 服务端口、拦截连往带外回连服务的出站流量、拦截使用内部诱饵的已验证地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥。主机防火墙动作经由运维在每台目标机上安装的 `kyuu-enforce` 写入身份执行；启用 Cloudflare WAF 后，诱饵来源地址也会在边缘被拦截；Open WebUI 与 LiteLLM 动作使用 `enforcement.ai_apps` 中的管理员密钥。默认每条都等你同意；写了 `enforcement.mode: auto` 之后，由确定性分类器逐条决定执行、等待审批或拒绝；防锁死保护不拦截 SSH 端口、KYUU 主机、目标地址与 `allow_cidrs`。你自己的地址（有人用密钥登录过、正登录着，或打开过控制台），以及很多访客共用的地址，KYUU 先问再拦，名单见 `kyuu enforce owners`。KYUU 自己动手的拦截先试 5 分钟，登录或网站因此打不开就撤掉。一场攻击一小时内来了 12 个以上的地址时，其余的合成一份名单一起拦；访问量突然暴涨时，先问你一次再拦。拦过的地址 30 天内再来，拦 3 天，再来拦 7 天。放出某一个地址用 `kyuu enforce rollback <地址>`。防火墙规则默认 24 小时后由系统内核自己结束，Cloudflare 上的拦截规则也写着结束时间，KYUU 关着也一样；`kyuu serve` 每分钟核对一次服务器上的规则和账本。每个动作执行前先写入审计账本，某一步失败时回滚已执行的步骤。直接抵挡不会先封存证据，`--auto-contain` 会。
 - **网站后面的面板和数据库**：读取 nginx、Apache 与 Caddy 的配置，找出陌生人经网站能打开的面板（如 Portainer、Grafana），以及不用登录的数据库。修复命令让网站只放行内网和 VPN。
 - **自建 AI 服务**：`ZT-02` 覆盖暴露的 LLM 网关、聊天界面、模型服务与 MCP Inspector，并从容器环境读取 Open WebUI、LiteLLM 与 MCP Inspector 的部分设置（如 `ENABLE_SIGNUP`、`WEBUI_AUTH`、`DANGEROUSLY_OMIT_AUTH`）。
 - **应用的密码文件**：检查 `.env` 与 Compose 文件，不论应用部署在哪个目录。只有属主和用到它的程序能读的文件不报告。报告的是：服务器上每个账号都能读的文件、被 git 仓库收录且仓库在别处有副本的文件、nginx、Apache 或 Caddy 会交给访客的文件，以及用说明书里的默认密码运行的容器。采集脚本只输出键名、属主与权限，不输出值；其他账号读不到的文件，只有 git 仓库里有相同版本时才会打开。
 - **凭证文件**：检查 Claude Code、Codex、MCP 客户端与云 CLI 的凭证文件，以及 LiteLLM 网关 `config.yaml` 中的明文或默认主密钥；键名、文件权限、属主、存在时长与指纹在主机上计算。较早上线的主机需要重新运行 `kyuu-target-init.sh` 安装新版采集脚本。
 - **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。加上 `--inventory`，再查体检时读到的软件包，系统版本、软件包的名字和版本会发给 OSV；不加时，软件包只和自带的少量公告比对。哪台服务器的哪些软件还没比对、哪些系统没有公告（如乌班图 20.04、CentOS 9），体检会列在「没读到」里。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
 - **带外出站**：在连接、DNS 与代理日志中识别 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；除非显式豁免，生成的出站白名单不放行这些服务。
-- **本机 nginx 或 Caddy 的规则**（默认关闭）：在 `enforcement.local_waf` 里启用，并让每个站点读取规则目录：nginx 在 `server` 块里写 `include /etc/nginx/kyuu-waf.d/*.conf;`，Caddy 在站点块里写 `import /etc/caddy/kyuu-waf.d/*.caddy`。代理读不到或无法匹配的规则，KYUU 不写。被封的地址收到 429，并写明多久后解除。设置见 [Local nginx or Caddy](README.md#local-nginx-or-caddy)。
+- **本机 nginx 或 Caddy 的规则**（默认关闭）：在 `enforcement.local_waf` 里启用，并让每个站点读取规则目录：nginx 在 `server` 块里写 `include /etc/nginx/kyuu-waf.d/*.conf;`，Caddy 在站点块里写 `import /etc/caddy/kyuu-waf.d/*.caddy`。代理读不到或无法匹配的规则，KYUU 不写。被拦的地址收到 429，并写明多久后解除。设置见 [Local nginx or Caddy](README.md#local-nginx-or-caddy)。
 - **举报攻击来源**：`kyuu abuse` 从日志里整理证据，查到对方机房的举报邮箱，给每家写好一封信。你看过、点头后才寄出，用自己的邮箱或服务器的 25 端口。在控制台“防护”页可以选某一天、某段时间或某条事件来整理和寄出，也可以在对话里说一声让 AI 整理，发信邮箱在页面上就能设置。设置见 [docs/ABUSE_REPORTS.md](docs/ABUSE_REPORTS.md)。
 - **诱饵与 Tarpit**：诱饵值可以是 LLM 网关主密钥、Postgres `DATABASE_URL` 或 SMTP 凭据；`kyuu serve --postgres <地址> --smtp <地址>` 应答 Postgres 与 SMTP 诱饵登录，不返回数据，也不转发邮件，诱饵登录会进入直接抵挡（单独运行的 `kyuu trap listen` 只告警）。诱饵指向 5432 与 587 端口；以非 root 用户监听 587 需要 `CAP_NET_BIND_SERVICE`（systemd `AmbientCapabilities=CAP_NET_BIND_SERVICE`），或把 587 转发到更高的端口。Tarpit 能识别同一来源轮换爬虫 User-Agent、同一路径或诱饵令牌在 5 分钟内被 10 个以上网络重放，以及对 LLM 网关与模型服务 API 的探测。
 - **Windows 与 Active Directory**：只读审计 Windows Server 2019+ 与 Windows 10/11（OpenSSH + Windows PowerShell 5.1）；用普通域用户以只读 LDAP 审计 Active Directory，包括已禁用但仍在主机上持有 SSH 密钥的 AD 账号。

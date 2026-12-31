@@ -32,7 +32,7 @@ const T = {
   'w:traps': ['攻击记录 {n} 条', 'Attack records: {n}', '공격 기록 {n}건', '攻撃の記録 {n} 件'],
   'w:findings': ['修好的告警 {n} 条', 'Fixed alerts: {n}', '해결된 경고 {n}건', '解決済みのアラート {n} 件'],
   'w:facts': ['检查结果 {n} 项', 'Check results: {n}', '점검 결과 {n}건', '点検結果 {n} 件'],
-  'w:blocks': ['结束的封锁 {n} 条', 'Ended blocks: {n}', '끝난 차단 {n}건', '終了した遮断 {n} 件'],
+  'w:blocks': ['结束的拦截 {n} 条', 'Ended blocks: {n}', '끝난 차단 {n}건', '終了した遮断 {n} 件'],
   'w:digests': ['小结 {n} 份', 'Summaries: {n}', '요약 {n}건', 'まとめ {n} 件'],
   'w:rest': ['其他旧记录 {n} 条', 'Other old records: {n}', '기타 오래된 기록 {n}건', 'その他の古い記録 {n} 件'],
   doShorter: ['删掉并保存', 'Delete and save', '삭제하고 저장', '削除して保存'],

@@ -112,7 +112,7 @@ const T = {
   testOK: ['测试通过，没有寄出任何信。', 'Check passed. Nothing was sent.', '확인 완료. 메일은 보내지 않았습니다.', '確認できました。メールは送信していません。'],
   sendLetter: ['寄一封给自己', 'Send one to yourself', '내게 한 통 보내기', '自分に 1 通送る'],
   letterSent: ['寄出了，去 {address} 看看', 'Sent. Look in {address}', '{address}로 보냈습니다. 받은편지함을 확인하세요', '{address}に送りました。受信トレイを確認してください'],
-  port25Blocked: ['这台电脑的 25 端口被封锁，无法直接寄信。', 'Port 25 on this computer is blocked.', '이 컴퓨터의 25번 포트가 막혀 있습니다.', 'このコンピューターの 25 番ポートは遮断されています。'],
+  port25Blocked: ['这台电脑的 25 端口连不出去，无法直接寄信。', 'Port 25 on this computer is blocked.', '이 컴퓨터의 25번 포트가 막혀 있습니다.', 'このコンピューターの 25 番ポートは遮断されています。'],
   useMailbox: ['改用我的邮箱', 'Use my mailbox instead', '내 메일함으로 전환', '自分のメールを使う'],
   dnsRecord: ['需要添加的 DNS TXT 记录 · {part}', 'DNS TXT record to add · {part}', '추가할 DNS TXT 레코드 · {part}', '追加する DNS TXT レコード · {part}'],
   'c:sign_in': ['登录邮箱', 'Sign-in', '로그인', 'サインイン'],

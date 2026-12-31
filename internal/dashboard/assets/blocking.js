@@ -25,7 +25,7 @@ const T = {
   'f:journal': ['读不到登录记录', 'The login records cannot be read', '로그인 기록을 읽을 수 없음', 'ログイン記録を読み取れません'],
   'f:ss': ['看不到现在谁登录着', 'Who is logged in now cannot be read', '지금 누가 로그인해 있는지 읽을 수 없음', '今ログインしている人を読み取れません'],
   'f:flock': ['服务器缺少 flock 命令，装上 util-linux', 'The command flock is missing on the server. Install util-linux', '서버에 flock 명령이 없습니다. util-linux를 설치하세요', 'サーバーに flock コマンドがありません。util-linux をインストールしてください'],
-  'f:sources': ['名单里的地址都不能封', 'None of the addresses in the list can be blocked', '목록의 주소를 모두 차단할 수 없음', 'リストのアドレスはどれもブロックできません'],
+  'f:sources': ['名单里的地址都不能拦', 'None of the addresses in the list can be blocked', '목록의 주소를 모두 차단할 수 없음', 'リストのアドレスはどれもブロックできません'],
   'f:edge_rules': ['Cloudflare 套餐的规则用完了，删掉几条再试', 'The site has used all rules of its Cloudflare plan. Delete some, then try again', 'Cloudflare 요금제의 규칙을 모두 사용했습니다. 몇 개를 삭제한 뒤 다시 시도하세요', 'Cloudflare プランのルールを使い切っています。いくつか削除してからやり直します'],
   'f:other': ['运行 kyuu enforce status 看原因', 'Run kyuu enforce status for the reason', 'kyuu enforce status를 실행해 원인 확인', 'kyuu enforce status を実行して原因を確認'],
 
@@ -44,18 +44,18 @@ const T = {
   'n:logins': ['谁正登录着', 'who is logged in', '로그인 중인 사람', 'ログイン中の人'],
 
   // A short block while a person decides
-  hold: ['先封 {n} 分钟再问', 'Block for {n} minutes, then ask', '{n}분 먼저 차단하고 확인', '{n} 分ブロックしてから確認'],
-  holdCost: ['看准的攻击先封，同时问你。认错的话，对方有一阵打不开网站。', 'Clear attacks are blocked while KYUU asks you. If it is wrong, that visitor cannot open the site for a while.', '확실한 공격은 먼저 차단하고 물어봅니다. 잘못 짚으면 그 방문자는 잠시 사이트를 열 수 없습니다.', '明らかな攻撃は先にブロックして確認します。誤りの場合、その訪問者はしばらくサイトを開けません。'],
+  hold: ['先拦 {n} 分钟再问', 'Block for {n} minutes, then ask', '{n}분 먼저 차단하고 확인', '{n} 分ブロックしてから確認'],
+  holdCost: ['看准的攻击先拦，同时问你。认错的话，对方有一阵打不开网站。', 'Clear attacks are blocked while KYUU asks you. If it is wrong, that visitor cannot open the site for a while.', '확실한 공격은 먼저 차단하고 물어봅니다. 잘못 짚으면 그 방문자는 잠시 사이트를 열 수 없습니다.', '明らかな攻撃は先にブロックして確認します。誤りの場合、その訪問者はしばらくサイトを開けません。'],
   on: ['开', 'On', '켬', 'オン'],
   off: ['关', 'Off', '끔', 'オフ'],
-  held: ['已经先封着，{time}自动解除', 'Blocked for now. It lifts {time}', '우선 차단됨, {time} 자동 해제', '先にブロック中、{time}に自動解除'],
-  holding: ['等你决定时先封着', 'Blocked while you decide', '결정하는 동안 차단 중', '決定を待つ間ブロック中'],
+  held: ['已经先拦着，{time}自动解除', 'Blocked for now. It lifts {time}', '우선 차단됨, {time} 자동 해제', '先にブロック中、{time}に自動解除'],
+  holding: ['等你决定时先拦着', 'Blocked while you decide', '결정하는 동안 차단 중', '決定を待つ間ブロック中'],
 
   // A client that sees the decoy site
   decoyCost: ['认错的话，这位访客看到的是假内容，直到解除。', 'If it is wrong, that visitor sees made-up pages until it ends.', '잘못 짚으면 그 방문자는 해제될 때까지 가짜 내용을 봅니다.', '誤りの場合、その訪問者には解除まで偽の内容が表示されます。'],
 
   // Why an action was wrong
-  'e:mistake': ['封错了，已撤回', 'Blocked by mistake, undone', '잘못 차단하여 되돌림', '誤ったブロックのため取り消し'],
+  'e:mistake': ['拦错了，已撤回', 'Blocked by mistake, undone', '잘못 차단하여 되돌림', '誤ったブロックのため取り消し'],
   'e:owner': ['是你的地址，已撤回', 'Your address, undone', '내 주소여서 되돌림', 'あなたのアドレスのため取り消し'],
   'e:worse': ['服务器或网站打不开了，已撤回', 'The server or a site stopped answering, undone', '서버나 사이트가 응답하지 않아 되돌림', 'サーバーかサイトが応答しなくなったため取り消し'],
   stays: ['服务器已移除，拦截留到到期', 'Server removed, the block stays until it expires', '서버는 제거됨, 차단은 만료될 때까지 유지', 'サーバーは取り除き済み、ブロックは期限まで残ります'],
@@ -71,26 +71,26 @@ const T = {
   'd:probes': ['找过漏洞', 'Looked for weak spots', '취약점을 찾음', '弱点を探しました'],
   'd:flood': ['同一时间发来大量请求', 'Came with a flood of requests', '한꺼번에 많은 요청을 보냄', '大量のリクエストを一斉に送ってきました'],
   // What a block does not undo, and what to think of before it
-  'l:got_in': ['封锁后它仍然登录着：让这个账号退出登录，再换掉密码和密钥', 'It stays signed in after a block. Sign the account out, and replace its password and keys', '차단해도 로그인은 유지됩니다. 계정을 로그아웃시키고 비밀번호와 키를 바꾸세요', 'ブロックしてもログインは続きます。アカウントをログアウトさせ、パスワードとキーを変えてください'],
-  'l:secrets_taken': ['封锁后文件仍在它手里：换掉里面的密码和密钥', 'It keeps the files after a block. Replace the passwords and keys in them', '차단해도 파일은 상대에게 남습니다. 안에 있는 비밀번호와 키를 바꾸세요', 'ブロックしてもファイルは相手の手元に残ります。中のパスワードとキーを交換してください'],
+  'l:got_in': ['拦截后它仍然登录着：让这个账号退出登录，再换掉密码和密钥', 'It stays signed in after a block. Sign the account out, and replace its password and keys', '차단해도 로그인은 유지됩니다. 계정을 로그아웃시키고 비밀번호와 키를 바꾸세요', 'ブロックしてもログインは続きます。アカウントをログアウトさせ、パスワードとキーを変えてください'],
+  'l:secrets_taken': ['拦截后文件仍在它手里：换掉里面的密码和密钥', 'It keeps the files after a block. Replace the passwords and keys in them', '차단해도 파일은 상대에게 남습니다. 안에 있는 비밀번호와 키를 바꾸세요', 'ブロックしてもファイルは相手の手元に残ります。中のパスワードとキーを交換してください'],
   'l:flood': ['如果你刚发了会有很多人打开的链接，先别批准', 'Do not approve this if you just shared a link that many people open', '방금 많은 사람이 여는 링크를 공유했다면 승인하지 마세요', '多くの人が開くリンクを共有した直後なら、承認しないでください'],
 
   // An address that is blocked on several servers: what is different on one of them
-  'o:host': ['{host} 上封不了，KYUU 在那里只能看', 'Not on {host}: KYUU can only look there', '{host}에서는 차단 불가: KYUU가 보기만 할 수 있음', '{host} ではブロック不可：KYUU は見るだけです'],
-  'o:no_channel': ['{host} 上封不了', 'KYUU cannot block on {host}', '{host}에서는 차단할 수 없음', '{host} ではブロックできません'],
+  'o:host': ['{host} 上拦不了，KYUU 在那里只能看', 'Not on {host}: KYUU can only look there', '{host}에서는 차단 불가: KYUU가 보기만 할 수 있음', '{host} ではブロック不可：KYUU は見るだけです'],
+  'o:no_channel': ['{host} 上拦不了', 'KYUU cannot block on {host}', '{host}에서는 차단할 수 없음', '{host} ではブロックできません'],
   'o:past': ['只拦经过 Cloudflare 的访问，直接连 {host} 的不拦', 'Only what comes through Cloudflare is blocked, not connections to {host} itself', 'Cloudflare를 거치는 접속만 차단하고, {host}에 직접 연결하는 접속은 차단하지 않음', 'Cloudflare 経由のアクセスだけをブロックし、{host} への直接の接続はブロックしません'],
-  'o:failed': ['{host} 上没封成：{why}', 'Not blocked on {host}: {why}', '{host}에서 차단하지 못함: {why}', '{host} でブロックできず：{why}'],
+  'o:failed': ['{host} 上没拦成：{why}', 'Not blocked on {host}: {why}', '{host}에서 차단하지 못함: {why}', '{host} でブロックできず：{why}'],
 
   // An attack from many addresses
-  many: ['封锁攻击 {host} 的 {n} 个地址', 'Block {n} addresses that attack {host}', '{host}을(를) 공격하는 주소 {n}개 차단', '{host} を攻撃する {n} 個のアドレスをブロック'],
-  later: ['批准后，24 小时内做同样事情的新地址也会直接封锁', 'If approved, new addresses that do the same are blocked too for 24 hours', '승인하면 24시간 동안 같은 행동을 하는 새 주소도 바로 차단합니다', '承認すると、24 時間は同じことをする新しいアドレスも直接ブロックします'],
-  working: ['正在封锁', 'Blocking them now', '차단하는 중', 'ブロックしています'],
+  many: ['拦截攻击 {host} 的 {n} 个地址', 'Block {n} addresses that attack {host}', '{host}을(를) 공격하는 주소 {n}개 차단', '{host} を攻撃する {n} 個のアドレスをブロック'],
+  later: ['批准后，24 小时内做同样事情的新地址也会直接拦截', 'If approved, new addresses that do the same are blocked too for 24 hours', '승인하면 24시간 동안 같은 행동을 하는 새 주소도 바로 차단합니다', '承認すると、24 時間は同じことをする新しいアドレスも直接ブロックします'],
+  working: ['正在拦截', 'Blocking them now', '차단하는 중', 'ブロックしています'],
   approveAll: ['全部批准', 'Approve all', '모두 승인', 'すべて承認'],
   denyAll: ['全部拒绝', 'Reject all', '모두 거부', 'すべて却下'],
   showAll: ['查看地址', 'Show the addresses', '주소 보기', 'アドレスを見る'],
   hideAll: ['收起', 'Hide', '접기', '閉じる'],
   report: ['举报', 'Report', '신고', '通報'],
-  allowed: ['正在封锁攻击 {host} 的新地址', 'New addresses that attack {host} are blocked', '{host}을(를) 공격하는 새 주소를 차단하는 중', '{host} を攻撃する新しいアドレスをブロック中'],
+  allowed: ['正在拦截攻击 {host} 的新地址', 'New addresses that attack {host} are blocked', '{host}을(를) 공격하는 새 주소를 차단하는 중', '{host} を攻撃する新しいアドレスをブロック中'],
   endsAt: ['{time}结束', 'Ends {time}', '{time} 종료', '{time}に終了'],
   stop: ['停止', 'Stop', '중지', '停止'],
 
@@ -154,7 +154,7 @@ const T = {
 
   // Undo
   undoWhy: ['为什么撤回？', 'Why undo it?', '되돌리는 이유는?', '取り消す理由は？'],
-  mistake: ['封错了', 'Blocked by mistake', '잘못 차단함', '誤ったブロック'],
+  mistake: ['拦错了', 'Blocked by mistake', '잘못 차단함', '誤ったブロック'],
   noNeed: ['不再需要', 'No longer needed', '더 이상 필요 없음', 'もう不要'],
 };
 const say = (t, key, v) => fill(T[key][t.at], v);

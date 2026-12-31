@@ -233,7 +233,7 @@ func (rt *AgentRuntime) RunAgent(ctx context.Context, spec AgentSpec, taskObject
 		}
 		if rt.language != "" {
 			instructions += "\n" + llm.Judgement + "\nThe TASK line of each message says what this run has to find out. Look it up with your tools, and let the summary answer it: at most " + answerLength(spec.Role) + " short sentences in " +
-				rt.language + ", in plain words for someone who is not a security expert. Say so when the facts do not hold the answer. " +
+				llm.Written(rt.language) + ", in plain words for someone who is not a security expert. Say so when the facts do not hold the answer. " +
 				"Times of the tools are in UTC. The clock of the person shows UTC" + time.Now().Format("-07:00") + ": give times in it, without naming a zone."
 			task = "TASK: " + redactFreeText(rt.redactor, taskObjective, 240) + "\n" + pace(rt.levels[spec.Role])
 			if target := bb.Target(); len(target.ExpandedHosts) > 0 {

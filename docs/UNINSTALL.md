@@ -11,7 +11,7 @@ On its page under **Assets**, press **Remove**. KYUU then shows a command that t
 Without the page · 不用页面:
 
 ```sh
-./kyuu enforce off        # ends all blocks · 撤掉全部封锁
+./kyuu enforce off        # ends all blocks · 撤掉全部拦截
 scp .kyuu/scripts/kyuu-target-remove.sh root@203.0.113.10:
 ssh -t root@203.0.113.10 "sh kyuu-target-remove.sh"
 ```
@@ -22,7 +22,7 @@ As another user than `root`, put `sudo` before `sh`. When the file is missing, `
 
 | Goes · 会删 | Stays · 会留 |
 |---|---|
-| The blocks of KYUU. They end first, and nothing is removed while one is left · KYUU 的封锁规则。先撤规则，没撤干净就什么都不删 | Your own firewall rules, accounts and SSH settings · 你自己的防火墙规则、账号和 SSH 设置 |
+| The blocks of KYUU. They end first, and nothing is removed while one is left · KYUU 的拦截规则。先撤规则，没撤干净就什么都不删 | Your own firewall rules, accounts and SSH settings · 你自己的防火墙规则、账号和 SSH 设置 |
 | The accounts `kyuu-ro` and `kyuu-enforce`, with their keys and sudo rules · 账号 `kyuu-ro` 和 `kyuu-enforce`，连同钥匙和 sudo 规则 | What you changed with the fixes that KYUU gave you · 按 KYUU 的修复命令改过的设置 |
 | The scripts of KYUU, `/etc/kyuu`, and the container `kyuu-docker-socket-proxy` · KYUU 的脚本、`/etc/kyuu` 和容器 `kyuu-docker-socket-proxy` | Evidence in `/var/lib/kyuu-evidence`, and `sudo` · `/var/lib/kyuu-evidence` 里的证据，以及 `sudo` |
 
