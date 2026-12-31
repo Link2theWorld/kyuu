@@ -19,7 +19,8 @@ import (
 
 const (
 	maxDigestText   = 600
-	maxDigestAsk    = 5 // alerts that an AI hears of
+	maxDigestFilled = 1500 // with the values, which an AI can repeat
+	maxDigestAsk    = 5    // alerts that an AI hears of
 	digestMaxTokens = 300
 )
 
@@ -113,16 +114,26 @@ func (u *upkeeper) writeDigest(ctx context.Context, f dashboard.DigestFacts, lan
 // digestMark is a place where KYUU puts a number, the name of a server or the title of an alert.
 var digestMark = regexp.MustCompile(`\{(\w+)\}`)
 
-// What an AI must not say by itself: a number in digits or words, that things are safe, and an address.
+// What an AI must not say by itself: a number in digits or words, that things are safe, and an address. A text that says it in
+// another way than these still stands above the lines of KYUU.
 var (
-	digestCounts = regexp.MustCompile(`(?i)[一二两三四五六七八九十百千万几数]+\s*(?:台|条|个|次|件|处|位|份|项|起|天|小时|分钟)` +
-		`|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozens?|hundreds?|thousands?|both|twice|several|couple)\b` +
-		`|(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|몇)\s*(?:대|개|건|번|곳|명|시간|일)` +
-		`|(?:ひと|ふた|みっ|よっ)つ|[一二三四五六七八九十百千数]+\s*(?:台|件|個|回|か所|箇所|人|日|時間)`)
-	digestSafe = regexp.MustCompile(`(?i)安全|没有?问题|沒問題|正常|放心|平安|安心|\b(?:safe|secure|clear|fine|good|protected|no (?:problems?|issues?|threats?|attacks?))\b` +
-		`|안전|안심|정상|문제\s*(?:가|는)?\s*없|이상\s*(?:이|은)?\s*없|問題(?:は|が)?(?:な|あり)|異常(?:は|が)?(?:な|あり)|大丈夫`)
-	digestLink = regexp.MustCompile("(?i)://|www\\.|@|[a-z0-9-]+\\.[a-z]{2,}|[`<>*#|\\[\\]]")
+	digestCounts = regexp.MustCompile(`(?i)[一二两三四五六七八九十百千万几数多俩双半〇零]+\s*(?:余|多|来|个)?\s*(?:台|条|个|次|件|处|位|份|项|起|天|小时|分钟|家|名|组|批|周|月|年)` +
+		`|一半|半数|大多|多数|大部分|(?:所有|全部|每|各)(?:的|一)?\s*(?:台|服务器|主机|机器|告警|入侵)` +
+		`|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|dozens?|hundreds?|thousands?|both|twice|several|couple|half|none|a (?:single|pair|few|handful)|most of)\b` +
+		`|\b(?:all|every|each)(?: of)?(?: (?:the|your|other))?(?: \w+)? (?:servers?|hosts?|machines?|alerts?|intrusions?)\b` +
+		`|하나|둘|셋|넷|절반|대부분|(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|몇|여러|수십|수백)\s*(?:대|개|건|번|곳|명|시간|일)|모든\s*(?:서버|경고|침입)` +
+		`|(?:ひと|ふた|みっ|よっ|いつ|むっ|なな|やっ|ここの)つ|[一二三四五六七八九十百千数複半全]+\s*(?:台|件|個|回|か所|箇所|人|日|時間|数)|(?:すべて|全て|全部|ほとんど)の?\s*(?:サーバー|アラート|侵入)`)
+	digestSafe = regexp.MustCompile(`(?i)安全|正常|放心|平安|安心|稳定|良好|顺利|健康|没事|无事|如常|无恙|没有?(?:任何|什么|其他|其它|别的|新的?|再)*\s*(?:问题|发现|入侵|风险|威胁|攻击|漏洞|异常|告警|危险|影响)|沒問題` +
+		`|无(?:任何|其他|新)*(?:异常|风险|威胁|问题|入侵|攻击|影响)|(?:不用|不必|无需|无须|别|不需要?)(?:太|再|过于)?(?:担心|担忧|处理|理会|管)` +
+		`|\b(?:safe(?:ly)?|secured?|clear|fine|good|ok|okay|normal(?:ly)?|healthy|stable|harmless|unaffected|intact|protected|nothing|under control|worry|worries|worried)\b` +
+		`|\b(?:no|without|free of|not (?:find|found|see|seen|detect|detected))(?: \w+){0,2} (?:problems?|issues?|threats?|attacks?|intrusions?|alerts?|risks?|danger|concerns?|signs?|evidence|flaws?|vulnerabilit(?:y|ies)|need)\b` +
+		`|안전|안심|정상|괜찮|걱정|양호|안정|이상무|(?:문제|이상|침입|위험|위협|공격|경고|영향)\s*(?:점)?\s*(?:가|이|는|은|도)?\s*(?:더\s*)?(?:없|발견되지|보이지)` +
+		`|問題(?:は|が)?(?:な|あり)|異常(?:は|が)?(?:な|あり)|大丈夫|心配|無事|順調|安定|健全|良好|(?:問題|異常|侵入|脅威|危険|リスク|攻撃|アラート|影響)(?:は|が|も)?(?:な[いくし]|ありません|見つか(?:りません|らな|っていません)|見られ(?:ません|な))`)
+	digestLink = regexp.MustCompile("(?i)://|www\\.|@|[\\p{L}\\p{N}-]+\\.\\p{L}{2,}|[`<>*#|\\[\\]]")
 )
+
+// digestTerm is the name of a thing with a number in it, which KYUU gives to the AI itself.
+var digestTerm = regexp.MustCompile(`(?i)\btwo-(?:step|factor)\b|2\s?(?:단계|段階)`)
 
 var errDigestText = errors.New("app: the AI wrote something that KYUU does not send")
 
@@ -142,8 +153,10 @@ func fillDigest(text string, values map[string]string, needed []string) (string,
 		used = append(used, name)
 		return " "
 	})
+	plain = digestTerm.ReplaceAllString(plain, "")
+	joined := digestMark.ReplaceAllString(text, "x") // a mark can be a part of an address
 	if unknown || strings.ContainsAny(plain, "{}") || strings.ContainsFunc(plain, unicode.IsNumber) ||
-		digestCounts.MatchString(plain) || digestSafe.MatchString(plain) || digestLink.MatchString(plain) {
+		digestCounts.MatchString(plain) || digestSafe.MatchString(plain) || digestLink.MatchString(joined) {
 		return "", errDigestText
 	}
 	for _, name := range needed {
@@ -151,5 +164,8 @@ func fillDigest(text string, values map[string]string, needed []string) (string,
 			return "", errDigestText
 		}
 	}
-	return digestMark.ReplaceAllStringFunc(text, func(m string) string { return values[m[1:len(m)-1]] }), nil
+	if text = digestMark.ReplaceAllStringFunc(text, func(m string) string { return values[m[1:len(m)-1]] }); utf8.RuneCountInString(text) > maxDigestFilled {
+		return "", errDigestText
+	}
+	return text, nil
 }
