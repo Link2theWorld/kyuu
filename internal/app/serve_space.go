@@ -342,7 +342,7 @@ func (u *upkeeper) dropBefore(ctx context.Context, id string) (int64, error) {
 }
 
 func oldRecords(s store.PruneStats) dashboard.OldRecords {
-	return dashboard.OldRecords{Traps: s.TrapEventsDeleted, Findings: s.FixedFindingsDeleted, Facts: s.FactsDeleted, Blocks: s.BlocksDeleted,
+	return dashboard.OldRecords{Traps: s.TrapEventsDeleted, Findings: s.FixedFindingsDeleted, Facts: s.FactsDeleted, Blocks: s.BlocksDeleted, Digests: s.DigestsDeleted,
 		Rest: s.OtherDeleted + s.TokenUsageDeleted + s.RedactionMapsDeleted}
 }
 

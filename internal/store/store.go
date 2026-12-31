@@ -339,11 +339,12 @@ type PruneStats struct {
 	FixedFindingsDeleted int64
 	TokenUsageDeleted    int64
 	BlocksDeleted        int64
+	DigestsDeleted       int64
 	OtherDeleted         int64 // alerts about servers that are gone, what honeypots reported, and the hours of Cloudflare
 }
 
 // PruneRetention enforces KYUU's data retention policy (default 90 days),
-// removing aged trap events, redaction maps, stale facts, old fixed findings, and aged token usage rows.
+// removing aged trap events, redaction maps, stale facts, old fixed findings, daily summaries, and aged token usage rows.
 func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.Time) (PruneStats, error) {
 	return s.prune(ctx, retentionDays, now, true)
 }
@@ -357,7 +358,8 @@ func (s *Store) WouldPrune(ctx context.Context, retentionDays int, now time.Time
 func (s *Store) OldestRecord(ctx context.Context) (time.Time, error) {
 	var raw sql.NullString
 	if err := s.db.QueryRowContext(ctx, `SELECT MIN(at) FROM (
-SELECT MIN(triggered_at) AS at FROM trap_events UNION ALL SELECT MIN(updated_at) FROM facts UNION ALL SELECT MIN(last_seen_at) FROM findings WHERE status = ?)`,
+SELECT MIN(triggered_at) AS at FROM trap_events UNION ALL SELECT MIN(updated_at) FROM facts UNION ALL SELECT MIN(last_seen_at) FROM findings WHERE status = ?
+UNION ALL SELECT MIN(until) FROM digests)`,
 		string(core.StatusFixed)).Scan(&raw); err != nil {
 		return time.Time{}, err
 	}
@@ -403,6 +405,7 @@ func (s *Store) prune(ctx context.Context, retentionDays int, now time.Time, rea
 		{nil, `DELETE FROM finding_runs WHERE fingerprint NOT IN (SELECT fingerprint FROM findings)`, nil},
 		{&stats.TokenUsageDeleted, `DELETE FROM token_usage WHERE usage_date < ?`, []any{cutoffDate}},
 		{nil, `DELETE FROM unsent_alerts WHERE used_at < ?`, []any{formatTime(now.Add(-unsentAlertsKept))}},
+		{&stats.DigestsDeleted, `DELETE FROM digests WHERE until < ?`, []any{cutoffStr}},
 		{&stats.OtherDeleted, `DELETE FROM honeypots WHERE read_at < ?`, []any{cutoffStr}},
 		{&stats.OtherDeleted, `DELETE FROM cloudflare_edge_hours WHERE hour_utc < ?`, []any{cutoffStr}},
 		{nil, `DELETE FROM cloudflare_edge_seen WHERE event_at < ?`, []any{cutoffStr}},

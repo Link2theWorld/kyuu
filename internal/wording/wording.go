@@ -27,6 +27,14 @@ const (
 // Langs lists them in the order of the tables.
 var Langs = []Lang{Chinese, English, Korean, Japanese}
 
+// Every returns what f says in each of them, as a row of the tables.
+func Every(f func(Lang) string) (row [4]string) {
+	for _, l := range Langs {
+		row[l] = f(l)
+	}
+	return row
+}
+
 // Of returns the language that notifiers.language names, and English for anything else.
 func Of(tag string) Lang {
 	switch core.MessageLanguage(tag) {

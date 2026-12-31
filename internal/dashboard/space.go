@@ -56,6 +56,7 @@ type OldRecords struct {
 	Findings int64 `json:"findings"`
 	Facts    int64 `json:"facts"`
 	Blocks   int64 `json:"blocks"`
+	Digests  int64 `json:"digests"`
 	Rest     int64 `json:"rest"`
 }
 
@@ -134,7 +135,7 @@ func (s *Server) retain(w http.ResponseWriter, r *http.Request, actor string) er
 	}
 	_ = s.recordConsoleLedger("dashboard.upkeep.retention", "kyuu", actor, map[string]string{
 		"decision": "done", "days": days, "traps": strconv.FormatInt(gone.Traps, 10), "findings": strconv.FormatInt(gone.Findings, 10),
-		"facts": strconv.FormatInt(gone.Facts, 10), "blocks": strconv.FormatInt(gone.Blocks, 10), "rest": strconv.FormatInt(gone.Rest, 10),
+		"facts": strconv.FormatInt(gone.Facts, 10), "blocks": strconv.FormatInt(gone.Blocks, 10), "digests": strconv.FormatInt(gone.Digests, 10), "rest": strconv.FormatInt(gone.Rest, 10),
 	})
 	s.writeHome(w, r, http.StatusOK)
 	return nil
