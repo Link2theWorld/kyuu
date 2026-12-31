@@ -181,3 +181,37 @@ func TestRegularAuditsRepeatNothing(t *testing.T) {
 		t.Fatalf("the next start sent %q", again)
 	}
 }
+
+// Cloudflare that takes requests and never answers holds up neither the console nor the end of kyuu serve.
+func TestServeWithACloudflareThatHangs(t *testing.T) {
+	asked := make(chan string, 100)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		asked <- r.URL.Path
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	cfgPath, cfg := newPartialAuditConfig(t, demoFixtureTarget(t, "host-01"))
+	zone := strings.Repeat("0", 32)
+	cfg.Cloudflare = core.CloudflareConfig{Enabled: true, APIBaseURL: srv.URL, ReadOnlyTokenVaultRef: "cf_read", ZoneIDs: []string{zone},
+		WAF: core.CloudflareWAF{Enabled: true, ZoneID: zone, WAFTokenVaultRef: "cf_waf", AllowedApprovers: []string{"owner"}}}
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	g := partialAuditGlobals(cfgPath, nil)
+	g.HTTPClient = &http.Client{} // waits for as long as KYUU does
+	vault := openTestVault(t, g)
+	for _, ref := range []string{"cf_read", "cf_waf"} {
+		if err := vault.Set(ref, "synthetic-"+ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := serveConsole(t, g, ServeOptions{})
+	s.wait("the look for old rules, and the audit", func() bool { return len(asked) >= 2 })
+	if home := s.home(); home.Audit != "running" {
+		t.Errorf("audit %q", home.Audit)
+	}
+	s.stop()
+	select {
+	case <-s.done:
+	case <-time.After(20 * time.Second):
+		t.Error("kyuu serve does not end")
+	}
+}

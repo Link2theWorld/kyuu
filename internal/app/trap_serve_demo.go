@@ -1201,7 +1201,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		return err
 	}
 	var wafSwept time.Time
-	sweepWAF := func() {
+	sweepWAF := func(ctx context.Context) {
 		now := g.nowUTC()
 		_, err := revokeExpiredWAFRules(ctx, cfg, wafGate, now)
 		if wafGate.CanRemove() && now.Sub(wafSwept) >= time.Hour {
@@ -1209,11 +1209,10 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			_, sweepErr := wafGate.RemoveForgotten(ctx, now)
 			err = errors.Join(err, sweepErr)
 		}
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			_, _ = fmt.Fprintf(g.stderr(), "Cloudflare expiry: %v\n", err)
 		}
 	}
-	sweepWAF()
 
 	auditCtx, stopAudit := context.WithCancel(ctx)
 	explains := &lateExplainer{ctx: auditCtx, ai: explainer, st: st, now: g.nowUTC, changed: func() {
@@ -1462,6 +1461,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 
 	if opts.Once {
+		sweepWAF(ctx)
 		if strings.TrimSpace(cfg.Serve.ListenAddr) != "" {
 			ln, err := net.Listen("tcp", cfg.Serve.ListenAddr)
 			if err != nil {
@@ -1695,8 +1695,6 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	defer cfTicker.Stop()
 	dailyTicker := time.NewTicker(24 * time.Hour)
 	defer dailyTicker.Stop()
-	wafExpiryTicker := time.NewTicker(time.Minute)
-	defer wafExpiryTicker.Stop()
 
 	// The servers are read beside this loop, one round at a time: one that does not answer holds up nothing else.
 	sweepCtx, stopSweeps := context.WithCancel(ctx)
@@ -1788,6 +1786,21 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	go sendUnsent(ctx, receiver)
 	audits.start()
 	cfWG.Go(func() { _ = st.DropEdgeEvents(auditCtx) })
+	cfWG.Go(func() { // Cloudflare can answer late, or never: neither the console nor an audit waits for it
+		minute := time.NewTicker(time.Minute)
+		defer minute.Stop()
+		for {
+			sweepWAF(auditCtx)
+			select {
+			case <-auditCtx.Done():
+				return
+			case <-minute.C:
+			}
+			if autoDefSvc != nil {
+				_ = autoDefSvc.ExpireWAF(auditCtx)
+			}
+		}
+	})
 	if keeper != nil {
 		keeper.start(ctx, vault)
 		defer func() {
@@ -1830,11 +1843,6 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			audits.finish(err)
 			if ctx.Err() == nil {
 				finishAudit(err)
-			}
-		case <-wafExpiryTicker.C:
-			sweepWAF()
-			if autoDefSvc != nil {
-				_ = autoDefSvc.ExpireWAF(ctx)
 			}
 		case <-dailyTicker.C:
 			_ = prune()
