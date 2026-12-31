@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"os/user"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -378,6 +379,24 @@ func (p Policy) CheckIPAllowed(addr netip.Addr) error {
 	for _, hostIP := range p.HostIPs {
 		if hostIP.IsValid() && hostIP.Unmap() == unmapped {
 			return fmt.Errorf("%w: %w: %s is a protected monitored host IP", ErrSafetyGuardBlocked, ErrProtectedIP, unmapped)
+		}
+	}
+	return nil
+}
+
+// CheckSourceAllowed is CheckIPAllowed for an address or a network. A network must not hold any protected address.
+func (p Policy) CheckSourceAllowed(source netip.Prefix) error {
+	if source.IsSingleIP() {
+		return p.CheckIPAllowed(source.Addr())
+	}
+	for _, pp := range slices.Concat(mandatoryProtectedCIDRs, p.ProtectedCIDRs) {
+		if pp.IsValid() && source.Overlaps(normalizePrefix(pp)) {
+			return fmt.Errorf("%w: %w: %s overlaps the protected CIDR %s", ErrSafetyGuardBlocked, ErrProtectedIP, source, pp)
+		}
+	}
+	for _, h := range p.HostIPs {
+		if h.IsValid() && source.Contains(h.Unmap()) {
+			return fmt.Errorf("%w: %w: %s holds the protected monitored host IP %s", ErrSafetyGuardBlocked, ErrProtectedIP, source, h)
 		}
 	}
 	return nil

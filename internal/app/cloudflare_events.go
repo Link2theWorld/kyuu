@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/cloudflare"
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/tarpit"
@@ -17,6 +18,7 @@ import (
 const (
 	cloudflareCorrelationWindow = 5 * time.Minute
 	cloudflareCorrelationKind   = "cloudflare.security_event_correlation"
+	cloudflareCorrelationAttack = "attack" // set if the match alone is reason enough to block the source
 	cloudflareCorrelationBudget = 10000
 	cloudflareMatchesPerSource  = 8
 )
@@ -35,6 +37,7 @@ type edgeCorrelation struct {
 	id, kind string
 	source   netip.Addr
 	at       time.Time
+	attack   bool // see containment.BlocksAtEdge
 	rank     int
 }
 
@@ -124,9 +127,9 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 	}
 	var matches edgeCorrelationHeap
 	matchedByZone := make(map[string]int)
-	visitor := func(kind string) func(string, string, time.Time) {
+	visitor := func(kind string) func(string, string, time.Time, bool) {
 		isCanary := kind == "canary"
-		return func(id, source string, at time.Time) {
+		return func(id, source string, at time.Time, attack bool) {
 			ip, err := netip.ParseAddr(source)
 			if err != nil || ip.Zone() != "" || id == "" {
 				return
@@ -154,7 +157,7 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 				} else {
 					rank += min(rank+1, event.canaryMatches)
 				}
-				candidate := edgeCorrelation{event: event, id: id, kind: kind, source: ip, at: at, rank: rank}
+				candidate := edgeCorrelation{event: event, id: id, kind: kind, source: ip, at: at, attack: attack, rank: rank}
 				if len(matches) < cloudflareCorrelationBudget {
 					heap.Push(&matches, candidate)
 				} else if candidate.precedes(matches[0]) {
@@ -169,14 +172,19 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 		}
 	}
 	since, until := earliest.Add(-cloudflareCorrelationWindow), latest.Add(cloudflareCorrelationWindow)
-	if err := st.VisitTrapEventSources(ctx, since, until, visitor("canary")); err != nil {
+	canary, touched := visitor("canary"), visitor("tarpit")
+	if err := st.VisitTrapEventSources(ctx, since, until, func(ev core.TrapTriggerEvent) {
+		canary(ev.ID, ev.SourceIP, ev.TriggeredAt, containment.BlocksAtEdge(ev))
+	}); err != nil {
 		return nil, err
 	}
 	if path := strings.TrimSpace(cfg.TarpitSnapshotPath); path != "" {
 		for _, m := range byIP {
 			m.reset()
 		}
-		if err := tarpit.VisitTelemetrySnapshot(ctx, path, since, until, visitor("tarpit")); err != nil {
+		if err := tarpit.VisitTelemetrySnapshot(ctx, path, since, until, func(id, source string, at time.Time) {
+			touched(id, source, at, false)
+		}); err != nil {
 			if err := round.fail(ctx, sourceRef{
 				kind: core.SourceKindCloudflare, id: "tarpit-snapshot", collector: "tarpit.telemetry",
 			}, err); err != nil {
@@ -195,6 +203,9 @@ func correlateCloudflareEvents(ctx context.Context, st *store.Store, cfg core.Cl
 				"source_ip": match.source.String(), "event_at": event.at.UTC().Format(time.RFC3339Nano),
 				"matched_event_id": match.id, "matched_kind": match.kind, "matched_at": match.at.UTC().Format(time.RFC3339Nano),
 			})
+		if match.attack {
+			fact.Data[cloudflareCorrelationAttack] = true
+		}
 		fact.CollectedAt = f.CollectedAt
 		out = append(out, fact)
 	}

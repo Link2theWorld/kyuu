@@ -73,13 +73,28 @@ func (s BlockIPSpec) ParsedAddr() (netip.Addr, error) {
 	return addr.Unmap(), nil
 }
 
+// source returns what the block is about: one address, or the /64 of an IPv6 client, which only Cloudflare takes.
+func (s BlockIPSpec) source() (netip.Prefix, error) {
+	addr, err := s.ParsedAddr()
+	if err == nil {
+		return netip.PrefixFrom(addr, addr.BitLen()), nil
+	}
+	if p, perr := netip.ParsePrefix(s.IP); perr == nil && p.Addr().Is6() && p == core.ClientNetwork(p.Addr()) {
+		return p, nil
+	}
+	return netip.Prefix{}, err
+}
+
 // CanonicalIP returns the normalized canonical string form of s.IP, or the trimmed raw value if invalid.
 func (s BlockIPSpec) CanonicalIP() string {
-	addr, err := s.ParsedAddr()
-	if err != nil {
+	p, err := s.source()
+	switch {
+	case err != nil:
 		return strings.TrimSpace(s.IP)
+	case p.IsSingleIP():
+		return p.Addr().String()
 	}
-	return addr.String()
+	return p.String()
 }
 
 // EffectiveCloudflareAction returns the configured Cloudflare WAF action, defaulting to managed_challenge.
@@ -100,14 +115,23 @@ func (s BlockIPSpec) Summary() string {
 
 // Validate checks action allowlist, IP validity, anti-lockout CIDR/host guards, and mandatory expiry TTL bounds.
 func (s BlockIPSpec) Validate(policy Policy) error {
+	if err := s.validateEdge(policy); err != nil {
+		return err
+	}
+	_, err := s.ParsedAddr()
+	return err
+}
+
+// validateEdge is Validate for a block at Cloudflare, which can also be about the /64 of an IPv6 client.
+func (s BlockIPSpec) validateEdge(policy Policy) error {
 	if !policy.IsActionAllowed(ActionBlockSourceIP) {
 		return fmt.Errorf("%w: %w: %s", ErrSafetyGuardBlocked, ErrActionNotAllowed, ActionBlockSourceIP)
 	}
-	addr, err := s.ParsedAddr()
+	source, err := s.source()
 	if err != nil {
 		return err
 	}
-	if err := policy.CheckIPAllowed(addr); err != nil {
+	if err := policy.CheckSourceAllowed(source); err != nil {
 		return err
 	}
 	if s.TTL <= 0 {

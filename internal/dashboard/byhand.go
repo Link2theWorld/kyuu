@@ -28,16 +28,35 @@ const (
 // HomeByHand is one step for a person on the server.
 type HomeByHand struct {
 	Commands []string `json:"cmd,omitempty"`
+	Confirm  []string `json:"confirm,omitempty"` // without it, the step ends by itself
 	Undo     []string `json:"undo,omitempty"`
 }
 
 // isolateCommand leaves the address that the person is logged in from, and what an address needs to stay valid: a server
 // that loses its DHCP lease is gone for the person too. It is not kept over a restart.
-const isolateCommand = `me=${SSH_CONNECTION%% *}; case $me in *:*) v=ip6 ;; *) v=ip ;; esac
-if [ -z "$me" ]; then echo 'Run this over SSH. Nothing was changed.'; else sudo nft "table inet kyuu_isolate {
-  chain in { type filter hook prerouting priority -200; iif lo accept; $v saddr $me accept; udp dport { 68, 546 } accept; icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept; drop; }
-  chain out { type filter hook output priority -200; oif lo accept; $v daddr $me accept; udp dport { 67, 547 } accept; icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept; drop; }
-}"; fi`
+//
+// In a tunnel that ends on the server, the address is not the one that its packets come from, so it changes nothing then.
+// The kernel ends the isolation: once the elements of the set time out, the rules that drop match nothing. That needs no
+// program that runs on, and the rules are never there without it. One transaction replaces the rules of an earlier run.
+const isolateCommand = `me=${SSH_CONNECTION%% *}; from= to= why=
+dev=$(ip -o route get "$me" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p'); net=/sys/class/net/$dev
+if [ -z "$me" ]; then
+  case $(tty) in /dev/tty*|/dev/hvc*|/dev/console) ;; *) why='Run this right after you log in, before sudo or su.' ;; esac
+elif [ "$(cat "$net/type" 2>/dev/null)" != 1 ] || [ -e "$net/tun_flags" ] || { [ -e "$net/bridge" ] && [ -z "$(ip route show default dev "$dev")" ]; }; then
+  why='You are logged in through a tunnel. Log in to the public address, or use the web console of your provider.'
+else
+  case $me in *:*) from="ip6 saddr $me/64 accept;" to="ip6 daddr $me/64 accept;" ;; *) from="ip saddr $me accept;" to="ip daddr $me accept;" ;; esac
+fi
+if [ -n "$why" ]; then echo "$why Nothing was changed."; else sudo nft "add table inet kyuu_isolate; delete table inet kyuu_isolate; table inet kyuu_isolate {
+  set active { type nf_proto; flags timeout; elements = { ipv4 timeout 5m, ipv6 timeout 5m }; }
+  chain in { type filter hook prerouting priority -200; iif lo accept; $from udp dport { 68, 546 } accept; icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, packet-too-big } accept; icmp type destination-unreachable accept; meta nfproto @active drop; }
+  chain out { type filter hook output priority -200; oif lo accept; $to udp dport { 67, 547 } accept; icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept; meta nfproto @active drop; }
+}" && echo 'Isolated for 5 minutes.'; fi`
+
+// keepCommand takes the end off. It fails once the isolation has ended: the person may come from another address by then.
+const keepCommand = `sudo nft 'delete element inet kyuu_isolate active { ipv4, ipv6 }; add element inet kyuu_isolate active { ipv4, ipv6 }' 2>/dev/null && echo 'Isolated until you undo it or restart.' || echo 'The isolation has ended. Isolate the server again first.'`
+
+const openCommand = `sudo nft 'add table inet kyuu_isolate; delete table inet kyuu_isolate' && echo 'Open again.'`
 
 const passwordsCommand = `for u in $(sudo awk -F: '$2 ~ /^[$]/ { print $1 }' /etc/shadow); do echo "$u"; sudo passwd "$u"; done`
 
@@ -47,7 +66,7 @@ const signInsCommand = `last -Faiw 2>/dev/null | head -n 40 | grep . || sudo jou
 // byHand returns the commands for the steps of an intrusion on a Linux server.
 func byHand(x HomeIntrusion) []HomeByHand {
 	out := make([]HomeByHand, intrusionStepCount)
-	out[0] = HomeByHand{Commands: []string{isolateCommand}, Undo: []string{"sudo nft delete table inet kyuu_isolate"}}
+	out[0] = HomeByHand{Commands: []string{isolateCommand}, Confirm: []string{keepCommand}, Undo: []string{openCommand}}
 	out[2] = HomeByHand{Commands: []string{passwordsCommand}}
 	out[3] = HomeByHand{Commands: []string{signInsCommand}}
 	addr, err := netip.ParseAddr(x.IP)

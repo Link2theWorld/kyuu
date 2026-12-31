@@ -353,6 +353,7 @@ summary.row::-webkit-details-marker { display: none; }
 .do + :is(.need, .did, .by-hand) { margin-bottom: 14px; }
 .by-hand { display: grid; gap: 8px; }
 .by-hand p { font-size: 13px; }
+.by-hand pre { max-height: 32vh; overflow: auto; }
 
 /* Letters */
 .letter { display: flex; align-items: center; gap: 12px; }

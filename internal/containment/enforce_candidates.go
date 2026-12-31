@@ -376,6 +376,12 @@ func CandidateFromIntrusion(alert core.IntrusionAlert, cc CandidateContext) (Can
 	return c, true
 }
 
+// BlocksAtEdge reports whether the use of a decoy is reason enough to block its public source at Cloudflare.
+func BlocksAtEdge(ev core.TrapTriggerEvent) bool {
+	c, ok := CandidateFromIntrusion(core.IntrusionAlert{Severity: core.RiskIntrusion, Event: ev}, CandidateContext{EdgeEnabled: true})
+	return ok && c.Confirmed && ev.Tier == core.TrapTierInternal
+}
+
 // CandidateFromEdge derives the block of an address at Cloudflare from an attack that Cloudflare saw there: it names the
 // address itself, and no server.
 func CandidateFromEdge(source, ref string) (Candidate, bool) {

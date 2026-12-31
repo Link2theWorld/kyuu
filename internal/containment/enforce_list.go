@@ -542,6 +542,9 @@ func (e *Enforcer) Release(ctx context.Context, address, actor, reason string) (
 			err = e.release(ctx, &rec, source, actor, endedWhy(reason))
 		case rec.Open():
 			rec, err = e.Rollback(ctx, rec.ID, actor, reason)
+			if errors.Is(err, ErrEnforcementNotActive) && rec.Status == core.EnforcementRolledBack {
+				err = nil // it ended with another block of the address
+			}
 		default:
 			rec, err = e.Reject(ctx, rec.ID, actor, "")
 		}

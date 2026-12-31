@@ -265,21 +265,11 @@ func guardCheck(c Candidate, cfg ClassifierConfig) (string, string) {
 				}
 			}
 		}
-		if p.Bits() == p.Addr().BitLen() {
-			if err := cfg.Guard.CheckIPAllowed(p.Addr()); err != nil {
+		if err := cfg.Guard.CheckSourceAllowed(p); err != nil {
+			if p.IsSingleIP() {
 				return "protected_address", "address is protected"
 			}
-		} else {
-			for _, pp := range append(MandatoryProtectedCIDRs(), cfg.Guard.ProtectedCIDRs...) {
-				if pp.IsValid() && p.Overlaps(normalizePrefix(pp)) {
-					return "protected_address", "network overlaps a protected range"
-				}
-			}
-			for _, h := range cfg.Guard.HostIPs {
-				if h.IsValid() && p.Contains(h.Unmap()) {
-					return "protected_address", "network contains the KYUU host"
-				}
-			}
+			return "protected_address", "network overlaps a protected range"
 		}
 		for _, a := range cfg.TargetAddrs {
 			if a.IsValid() && p.Contains(a.Unmap()) {

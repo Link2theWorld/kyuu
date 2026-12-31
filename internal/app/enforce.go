@@ -360,8 +360,8 @@ func (r *enforcementRuntime) sweep(ctx context.Context) (containment.Enforcement
 const edgeEventCounts = 24 * time.Hour
 
 // edgeCandidates turns what the last audit read from Cloudflare into blocks there: the addresses that Cloudflare saw at the
-// site it blocks for, and that touched a decoy of KYUU within minutes of it. An address of KYUU, of a server, of Cloudflare,
-// of a private network or of a search engine is left out, and one that was blocked since does not come back.
+// site it blocks for, and that used an internal decoy of KYUU within minutes of it. An address of KYUU, of a server, of
+// Cloudflare, of a private network or of a search engine is left out, and one that was decided on does not come back.
 func (r *enforcementRuntime) edgeCandidates(ctx context.Context) ([]containment.Candidate, error) {
 	if !r.edge {
 		return nil, nil
@@ -377,6 +377,9 @@ func (r *enforcementRuntime) edgeCandidates(ctx context.Context) ([]containment.
 	var out []containment.Candidate
 	for _, f := range facts {
 		at := edgeFactTime(f)
+		if attack, _ := f.Data[cloudflareCorrelationAttack].(bool); !attack {
+			continue
+		}
 		if at.Before(r.now().Add(-edgeEventCounts)) || edgeFactString(f, "zone_id") != strings.TrimSpace(r.cfg.Cloudflare.WAF.ZoneID) {
 			continue
 		}
@@ -387,15 +390,9 @@ func (r *enforcementRuntime) edgeCandidates(ctx context.Context) ([]containment.
 		if d := r.enforcer.Classify(c); d.Verdict == containment.VerdictDeny || d.Reason == string(core.AskSharedRange) {
 			continue
 		}
-		source, _ := c.SourcePrefix()
-		if slices.ContainsFunc(before, func(rec core.EnforcementRecord) bool {
-			p, err := core.ParseAddrOrPrefix(rec.Subject)
-			return err == nil && p.Overlaps(source) && rec.CreatedAt.After(at) &&
-				rec.Status != core.EnforcementDrafted && rec.Status != core.EnforcementSimulated
-		}) {
-			continue
+		if source, _ := c.SourcePrefix(); !r.enforcer.DecidedAtEdge(before, source, at) {
+			out = append(out, c)
 		}
-		out = append(out, c)
 	}
 	return out, nil
 }
