@@ -290,6 +290,10 @@ type ReceiverConfig struct {
 	Now                   func() time.Time
 	OnEvent               func(core.TrapTriggerEvent)
 	OnIntrusion           func(core.IntrusionAlert)
+	// Explain gets an alert before the Notifiers do, in the background, and returns what they get.
+	Explain func(context.Context, core.IntrusionAlert) core.IntrusionAlert
+	// OnNotSent hears of the first error of each Notifier about an alert.
+	OnNotSent func(error)
 	// InferenceBaseURL replaces the callback URL as the base URL of per-source LLM keys (without /v1).
 	InferenceBaseURL string
 }
@@ -311,9 +315,9 @@ type Receiver struct {
 
 	unstoredMu sync.Mutex
 	unstored   []core.TrapTriggerEvent // the store was busy or its disk full
-	sending    sync.WaitGroup          // alerts on their way
 
 	repeats repeats
+	alerts  alertSender
 }
 
 // NewReceiver creates a passive canary callback Receiver with all two-tier guardrails active.
@@ -331,6 +335,7 @@ func NewReceiver(cfg ReceiverConfig) (*Receiver, error) {
 	return &Receiver{
 		cfg:      cfg,
 		registry: reg,
+		alerts:   alertSender{ending: make(chan struct{}), retries: alertRetries},
 	}, nil
 }
 
@@ -828,35 +833,17 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 		r.cfg.OnIntrusion(alert)
 	}
 
-	if len(r.cfg.Notifiers) > 0 && r.repeats.alert(*ev) {
-		notifyEv := core.NotificationEvent{
-			Kind:          core.NotifyIntrusionAlert,
-			MinimalDetail: r.cfg.MinimalDetail,
-			Intrusion:     &alert,
-		}
-		// In the background: a slow answer would give the decoy away.
-		r.sending.Go(func() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), alertTimeout)
-			defer cancel()
-			for _, n := range r.cfg.Notifiers {
-				if n != nil {
-					_ = n.Notify(ctx, notifyEv)
-				}
-			}
-		})
+	if (len(r.cfg.Notifiers) > 0 || r.cfg.Explain != nil) && r.repeats.alert(*ev) {
+		r.tell(ctx, alert)
 	}
 }
 
 const (
-	alertTimeout = 2 * time.Minute
-	unstoredMax  = 1000
+	unstoredMax = 1000
 
 	intrusionsKept = 100
 	unstoredRetry  = 2 * time.Second
 )
-
-// Wait returns when the alerts so far are sent.
-func (r *Receiver) Wait() { r.sending.Wait() }
 
 // record stores ev. While the store takes nothing, because another process writes to it or the disk is full, the event waits
 // in memory.

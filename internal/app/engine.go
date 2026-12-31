@@ -35,6 +35,7 @@ type AuditOptions struct {
 	OnlyNew             bool
 	Notify              bool
 	NoNotify            bool
+	NotSent             func(error) // hears of the channels that did not take the notification; without it the audit returns that
 	ExportJSONLPath     string
 	ExportSARIFPath     string
 	ExportHTMLPath      string
@@ -191,7 +192,7 @@ func RunAudit(ctx context.Context, g GlobalOptions, opts AuditOptions) (*core.Au
 
 // RunAuditWithConfig executes the full deterministic KYUU audit pipeline against an in-memory *core.Config.
 // When some sources fail and the others are stored, it returns the report with a *PartialAuditError. A
-// notification that cannot be sent also leaves the results stored: its error comes with the report too.
+// notification that cannot be sent also leaves the results stored: its error comes with the report too, or to opts.NotSent.
 func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, opts AuditOptions) (*core.AuditReport, error) {
 	if cfg == nil {
 		return nil, errors.New("app: nil config")
@@ -445,6 +446,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		pushPool = filtered
 	}
 	pushFindings := core.SelectTopPushFindings(pushPool)
+	if !opts.NoNotify {
+		pushFindings = withWanted(pushFindings, pushPool, reg.Notifiers())
+	}
 	actionableCount := countActionableFindings(pushPool)
 	remaining := 0
 	if actionableCount > len(pushFindings) {
@@ -475,7 +479,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	// 9. Dispatch notifications across enabled channels unless --no-notify is set.
 	registeredNotifiers := reg.Notifiers()
 	shouldNotify := !opts.NoNotify && len(registeredNotifiers) > 0
-	if shouldNotify && opts.OnlyNew && !opts.Notify && len(pushFindings) == 0 && len(activeIntrusions) == 0 {
+	var notSent error
+	// An intrusion is no news here: traps.Receiver sends the alert about it, and keeps it until somebody has it.
+	if shouldNotify && opts.OnlyNew && !opts.Notify && len(pushFindings) == 0 {
 		shouldNotify, err = st.FailedSourcesToNotify(ctx)
 		if err != nil {
 			return report, err
@@ -486,23 +492,36 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			MinimalDetail: effCfg.Notifiers.MinimalDetail,
 			Notifiers:     registeredNotifiers,
 		}
-		if err := disp.Dispatch(ctx, core.NotificationEvent{
+		var sent []core.NotificationEvent
+		sent, notSent = disp.Deliver(ctx, core.NotificationEvent{
 			Kind:          core.NotifyAuditSummary,
 			MinimalDetail: effCfg.Notifiers.MinimalDetail,
 			Report:        report,
-		}); err != nil {
-			return report, err
+		})
+		if notSent != nil && opts.NotSent != nil {
+			opts.NotSent(notSent)
+			notSent = nil
 		}
-		if err := st.MarkFailedSourcesNotified(ctx); err != nil {
-			return report, err
+		if len(sent) > 0 {
+			if err := st.MarkFailedSourcesNotified(ctx); err != nil {
+				return report, err
+			}
 		}
+		// What one channel took is no news any more. The rest stays new for the next audit.
 		notifiedFPs := make(map[string]bool, len(report.PushFindings))
+		for _, ev := range sent {
+			for _, f := range ev.Report.PushFindings {
+				notifiedFPs[f.Fingerprint] = true
+			}
+		}
 		for i := range report.PushFindings {
 			fp := report.PushFindings[i].Fingerprint
+			if !notifiedFPs[fp] {
+				continue
+			}
 			if err := st.MarkFindingNotified(ctx, fp); err != nil {
 				return report, err
 			}
-			notifiedFPs[fp] = true
 			if report.PushFindings[i].Status != core.StatusTicketed {
 				report.PushFindings[i].Status = core.StatusNotified
 			}
@@ -600,9 +619,13 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 
 	// 12. Results are stored; a round that missed a source still reports an error.
 	if len(report.FailedSources) > 0 {
-		return report, &PartialAuditError{Failed: report.FailedSources}
+		partial := &PartialAuditError{Failed: report.FailedSources}
+		if notSent != nil {
+			return report, errors.Join(partial, notSent)
+		}
+		return report, partial
 	}
-	return report, nil
+	return report, notSent
 }
 
 // RunShow looks up a finding by 8-char ShortID or full fingerprint, applies optional --accept / --allowlist
@@ -1090,6 +1113,23 @@ func loadStoredActiveIntrusions(ctx context.Context, st *store.Store) ([]core.In
 		alerts = append(alerts, traps.BuildIntrusionAlert(trap, ev))
 	}
 	return alerts, nil
+}
+
+// withWanted adds to the findings of a notification, which come from pool, the first ones that each channel wants. What a
+// channel leaves out, or a broken one has not taken yet, would keep them away otherwise.
+func withWanted(push, pool []core.Finding, channels []core.Notifier) []core.Finding {
+	for _, n := range channels {
+		said, wanted := core.Says(n, core.NotificationEvent{Kind: core.NotifyAuditSummary, Report: &core.AuditReport{PushFindings: pool}})
+		if !wanted {
+			continue
+		}
+		for _, f := range core.SelectTopPushFindings(said.Report.PushFindings) {
+			if !slices.ContainsFunc(push, func(p core.Finding) bool { return p.Fingerprint == f.Fingerprint }) {
+				push = append(push, f)
+			}
+		}
+	}
+	return core.RankFindings(push)
 }
 
 func countActionableFindings(findings []core.Finding) int {

@@ -655,59 +655,44 @@ func canaryHMACSecret(cfg *core.Config, vault *security.Vault) ([]byte, error) {
 	return []byte(strings.TrimSpace(val)), nil
 }
 
-type intrusionEnrichingNotifier struct {
-	mu        sync.Mutex
+// intrusionExplainer has the AI explain an intrusion, and prints it, before the channels get the alert.
+type intrusionExplainer struct {
 	explainer *llm.Explainer
 	renderer  *ui.Renderer
 	out       func(string)
-	inner     []core.Notifier
 	nowFn     func() time.Time
 	ending    <-chan struct{} // closed when KYUU ends: alerts wait for no AI then
 }
 
-func (n *intrusionEnrichingNotifier) ID() string { return "app.intrusion_pipeline" }
-
 // explainBeforeAlert is how long an alert waits for the AI.
 const explainBeforeAlert = 30 * time.Second
 
-func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.NotificationEvent) error {
-	if ev.Kind == core.NotifyIntrusionAlert && ev.Intrusion != nil {
-		now := time.Now().UTC()
-		if n.nowFn != nil {
-			now = n.nowFn().UTC()
-		}
-		alert := *ev.Intrusion
-		if n.explainer != nil && n.explainer.Enabled() {
-			aiCtx, cancel := context.WithTimeout(ctx, explainBeforeAlert)
-			explained := make(chan struct{})
-			go func() {
-				select {
-				case <-n.ending: // nil in a test: this waits for the other
-					cancel()
-				case <-explained:
-				}
-			}()
-			alert, _ = n.explainer.ExplainIntrusion(aiCtx, alert, now)
-			close(explained)
-			cancel()
-		}
-		ev.Intrusion = &alert
-		if n.renderer != nil && n.out != nil {
-			rendered := n.renderer.RenderIntrusionAlert(alert)
-			n.mu.Lock()
-			n.out(rendered)
-			n.mu.Unlock()
-		}
+func (n *intrusionExplainer) explain(ctx context.Context, alert core.IntrusionAlert) core.IntrusionAlert {
+	now := time.Now().UTC()
+	if n.nowFn != nil {
+		now = n.nowFn().UTC()
 	}
-	var errs []error
-	for _, target := range n.inner {
-		if target != nil {
-			if err := target.Notify(ctx, ev); err != nil {
-				errs = append(errs, err)
+	if n.explainer != nil && n.explainer.Enabled() {
+		aiCtx, cancel := context.WithTimeout(ctx, explainBeforeAlert)
+		explained := make(chan struct{})
+		go func() {
+			select {
+			case <-n.ending: // nil in a test: this waits for the other
+				cancel()
+			case <-explained:
 			}
-		}
+		}()
+		alert, _ = n.explainer.ExplainIntrusion(aiCtx, alert, now)
+		close(explained)
+		cancel()
 	}
-	return errors.Join(errs...)
+	n.out(n.renderer.RenderIntrusionAlert(alert))
+	return alert
+}
+
+// notSentLine says that a message did not get through.
+func notSentLine(err error) string {
+	return " KYUU · notification not sent · " + core.SanitizeUntrustedText(err.Error(), 240)
 }
 
 // listenError says what to do when another program has the address. That is mostly KYUU itself.
@@ -832,14 +817,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		_, _ = fmt.Fprintln(g.stdout(), line)
 	}
 
-	pipelineNotifier := &intrusionEnrichingNotifier{
-		explainer: explainer,
-		renderer:  renderer,
-		out:       writeOut,
-		inner:     append(slices.Clip(reg.Notifiers()), own),
-		nowFn:     g.Now,
-		ending:    ctx.Done(),
-	}
+	notSent := func(err error) { writeOut(notSentLine(err)) }
 
 	prune := func() error {
 		if ahead, err := st.ClockAhead(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil || ahead {
@@ -1046,7 +1024,14 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 					return errNobodyToTell
 				}
 				disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: to}
-				return disp.Dispatch(ctx, core.NotificationEvent{Kind: core.NotifyLiveFinding, MinimalDetail: cfg.Notifiers.MinimalDetail, Finding: &f})
+				sent, err := disp.Deliver(ctx, core.NotificationEvent{Kind: core.NotifyLiveFinding, MinimalDetail: cfg.Notifiers.MinimalDetail, Finding: &f})
+				if len(sent) == 0 {
+					return cmp.Or(err, errNobodyToTell)
+				}
+				if err != nil {
+					notSent(err)
+				}
+				return nil
 			},
 			OnWakeCompleted: func(rec anomaly.WakeRecord) {
 				publishDashEvent(dashboard.StreamEvent{
@@ -1125,7 +1110,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	receiver, err := traps.NewReceiver(traps.ReceiverConfig{
 		Store:         st,
 		Registry:      reg,
-		Notifiers:     []core.Notifier{pipelineNotifier},
+		Notifiers:     append(slices.Clip(reg.Notifiers()), own),
+		Explain:       (&intrusionExplainer{explainer: explainer, renderer: renderer, out: writeOut, nowFn: g.Now, ending: ctx.Done()}).explain,
+		OnNotSent:     notSent,
 		MinimalDetail: cfg.Notifiers.MinimalDetail,
 		HMACSecret:    hmacSecret,
 		Now:           g.Now,
@@ -1236,7 +1223,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			return nil
 		}
 		auditG, auditCfg := keeper.audit(g, cfg)
-		report, err := RunAuditWithConfig(ctx, auditG, auditCfg, AuditOptions{OnlyNew: true, Quiet: true})
+		report, err := RunAuditWithConfig(ctx, auditG, auditCfg, AuditOptions{OnlyNew: true, Quiet: true, NotSent: notSent})
 		if err != nil && report == nil && ctx.Err() == nil {
 			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
 			noted, more := outage.record(ctx, st, disp, g.nowUTC(), err)
@@ -1467,7 +1454,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		var partialErr *PartialAuditError
 		if hasAuditSources(cfg) {
 			_ = st.Close()
-			if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true}); err != nil && !errors.As(err, &partialErr) {
+			if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, NotSent: notSent}); err != nil && !errors.As(err, &partialErr) {
 				return err
 			}
 			st, err = store.Open(cfg.Storage.DBPath)
@@ -1717,6 +1704,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		stopAudit()
+		stopDecoys()
 		if autoDefSvc != nil {
 			_ = autoDefSvc.Stop(shutCtx)
 		}
@@ -1726,7 +1714,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			}
 		}
 		sent := make(chan struct{})
-		go func() { receiver.Wait(); close(sent) }()
+		go func() {
+			decoyWG.Wait() // an open login is on record, and an alert, once it is over
+			receiver.Close()
+			close(sent)
+		}()
 		select {
 		case <-sent:
 		case <-shutCtx.Done():
@@ -1736,6 +1728,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 
 	run.ready(boundAddr, activeDashAddr)
+	go sendUnsent(ctx, receiver)
 	audits.start()
 	cfWG.Go(func() { _ = st.DropEdgeEvents(auditCtx) })
 	if keeper != nil {
@@ -1813,18 +1806,18 @@ func (o *auditOutage) record(ctx context.Context, st *store.Store, disp *notifie
 	if !due || len(disp.Notifiers) == 0 {
 		return noted, storeErr
 	}
-	if err := disp.Dispatch(ctx, core.NotificationEvent{
+	sent, err := disp.Deliver(ctx, core.NotificationEvent{
 		Kind:          core.NotifyAuditSummary,
 		MinimalDetail: disp.MinimalDetail,
 		Report:        &core.AuditReport{GeneratedAt: now, FailedSources: stopped},
-	}); err != nil {
-		return noted, errors.Join(storeErr, err)
+	})
+	if len(sent) > 0 {
+		o.told = true
+		if noted {
+			storeErr = st.MarkFailedSourcesNotified(ctx)
+		}
 	}
-	o.told = true
-	if !noted {
-		return false, storeErr
-	}
-	return true, st.MarkFailedSourcesNotified(ctx)
+	return noted, errors.Join(storeErr, err)
 }
 
 // serveAuditErrorLines renders an audit error for the serve log: one line per failed

@@ -71,11 +71,15 @@ func ResolveWebhookURL(endpoint, secretRef string, vault SecretGetter) (string, 
 	return "", errors.New("notifiers: missing secret_vault_ref for webhook URL")
 }
 
+// httpClientOrDefault returns a client that follows no redirect: whoever gets the messages must not choose whom KYUU calls
+// next, such as its own console, which takes the request for one of the owner.
 func httpClientOrDefault(c *http.Client) *http.Client {
+	stays := &http.Client{Timeout: defaultHTTPTimeout}
 	if c != nil {
-		return c
+		*stays = *c
 	}
-	return &http.Client{Timeout: defaultHTTPTimeout}
+	stays.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return stays
 }
 
 func postJSON(ctx context.Context, client *http.Client, channel, targetURL string, headers map[string]string, payload any) error {
@@ -236,8 +240,17 @@ type configured struct {
 	only     *core.NotifyOnly
 }
 
-func (n configured) Notify(ctx context.Context, ev core.NotificationEvent) error {
+// Narrow is for core.Says.
+func (n configured) Narrow(ev core.NotificationEvent) (core.NotificationEvent, bool) {
 	ev, wanted := Narrow(n.only, ev)
+	if !wanted {
+		return ev, false
+	}
+	return core.Says(n.Notifier, ev)
+}
+
+func (n configured) Notify(ctx context.Context, ev core.NotificationEvent) error {
+	ev, wanted := n.Narrow(ev)
 	if !wanted {
 		return nil
 	}
@@ -297,17 +310,30 @@ func NewDispatcher(cfg core.NotifiersConfig, vault SecretGetter, client *http.Cl
 
 // Dispatch delivers event to every configured Notifier, enforcing global MinimalDetail when enabled.
 func (d *Dispatcher) Dispatch(ctx context.Context, ev core.NotificationEvent) error {
+	_, err := d.Deliver(ctx, ev)
+	return err
+}
+
+// Deliver is Dispatch, and returns what got through, one event for each Notifier that said something. An error is about
+// the others.
+func (d *Dispatcher) Deliver(ctx context.Context, ev core.NotificationEvent) (sent []core.NotificationEvent, _ error) {
 	if d == nil {
-		return nil
+		return nil, nil
 	}
 	if d.MinimalDetail {
 		ev.MinimalDetail = true
 	}
 	var errs []error
 	for _, n := range d.Notifiers {
+		said, wanted := core.Says(n, ev)
+		if !wanted {
+			continue
+		}
 		if err := n.Notify(ctx, ev); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", n.ID(), err))
+			continue
 		}
+		sent = append(sent, said)
 	}
-	return errors.Join(errs...)
+	return sent, errors.Join(errs...)
 }

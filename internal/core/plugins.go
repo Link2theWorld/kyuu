@@ -158,6 +158,17 @@ type Notifier interface {
 	Notify(ctx context.Context, event NotificationEvent) error
 }
 
+// Says returns what n tells about event, and false when that is nothing. Notify returns no error then either. A Notifier
+// with a Narrow method leaves something out.
+func Says(n Notifier, event NotificationEvent) (NotificationEvent, bool) {
+	if some, ok := n.(interface {
+		Narrow(NotificationEvent) (NotificationEvent, bool)
+	}); ok {
+		return some.Narrow(event)
+	}
+	return event, true
+}
+
 // NotifierFunc adapts a plain function into a Notifier plugin.
 type NotifierFunc struct {
 	PluginID string
