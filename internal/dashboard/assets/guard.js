@@ -7,7 +7,7 @@ import { fill, nameOf } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
 import { command } from './page.js';
-import { say as says, toShell } from './servers.js';
+import { say as says, stopped, toShell } from './servers.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
@@ -93,6 +93,7 @@ export function createGuard(box, { send, look, words }) {
   let of = ''; // the server
   let typed = {};
   let failed = '';
+  let shown; // the reason in the view command
 
   const shell = () => globalThis.webkit?.messageHandlers?.kyuu;
   const waits = () => (d.setup?.pending?.block ? d.setup.pending : null);
@@ -114,9 +115,9 @@ export function createGuard(box, { send, look, words }) {
       const p = waits();
       const login = `${p.login}@${p.host}`;
       return html`<form><h2>${says(t, 'run')}</h2><p>${says(t, shell() ? 'inShellSub' : 'runSub', { login })}</p>
-        <section>${shell() ? html`<button type="button" class="btn" data-act="terminal" autofocus>${says(t, 'inTerminal')}</button>` : ''}
+        ${p.why ? stopped(t, p) : ''}<section>${shell() ? html`<button type="button" class="btn" data-act="terminal" autofocus>${says(t, 'inTerminal')}</button>` : ''}
         ${command(t, 'guard', p.command, shell() ? says(t, 'orPaste') : '')}</section>
-        ${p.failed ? html`<p class="bad" role="alert">${say(t, 'notSaved')}</p>` : html`<p class="wait" role="status">${icon('again', 18, 2, 'turn')}${say(t, 'waiting')}</p>`}
+        ${p.why ? '' : p.failed ? html`<p class="bad" role="alert">${say(t, 'notSaved')}</p>` : html`<p class="wait" role="status">${icon('again', 18, 2, 'turn')}${say(t, 'waiting')}</p>`}
         <details><summary>${says(t, 'script')}</summary><pre class="mono">${p.script}</pre></details>
         <div>${quiet('back', says(t, 'change'))}${quiet('close', t('cancel'))}</div></form>`;
     },
@@ -129,6 +130,7 @@ export function createGuard(box, { send, look, words }) {
   };
   function show(next, why = '') {
     view = next;
+    shown = waits()?.why;
     failed = why;
     put(box, DRAW[view]());
     if (!box.open) showDialog(box, () => { view = ''; });
@@ -196,7 +198,7 @@ export function createGuard(box, { send, look, words }) {
     update(nextT, nextD) {
       [t, d] = [nextT, nextD];
       if (view === 'command' && waits()) {
-        if (waits().failed) show('command');
+        if (waits().failed || waits().why !== shown) show('command');
       } else if (view === 'command' || view === 'done') {
         const first = view === 'command';
         if (d.blocking.servers.includes(of)) show('done');

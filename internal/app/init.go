@@ -16,12 +16,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/identity"
 	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/ui"
 	"github.com/Link2theWorld/kyuu/scripts"
 )
@@ -141,6 +143,8 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 	}
 	hostTyped := wizard != nil && wizard.askHost(&opts)
 
+	used := usedTargetIDs(ctx, &cfg, vault)
+
 	// Parse SSH host targets.
 	logins := make(map[string]string) // by target ID: who the operator logs in as, when that is not KYUU's account
 	var given []string                // IDs of the servers this run sets up
@@ -155,7 +159,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 				login = t.SSHUser
 				t.SSHUser = wizard.askAccount(t.Host)
 			}
-			id, err := addTarget(&cfg, t)
+			id, err := addTarget(&cfg, t, used)
 			if err != nil {
 				return InitResult{}, err
 			}
@@ -230,7 +234,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 			return InitResult{}, err
 		}
 		for _, t := range targets {
-			if _, err := addTarget(&cfg, t); err != nil {
+			if _, err := addTarget(&cfg, t, used); err != nil {
 				return InitResult{}, err
 			}
 		}
@@ -261,7 +265,7 @@ func RunInit(ctx context.Context, g GlobalOptions, opts InitOptions) (InitResult
 		if err != nil {
 			absLocal = filepath.Clean(trimmed)
 		}
-		if _, err := addTarget(&cfg, core.TargetConfig{Type: core.TargetTypeLocal, LocalRoot: absLocal}); err != nil {
+		if _, err := addTarget(&cfg, core.TargetConfig{Type: core.TargetTypeLocal, LocalRoot: absLocal}, used); err != nil {
 			return InitResult{}, err
 		}
 	}
@@ -692,9 +696,31 @@ func initConfig(path string) (cfg core.Config, exists bool, err error) {
 	return *current, true, nil
 }
 
+// usedTargetIDs returns what tells whether KYUU still knows something about an ID, such as a problem that was ignored on a
+// server that is gone, or the key to its firewall. Another server with that ID would inherit it. A database that does not
+// open does not keep anybody from setting up KYUU.
+func usedTargetIDs(ctx context.Context, cfg *core.Config, vault *security.Vault) func(id string) bool {
+	stored := sync.OnceValue(func() []string {
+		if _, err := os.Stat(cfg.Storage.DBPath); err != nil {
+			return nil
+		}
+		st, err := store.Open(cfg.Storage.DBPath)
+		if err != nil {
+			return nil
+		}
+		defer st.Close()
+		ids, _ := st.KnownTargets(ctx)
+		return ids
+	})
+	return func(id string) bool {
+		return vault != nil && vault.Has(enforceKeyName(id)) || slices.Contains(stored(), id)
+	}
+}
+
 // addTarget puts t into cfg and returns its ID. The entry with the same ID, or without an ID the one with the same
-// address, takes the new address and account and keeps its other settings.
-func addTarget(cfg *core.Config, t core.TargetConfig) (string, error) {
+// address, takes the new address and account and keeps its other settings. A new entry without an ID gets one that is not
+// used.
+func addTarget(cfg *core.Config, t core.TargetConfig, used func(id string) bool) (string, error) {
 	i := slices.IndexFunc(cfg.Targets, func(c core.TargetConfig) bool {
 		if t.ID != "" {
 			return c.ID == t.ID
@@ -725,7 +751,7 @@ func addTarget(cfg *core.Config, t core.TargetConfig) (string, error) {
 		}
 		for ; t.ID == ""; n++ {
 			id := fmt.Sprintf("%s-%02d", prefix, n)
-			if !slices.ContainsFunc(cfg.Targets, func(c core.TargetConfig) bool { return c.ID == id }) {
+			if !used(id) && !slices.ContainsFunc(cfg.Targets, func(c core.TargetConfig) bool { return c.ID == id }) {
 				t.ID = id
 			}
 		}

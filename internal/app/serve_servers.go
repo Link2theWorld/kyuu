@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/security"
@@ -130,17 +132,24 @@ func (d *setupDesk) clearUnusedAuditState(ctx context.Context, cfg *core.Config)
 // server may shut out an address whose logins fail.
 type serverDesk struct {
 	*setupDesk
-	pending *pendingServer
+	enforcer *containment.Enforcer
+	pending  *pendingServer
 }
 
+// pendingServer waits for its command, also when kyuu serve starts again meanwhile: a file keeps it, without any secret.
 type pendingServer struct {
 	dashboard.PendingServer
-	done  string // the script writes the host keys of the server to this file at its end
-	state string // the script empties this file when it begins, and writes into it when it fails, see connectFailure
-	known bool   // kyuu.yaml has the server: its setup is repeated
-	// With Block: the name of the key of the write channel in the vault, and the public half of it.
-	ref, enforce string
+	Since   time.Time `json:"since"`
+	Attempt string    `json:"attempt"`       // is in the names of done and state
+	Ref     string    `json:"ref,omitempty"` // with Block: the name of the key of the write channel in the vault
+
+	enforce string // the public half of that key
+	done    string // the script writes the host keys of the server to this file at its end
+	state   string // the script empties this file when it begins, and writes into it when it fails, see connectFailure
 }
+
+// pendingFor is how long KYUU waits for the person to run the command.
+const pendingFor = 7 * 24 * time.Hour
 
 func (p *pendingServer) is(t core.TargetConfig) bool {
 	return t.Type == core.TargetTypeSSH && strings.EqualFold(t.Host, p.Host) && cmp.Or(t.SSHPort, 22) == p.Port
@@ -149,6 +158,7 @@ func (p *pendingServer) is(t core.TargetConfig) bool {
 var (
 	hostName  = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$`)
 	loginName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,63}$`)
+	attemptID = regexp.MustCompile(`^[0-9a-f]{16}$`)
 )
 
 func (d *serverDesk) ServerSetup() dashboard.ServerSetup {
@@ -185,7 +195,7 @@ func (d *serverDesk) ConnectServer(_ context.Context, req dashboard.ServerReques
 	}
 	target := core.TargetConfig{ID: "new", Type: core.TargetTypeSSH, Host: p.Host, SSHPort: p.Port}
 	if i := slices.IndexFunc(cfg.Targets, p.is); i >= 0 {
-		target, p.known = cfg.Targets[i], true
+		target = cfg.Targets[i]
 	}
 
 	vault, err := d.key.open(&cfg, req.Passphrase, true)
@@ -199,7 +209,7 @@ func (d *serverDesk) ConnectServer(_ context.Context, req dashboard.ServerReques
 	if err := vault.Save(); err != nil {
 		return err
 	}
-	return d.prepare(&cfg, p, key, req.Lang)
+	return d.prepare(p, key, req.Lang)
 }
 
 // loginKey returns the key that KYUU checks target with, and stores a new one.
@@ -233,7 +243,7 @@ func (d *serverDesk) AllowBlocking(_ context.Context, req dashboard.ServerReques
 	if err != nil {
 		return err
 	}
-	p.known, p.Block = true, target.ID
+	p.Block = target.ID
 	vault, err := d.key.open(cfg, req.Passphrase, true)
 	if err != nil {
 		return err
@@ -249,8 +259,8 @@ func (d *serverDesk) AllowBlocking(_ context.Context, req dashboard.ServerReques
 	if err := vault.Save(); err != nil {
 		return err
 	}
-	p.ref, p.enforce = ref, blocks.authorizedKey()
-	return d.prepare(cfg, p, key, req.Lang)
+	p.Ref, p.enforce = ref, blocks.authorizedKey()
+	return d.prepare(p, key, req.Lang)
 }
 
 // blockingKey returns the key that KYUU blocks with on target, and its name in the vault: the one from before, or a new one.
@@ -259,12 +269,7 @@ func blockingKey(vault *security.Vault, configured []core.TargetConfig, target c
 		key, err := storedSSHKey(vault, ref)
 		return ref, key, err
 	}
-	name := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
-			return r
-		}
-		return '_'
-	}, target.ID) + "_enforce_key"
+	name := enforceKeyName(target.ID)
 	ref := name
 	for n := 2; slices.ContainsFunc(configured, func(t core.TargetConfig) bool {
 		return t.ID != target.ID && (t.EnforceKeyVaultRef == ref || t.PrivateKeyVaultRef == ref)
@@ -281,10 +286,82 @@ func blockingKey(vault *security.Vault, configured []core.TargetConfig, target c
 	return ref, key, vault.Set(ref, key.pem)
 }
 
+// enforceKeyName is the usual name in the vault of the key that KYUU blocks with on the server id.
+func enforceKeyName(id string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '_'
+	}, id) + "_enforce_key"
+}
+
+// home is the directory of the scripts that a person runs. Their commands also work in another directory.
+func (d *serverDesk) home() (string, error) {
+	return filepath.Abs(filepath.Dir(d.cfg.Storage.VaultPath))
+}
+
+// place fills in what follows from the directory and the attempt.
+func (p *pendingServer) place(home string) {
+	p.done = filepath.Join(home, "connect-"+p.Attempt+".done")
+	p.state = p.done + ".state"
+	p.Command = "sh " + shellArg(filepath.Join(home, connectScriptName))
+}
+
+const (
+	connectScriptName = "connect.sh"
+	pendingFileName   = "connect.json"
+)
+
+// keep stores the pending server for the next start of kyuu serve.
+func (d *serverDesk) keep() error {
+	home, err := d.home()
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(d.pending)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(home, pendingFileName), raw, 0o600)
+}
+
+// drop ends the wait. The command goes too, because nobody would hear of what it does.
+func (d *serverDesk) drop() {
+	if p := d.pending; p != nil {
+		_, _ = os.Remove(p.done), os.Remove(p.state)
+	}
+	d.pending = nil
+	if home, err := d.home(); err == nil {
+		_, _ = os.Remove(filepath.Join(home, pendingFileName)), os.Remove(filepath.Join(home, connectScriptName))
+	}
+}
+
+// resume goes on with the server that an earlier run of kyuu serve waited for. A file that makes no sense goes.
+func (d *serverDesk) resume() {
+	home, err := d.home()
+	if err != nil {
+		return
+	}
+	raw, err := readFileLimit(filepath.Join(home, pendingFileName), 64<<10)
+	if err != nil {
+		return
+	}
+	p, was := &pendingServer{}, ""
+	err = json.Unmarshal(raw, p)
+	if err == nil && attemptID.MatchString(p.Attempt) && loginName.MatchString(p.Login) && p.Host != "" && p.Port > 0 {
+		was = p.Command
+		p.place(home)
+	}
+	d.pending = p
+	if _, err := os.Stat(filepath.Join(home, connectScriptName)); err != nil || was == "" || was != p.Command {
+		d.drop()
+	}
+}
+
 // prepare writes the script of p.
-func (d *serverDesk) prepare(cfg *core.Config, p *pendingServer, key sshKey, lang string) error {
-	// The command also works in another directory.
-	home, err := filepath.Abs(filepath.Dir(cfg.Storage.VaultPath))
+func (d *serverDesk) prepare(p *pendingServer, key sshKey, lang string) error {
+	home, err := d.home()
 	if err != nil {
 		return err
 	}
@@ -293,26 +370,24 @@ func (d *serverDesk) prepare(cfg *core.Config, p *pendingServer, key sshKey, lan
 		return err
 	}
 	// A script of an earlier attempt may still run. It goes on in its own file and ends without a result.
-	script := filepath.Join(home, "connect.sh")
+	script := filepath.Join(home, connectScriptName)
 	old, _ := filepath.Glob(filepath.Join(home, "connect-*.done*"))
 	for _, file := range append(old, script) {
 		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
-	attempt, err := randomHexBytes(8)
-	if err != nil {
+	if p.Attempt, err = randomHexBytes(8); err != nil {
 		return err
 	}
-	p.done = filepath.Join(home, "connect-"+attempt+".done")
-	p.state = p.done + ".state"
+	p.Since = d.g.nowUTC()
+	p.place(home)
 	p.Script = connectScript(p, key, scripts, lang)
 	if err := os.WriteFile(script, []byte(p.Script), 0o700); err != nil {
 		return err
 	}
-	p.Command = "sh " + shellArg(script)
 	d.pending = p
-	return nil
+	return d.keep()
 }
 
 // readServerRequest checks what was typed into the form: it becomes part of a script. The address can hold the login and
@@ -366,10 +441,6 @@ func connectScript(p *pendingServer, key sshKey, scripts, lang string) string {
 	if strings.Contains(p.Host, ":") {
 		copyTo = p.Login + "@[" + p.Host + "]:"
 	}
-	sudo := "sudo "
-	if p.Login == "root" {
-		sudo = ""
-	}
 	with := `-o ControlPath="$link/ssh"`
 	if p.KeyFile != "" {
 		with += " -o IdentitiesOnly=yes -i " + shellArg(p.KeyFile)
@@ -379,6 +450,11 @@ func connectScript(p *pendingServer, key sshKey, scripts, lang string) string {
 		adds = "\n# Also adds the account " + core.DefaultEnforceSSHUser + ". That one can only change firewall rules, through one script."
 		copies += " " + shellArg(filepath.Join(scripts, enforceScriptName))
 		setup += " --enforce --enforce-pubkey " + shellArg(p.enforce)
+	}
+	run := "sh " + setup
+	if p.Login != "root" {
+		// The status 1 is then that of sudo, see connectFailure.
+		run = "sudo sh -c " + shellArg(run+" || exit 3")
 	}
 	return fmt.Sprintf(`#!/bin/sh
 # Made by KYUU. Adds the account %[1]s to the server. That account can only run the read-only collector.%[15]s
@@ -420,7 +496,7 @@ printf '\n%%s\n' %[12]s
 `,
 		collectors.DefaultSSHCollectorUser, shellArg(p.done), shellArg(login), shellArg(say[2]), shellArg(fmt.Sprintf(say[0], login)),
 		p.Port, with, shellArg(filepath.Join(scripts, targetInitScriptName)), shellArg(filepath.Join(scripts, collectScriptName)), shellArg(copyTo),
-		shellArg(sudo+"sh "+setup), shellArg(say[1]), copies, shellArg("rm -f "+strings.Join([]string{targetInitScriptName, collectScriptName, lookScriptName, enforceScriptName}, " ")), adds)
+		shellArg(run), shellArg(say[1]), copies, shellArg("rm -f "+strings.Join([]string{targetInitScriptName, collectScriptName, lookScriptName, enforceScriptName}, " ")), adds)
 }
 
 // connectFailure says why the script of connectScript failed: "" while it runs, or a name for which servers.js has copy.
@@ -460,31 +536,56 @@ func (d *serverDesk) watch(ctx context.Context) {
 		case <-tick.C:
 		}
 		d.mu.Lock()
-		if p := d.pending; p != nil {
-			if hostKeys, err := os.ReadFile(p.done); err == nil {
-				if err := d.add(ctx, p, hostKeys); err != nil {
-					d.say(" KYUU serve · " + core.SanitizeUntrustedText(err.Error(), 240))
-					p.Failed = true
-				} else {
-					d.pending = nil
-				}
-				_, _ = os.Remove(p.done), os.Remove(p.state) // a second run of the script tries again
-				d.changed()
-			} else if state, err := readFileLimit(p.state, 4096); err == nil {
-				why := connectFailure(string(state), p.Login)
-				if why != "" {
-					_ = os.Remove(p.state)
-				}
-				if why != p.Why || p.Failed {
-					p.Why, p.Failed = why, false
-					d.changed()
-				}
-			}
+		if d.pending != nil && ctx.Err() == nil {
+			d.look(ctx)
 		}
 		d.mu.Unlock()
 	}
 }
 
+// look sees how far the script of the pending server is.
+func (d *serverDesk) look(ctx context.Context) {
+	p := d.pending
+	if hostKeys, err := os.ReadFile(p.done); err == nil {
+		if d.key.asks(d.cfg.Storage.VaultPath) == "old" {
+			return // kyuu serve starts again with the passphrase
+		}
+		if err = d.add(ctx, p, hostKeys); err == nil {
+			d.drop() // before the next start, which would wait for it again
+			err = d.restartWithConfig()
+		} else {
+			if ctx.Err() != nil {
+				return // the next start adds it
+			}
+			_, _ = os.Remove(p.done), os.Remove(p.state) // a second run of the script tries again
+			p.Failed = true
+			_ = d.keep()
+		}
+		if err != nil {
+			d.say(" KYUU serve · " + core.SanitizeUntrustedText(err.Error(), 240))
+		}
+		d.changed()
+		return
+	}
+	if state, err := readFileLimit(p.state, 4096); err == nil {
+		why := connectFailure(string(state), p.Login)
+		if why != "" {
+			_ = os.Remove(p.state)
+		}
+		if why != p.Why || p.Failed {
+			p.Why, p.Failed = why, false
+			_ = d.keep()
+			d.changed()
+		}
+		return
+	}
+	if d.g.nowUTC().Sub(p.Since) > pendingFor {
+		d.drop()
+		d.changed()
+	}
+}
+
+// add writes the pending server into kyuu.yaml, or what its script changed about a server that is there.
 func (d *serverDesk) add(ctx context.Context, p *pendingServer, hostKeys []byte) error {
 	addr := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 	if err := recordHostKeys(resolveKnownHostsPath(""), addr, hostKeys); err != nil {
@@ -495,28 +596,25 @@ func (d *serverDesk) add(ctx context.Context, p *pendingServer, hostKeys []byte)
 	if fingerprint := loginKeyFingerprint(p.KeyFile); fingerprint != "" {
 		own = append(own, fingerprint)
 	}
-	if p.known {
-		if err := d.trust(own...); err != nil {
-			return err
-		}
-		if p.Block != "" {
-			if err := d.mayBlock(p); err != nil {
-				return err
-			}
-		}
-		return d.restartWithConfig()
-	}
-	g := d.g
-	g.Passphrase, g.NonInteractive, g.Stdout = d.key.known(), true, io.Discard
-	g.NoLLM = false // it is an option of this process, and kyuu.yaml keeps its own
-	if _, err := RunInit(ctx, g, InitOptions{NonInteractive: true, Hosts: []string{collectors.DefaultSSHCollectorUser + "@" + addr}, TrustedKeys: own}); err != nil {
+	cfg, _, err := initConfig(d.g.configFile())
+	if err != nil {
 		return err
 	}
-	return d.restartWithConfig()
+	if p.Block != "" || slices.ContainsFunc(cfg.Targets, p.is) {
+		if err := d.trust(own...); err != nil || p.Block == "" {
+			return err
+		}
+		return d.mayBlock(ctx, p)
+	}
+	g := d.g
+	g.Passphrase, g.NonInteractive, g.Stdout = firstNonEmpty(d.key.known(), g.Passphrase), true, io.Discard
+	g.NoLLM = false // it is an option of this process, and kyuu.yaml keeps its own
+	_, err = RunInit(ctx, g, InitOptions{NonInteractive: true, Hosts: []string{collectors.DefaultSSHCollectorUser + "@" + addr}, TrustedKeys: own})
+	return err
 }
 
 // mayBlock names the key of the write channel in kyuu.yaml.
-func (d *serverDesk) mayBlock(p *pendingServer) error {
+func (d *serverDesk) mayBlock(ctx context.Context, p *pendingServer) error {
 	file := d.g.configFile()
 	cfg, err := core.LoadConfig(file)
 	if err != nil {
@@ -526,7 +624,11 @@ func (d *serverDesk) mayBlock(p *pendingServer) error {
 	if i < 0 {
 		return fmt.Errorf("app: %s is no longer in kyuu.yaml", p.Block)
 	}
-	cfg.Targets[i].EnforceKeyVaultRef, cfg.Targets[i].EnforceSSHUser = p.ref, "" // the script adds the usual account
+	// The page is not to judge the new channel by the last look through the old one.
+	if err := d.enforcer.ForgetCheck(ctx, p.Block); err != nil {
+		return err
+	}
+	cfg.Targets[i].EnforceKeyVaultRef, cfg.Targets[i].EnforceSSHUser = p.Ref, "" // the script adds the usual account
 	return core.SaveConfig(file, cfg)
 }
 
@@ -596,6 +698,7 @@ func (d *serverDesk) MoveServer(_ context.Context, req dashboard.ServerMove) err
 			t.PublicIP = p.Host
 		}
 	}
+	d.dropAbout(*t)
 	t.Host, t.SSHPort = p.Host, p.Port
 	if err := core.SaveConfig(file, cfg); err != nil {
 		return err
@@ -629,28 +732,43 @@ func carryHostKeys(path, from, to string) error {
 	return recordHostKeys(path, to, lines)
 }
 
-func (d *serverDesk) RemoveServer(ctx context.Context, id, lang string) (dashboard.ServerCleanup, error) {
+// dropAbout ends the wait for a command about t, which is about to get another address or to go.
+func (d *serverDesk) dropAbout(t core.TargetConfig) {
+	if d.pending != nil && (d.pending.Block == t.ID || d.pending.is(t)) {
+		d.drop()
+	}
+}
+
+func (d *serverDesk) RemoveServer(ctx context.Context, req dashboard.ServerRemoval) (dashboard.ServerCleanup, error) {
 	var cleanup dashboard.ServerCleanup
-	open, err := d.st.ListEnforcementRecords(ctx, core.EnforcementFilter{})
-	if err != nil {
+	file := d.g.configFile()
+	find := func() (*core.Config, int, error) {
+		cfg, err := core.LoadConfig(file)
+		if err != nil {
+			return nil, 0, err
+		}
+		at := slices.IndexFunc(cfg.Targets, func(t core.TargetConfig) bool { return t.Type == core.TargetTypeSSH && t.ID == req.ID })
+		if at < 0 {
+			return nil, 0, fmt.Errorf("app: no server %q", req.ID)
+		}
+		return cfg, at, nil
+	}
+	if _, _, err := find(); err != nil {
 		return cleanup, err
 	}
-	if slices.ContainsFunc(open, func(r core.EnforcementRecord) bool { return r.TargetID == id && r.Open() }) {
-		return cleanup, &dashboard.CodedError{Code: dashboard.CodeHasBlocks, Err: fmt.Errorf("app: KYUU still blocks something on %s", id)}
+	// Without the lock: the server may take a while to answer, and the page needs the lock.
+	if err := d.leave(ctx, req); err != nil {
+		return cleanup, err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	file := d.g.configFile()
-	cfg, err := core.LoadConfig(file)
+	cfg, at, err := find()
 	if err != nil {
 		return cleanup, err
 	}
-	at := slices.IndexFunc(cfg.Targets, func(t core.TargetConfig) bool { return t.Type == core.TargetTypeSSH && t.ID == id })
-	if at < 0 {
-		return cleanup, fmt.Errorf("app: no server %q", id)
-	}
+	d.dropAbout(cfg.Targets[at])
 	if !isWindowsTarget(cfg.Targets[at]) {
-		if cleanup, err = writeCleanup(cfg, cfg.Targets[at], lang); err != nil {
+		if cleanup, err = writeCleanup(cfg, cfg.Targets[at], req.Lang); err != nil {
 			return cleanup, err
 		}
 	}
@@ -664,6 +782,36 @@ func (d *serverDesk) RemoveServer(ctx context.Context, id, lang string) (dashboa
 	return cleanup, d.restartWithConfig()
 }
 
+// leave ends what KYUU does on a server that is to be removed. While the server answers, the person undoes the blocks first.
+func (d *serverDesk) leave(ctx context.Context, req dashboard.ServerRemoval) error {
+	recs, err := d.st.ListEnforcementRecords(ctx, core.EnforcementFilter{})
+	if err != nil {
+		return err
+	}
+	now := d.g.nowUTC()
+	blocks := slices.ContainsFunc(recs, func(r core.EnforcementRecord) bool {
+		// The server ends a block by itself when its time is over.
+		return r.TargetID == req.ID && r.Open() && (r.ExpiresAt == nil || now.Before(*r.ExpiresAt))
+	})
+	locked := d.key.asks(d.cfg.Storage.VaultPath) != "" // then KYUU cannot tell whether the server answers
+	if !blocks || req.Anyway && !locked {
+		if err := d.enforcer.Leave(ctx, req.ID, "dashboard"); err != nil {
+			return &dashboard.CodedError{Code: dashboard.CodeHasBlocks, Err: err}
+		}
+		return nil
+	}
+	checks, err := d.enforcer.Checks(ctx)
+	if err != nil {
+		return err
+	}
+	code := dashboard.CodeHasBlocks
+	i := slices.IndexFunc(checks, func(ck core.ServerCheck) bool { return ck.Server == req.ID })
+	if !locked && (i < 0 || checks[i].At.Before(checks[i].Tried)) {
+		code = dashboard.CodeBlocksStay
+	}
+	return &dashboard.CodedError{Code: code, Err: fmt.Errorf("app: KYUU still blocks something on %s", req.ID)}
+}
+
 // What the script of a removal asks and says: the account, the key file, a wrong account, its end, and a failure.
 var cleanupCopy = map[string][5]string{
 	"zh": {"用哪个账号登录 %s？直接回车就是 root：", "你的密钥文件（用密码登录就直接回车）：", "账号名不对。", "清干净了，服务器上不再有 KYUU 的东西。", "没有清完，原因在上面。改好后再运行一次这条命令。"},
@@ -673,7 +821,7 @@ var cleanupCopy = map[string][5]string{
 }
 
 // writeCleanup writes the script that takes off a server what KYUU put on it, and returns the command that runs it. The
-// Mac app opens connect.sh in a terminal, so that one leads there as well.
+// Mac app opens remove.sh in a terminal, which leads there.
 func writeCleanup(cfg *core.Config, t core.TargetConfig, lang string) (dashboard.ServerCleanup, error) {
 	home, err := filepath.Abs(filepath.Dir(cfg.Storage.VaultPath))
 	if err != nil {
@@ -690,7 +838,7 @@ func writeCleanup(cfg *core.Config, t core.TargetConfig, lang string) (dashboard
 	if err := os.WriteFile(file, []byte(cleanupScript(t, lang)), 0o700); err != nil {
 		return dashboard.ServerCleanup{}, err
 	}
-	err = os.WriteFile(filepath.Join(home, "connect.sh"), []byte("#!/bin/sh\nexec "+command+"\n"), 0o700)
+	err = os.WriteFile(filepath.Join(home, "remove.sh"), []byte("#!/bin/sh\nexec "+command+"\n"), 0o700)
 	return dashboard.ServerCleanup{Command: command, Script: scripts.TargetRemove}, err
 }
 

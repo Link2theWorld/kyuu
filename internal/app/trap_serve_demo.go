@@ -1362,7 +1362,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				upkeeps = keeper
 			}
 			if runtime.GOOS != "windows" { // its ssh cannot share a login
-				desk := &serverDesk{setupDesk: shared}
+				desk := &serverDesk{setupDesk: shared, enforcer: checkRT.enforcer}
+				desk.resume()
 				go desk.watch(ctx)
 				servers = desk
 			}

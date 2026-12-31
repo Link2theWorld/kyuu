@@ -31,6 +31,7 @@ const (
 	CodeNoKeyFile       = "no_key_file" // the key file of the person cannot be read
 	CodePassphrase      = "passphrase"  // the passphrase does not open the vault
 	CodeHasBlocks       = "has_blocks"  // KYUU still blocks something on this server
+	CodeBlocksStay      = "blocks_stay" // the same, and the server does not answer
 	CodeUnknownKey      = "unknown_key" // nothing about the API key says whose it is
 	CodeKeyRefused      = "key_refused" // the AI provider does not accept the API key
 	CodeNoAnswer        = "no_answer"   // the AI provider did not answer the test question

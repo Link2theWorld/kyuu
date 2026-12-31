@@ -164,7 +164,11 @@ func (s *Store) LastRead(ctx context.Context) (map[string]time.Time, error) {
 
 // FactTargets lists the targets that have stored facts.
 func (s *Store) FactTargets(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT target_id FROM facts ORDER BY target_id`)
+	return s.targets(ctx, `SELECT DISTINCT target_id FROM facts ORDER BY target_id`)
+}
+
+func (s *Store) targets(ctx context.Context, query string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +182,24 @@ func (s *Store) FactTargets(ctx context.Context) ([]string, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// KnownTargets lists the targets that anything in the store is about, also those that kyuu.yaml no longer names.
+func (s *Store) KnownTargets(ctx context.Context) ([]string, error) {
+	return s.targets(ctx, `
+SELECT target_id FROM facts
+UNION SELECT asset_host FROM findings
+UNION SELECT target_id FROM login_history
+UNION SELECT target_id FROM traps
+UNION SELECT host FROM trap_events
+UNION SELECT target_id FROM enforcement_actions
+UNION SELECT substr(key, 7) FROM enforcement_state WHERE substr(key, 1, 6) = 'check:'
+UNION SELECT server FROM honeypots
+UNION SELECT target_id FROM unread_parts
+UNION SELECT target_id FROM uncovered_targets
+UNION SELECT target_id FROM stale_targets
+UNION SELECT id FROM failed_sources
+UNION SELECT asset FROM asset_labels WHERE kind = 'server'`)
 }
 
 // SetUncovered records the targets that have stored results and that the audits do not look at, such as a server that

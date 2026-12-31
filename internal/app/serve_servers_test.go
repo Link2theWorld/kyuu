@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
@@ -71,6 +74,11 @@ func TestConsoleConnectsAServer(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	// What an earlier run waited for is of no use when its file is damaged.
+	waits := filepath.Join(".kyuu", pendingFileName)
+	if err := errors.Join(os.Mkdir(".kyuu", 0o700), os.WriteFile(waits, []byte(`{"host":"`), 0o600)); err != nil {
+		t.Fatal(err)
+	}
 	keyboard, _ := io.Pipe()
 	prompts := &syncOutput{}
 	s := serveConsole(t, GlobalOptions{NoLLM: true, NoColor: true, Stdin: typedPassphrase{keyboard}, Stderr: prompts}, ServeOptions{DashboardInteractive: true})
@@ -129,7 +137,7 @@ func TestConsoleConnectsAServer(t *testing.T) {
 		t.Errorf("known_hosts = %q", known)
 	}
 	log, _ := os.ReadFile(calls)
-	if !strings.Contains(string(log), "admin@127.0.0.1 sudo sh kyuu-target-init.sh --pubkey 'ssh-ed25519 ") {
+	if !strings.Contains(string(log), `admin@127.0.0.1 sudo sh -c 'sh kyuu-target-init.sh --pubkey '\''ssh-ed25519 `) {
 		t.Errorf("commands:\n%s", log)
 	}
 	if prompts.String() != "" {
@@ -148,10 +156,23 @@ func TestConsoleConnectsAServer(t *testing.T) {
 	if cfg, err = core.LoadConfig("kyuu.yaml"); err != nil || cfg.EnforcementEnabled() || len(s.home().Blocking.Servers) != 0 {
 		t.Fatalf("KYUU may block before the command ran: %+v, %v", cfg.Targets, err)
 	}
-	if err := run(); err != nil {
+	// KYUU starts again meanwhile, and still waits for the command.
+	kept, err := os.ReadFile(waits)
+	if info, serr := os.Stat(waits); err != nil || serr != nil || info.Mode().Perm() != 0o600 || strings.Contains(string(kept), "PRIVATE KEY") || strings.Contains(string(kept), "typed-on-the-page") {
+		t.Errorf("%s = %s, %v, %v", waits, kept, err, serr)
+	}
+	cfg.Trust.GitHubUsers = append(cfg.Trust.GitHubUsers, "alice")
+	if err := core.SaveConfig("kyuu.yaml", cfg); err != nil {
 		t.Fatal(err)
 	}
 	s.openedAgain(3)
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	s.openedAgain(4)
+	if _, err := os.Stat(waits); err == nil {
+		t.Errorf("KYUU still waits for a command that is done")
+	}
 	if cfg, err = core.LoadConfig("kyuu.yaml"); err != nil || !cfg.Targets[0].EnforceChannelConfigured() {
 		t.Fatalf("targets = %+v, %v", cfg.Targets, err)
 	}
@@ -159,7 +180,7 @@ func TestConsoleConnectsAServer(t *testing.T) {
 		t.Errorf("KYUU can block on %q", got)
 	}
 	log, _ = os.ReadFile(calls)
-	keys := regexp.MustCompile(`--pubkey '(ssh-ed25519 \S+) \S+' --enforce --enforce-pubkey '(ssh-ed25519 \S+) `).FindStringSubmatch(string(log))
+	keys := regexp.MustCompile(`--pubkey \S+?(ssh-ed25519 \S+) \S+ --enforce --enforce-pubkey \S+?(ssh-ed25519 \S+) `).FindStringSubmatch(string(log))
 	if len(keys) != 3 || keys[1] == keys[2] {
 		t.Errorf("commands:\n%s", log)
 	}
@@ -167,9 +188,72 @@ func TestConsoleConnectsAServer(t *testing.T) {
 	if code, _ := s.post("servers/remove", map[string]string{"id": cfg.Targets[0].ID}); code != http.StatusOK {
 		t.Errorf("POST /api/v1/servers/remove = %d", code)
 	}
-	s.openedAgain(4)
+	s.openedAgain(5)
 	if home := s.home(); len(home.Servers) != 0 || home.Audit != dashboard.AuditNone {
 		t.Errorf("home without the server: %+v", home)
+	}
+}
+
+// A server with blocks is removed only when KYUU has undone them, or when it does not answer and the person knows. What is
+// stored about it stays its own: the next server gets another ID.
+func TestServerIsRemovedWithItsBlocks(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	now := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	g := GlobalOptions{ConfigPath: filepath.Join(dir, "kyuu.yaml"), Passphrase: "typed-on-the-page", NoLLM: true, NonInteractive: true, Stdout: io.Discard, Stderr: io.Discard, Now: func() time.Time { return now }}
+	for _, answers := range []bool{true, false} {
+		if _, err := RunInit(ctx, g, InitOptions{NonInteractive: true, Hosts: []string{"192.0.2.10"}}); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := core.LoadConfig(g.ConfigPath)
+		if err != nil || len(cfg.Targets) != 1 {
+			t.Fatal(cfg, err)
+		}
+		id := cfg.Targets[0].ID
+		if want := map[bool]string{true: "host-01", false: "host-02"}[answers]; id != want {
+			t.Errorf("the server is %s, want %s", id, want)
+		}
+		cfg.Targets[0].EnforceKeyVaultRef = enforceKeyName(id)
+		cfg.Enforcement.Mode = "auto"
+		host := &recordingHostChannel{available: map[string]bool{id: true}}
+		rt, err := newEnforcementRuntime(g, cfg, enforcementOptions{Host: host, NoNotify: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rt.Close()
+		ends := now.Add(time.Hour)
+		rec := core.EnforcementRecord{ID: "enf_00000000000" + id[len(id)-1:], Key: "block_source|" + id + "|203.0.113.7", Kind: string(containment.ActionBlockSource), TargetID: id, Subject: "203.0.113.7",
+			Status: core.EnforcementActive, Channels: []string{containment.LegHost}, CreatedAt: now, UpdatedAt: now, ExpiresAt: &ends}
+		if err := rt.store.PutEnforcementRecord(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+		tried := now
+		if !answers {
+			host.silent, tried = true, now.Add(time.Second)
+		}
+		raw, _ := json.Marshal(core.ServerCheck{Server: id, At: now, Tried: tried})
+		if err := rt.store.SetEnforcementState(ctx, "check:"+id, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		desk := &serverDesk{enforcer: rt.enforcer, setupDesk: &setupDesk{key: &vaultKey{g: g}, g: g, cfg: cfg, st: rt.store,
+			load: func(GlobalOptions) (*core.Config, error) { return core.LoadConfig(g.ConfigPath) }, restart: func(*serveConfig) {}}}
+
+		var coded *dashboard.CodedError
+		want := map[bool]string{true: dashboard.CodeHasBlocks, false: dashboard.CodeBlocksStay}[answers]
+		if _, err := desk.RemoveServer(ctx, dashboard.ServerRemoval{ID: id}); !errors.As(err, &coded) || coded.Code != want {
+			t.Errorf("%s answers %v: %v, want %s", id, answers, err, want)
+		}
+		if _, err := desk.RemoveServer(ctx, dashboard.ServerRemoval{ID: id, Anyway: true}); err != nil {
+			t.Errorf("%s answers %v: %v", id, answers, err)
+		}
+		if asked := slices.Contains(host.reqs, id+" off "); !asked {
+			t.Errorf("KYUU did not try to undo the blocks on %s: %q", id, host.reqs)
+		}
+		if rec, err = rt.store.GetEnforcementRecord(ctx, rec.ID); err != nil || rec.Open() || (rec.Error == "") != answers {
+			t.Errorf("the block on %s: %+v, %v", id, rec, err)
+		}
+		if cfg, err = core.LoadConfig(g.ConfigPath); err != nil || len(cfg.Targets) != 0 {
+			t.Errorf("targets = %+v, %v", cfg.Targets, err)
+		}
 	}
 }
 

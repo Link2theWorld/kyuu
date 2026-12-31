@@ -23,6 +23,7 @@ const T = {
   next: ['下一步', 'Next', '다음', '次へ'],
   connected: ['已接入', 'Connected', '연결됨', '接続済み'],
   remove: ['移除', 'Remove', '제거', '取り除く'],
+  anyway: ['直接移除', 'Remove it anyway', '그대로 제거', 'そのまま取り除く'],
   removeAsk: ['移除 {id}', 'Remove {id}', '{id} 제거', '{id} を取り除く'],
   removeSub: ['KYUU 不再体检它。', 'KYUU no longer checks it.', 'KYUU가 더 이상 점검하지 않습니다.', 'KYUU はこのサーバーを点検しなくなります。'],
   left: ['清掉服务器上的 KYUU', 'Take KYUU off the server', '서버에서 KYUU 지우기', 'サーバーから KYUU を消す'],
@@ -86,6 +87,13 @@ const moveButton = (t, d, id) => (known(d, id) ? html`<button class="btn small q
 export const reachButtons = (t, d, s) => (s.why === 'unreachable' ? html`<div class="acts-line">${auditButton(t, d, 'btn small')}${moveButton(t, d, s.id)}</div>` : '');
 export const howToReach = (t, s, when) => (s.how ? html`<p class="muted">${say(t, `do:${s.how}`)}</p>${s.read ? html`<p class="muted">${say(t, 'lastRead', { time: when(s.read) })}</p>` : ''}` : '');
 
+// Why the command of the pending server p failed, and what to do.
+export function stopped(t, p) {
+  const at = p.port === 22 ? p.host : `[${p.host}]:${p.port}`;
+  const title = COPY_KEYS.includes(`w:${p.why}`) && p.why !== 'other' ? t(`w:${p.why}`) : say(t, `e:${p.why}`);
+  return html`<section role="alert"><p class="bad">${title}</p><p>${say(t, `do:${p.why}`, { login: p.login, forget: `ssh-keygen -R '${at}'` })}</p></section>`;
+}
+
 // The dialog. send posts a change, shows the new data on the page and returns it. post only posts it. words says why
 // something failed.
 export function createServers(box, { send, post, words }) {
@@ -96,6 +104,7 @@ export function createServers(box, { send, post, words }) {
   let failed = '';
   let shown; // the reason in the view command
   let of; // the server that is to be removed or moved
+  let anyway; // whether that one is removed although its blocks stay
   let left; // the command that takes KYUU off the removed server
 
   const waits = () => (d.setup.pending?.block ? null : d.setup.pending); // the other command is that of guard.js
@@ -104,14 +113,8 @@ export function createServers(box, { send, post, words }) {
   const trouble = () => (failed ? html`<p class="bad" role="alert">${failed}</p>` : '');
   const quiet = (what, label) => html`<button type="button" class="btn quiet" data-act="${what}">${label}</button>`;
 
-  // Why the command failed, and what to do.
-  const stopped = (p) => {
-    const at = p.port === 22 ? p.host : `[${p.host}]:${p.port}`;
-    const title = COPY_KEYS.includes(`w:${p.why}`) && p.why !== 'other' ? t(`w:${p.why}`) : say(t, `e:${p.why}`);
-    return html`<section role="alert"><p class="bad">${title}</p><p>${say(t, `do:${p.why}`, { login: p.login, forget: `ssh-keygen -R '${at}'` })}</p></section>`;
-  };
-  // The command, with a button that runs it where the window can.
-  const toRun = (text) => html`<section>${shell ? html`<button type="button" class="btn" data-act="terminal" autofocus>${say(t, 'inTerminal')}</button>` : ''}
+  // The command, with a button that runs it where the window can. which is what the Mac app calls it.
+  const toRun = (text, which) => html`<section>${shell ? html`<button type="button" class="btn" data-act="${which}" autofocus>${say(t, 'inTerminal')}</button>` : ''}
         ${command(t, 'connect', text, shell ? say(t, 'orPaste') : '')}</section>`;
   const script = (text) => html`<details><summary>${say(t, 'script')}</summary><pre class="mono">${text}</pre></details>`;
 
@@ -130,15 +133,15 @@ export function createServers(box, { send, post, words }) {
       const p = d.setup.pending;
       const login = `${p.login}@${p.host}`;
       return html`<form><h2>${say(t, 'run')}</h2><p>${say(t, shell ? 'inShellSub' : 'runSub', { login })}</p>
-        ${p.why ? stopped(p) : ''}${toRun(p.command)}
+        ${p.why ? stopped(t, p) : ''}${toRun(p.command, 'terminal')}
         ${p.why ? '' : p.failed ? html`<p class="bad" role="alert">${say(t, 'notSaved')}</p>` : html`<p class="wait" role="status">${icon('again', 18, 2, 'turn')}${say(t, 'waiting')}</p>`}
         ${script(p.script)}
         <div>${quiet('back', say(t, 'change'))}${quiet('close', t('cancel'))}</div></form>`;
     },
     remove: () => html`<form><h2>${say(t, 'removeAsk', { id: nameOf(of) })}</h2><p>${say(t, 'removeSub')}</p>${trouble()}
-      <div><button class="btn">${say(t, 'remove')}</button>${quiet('close', t('cancel'))}</div></form>`,
+      <div><button class="btn">${say(t, anyway ? 'anyway' : 'remove')}</button>${quiet('close', t('cancel'))}</div></form>`,
     left: () => html`<form><h2>${say(t, 'left')}</h2><p>${say(t, 'leftSub', { host: of })}</p>
-      ${toRun(left.command)}${script(left.script)}
+      ${toRun(left.command, 'cleanup')}${script(left.script)}
       <div>${quiet('close', say(t, 'close'))}</div></form>`,
     move: () => html`<form><h2>${say(t, 'move')}</h2>
       <section>${input('host', 'host', html`required autofocus`)}${input('port', 'port', html`placeholder="22" inputmode="numeric"`)}</section>
@@ -169,12 +172,15 @@ export function createServers(box, { send, post, words }) {
     button.disabled = true;
     const here = sameDialog(box);
     try {
-      if (was === 'remove') left = await post('servers/remove', { id: of, lang: t.lang.id });
+      if (was === 'remove') left = await post('servers/remove', { id: of, lang: t.lang.id, anyway });
       else if (was === 'move') await send('servers/move', { id: of, host: rest.host, port: Number(rest.port) || 0 });
       else d = await send('servers', { ...rest, port: Number(rest.port) || 0, passphrase, lang: t.lang.id });
     } catch (err) {
       console.warn(err);
-      if (here() && view === was) show(was, words(err.code));
+      if (here() && view === was) {
+        anyway = err.code === 'blocks_stay';
+        show(was, words(err.code));
+      }
       return;
     }
     if (!here() || view !== was) return;
@@ -191,9 +197,10 @@ export function createServers(box, { send, post, words }) {
       if (p) typed = { host: p.host, login: p.login, port: p.port === 22 ? '' : p.port, key_file: p.key_file };
       show('form');
     }
-    else if (b.dataset.act === 'terminal') toShell('terminal');
+    else if (['terminal', 'cleanup'].includes(b.dataset.act)) toShell(b.dataset.act);
     else if (b.dataset.act === 'ask') {
       of = b.dataset.id;
+      anyway = false;
       show('remove');
     } else if ('copy' in b.dataset) {
       const text = b.parentElement.querySelector('pre');
@@ -214,12 +221,13 @@ export function createServers(box, { send, post, words }) {
       const server = d.setup.connected.find((s) => s.id === id);
       if (act) {
         of = id;
+        anyway = false;
         const [, host = server.address, port] = /^\[?(.+?)\]?:(\d+)$/.exec(server.address.includes('[') || server.address.split(':').length === 2 ? server.address : '') || [];
         typed = { host, port };
         show(act === 'ask' ? 'remove' : 'move');
         return;
       }
-      if (server) typed = { host: server.address };
+      typed = server ? { host: server.address } : {};
       show(waits() && !server ? 'command' : 'form');
     },
     // New data for the page: the command may be done.

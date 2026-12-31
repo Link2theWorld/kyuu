@@ -58,6 +58,7 @@ const T = {
   'e:mistake': ['封错了，已撤回', 'Blocked by mistake, undone', '잘못 차단하여 되돌림', '誤ったブロックのため取り消し'],
   'e:owner': ['是你的地址，已撤回', 'Your address, undone', '내 주소여서 되돌림', 'あなたのアドレスのため取り消し'],
   'e:worse': ['服务器或网站打不开了，已撤回', 'The server or a site stopped answering, undone', '서버나 사이트가 응답하지 않아 되돌림', 'サーバーかサイトが応答しなくなったため取り消し'],
+  stays: ['服务器已移除，拦截留到到期', 'Server removed, the block stays until it expires', '서버는 제거됨, 차단은 만료될 때까지 유지', 'サーバーは取り除き済み、ブロックは期限まで残ります'],
 
   // What a source did, see core.Deed. It is said of one address and of several alike
   'd:got_in': ['攻击之后登录成功了', 'Attacked, then signed in', '공격한 뒤 로그인함', '攻撃した後、ログインしました'],
@@ -214,7 +215,7 @@ export function attack(t, d, k, { open, card, reason }) {
 }
 // The attacks whose new sources are blocked because the person said so.
 export const allowed = (t, d, when) => d.blocking.allowed.map((k) => html`<div class="did">${icon('protection', 22)}<span><b>${say(t, 'allowed', { host: k.host })}</b><small>${about(t, 'd', k.deed)}</small><small>${say(t, 'endsAt', { time: when(k.until) })}</small></span>${d.interactive && d.abuse ? html`<button data-report-event="attack:${k.id}">${say(t, 'report')}</button>` : ''}${d.interactive ? html`<button data-verb="deny" data-id="${k.id}">${say(t, 'stop')}</button>` : ''}</div>`);
-export const ending = (t, a) => about(t, 'e', a.ended);
+export const ending = (t, a) => (a.ended === 'removed' && a.failure ? say(t, 'stays') : about(t, 'e', a.ended));
 // An open action that no server has confirmed, or whose end none has.
 export const unsettled = (a) => a.state === 'undoing' || a.state === 'unsure';
 export function lines(t, a, when) {

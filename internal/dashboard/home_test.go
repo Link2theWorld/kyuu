@@ -874,7 +874,7 @@ func (s *stubServers) MoveServer(context.Context, dashboard.ServerMove) error {
 	s.calls++
 	return nil
 }
-func (s *stubServers) RemoveServer(context.Context, string, string) (dashboard.ServerCleanup, error) {
+func (s *stubServers) RemoveServer(context.Context, dashboard.ServerRemoval) (dashboard.ServerCleanup, error) {
 	s.calls++
 	return dashboard.ServerCleanup{}, nil
 }

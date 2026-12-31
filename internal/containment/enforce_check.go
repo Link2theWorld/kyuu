@@ -709,6 +709,55 @@ func (e *Enforcer) Off(ctx context.Context, actor string) (OffReport, error) {
 	return rep, errors.Join(notStored...)
 }
 
+// Leave ends the open actions on a server that KYUU is about to forget. A server that answers is cleared first. On one that
+// does not, the rules stay until they expire, and the records say so. The error names what KYUU can still reach and could
+// not undo: the server is not to be forgotten then.
+func (e *Enforcer) Leave(ctx context.Context, server, actor string) error {
+	there := func(rec core.EnforcementRecord) bool {
+		return rec.TargetID == server && slices.Contains(rec.Channels, LegHost) && !ended(rec, e.now())
+	}
+	recs, err := e.openActions(ctx)
+	if err != nil {
+		return err
+	}
+	undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: actor, Why: "removed"}
+	if slices.ContainsFunc(recs, there) {
+		err := e.clear(ctx, server, actor)
+		switch {
+		case errors.Is(err, errNoAnswer), errors.Is(err, ErrEnforcementNoChannel):
+			undo.Error = "the server was removed and did not answer, its rules stay until they expire"
+		case err != nil:
+			return err
+		}
+		if recs, err = e.openActions(ctx); err != nil { // a check can have changed them meanwhile
+			return err
+		}
+	}
+	var left []error
+	for _, rec := range recs {
+		var err error
+		switch {
+		case rec.TargetID != server:
+			continue
+		case rec.Kind == string(ActionWAFRule):
+			rec, err = e.rollbackWAF(ctx, rec, actor, undo.Why)
+		case ended(rec, e.now()):
+			err = e.end(ctx, &rec, e.expiry(), func() error { return nil })
+		default:
+			err = e.end(ctx, &rec, undo, func() error { return nil })
+		}
+		if err != nil && rec.Open() {
+			left = append(left, err)
+		}
+	}
+	return errors.Join(left...)
+}
+
+// ForgetCheck drops the last check of a server whose write channel was set up again: it says nothing about the new one.
+func (e *Enforcer) ForgetCheck(ctx context.Context, server string) error {
+	return e.cfg.Store.SetEnforcementState(ctx, enforcementStateCheck+server, "")
+}
+
 // storeStop stores that KYUU only watches from now on. Until that works, this process goes by the wish.
 func (e *Enforcer) storeStop(ctx context.Context, actor string) error {
 	e.unstored.Store(&actor)
