@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -346,8 +347,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev core.NotificationEvent) er
 	return err
 }
 
+// deliverWithin limits how long one that does not answer holds up whoever tells them.
+var deliverWithin = 30 * time.Second
+
 // Deliver is Dispatch, and returns what got through, one event for each Notifier that said something. An error is about
-// the others.
+// the others. None waits for another one.
 func (d *Dispatcher) Deliver(ctx context.Context, ev core.NotificationEvent) (sent []core.NotificationEvent, _ error) {
 	if d == nil {
 		return nil, nil
@@ -355,17 +359,28 @@ func (d *Dispatcher) Deliver(ctx context.Context, ev core.NotificationEvent) (se
 	if d.MinimalDetail {
 		ev.MinimalDetail = true
 	}
-	var errs []error
-	for _, n := range d.Notifiers {
-		said, wanted := core.Says(n, ev)
+	ctx, cancel := context.WithTimeout(ctx, deliverWithin)
+	defer cancel()
+	said, errs := make([]*core.NotificationEvent, len(d.Notifiers)), make([]error, len(d.Notifiers))
+	var wg sync.WaitGroup
+	for i, n := range d.Notifiers {
+		some, wanted := core.Says(n, ev)
 		if !wanted {
 			continue
 		}
-		if err := n.Notify(ctx, ev); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", n.ID(), err))
-			continue
+		wg.Go(func() {
+			if err := n.Notify(ctx, ev); err != nil {
+				errs[i] = fmt.Errorf("%s: %w", n.ID(), err)
+				return
+			}
+			said[i] = &some
+		})
+	}
+	wg.Wait()
+	for _, some := range said {
+		if some != nil {
+			sent = append(sent, *some)
 		}
-		sent = append(sent, said)
 	}
 	return sent, errors.Join(errs...)
 }
