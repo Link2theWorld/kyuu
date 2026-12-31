@@ -120,6 +120,7 @@ func (d *Draft) Close() error { return os.RemoveAll(cmp.Or(d.kept, d.Dir)) }
 // What Keep notes about a draft.
 type keptDraft struct {
 	Root  string    `json:"root"`
+	Cut   bool      `json:"cut,omitempty"`
 	Files []Applied `json:"files"` // Sum is that of the file of the person
 }
 
@@ -145,7 +146,7 @@ func (d *Draft) Keep(dir string) error {
 		}
 		return os.WriteFile(to, raw, 0o600)
 	}
-	note, from := keptDraft{Root: d.Root}, make(map[string]original, len(names))
+	note, from := keptDraft{Root: d.Root, Cut: d.Cut}, make(map[string]original, len(names))
 	for _, name := range names {
 		raw, err := in.ReadFile(name)
 		if err != nil {
@@ -171,7 +172,7 @@ func (d *Draft) Keep(dir string) error {
 		return err
 	}
 	old := d.Dir
-	d.Copy, d.from, d.kept = &Copy{Dir: filepath.Join(dir, "now"), Files: d.Files}, from, dir
+	d.Copy, d.from, d.kept = &Copy{Dir: filepath.Join(dir, "now"), Files: d.Files, Cut: d.Cut}, from, dir
 	return os.RemoveAll(old)
 }
 
@@ -190,7 +191,7 @@ func OpenDraft(dir string) (*Draft, error) {
 		return nil, err
 	}
 	defer func() { _ = was.Close() }()
-	d := &Draft{Copy: &Copy{Dir: filepath.Join(dir, "now")}, Root: note.Root, kept: dir, from: make(map[string]original)}
+	d := &Draft{Copy: &Copy{Dir: filepath.Join(dir, "now"), Cut: note.Cut}, Root: note.Root, kept: dir, from: make(map[string]original)}
 	for _, f := range note.Files {
 		if f.New {
 			continue

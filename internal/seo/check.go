@@ -159,20 +159,21 @@ func Check(ctx context.Context, name string, client *http.Client) (*Report, erro
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	// When this runs out, the report says what KYUU has read.
+	reading, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	s := &site{r: newReader(client), name: name}
 	s.report = &Report{Site: name, At: s.r.now().UTC(), Items: []Item{}}
-	if !s.open(ctx) {
+	if !s.open(reading) {
 		return s.report, ctx.Err()
 	}
-	s.frontDoor(ctx)
-	s.readRobots(ctx)
-	s.readPages(ctx, s.readSitemap(ctx))
+	s.frontDoor(reading)
+	s.readRobots(reading)
+	s.readPages(reading, s.readSitemap(reading))
 	s.judgePages()
 	s.judgeAI()
-	s.missingPage(ctx)
-	s.icon(ctx)
+	s.missingPage(reading)
+	s.icon(reading)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -195,10 +196,16 @@ func (s *site) add(id, group, state string, vars ...string) *Item {
 		if item.Vars == nil {
 			item.Vars = make(map[string]string)
 		}
-		item.Vars[vars[i]] = firstRunes(vars[i+1], 300)
+		item.Vars[vars[i]] = firstRunes(vars[i+1], maxShown)
 	}
 	s.report.Items = append(s.report.Items, item)
 	return &s.report.Items[len(s.report.Items)-1]
+}
+
+// late reports that no answer came in time, which says nothing about what it would have been.
+func late(err error) bool {
+	var slow net.Error
+	return errors.As(err, &slow) && slow.Timeout()
 }
 
 // when adds an item that is good unless something is wrong.
@@ -229,8 +236,7 @@ func (s *site) open(ctx context.Context) bool {
 		if plain, err2 := s.r.get(ctx, &url.URL{Scheme: "http", Host: s.name, Path: "/"}); err2 == nil {
 			a = plain
 			// A server that refuses https has none. One that is slow may have it.
-			var slow net.Error
-			s.unsure = errors.As(err, &slow) && slow.Timeout()
+			s.unsure = late(err)
 		}
 	}
 	if a == nil {
@@ -330,7 +336,11 @@ func (s *site) frontDoor(ctx context.Context) {
 	} else {
 		s.add("https", GroupFind, Good)
 		plain, err := s.r.get(ctx, &url.URL{Scheme: "http", Host: at.Host, Path: "/"})
-		s.when(err == nil && plain.ok() && plain.at.Scheme == "http", "https_only", GroupFind, Soon)
+		if err != nil && ctx.Err() != nil {
+			s.add("https_only", GroupFind, Unread)
+		} else {
+			s.when(err == nil && plain.ok() && plain.at.Scheme == "http", "https_only", GroupFind, Soon)
+		}
 	}
 	s.when(len(s.home.hops) > 3, "hops", GroupFind, Later, "n", strconv.Itoa(len(s.home.hops)-1))
 	other := "www." + at.Hostname()
@@ -342,6 +352,9 @@ func (s *site) frontDoor(ctx context.Context) {
 	}
 	twin, err := s.r.get(ctx, &url.URL{Scheme: at.Scheme, Host: other, Path: "/"})
 	if err != nil {
+		if ctx.Err() != nil {
+			s.add("one_host", GroupFind, Unread)
+		}
 		return // the other name does not exist, which is fine
 	}
 	double := twin.ok() && strings.EqualFold(twin.at.Hostname(), other)
@@ -447,12 +460,17 @@ func (s *site) readSitemap(ctx context.Context) []*url.URL {
 		}
 	}
 	var (
-		found []*url.URL
-		bad   bool
+		found  []*url.URL
+		bad    bool
+		unread bool
 	)
 	next := []*url.URL{at}
 	for i := 0; i < len(next) && i < 3; i++ {
 		a, err := s.r.get(ctx, next[i])
+		if late(err) || err == nil && !named && (busy(a) || challenged(a)) {
+			unread = true
+			continue
+		}
 		if err != nil || !a.ok() {
 			bad = bad || i > 0 || named
 			continue
@@ -489,6 +507,8 @@ func (s *site) readSitemap(ctx context.Context) []*url.URL {
 		}); i >= 0 {
 			s.add("sitemap_host", GroupFind, Soon, "found", found[i].Host, "host", host)
 		}
+	case unread:
+		s.add("sitemap", GroupFind, Unread)
 	case bad:
 		s.add("sitemap_broken", GroupFind, Soon, "at", at.String())
 	default:
@@ -519,6 +539,9 @@ func (s *site) readPages(ctx context.Context, listed []*url.URL) {
 	add := func(u *url.URL) {
 		ext := strings.ToLower(path.Ext(u.Path))
 		page := ext == "" || slices.Contains([]string{".html", ".htm", ".php", ".aspx", ".jsp"}, ext) || strings.ContainsAny(ext, " -_")
+		if strings.HasPrefix(u.Path, "/cdn-cgi/") {
+			return // Cloudflare puts these there, and they are no pages
+		}
 		if len(next) < maxPages && bare(u.Host) == bare(s.home.at.Host) && u.RawQuery == "" && page && !riskyLink.MatchString(u.Path) && !indexFile.MatchString(u.Path) && !seen[strings.TrimSuffix(address(u), "/")] {
 			seen[strings.TrimSuffix(address(u), "/")] = true
 			next = append(next, u)
@@ -604,7 +627,19 @@ func (s *site) known(r *read) bool {
 	})
 }
 
-func show(u *url.URL) string { return firstRunes(cmp.Or(u.EscapedPath(), "/"), 120) }
+const maxShown = 2048 // no sitemap has a longer address
+
+// show returns the address of a page on its site, all of it: a person or an AI copies it.
+func show(u *url.URL) string {
+	at := cmp.Or(u.EscapedPath(), "/")
+	if u.RawQuery != "" {
+		at += "?" + u.RawQuery
+	}
+	if len(at) > maxShown {
+		return at[:maxShown] + "…"
+	}
+	return at
+}
 
 // list adds an item about pages, which is good when there are none.
 func (s *site) list(id, group, state string, pages []string, vars ...string) {

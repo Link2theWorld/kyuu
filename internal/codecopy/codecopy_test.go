@@ -101,10 +101,34 @@ func TestPasswordsAreMasked(t *testing.T) {
 		{"_config.yml", "smtp_pass: PW"}, {"_config.yml", "password: PW"}, {"mail.ini", "EMAIL_PASS=PW"},
 		{"mail.js", `auth: { user: 'me', pass: 'PW' }`}, {"db.go", `sql.Open("mysql", "root:PW@tcp(127.0.0.1)/shop")`}, {"db.py", `pymysql.connect("localhost", "root", "PW")`},
 		{"a.ts", `const password = "PW"`}, {"a.js", `const url = "https://hooks.example/services/T0/B0/` + `aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0"`},
+		{"mail.py", `server.login("me@gmail.example", "PW")`}, {"mail.py", `server.login(os.environ['USER'], 'PW')`}, {"mail.go", `smtp.PlainAuth("", "me@gmail.example", "PW", host)`},
+		{"Db.java", `DriverManager.getConnection("jdbc:mysql://localhost/shop", "root", "PW")`}, {"db.php", `new \PDO('mysql:host=x', 'root', 'PW')`}, {"a.php", `$sftp->login('web', 'PW');`},
+		{"a.js", `createClient({ url: "redis://:PW@cache.example:6379" })`}, {"a.js", `createTransport("smtps://me%40gmail.example:PW@smtp.example")`},
+		{"mail.js", `pass: process.env.MAIL_PASS || 'PW',`}, {"a.py", `password = os.getenv("APP", "PW")`}, {"a.php", `$mail->Password = "it's PW";`},
+		{"a.php", `// password: PW`}, {"a.html", `<!-- 后台密码：PW -->`}, {"README.md", `- FTP password: PW`}, {"a.php", `if ($_POST['pw'] == 'PW') {`}, {"a.js", `headers: { Authorization: "Basic PW" }`}, {"deploy.sh", `FTP_PASS=PW`}, {"deploy.sh", `mysqldump -u root -pPW shop`},
+		{"a.js", `fetch("https://api.netlify.example/build_hooks/PW-5f0c1e2d3c4b5a697887")`}, {"a.js", `const file = "dl/aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0-PW/a.pdf"`},
 	} {
 		line := strings.ReplaceAll(c[1], "PW", pw)
 		if out, n := mask(c[0], []byte("a\n"+line+"\nb")); n != 1 || strings.Contains(string(out), pw) {
 			t.Errorf("%s: %s", c[0], out)
+		}
+	}
+	// Google shows the passwords that it makes for programs with spaces.
+	for _, c := range [][2]string{
+		{"mail.php", `$mail->Password = 'PW';`}, {"mail.js", `const password = "PW"`}, {"mail.py", `server.login(me, "PW")`}, {"settings.py", `app.config['MAIL_PASSWORD'] = 'PW'`},
+		{"mail.php", `$transport->setPassword('PW');`}, {"config.php", `define('SMTP_PASSWORD', 'PW');`}, {"_config.yml", `smtp_pass: PW`}, {"app.config", `<password>PW</password>`}, {"a.php", `// Gmail: PW`},
+	} {
+		if out, n := mask(c[0], []byte(strings.ReplaceAll(c[1], "PW", "abcd efgh ijkl mnop"))); n != 1 {
+			t.Errorf("%s: %s", c[0], out)
+		}
+	}
+	// On more than one line.
+	for _, text := range []string{
+		"$c = mysqli_connect(\n  'localhost',\n  'root',\n  'PW',\n  'shop'\n);", "$c = mysqli_connect('localhost', 'root',\n  'PW', 'shop');",
+		"server.login(\n  user,\n  'PW',\n)", "$config['db_password'] =\n  'PW';", "define(\n  'DB_PASSWORD',\n  'PW'\n);", "password:\n  process.env.SMTP ||\n  'PW',",
+	} {
+		if out, _ := mask("a.php", []byte(strings.ReplaceAll(text, "PW", pw)+"\necho 1;")); strings.Contains(string(out), pw) || !strings.HasSuffix(string(out), "\necho 1;") {
+			t.Errorf("%s", out)
 		}
 	}
 	// What an AI has to see to work on a site.
@@ -115,6 +139,10 @@ func TestPasswordsAreMasked(t *testing.T) {
 		{"index.html", `<input type="password" name="password" placeholder="Password">`}, {"login.tsx", `const ok = check({ pass: password, user });`},
 		{"config.php", `$pass = $config['pass'];`}, {"mail.js", `auth: { user, pass: process.env.MAIL_PASS }`},
 		{"style.css", `.compass: hover { color: red }`}, {"page.md", `The first pass took 20 minutes.`},
+		{"index.html", `<img src="images/IMG_20231012_143522-1024x768.jpg" srcset="images/IMG_20231012_143522-2048x1536.jpg 2x">`}, {"index.html", `<img src="Screenshot-2023-10-12-at-14.35.22.png">`},
+		{"index.html", `<script src="assets/index-DiwrgTda20231012-aB3dE6gH.js"></script>`}, {"index.html", `<a href="https://blog.example/react-hooks-explained-for-beginners-2023">Hooks</a>`},
+		{"db.php", "$db = new PDO(\n  \"mysql:host=$host;dbname=$name\",\n  $user,\n  $pass\n);"}, {"login.tsx", `await auth.login(email, password)`}, {"a.js", "FB.login(function (r) {\n  show('ok');\n}, {scope: 'email'});"},
+		{"a.js", "const url = `postgres://${user}:${pass}@${host}/shop`"}, {"a.js", `const fields = ['username', 'password', 'email']`}, {"index.html", `<label>密码：<input type="password"></label>`},
 	} {
 		if out, n := mask(c[0], []byte(c[1])); n != 0 {
 			t.Errorf("%s lost %q: %s", c[0], c[1], out)

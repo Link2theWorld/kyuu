@@ -53,11 +53,13 @@ const words400 = "We make tables and chairs of solid oak in our own workshop, an
 
 func TestWhatKeepsASiteOut(t *testing.T) {
 	good := `<!doctype html><html lang="en"><head><title>Shop</title><meta name="viewport" content="width=device-width"><meta name="description" content="Oak tables made to measure."><link rel="canonical" href="https://shop.example/"></head><body><h1>Shop</h1><a href="/tables">Tables</a>` + strings.Repeat(words400, 8) + `</body></html>`
+	tables := "/" + strings.Repeat("%E6%A9%A1", 30)
+	good = strings.ReplaceAll(good, "/tables", tables)
 	got := check(t, answers{
 		"https://shop.example/":           good,
 		"http://shop.example/":            "-> https://shop.example/",
 		"https://shop.example/robots.txt": "User-agent: *\nDisallow:\n\nUser-agent: OAI-SearchBot\nDisallow: /\n",
-		"https://shop.example/tables":     strings.ReplaceAll(good, "<head>", `<head><meta name="robots" content="noindex">`),
+		"https://shop.example" + tables:   strings.NewReplacer("<head>", `<head><meta name="robots" content="noindex">`, "Shop", "Tables").Replace(good),
 	})
 	for _, id := range []string{"https", "https_only", "lang", "title", "h1", "viewport", "script_only", "noindex_home", "robots_shut"} {
 		if got[id].State != Good {
@@ -68,6 +70,10 @@ func TestWhatKeepsASiteOut(t *testing.T) {
 		if s := got[id].State; s == Good || s == Unread || s == "" {
 			t.Errorf("%s = %+v, want a problem", id, got[id])
 		}
+	}
+	// Half an address in what a person copies would lead nowhere.
+	if want := `<link rel="canonical" href="https://shop.example` + tables + `">`; got["canonical_home"].Code != want {
+		t.Errorf("code = %s, want %s", got["canonical_home"].Code, want)
 	}
 	// A page that scripts fill looks empty to most AI assistants.
 	empty := check(t, answers{"https://shop.example/": `<html><head><title>Shop</title></head><body><div id="root"></div><script src="/app.js"></script></body></html>`})
@@ -82,7 +88,7 @@ func TestWhatIsNoProblem(t *testing.T) {
 		return `<!doctype html><html lang="en"><head><title>` + title + `</title><meta name="viewport" content="width=device-width"><meta name="description" content="About ` + title + `."><link rel="canonical" href="` + canonical + `"></head><body><script src="/stats.js"></script>` + body + `</body></html>`
 	}
 	const at = "https://shop.example"
-	home := page("Shop", "https://www.shop.example/", `<div id="__next"><div class="glow"></div><main><h1>Shop</h1><p>Oak tables made to measure.</p><a href="/about">About</a> <a href="/account">Account</a> <a href="http://shop.example/">Home</a> <a href="/en">English</a> <a href="/contact">Contact</a></main></div>`)
+	home := page("Shop", "https://www.shop.example/", `<div id="__next"><div class="glow"></div><main><h1><a href="/"><img src="/logo.png" alt="Shop"></a></h1><p>Oak tables made to measure.</p><a href="/cdn-cgi/l/email-protection#1f">Mail</a> <a href="/about">About</a> <a href="/account">Account</a> <a href="http://shop.example/">Home</a> <a href="/en">English</a> <a href="/contact">Contact</a></main></div>`)
 	site := answers{
 		at + "/":                          home,
 		at + "/en":                        home,
@@ -97,7 +103,7 @@ func TestWhatIsNoProblem(t *testing.T) {
 		at + "/account":                   "401! Log in",
 	}
 	got := check(t, site)
-	for _, id := range []string{"title_same", "description_same", "canonical_home", "canonical_away", "one_host", "links_dead", "sitemap_dead", "script_only"} {
+	for _, id := range []string{"title_same", "description_same", "canonical_home", "canonical_away", "one_host", "links_dead", "sitemap_dead", "script_only", "h1"} {
 		if got[id].State != Good {
 			t.Errorf("%s = %+v, want good", id, got[id])
 		}

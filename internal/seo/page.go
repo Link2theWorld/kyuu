@@ -149,6 +149,11 @@ func parse(raw string, at *url.URL) *page {
 			} else if root >= 0 && t.name == of {
 				deep++
 			}
+		case "img":
+			if in == "h1" { // the logo as the heading
+				held.WriteString(" " + t.attr["alt"])
+			}
+			p.head(t)
 		default:
 			p.head(t)
 		}
