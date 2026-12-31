@@ -121,6 +121,7 @@ function useRow(t, x) {
   return html`<li class="row">${badge(FOR[what[0]] || 'key', 'probe', 20)}<span class="grow"><b>${inOneLine(t, what.map((f) => say(t, f))) || say(t, 'keys')}</b><span class="sub">${x.ip} · ${x.servers.map(nameOf).join(comma(t))}</span></span><span class="sub">${t('times', { n: number(t, x.count) })}<br>${at(x.last)}</span></li>`;
 }
 
+export const honeypotsName = (t) => say(t, 'honeypots');
 // The section on the page about intrusions. It is empty when no server has honeypots.
 export function honeypots(t, d, { head, when }) {
   const h = d.honeypots;

@@ -61,8 +61,8 @@ func DetectorConfigFromEnv(getenv func(string) string) (DetectorConfig, error) {
 	return cfg, nil
 }
 
-// CrawlerRanges holds crawler IP ranges loaded from local files. KYUU does not download ranges and does not
-// use reverse DNS.
+// CrawlerRanges holds crawler IP ranges from local files, or those of SearchCrawlerRanges. KYUU does not download ranges
+// and does not use reverse DNS.
 type CrawlerRanges struct {
 	byCrawler map[string][]netip.Prefix // crawler catalog name -> prefixes
 	total     int

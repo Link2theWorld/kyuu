@@ -63,6 +63,7 @@ export function createServers(box, { send, words }) {
   let failed = '';
   let leaving; // the server that is to be removed
 
+  const waits = () => (d.setup.pending?.block ? null : d.setup.pending); // the other command is that of guard.js
   const input = (name, label, rest = '') => html`<label><span>${say(t, label)}</span><input name="${name}" value="${typed[name] || ''}" autocomplete="off" autocapitalize="off" spellcheck="false" ${rest}></label>`;
   const secret = (name, label) => html`<label><span>${say(t, label)}</span><input name="${name}" type="password" autocomplete="off" required></label>`;
   const trouble = () => (failed ? html`<p class="bad" role="alert">${failed}</p>` : '');
@@ -154,13 +155,13 @@ export function createServers(box, { send, words }) {
       [t, d] = [nextT, nextD];
       const server = d.setup.connected.find((s) => s.id === id);
       if (server) typed = { host: server.address };
-      show(d.setup.pending && !server ? 'command' : 'form');
+      show(waits() && !server ? 'command' : 'form');
     },
     // New data for the page: the command may be done.
     update(nextT, nextD) {
       [t, d] = [nextT, nextD];
       if (view !== 'command' || !d.setup) return;
-      const p = d.setup.pending;
+      const p = waits();
       if (p) {
         if (p.failed) show('command');
         return;

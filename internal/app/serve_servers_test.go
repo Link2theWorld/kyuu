@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -127,10 +128,38 @@ func TestConsoleConnectsAServer(t *testing.T) {
 		t.Errorf("the terminal asked: %s", prompts)
 	}
 
+	// KYUU may block there once the person ran a second command, with a key that is not the one of the checks.
+	id := cfg.Targets[0].ID
+	if code, setup = s.post("servers/blocking", dashboard.ServerRequest{ID: id, Login: "admin"}); code != http.StatusOK || setup.Pending == nil || setup.Pending.Block != id {
+		t.Fatalf("POST /api/v1/servers/blocking = %d, %+v", code, setup)
+	}
+	if strings.Contains(setup.Pending.Script, "PRIVATE KEY") {
+		t.Error("the page got a private key")
+	}
+	time.Sleep(5 * setupPoll)
+	if cfg, err = core.LoadConfig("kyuu.yaml"); err != nil || cfg.EnforcementEnabled() || len(s.home().Blocking.Servers) != 0 {
+		t.Fatalf("KYUU may block before the command ran: %+v, %v", cfg.Targets, err)
+	}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	s.openedAgain(3)
+	if cfg, err = core.LoadConfig("kyuu.yaml"); err != nil || !cfg.Targets[0].EnforceChannelConfigured() {
+		t.Fatalf("targets = %+v, %v", cfg.Targets, err)
+	}
+	if got := s.home().Blocking.Servers; len(got) != 1 || got[0] != id {
+		t.Errorf("KYUU can block on %q", got)
+	}
+	log, _ = os.ReadFile(calls)
+	keys := regexp.MustCompile(`--pubkey '(ssh-ed25519 \S+) \S+' --enforce --enforce-pubkey '(ssh-ed25519 \S+) `).FindStringSubmatch(string(log))
+	if len(keys) != 3 || keys[1] == keys[2] {
+		t.Errorf("commands:\n%s", log)
+	}
+
 	if code, _ := s.post("servers/remove", map[string]string{"id": cfg.Targets[0].ID}); code != http.StatusOK {
 		t.Errorf("POST /api/v1/servers/remove = %d", code)
 	}
-	s.openedAgain(3)
+	s.openedAgain(4)
 	if home := s.home(); len(home.Servers) != 0 || home.Audit != dashboard.AuditNone {
 		t.Errorf("home without the server: %+v", home)
 	}

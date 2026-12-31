@@ -239,9 +239,9 @@ for (const [name, address, shown, never] of [
   ['stopped', '#overview', [t('firstCheckFailed'), 'kyuu audit', t('notChecked'), '0/5'], [t('heroSafe'), t('noAlerts'), t('ok'), '/ 100']],
   ['stopped', '#assets', [t('w:no_results')], [t('ok')]],
   ['never', '#overview', [t('heroMissed', { n: 2 }), t('w:no_results'), 'kyuu audit', t('notChecked'), '0/2'], [t('heroSafe'), t('noAlerts'), t('ok'), t('seeWhy'), '/ 100']],
-  ['unread', '#overview', [t('heroSafe'), t('unreadOn', { n: 1 })], [t('missed'), t('partly')]],
+  ['unread', '#overview', [t('noAlerts'), t('notWatching'), t('partly'), t('unreadOn', { n: 1 })], [t('missed'), t('heroSafe'), t('ok') + '<']],
   ['unread', '#assets', [t('unread') + ' 1'], [t('missed')]],
-  ['unread', '#assets/web-1', [t('unread'), t('ok')], [t('missed')]],
+  ['unread', '#assets/web-1', [t('unread'), t('partly')], [t('missed'), t('ok') + '<']],
   ['unread', '#assets/web-1/unread', [t('u:firewall')], ['intel sync']],
   ['lookup', '#assets/web-1/unread', [t('u:advisories'), t('lookUp'), 'kyuu intel sync --inventory'], [t('u:other')]],
 ]) {
@@ -303,19 +303,21 @@ assert.ok(!text.includes('kyuu init') && !text.includes(t('noServers')), text);
 `)
 }
 
-// The score is an average. It does not call a server strong that has something to fix now.
+// The score is an average of what was checked. It is not strong with something to fix now, or with an area that was not checked.
 func TestScoreIsNotStrongWithAnUrgentProblem(t *testing.T) {
 	runScript(t, "const homes = "+missedHomes(t)+`;
 let home = homes.unread;
 const hash = '#overview';
 `+openPage+showPage+`
-const fine = { ...homes.unread, score: 95 };
+const fine = { ...homes.unread, score: 95, laws: [95, 95, 95, 95, 95, 95] };
 assert.ok((await show(fine, '#overview')).includes(t('scoreHigh')));
 assert.ok((await show(fine, '#protection')).includes(t('scoreHigh')));
 const urgent = { ...fine, alerts: homes.urgent.alerts };
 assert.equal(urgent.alerts[0].u, 'now');
 const intruded = { ...fine, intrusions: [{ id: 'i1', count: 1, host: 'web-1', ip: '192.0.2.1', cc: '', at: '2026-06-01T10:00:00Z', decoy: 'dEnv', file: '.env', steps: [false, false, false, false] }] };
-for (const d of [urgent, intruded]) {
+const half = { ...fine, laws: [95, 95, null, null, null, 95] };
+assert.ok((await show(half, '#overview')).includes(t('checked', { n: 3 })));
+for (const d of [urgent, intruded, half]) {
   assert.ok(!(await show(d, '#overview')).includes(t('scoreHigh')));
   assert.ok(!(await show(d, '#protection')).includes(t('scoreHigh')));
 }

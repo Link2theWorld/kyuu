@@ -151,7 +151,8 @@ const T = {
 const say = (t, key, v) => fill(T[key][t.at], v);
 // Copy for a name that the server sends, or nothing.
 const about = (t, kind, name, v) => (T[`${kind}:${name}`] ? say(t, `${kind}:${name}`, v) : '');
-const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : code === 'pf' ? t('pfUnread') : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
+export const deed = (t, a) => about(t, 'd', a.deed);
+export const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : code === 'pf' ? t('pfUnread') : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
 const join = (list) => list.filter(Boolean).join(' · ').replace(/[。.] · /g, ' · ');
 
 /* ---------- Records and rules ---------- */

@@ -66,6 +66,6 @@ export function intrusionsPage(k, [part, ...rest]) {
   if (part === 'events' && d.events.length) return html`<div class="grid"><section class="card c12">${events(k)}</section></div>`;
   if (at(d, part)) return html`<div class="grid">${open(k, at(d, part))}</div>`;
   const x = d.intrusion || d.intrusions[0];
-  return html`<div class="grid">${x ? open(k, x) : lead(k.blind() ? 'assets' : 'okRing', t(k.calm()), k.blind() ? '' : 'good')}
+  return html`<div class="grid">${x ? open(k, x) : lead(!k.blind() ? 'okRing' : d.servers.length ? 'eye' : 'assets', t(k.calm()), k.blind() ? '' : 'good')}
     ${honeypots(t, d, k)}${probes(k)}</div>`;
 }

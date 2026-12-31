@@ -45,6 +45,7 @@ const T = {
   remove: ['移除', 'Remove', '제거', '取り除く'],
   removeAsk: ['移除 Cloudflare', 'Remove Cloudflare', 'Cloudflare 제거', 'Cloudflare を取り除く'],
   removeSub: ['KYUU 不再读取 Cloudflare，并删除保存的令牌。', 'KYUU stops reading Cloudflare and deletes the saved tokens.', 'KYUU가 Cloudflare 읽기를 멈추고 저장된 토큰을 삭제합니다.', 'KYUU は Cloudflare の読み取りをやめ、保存したトークンを削除します。'],
+  stoppedAll: ['Cloudflare 拦下', 'Stopped by Cloudflare', 'Cloudflare 차단', 'Cloudflare が阻止'],
   stopped24: ['24 小时拦下', 'Stopped in 24h', '24시간 차단', '24 時間の阻止'],
   stopped7: ['7 天拦下', 'Stopped in 7d', '7일 차단', '7 日間の阻止'],
   atLeast: ['至少 {n}', 'At least {n}', '최소 {n}', '{n} 以上'],
@@ -75,6 +76,11 @@ const PERM_KEY = {
 
 const fmtCount = (t, n, capped) => (capped ? say(t, 'atLeast', { n }) : String(n));
 
+// What Cloudflare stopped on all sites in 24 hours, for the pages about attacks. Nothing without a site that was read.
+export function stopped(t, d) {
+  const zones = (d.cloudflare || []).filter((z) => z.read_at && !z.why);
+  return zones.length ? { n: zones.reduce((n, z) => n + z.stopped_24h, 0), capped: zones.some((z) => z.capped_24h), name: say(t, 'stoppedAll') } : null;
+}
 export const zoneState = (z) => (z.why ? 'miss' : z.read_at ? 'good' : '');
 const busiest = (z) => ((z.days || []).slice(0, 6).some((n) => n > 0) ? z.days : z.hours || []);
 // A site among the servers.
