@@ -95,7 +95,7 @@ func TestConsoleBacksUpAndRestores(t *testing.T) {
 		t.Fatalf("backup with a short password = %d %s", code, why)
 	}
 	code, up, _ := s.upkeep("backup", "application/json", jsonBody(t, map[string]string{"password": backupTestPassword}))
-	if code != http.StatusOK || up.Backup == nil {
+	if code != http.StatusOK || up.Backup == nil || up.BackupAt != "" {
 		t.Fatalf("backup = %d, %+v", code, up)
 	}
 	resp, err := http.Get(s.url + "/api/v1/upkeep/backup/" + up.Backup.ID)
@@ -107,6 +107,7 @@ func TestConsoleBacksUpAndRestores(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK || int64(len(file)) != up.Backup.Size {
 		t.Fatalf("GET the backup = %d, %d bytes, %v", resp.StatusCode, len(file), err)
 	}
+	s.wait("a backup that counts, once somebody took it", func() bool { return s.upkeepNow().BackupAt != "" })
 
 	setSecret("from after")
 	kind, body := backupForm(t, "another password", file)

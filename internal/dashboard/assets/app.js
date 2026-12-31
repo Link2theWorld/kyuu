@@ -654,6 +654,7 @@ showTips();
 watchFocus();
 document.addEventListener('kyuushell', () => { if (d) repaint(); });
 document.addEventListener('kyuupicture', refresh);
+document.addEventListener('kyuusaved', () => settings.saved().catch(console.warn)); // the Mac app has put a backup where the person wants it
 // Going up shows the page where the person left it.
 const tops = new Map();
 addEventListener('hashchange', () => {

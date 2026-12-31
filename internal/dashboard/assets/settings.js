@@ -1,5 +1,6 @@
-// The pages about KYUU itself: news about versions, known flaws, backups, and staying on.
+// The pages about KYUU itself: messages, news about versions, known flaws, backups, and staying on.
 import { badge } from './charts.js';
+import { sameDialog, showDialog } from './dialog.js';
 import { html, put } from './html.js';
 import { fill } from './i18n.js';
 import { icon } from './icons.js';
@@ -7,6 +8,7 @@ import { toShell } from './servers.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
+  notify: ['通知', 'Notifications', '알림', '通知'],
   release: ['新版本', 'New versions', '새 버전', '新しいバージョン'],
   compare: ['已知漏洞', 'Known flaws', '알려진 취약점', '既知の脆弱性'],
   backup: ['备份', 'Backup', '백업', 'バックアップ'],
@@ -46,7 +48,53 @@ const T = {
   compareNow: ['现在比对', 'Compare now', '지금 비교', '今すぐ照合'],
   turnOn: ['开启', 'Turn on', '켜기', 'オンにする'],
   notNow: ['不开', 'Leave off', '켜지 않기', 'オフのまま'],
-  choose: ['要不要 KYUU 每天多做一步', 'What may KYUU do every day', 'KYUU가 매일 더 할 일 선택', 'KYUU に毎日まかせること'],
+  choose: ['要不要 KYUU 多做一步', 'What else may KYUU do', 'KYUU가 더 할 일 선택', 'KYUU に追加でまかせること'],
+
+  tell: ['出事时通知你', 'Tell you when something happens', '일이 생기면 알리기', '何か起きたら知らせる'],
+  tellSub: ['入侵、要立即处理的告警和等你点头的动作，发到手机、聊天软件或邮箱。', 'Intrusions, alerts to fix now and actions that wait for your OK go to your phone, a chat app or your mailbox.', '침입, 즉시 처리할 경고, 동의를 기다리는 작업을 휴대폰, 채팅 앱, 메일로 보냅니다.', '侵入、今すぐ対応するアラート、承認待ちの操作を、スマホ、チャットアプリ、メールに送ります。'],
+  where: ['发到哪里', 'Where to', '보낼 곳', '送り先'],
+  whatFull: ['会发出服务器名、攻击者地址、出了什么事、该做什么。', 'A message names the server, the address of the attacker, what happened and what to do.', '서버 이름, 공격자 주소, 일어난 일, 할 일을 보냅니다.', 'サーバー名、攻撃者のアドレス、起きたこと、すべきことを送ります。'],
+  whatLess: ['只发出了什么类型的事、有几件，不带服务器名和地址。', 'A message has only the kind and the number, no names or addresses.', '종류와 건수만 보내고, 서버 이름과 주소는 넣지 않습니다.', '種類と件数だけを送り、サーバー名やアドレスは含めません。'],
+  noNotify: ['还没设', 'Not set up', '설정 안 함', '未設定'],
+  to: ['发到 {where}', 'Goes to {where}', '보내는 곳: {where}', '送信先: {where}'],
+  lastSent: ['上次发送：{time}', 'Last sent {time}', '마지막 발송: {time}', '前回の送信: {time}'],
+  notSent: ['上次没发出去', 'The last one did not go out', '마지막 알림을 보내지 못했습니다', '前回は送信できませんでした'],
+  nothing: ['三样都关着', 'All three are off', '세 가지 모두 꺼짐', '3 つともオフ'],
+  inFile: ['在 kyuu.yaml 里设的，每条消息都发。', 'Set in kyuu.yaml, gets every message.', 'kyuu.yaml에서 설정했으며 모든 메시지를 보냅니다.', 'kyuu.yaml で設定済み。すべてのメッセージを送ります。'],
+  endNotify: ['关掉', 'Turn off', '끄기', 'オフにする'],
+  inUse: ['在用', 'In use', '사용 중', '使用中'],
+  change: ['改', 'Change', '변경', '変更'],
+  nIntrusions: ['入侵', 'Intrusions', '침입', '侵入'],
+  nUrgent: ['要立即处理的告警', 'Alerts to fix now', '즉시 처리할 경고', '今すぐ対応するアラート'],
+  nApprovals: ['等你点头的动作', 'Actions that wait for your OK', '동의를 기다리는 작업', '承認待ちの操作'],
+  email: ['邮件', 'E-mail', '이메일', 'メール'],
+  's:ntfy': ['手机推送，不用注册。', 'A push to your phone, without an account.', '휴대폰 푸시, 가입이 필요 없습니다.', 'スマホにプッシュ通知。登録は不要です。'],
+  's:telegram': ['你自己的机器人发给你。', 'Your own bot writes to you.', '내 봇이 메시지를 보냅니다.', '自分のボットから届きます。'],
+  's:discord': ['发到你的一个频道。', 'To a channel of yours.', '내 채널로 보냅니다.', '自分のチャンネルに届きます。'],
+  's:slack': ['发到你的一个频道。', 'To a channel of yours.', '내 채널로 보냅니다.', '自分のチャンネルに届きます。'],
+  's:teams': ['发到你的一个频道。', 'To a channel of yours.', '내 채널로 보냅니다.', '自分のチャンネルに届きます。'],
+  's:email': ['用你的邮箱寄给你自己。', 'From your mailbox to yourself.', '내 메일로 나에게 보냅니다.', '自分のメールから自分に届きます。'],
+  'h:ntfy': ['手机上装 ntfy，订阅下面这个名字。知道名字的人都看得到通知。', 'Install ntfy on your phone and subscribe to this name. Whoever knows the name can read the messages.', '휴대폰에 ntfy를 설치하고 아래 이름을 구독하세요. 이름을 아는 사람은 알림을 볼 수 있습니다.', 'スマホに ntfy を入れ、下の名前を購読します。名前を知っている人は通知を読めます。'],
+  'h:telegram': ['在 Telegram 里找 @BotFather 建一个机器人，再给你的机器人发一句话。', 'In Telegram, create a bot with @BotFather, then send your bot a message.', 'Telegram에서 @BotFather로 봇을 만든 뒤, 그 봇에게 메시지를 하나 보내세요.', 'Telegram の @BotFather でボットを作り、そのボットに一言送ります。'],
+  'h:discord': ['在频道设置的“整合”里新建一个 Webhook，复制它的网址。', 'In the settings of the channel, open Integrations, create a webhook and copy its URL.', '채널 설정의 연동에서 웹후크를 만들고 URL을 복사하세요.', 'チャンネル設定の「連携サービス」でウェブフックを作り、URL をコピーします。'],
+  'h:slack': ['在 Slack 里给频道添加 Incoming Webhook，复制它的网址。', 'In Slack, add an incoming webhook to the channel and copy its URL.', 'Slack에서 채널에 Incoming Webhook을 추가하고 URL을 복사하세요.', 'Slack でチャンネルに Incoming Webhook を追加し、URL をコピーします。'],
+  'h:teams': ['在频道的“工作流”里新建一个 Webhook，复制它的网址。', 'In the workflows of the channel, create a webhook and copy its URL.', '채널의 워크플로에서 웹후크를 만들고 URL을 복사하세요.', 'チャンネルの「ワークフロー」で Webhook を作り、URL をコピーします。'],
+  'h:email': ['要填的是应用专用密码（授权码），不是登录密码。在邮箱的安全设置里生成。', 'This takes an app password, not your normal one. Create it in the security settings of your mailbox.', '로그인 비밀번호가 아니라 앱 비밀번호가 필요합니다. 메일의 보안 설정에서 만드세요.', 'ログイン用ではなく、アプリパスワードが必要です。メールのセキュリティ設定で作成します。'],
+  topic: ['名字，或自建服务器上的网址', 'Name, or an address on your own server', '이름 또는 자체 서버의 주소', '名前、または自前サーバーのアドレス'],
+  botToken: ['机器人的令牌', 'Token of the bot', '봇 토큰', 'ボットのトークン'],
+  chatId: ['你的编号，@userinfobot 会告诉你', 'Your ID, which @userinfobot tells you', '내 ID (@userinfobot이 알려 줍니다)', '自分の ID（@userinfobot が教えてくれます）'],
+  hookUrl: ['Webhook 网址', 'Webhook URL', '웹후크 URL', 'Webhook の URL'],
+  mailbox: ['邮箱地址', 'E-mail address', '이메일 주소', 'メールアドレス'],
+  appPass: ['应用专用密码', 'App password', '앱 비밀번호', 'アプリパスワード'],
+  mailServer: ['发信服务器', 'Mail server', '발신 메일 서버', '送信サーバー'],
+  tryIt: ['发一条试试', 'Send a test', '테스트 보내기', 'テスト送信'],
+  sending: ['正在发', 'Sending', '보내는 중', '送信中'],
+  sentIt: ['发出去了', 'It is on its way', '보냈습니다', '送信しました'],
+  sentSub: ['去 {where} 看看收到没有。', 'Look for it in {where}.', '{where}에서 확인하세요.', '{where} で届いたか確認します。'],
+  gotIt: ['收到了', 'It arrived', '받았습니다', '届いた'],
+  notGot: ['没收到，重新填', 'Nothing came, enter it again', '안 왔습니다, 다시 입력', '届かない、入力し直す'],
+  onMac: ['在这台 Mac 上弹通知', 'Show notifications on this Mac', '이 Mac에 알림 표시', 'この Mac に通知を表示'],
+  onMacSub: ['入侵和要立即处理的新告警。', 'Intrusions and new alerts to fix now.', '침입과 즉시 처리할 새 경고.', '侵入と、今すぐ対応する新しいアラート。'],
 
   noBackup: ['还没有备份', 'No backup yet', '아직 백업이 없습니다', 'バックアップはまだありません'],
   lastBackup: ['上次备份', 'Last backup', '마지막 백업', '前回のバックアップ'],
@@ -61,7 +109,9 @@ const T = {
   differ: ['两次输入的不一样', 'The two entries differ', '두 입력이 서로 다릅니다', '2 回の入力が一致しません'],
   ready: ['备份好了', 'The backup is ready', '백업이 준비됐습니다', 'バックアップができました'],
   download: ['下载（{size}）', 'Download ({size})', '내려받기 ({size})', 'ダウンロード（{size}）'],
-  done: ['好了', 'Done', '완료', '完了'],
+  later: ['先不下载', 'Not now', '나중에', 'あとで'],
+  notTaken: ['备份还没下载', 'The backup is not downloaded yet', '백업을 아직 내려받지 않았습니다', 'バックアップはまだダウンロードされていません'],
+  until: ['{time} 前下载，过后会删掉。', 'Download it before {time}. Then it is deleted here.', '{time}까지 내려받으세요. 이후 삭제됩니다.', '{time} までにダウンロードします。その後は削除されます。'],
   readySub: ['一小时内下载，别和口令放在一起。', 'Download it within an hour, and keep the password somewhere else.', '한 시간 안에 내려받고, 암호는 다른 곳에 보관하세요.', '1 時間以内にダウンロードし、パスワードは別の場所に保管します。'],
 
   restore: ['从备份恢复', 'Restore a backup', '백업에서 복원', 'バックアップから復元'],
@@ -114,10 +164,22 @@ function long(t, { from, to }) {
 const size = (t, n) => new Intl.NumberFormat(t.lang.tag, { style: 'unit', unit: n < 1e6 ? 'kilobyte' : 'megabyte', maximumFractionDigits: n < 1e7 ? 1 : 0 }).format(n / (n < 1e6 ? 1e3 : 1e6));
 const day = (t, at) => new Intl.DateTimeFormat(t.lang.tag, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(at));
 
+const clock = (t, at) => new Intl.DateTimeFormat(t.lang.tag, { timeStyle: 'short' }).format(new Date(at));
+// The window of the Mac app asks where the file goes: it says itself when that is done.
+const fetchIt = (t, b) => html`<a class="btn" href="/api/v1/upkeep/backup/${b.id}${inApp() ? '?asks' : ''}" download="${b.name}" autofocus>${say(t, 'download', { size: size(t, b.size) })}</a>`;
+
 /* ---------- The parts ---------- */
+// What a message can be about, and the channels that the page can set.
+const KINDS = ['intrusions', 'urgent', 'approvals'];
+const CHANNELS = { ntfy: 'ntfy', telegram: 'Telegram', discord: 'Discord', slack: 'Slack', teams: 'Teams', email: '' };
+const channel = (t, kind) => (kind === 'email' ? say(t, 'email') : CHANNELS[kind] || kind);
 const pill = (tone, text, turning) => html`<span class="pill ${tone}">${turning ? icon('again', 14, 2.2, 'turn') : ''}${text}</span>`;
 // What a part says about itself in one mark and a few words.
 const STATE = {
+  notify: ({ t, when }, { notify: n }) => (n.failed ? ['soon', say(t, 'notSent')]
+    : !n.kind && !n.others.length ? ['', say(t, 'noNotify')]
+      : n.kind && !KINDS.some((x) => n[x]) ? ['', say(t, 'nothing')]
+        : ['good', say(t, 'to', { where: [n.kind, ...n.others].filter(Boolean).map((x) => channel(t, x)).join(', ') }), n.at && when(n.at)]),
   release: ({ t, when }, u) => (u.release ? ['soon', say(t, 'newer', { v: u.release.version })]
     : u.releases === null ? ['', say(t, 'unset')]
       : !u.releases ? ['', say(t, 'off')]
@@ -127,13 +189,14 @@ const STATE = {
       : !u.compare ? ['', say(t, 'off')]
         : u.compare_failed ? ['soon', say(t, 'compareFailed')]
           : u.exposed_at ? ['good', say(t, 'compared'), when(u.exposed_at)] : ['', say(t, 'on')]),
-  backup: ({ t, when }, u) => (u.backup_at ? ['good', say(t, 'lastBackup'), when(u.backup_at)] : ['', say(t, 'noBackup')]),
+  backup: ({ t, when }, u) => (waits(u) ? ['soon', say(t, 'notTaken')] : u.backup_at ? ['good', say(t, 'lastBackup'), when(u.backup_at)] : ['', say(t, 'noBackup')]),
   alive: ({ t }, u) => (u.pause?.why === 'crashed' ? ['soon', say(t, 'p:crashed', { long: long(t, u.pause) })]
     : u.ping_failed ? ['soon', say(t, 'pingFailed')]
       : u.ping ? ['good', say(t, 'pingOk')]
         : ['', say(t, 'noPing')]),
 };
-const SIGNS = { release: 'up', compare: 'box', backup: 'archive', alive: 'power' };
+const waits = (u) => u.backup && !u.backup.taken;
+const SIGNS = { notify: 'alerts', release: 'up', compare: 'box', backup: 'archive', alive: 'power' };
 const spot = (k, part) => {
   const [tone, text, at] = STATE[part](k, k.d.upkeep);
   return html`<a class="spot" href="#settings/${part}"><span class="spot-top">${badge(SIGNS[part], tone)}${icon('chev', 18, 2, 'chev')}</span><b>${say(k.t, part)}</b><span class="muted">${[text, at].filter(Boolean).join(' · ')}</span></a>`;
@@ -148,6 +211,18 @@ const muted = (text) => (text ? html`<p class="muted">${text}</p>` : '');
 const act = (k, what, label, cls = 'btn small', busy = false) => (k.d.upkeep.here ? html`<button class="${cls}" data-upkeep="${what}" aria-disabled="${busy}">${label}</button>` : '');
 
 const DRAW = {
+  notify(k) {
+    const { t, d: { upkeep: { here, notify: n } } } = k;
+    const [tone, text] = STATE.notify(k, k.d.upkeep);
+    const sent = n.at && say(t, 'lastSent', { time: k.when(n.at) });
+    const now = n.kind && line('alerts', say(t, 'to', { where: channel(t, n.kind) }), html`${tone === 'good' ? '' : html`<p>${pill(tone, text)}</p>`}${muted(sent)}`, act(k, 'unnotify', say(t, 'endNotify'), 'btn small quiet'), tone);
+    const others = n.others.length > 0 && line('file', n.others.map((x) => channel(t, x)).join(', '), muted(say(t, 'inFile')), '', 'good');
+    const about = n.kind && html`${line('intrusions', say(t, 'nIntrusions'), '', toggle(k, 'intrusions', n.intrusions))}${line('warn', say(t, 'nUrgent'), '', toggle(k, 'urgent', n.urgent))}${line('ask', say(t, 'nApprovals'), '', toggle(k, 'approvals', n.approvals))}`;
+    const way = (x) => html`<div><h3>${icon(x === 'ntfy' ? 'alerts' : x === 'email' ? 'mail' : 'chat', 22)}${channel(t, x)}${x === n.kind ? pill('good', say(t, 'inUse')) : ''}</h3><p>${say(t, `s:${x}`)}</p><div class="acts-line"><button class="btn small quiet" data-upkeep="notify:${x}">${say(t, x === n.kind ? 'change' : 'pingSet')}</button></div></div>`;
+    const ways = here && html`<section class="card c12 ask-once"><h2>${say(t, 'where')}</h2>${muted(say(t, n.minimal ? 'whatLess' : 'whatFull'))}<div class="ways">${Object.keys(CHANNELS).map(way)}</div></section>`;
+    const mac = inApp() && line('web', say(t, 'onMac'), muted(say(t, 'onMacSub')), shellToggle(k, 'notices'));
+    return html`${now || ''}${others || ''}${about || ''}${ways || ''}${mac || ''}`;
+  },
   release(k) {
     const { t, d: { upkeep: u } } = k;
     const news = u.release;
@@ -171,7 +246,8 @@ const DRAW = {
     const back = u.restored && line(u.restored.kept ? 'check' : 'warn', say(t, u.restored.kept ? 'restored' : 'notRestored'),
       u.restored.kept ? html`${muted(say(t, 'restoredSub'))}<pre class="mono">${u.restored.kept}</pre>` : '', '', u.restored.kept ? 'good' : 'soon');
     const [tone, text, at] = STATE.backup(k, u);
-    return html`${back || ''}${line('archive', at ? `${text} · ${at}` : text, muted(say(t, 'makeSub')), act(k, 'backup', say(t, 'make'), 'btn'), tone)}
+    const wait = waits(u) && line('archive', text, muted(say(t, 'until', { time: clock(t, u.backup.until) })), u.here && fetchIt(t, u.backup), tone);
+    return html`${back || ''}${wait || line('archive', at ? `${text} · ${at}` : text, muted(say(t, 'makeSub')), act(k, 'backup', say(t, 'make'), 'btn'), tone)}
       ${line('undo', say(t, 'restore'), muted(say(t, 'restoreSub')), act(k, 'restore', say(t, 'restore'), 'btn quiet'))}`;
   },
   alive(k) {
@@ -198,6 +274,7 @@ export function upkeepAsks(k) {
   if (!u?.here || d.intrusion) return '';
   const ask = (ic, what, title, cost) => html`<div><h3>${icon(ic, 22)}${say(t, title)}</h3><p>${say(t, cost)}</p><div class="acts-line"><button class="btn small" data-upkeep="${what}:1">${say(t, 'turnOn')}</button><button class="btn small quiet" data-upkeep="${what}:0">${say(t, 'notNow')}</button></div></div>`;
   const open = [
+    u.notify.ask && d.servers.length > 0 && html`<div><h3>${icon('alerts', 22)}${say(t, 'tell')}</h3><p>${say(t, 'tellSub')}</p><div class="acts-line"><a class="btn small" href="#settings/notify">${say(t, 'pingSet')}</a><button class="btn small quiet" data-upkeep="unnotify">${say(t, 'notNow')}</button></div></div>`,
     u.releases === null && ask('up', 'releases', 'daily', 'dailyCost'),
     u.compare === null && d.servers.length > 0 && ask('box', 'compared', 'flaws', 'flawsCost'),
   ].filter(Boolean);
@@ -209,6 +286,7 @@ export function upkeepNews(k) {
   const u = d.upkeep;
   if (!u) return '';
   const news = [
+    u.notify.failed && ['notify', [say(t, 'notify'), say(t, 'notSent')]],
     u.release && ['release', [say(t, 'newer', { v: u.release.version }), u.release.security && say(t, 'security')]],
     u.pause && ['alive', [say(t, `p:${u.pause.why}`, { long: long(t, u.pause) }), k.when(u.pause.to)]],
     u.restored && ['backup', [say(t, u.restored.kept ? 'restored' : 'notRestored'), k.when(u.restored.at)]],
@@ -233,6 +311,7 @@ export function createSettings(box, { send, words }) {
   let t;
   let d;
   let view = ''; // a key of FORM, or '' while the dialog is closed or belongs to a question
+  let kind = ''; // the channel of the forms notify and sent
 
   const secret = (name, label, rest = '') => html`<label><span>${say(t, label)}</span><input name="${name}" type="password" autocomplete="off" required ${rest}></label>`;
   // The vault of KYUU, when it is locked. A new one gets its passphrase twice.
@@ -245,8 +324,7 @@ export function createSettings(box, { send, words }) {
     backup: () => html`<h2>${say(t, 'make')}</h2><p class="muted">${say(t, 'makeSub')}</p>
       <section>${secret('password', 'filePass', html`minlength="10" autofocus`)}${secret('same', 'again')}<p class="muted">${say(t, 'filePassNote')}</p>${vault()}</section>${foot('make')}`,
     ready() {
-      const b = d.upkeep.backup;
-      return html`<h2>${icon('okRing', 26, 2)} ${say(t, 'ready')}</h2><p class="muted">${say(t, 'readySub')}</p><div><a class="btn" href="/api/v1/upkeep/backup/${b.id}" download="${b.name}" autofocus>${say(t, 'download', { size: size(t, b.size) })}</a><button type="button" class="btn quiet" data-act="close">${say(t, 'done')}</button></div>`;
+      return html`<h2>${icon('okRing', 26, 2)} ${say(t, 'ready')}</h2><p class="muted">${say(t, 'readySub')}</p><div>${fetchIt(t, d.upkeep.backup)}<button type="button" class="btn quiet" data-act="close">${say(t, 'later')}</button></div>`;
     },
     restore: () => html`<h2>${say(t, 'restore')}</h2><p class="muted">${say(t, 'restoreSub')}</p>
       <section><label><span>${say(t, 'file')}</span><input name="file" type="file" required autofocus></label>${secret('password', 'filePassOld')}</section>${foot('openIt')}`,
@@ -257,17 +335,25 @@ export function createSettings(box, { send, words }) {
     },
     ping: () => html`<h2>${say(t, 'ping')}</h2><p class="muted">${say(t, 'pingWhere')}</p>
       <section><label><span>${say(t, 'pingAddress')}</span><input name="url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" required autofocus></label>${vault(true)}</section>${foot('pingTry')}`,
+    notify: () => html`<h2>${say(t, 'to', { where: channel(t, kind) })}</h2><p class="muted">${say(t, `h:${kind}`)}</p><section>${FIELDS[kind]?.() ?? hook()}${vault(true)}</section>${foot('tryIt')}`,
+    sent: () => html`<h2>${icon('okRing', 26, 2)} ${say(t, 'sentIt')}</h2><p class="muted">${say(t, 'sentSub', { where: channel(t, kind) })}</p><div><button type="button" class="btn" data-act="close" autofocus>${say(t, 'gotIt')}</button><button type="button" class="btn quiet" data-act="again">${say(t, 'notGot')}</button></div>`,
+  };
+  const typed = (name, label, rest = '') => html`<label><span>${say(t, label)}</span><input name="${name}" autocomplete="off" autocapitalize="off" spellcheck="false" ${rest}></label>`;
+  const hook = () => typed('secret', 'hookUrl', html`type="url" required autofocus`);
+  const FIELDS = {
+    // Whoever guesses the name reads along.
+    ntfy: () => typed('secret', 'topic', html`value="kyuu-${[...crypto.getRandomValues(new Uint8Array(10))].map((n) => 'abcdefghjkmnpqrstuvwxyz23456789'[n % 31]).join('')}" required autofocus`),
+    telegram: () => html`${secret('secret', 'botToken', html`autofocus`)}${typed('to', 'chatId', html`required`)}`,
+    email: () => html`${typed('to', 'mailbox', html`type="email" required autofocus`)}${secret('secret', 'appPass')}<div data-server hidden>${typed('server', 'mailServer', html`placeholder="smtp.example.com:465"`)}</div>`,
   };
   function show(next) {
     view = next;
     put(box, html`<form>${FORM[view]()}</form>`);
     if (!box.open) {
-      box.showModal();
-      box.onclose = () => {
-        if (box.open) return; // A queued close event can arrive after reopening.
+      showDialog(box, () => {
         if (view === 'replace') send('upkeep/drop', {}).catch(console.warn);
         view = '';
-      };
+      });
     }
     box.querySelector('[autofocus]')?.focus();
   }
@@ -281,9 +367,10 @@ export function createSettings(box, { send, words }) {
     },
     replace: ({ passphrase }) => send('upkeep/restore', { passphrase }),
     ping: ({ url, passphrase }) => send('upkeep/ping', { url, passphrase }),
+    notify: (typed) => send('upkeep/notify', { kind, lang: t.lang.id, ...typed }),
   };
-  const NEXT = { backup: 'ready', restore: 'replace' };
-  const WAIT = { backup: 'making', restore: 'opening', replace: 'opening', ping: 'trying' };
+  const NEXT = { backup: 'ready', restore: 'replace', notify: 'sent' };
+  const WAIT = { backup: 'making', restore: 'opening', replace: 'opening', ping: 'trying', notify: 'sending' };
 
   // What was typed stays when something fails.
   box.addEventListener('submit', async (e) => {
@@ -291,8 +378,7 @@ export function createSettings(box, { send, words }) {
     e.preventDefault();
     const { same, ...typed } = Object.fromEntries(new FormData(e.target));
     const was = view;
-    // Reopening the same view creates a different form.
-    const current = () => box.open && box.contains(e.target);
+    const current = sameDialog(box);
     const button = box.querySelector('.btn');
     const why = box.querySelector('[data-why]');
     const trouble = (text) => {
@@ -316,6 +402,7 @@ export function createSettings(box, { send, words }) {
       console.warn(err);
       if (!current()) return;
       trouble(words(err.code));
+      if (err.code === 'need_smtp') box.querySelector('[data-server]').hidden = false;
       put(button, label);
       button.disabled = false;
       return;
@@ -328,7 +415,10 @@ export function createSettings(box, { send, words }) {
     box.close();
   });
   box.addEventListener('click', (e) => {
-    if (view && e.target.closest('[data-act="close"]')) box.close();
+    if (!view) return;
+    // A click on the link starts the download, and the page then says whether the file arrived.
+    if (e.target.closest('[data-act="close"], a[download]')) box.close();
+    else if (e.target.closest('[data-act="again"]')) show('notify');
   });
 
   const post = (path, body) => send(`upkeep/${path}`, body);
@@ -341,6 +431,11 @@ export function createSettings(box, { send, words }) {
     look: () => post('release', {}),
     compare: () => post('compare', {}),
     unping: () => post('ping', { url: '' }),
+    unnotify: () => post('notify', {}),
+    ...Object.fromEntries(KINDS.map((name) => [name, (v) => {
+      const { intrusions, urgent, approvals } = d.upkeep.notify;
+      return post('notify/kinds', { intrusions, urgent, approvals, [name]: v === '1' });
+    }])),
   };
   return {
     bind(nextT, nextD) { [t, d] = [nextT, nextD]; },
@@ -348,7 +443,12 @@ export function createSettings(box, { send, words }) {
     async click(what) {
       const [name, value] = what.split(':');
       if (NOW[name]) await NOW[name](value);
-      else show(name);
+      else {
+        if (name === 'notify') kind = value;
+        show(name);
+      }
     },
+    // The Mac app has put the backup where the person wants it.
+    saved: async () => d?.upkeep?.backup && post('taken', { id: d.upkeep.backup.id }),
   };
 }

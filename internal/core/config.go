@@ -166,6 +166,14 @@ type NotifierChannelConfig struct {
 	Endpoint       string            `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
 	SecretVaultRef string            `json:"secret_vault_ref,omitempty" yaml:"secret_vault_ref,omitempty"`
 	Options        map[string]string `json:"options,omitempty" yaml:"options,omitempty"`
+	Only           *NotifyOnly       `json:"only,omitempty" yaml:"only,omitempty"`
+}
+
+// NotifyOnly narrows a channel to these messages. A channel without it gets every message.
+type NotifyOnly struct {
+	Intrusions bool `json:"intrusions" yaml:"intrusions"`
+	Urgent     bool `json:"urgent" yaml:"urgent"`       // findings to act on at once
+	Approvals  bool `json:"approvals" yaml:"approvals"` // actions that wait for a person
 }
 
 // EffectiveMinimalDetail resolves per-channel minimal_detail override against global NotifiersConfig.
@@ -264,6 +272,7 @@ type UpkeepConfig struct {
 	// ReportUnfixed also reports the worst holes that have no update yet, where others can reach them.
 	ReportUnfixed   bool   `json:"report_unfixed,omitempty" yaml:"report_unfixed,omitempty"`
 	PingURLVaultRef string `json:"ping_url_vault_ref,omitempty" yaml:"ping_url_vault_ref,omitempty"` // a monitoring service that tells when KYUU goes quiet
+	NoMessages      bool   `json:"no_messages,omitempty" yaml:"no_messages,omitempty"`               // the owner said no to a channel, and the page does not ask again
 }
 
 const (

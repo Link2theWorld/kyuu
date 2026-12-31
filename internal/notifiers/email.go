@@ -3,7 +3,6 @@ package notifiers
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"net/smtp"
 	"strings"
@@ -75,21 +74,12 @@ func (n *EmailNotifier) Notify(ctx context.Context, ev core.NotificationEvent) e
 	if ep == "" {
 		return errors.New("notifiers(email): smtp host:port endpoint is required")
 	}
-	host, _, err := net.SplitHostPort(ep)
-	if err != nil {
-		return err
-	}
-	var auth smtp.Auth
+	pass := ""
 	if strings.TrimSpace(n.SecretVaultRef) != "" {
-		pass, err := ResolveVaultSecret(n.Vault, n.SecretVaultRef)
-		if err != nil {
+		var err error
+		if pass, err = ResolveVaultSecret(n.Vault, n.SecretVaultRef); err != nil {
 			return err
 		}
-		auth = smtp.PlainAuth("", n.SMTPUser, pass, host)
 	}
-	sendFn := n.SendMail
-	if sendFn == nil {
-		sendFn = smtp.SendMail
-	}
-	return sendFn(ep, auth, n.From, n.To, buildRFC5322Message(n.From, n.To, rendered.EmailSubject, rendered.PlainText))
+	return n.submit(ctx, ep, pass, buildRFC5322Message(n.From, n.To, rendered.EmailSubject, rendered.PlainText))
 }

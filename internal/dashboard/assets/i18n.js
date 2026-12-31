@@ -267,6 +267,8 @@ const T = {
   activeBlocks: ['KYUU 还拦着一些地址，先在“防护”里解除', 'KYUU still blocks some addresses. Undo that under Protection first', 'KYUU가 아직 차단 중인 주소가 있습니다. 먼저 보호에서 해제하세요', 'KYUU がまだ遮断しているアドレスがあります。先に「防御」で解除します'],
   pingAddress: ['这不是能用的网址', 'This address does not work here', '사용할 수 없는 주소입니다', '使えないアドレスです'],
   pingFailed: ['那边没有回应', 'The service did not answer', '서비스가 응답하지 않았습니다', 'サービスから応答がありません'],
+  notifyBad: ['填得不对，再看一眼', 'Something in here is not right', '입력한 값을 다시 확인하세요', '入力内容を確認してください'],
+  notifyFailed: ['没发出去。看看填得对不对，网络通不通', 'It did not go out. Check what you entered, and the network', '보내지 못했습니다. 입력한 값과 네트워크를 확인하세요', '送信できませんでした。入力内容とネットワークを確認してください'],
   noRelease: ['没连上 GitHub', 'GitHub did not answer', 'GitHub에 연결하지 못했습니다', 'GitHub に接続できませんでした'],
   cancel: ['取消', 'Cancel', '취소', 'キャンセル'],
   acSource: ['封锁 {x}', 'Block {x}', '{x} 차단', '{x} をブロック'],
@@ -483,7 +485,7 @@ export const REASONS = {
   cf_waf_perm: 'cfWafPerm', cf_has_blocks: 'cfHasBlocks', cf_unreachable: 'cfUnreachable',
   mail_unsupported: 'mailUnsupported', need_smtp: 'needSmtp', no_event: 'noEvent', bad_period: 'badPeriod', mail_bad: 'mailBad',
   too_short: 'tooShort', not_backup: 'notBackup', backup_key: 'backupKey', backup_damaged: 'backupDamaged', backup_newer: 'backupNewer',
-  active_blocks: 'activeBlocks', ping_address: 'pingAddress', ping_failed: 'pingFailed', no_release: 'noRelease',
+  active_blocks: 'activeBlocks', ping_address: 'pingAddress', ping_failed: 'pingFailed', notify_bad: 'notifyBad', notify_failed: 'notifyFailed', no_release: 'noRelease',
 };
 
 // What the person calls the servers, by their ID.

@@ -9,7 +9,7 @@ import (
 )
 
 func upkeepRisk(u *core.UpkeepNotice) core.RiskLevel {
-	if u == nil {
+	if u == nil || u.Test {
 		return core.RiskLow
 	}
 	if u.Release != "" {
@@ -21,9 +21,14 @@ func upkeepRisk(u *core.UpkeepNotice) core.RiskLevel {
 	return core.RiskMedium
 }
 
-// formatUpkeep is about KYUU itself: a new version, or a time it did not run.
+// formatUpkeep is about KYUU itself: a new version, a time it did not run, or a channel that is tried out.
 func formatUpkeep(out *RenderedNotification, u *core.UpkeepNotice, minimal bool, labelFn RiskLabelFunc) {
 	l := out.Lang
+	if u != nil && u.Test {
+		out.Title = l.Say("upkeepTest", nil)
+		out.PlainText = out.Title
+		return
+	}
 	risk := labelFn(upkeepRisk(u))
 	if minimal || u == nil {
 		out.Title = l.Say("live", nil)

@@ -81,6 +81,7 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		"upkeepPause":      {"KYUU 在 {from} 到 {to} 之间没有运行", "KYUU did not run from {from} to {to}", "KYUU가 {from}부터 {to}까지 실행되지 않았습니다", "KYUU は {from} から {to} まで動いていませんでした"},
 		"upkeepCrashed":    {"KYUU 意外停止了", "KYUU ended unexpectedly", "KYUU가 비정상 종료되었습니다", "KYUU が異常終了しました"},
 		"upkeepSlept":      {"电脑休眠了", "The computer slept", "컴퓨터가 절전 모드였습니다", "パソコンがスリープしていました"},
+		"upkeepTest":       {"KYUU 的通知会发到这里", "Messages from KYUU arrive here", "KYUU 알림이 여기로 옵니다", "KYUU からのお知らせはここに届きます"},
 		"upkeepNotWatched": {"那段时间里没有查看任何服务器", "Nothing was watched in that time", "그 시간 동안 서버를 확인하지 않았습니다", "その時間はサーバーを確認していませんでした"},
 
 		// Actions: to be decided, done and undone

@@ -1,18 +1,41 @@
 # Keeping KYUU in order · 照看 KYUU 自己
 
 **Settings** in the console, on a page opened on the computer that runs `kyuu serve --dashboard --dashboard-interactive`.
-None of the three below happens until you turn it on.
+None of the four below happens until you turn it on.
 
-控制台左侧的 **设置**，要在运行 KYUU 的电脑上打开页面才能改。下面三项，你打开之前都不会发生。
+控制台左侧的 **设置**，要在运行 KYUU 的电脑上打开页面才能改。下面四项，你打开之前都不会发生。
 
 | | What leaves this computer · 会发出什么 | Off by default · 默认 |
 |---|---|---|
+| Notifications · 通知 | To the channel that you set: the name of the server, the address of the attacker, what happened and what to do. With `minimal_detail: true` only the kind and the number · 发到你设的地方：服务器名、攻击者地址、出了什么事、该做什么；设了 `minimal_detail: true` 就只有类型和件数 | not chosen · 等你选 |
 | New versions · 新版本 | One request a day to `api.github.com`, which sees your network address · 每天问一次，对方看得到你的网络地址 | not chosen · 等你选 |
 | Known flaws · 已知漏洞 | Once a day, or as often as you choose, to `api.osv.dev`: the system version and the names and versions of the packages on your servers, and the package names of your repositories. To `api.osv.dev` and `api.first.org`: the numbers of the flaws found. `www.cisa.gov` only sends a list · 每天一次，或按你选的频率：服务器的系统版本、软件名和版本，以及你代码里用到的软件包名；查到的漏洞编号发给 `api.osv.dev` 和 `api.first.org`；从 `www.cisa.gov` 只下载一份名单 | not chosen · 等你选 |
 | Calls to a monitoring service · 向监测服务报到 | One request every 5 minutes to the address you enter, with nothing in it · 每 5 分钟访问一次你填的网址，不带内容 | off · 关 |
 
 KYUU never installs a version by itself. It names the version and links to its release.
 KYUU 不会自己装新版本，只告诉你有新版本，并给出下载页。
+
+## Notifications · 通知
+
+**Settings → Notifications** sends to one place: ntfy, Telegram, Discord, Slack, Teams, or your own mailbox. KYUU sends a
+test first, and keeps the channel only when that went out. It works at once, without a restart. What lets KYUU send there
+(the address, the token or the password) is kept in the vault, and the page does not show it again.
+
+**设置 → 通知** 发到一个地方：ntfy、Telegram、Discord、Slack、Teams，或你自己的邮箱。先发一条试试，发出去了才保存，不用重启。
+网址、令牌、密码存在保险箱里，页面不再显示。
+
+Three switches say what it is about · 三个开关：
+
+- Intrusions. One message an hour about the same address on the same server · 入侵。同一个地址在同一台服务器上，一小时只发一条
+- Alerts to fix now · 要立即处理的告警
+- Actions that wait for your OK · 等你点头的动作
+
+Channels that `kyuu init` or you wrote to `kyuu.yaml` stay as they are, and get every message.
+`kyuu init` 或你自己写进 `kyuu.yaml` 的渠道不受影响，每条消息都发。
+
+The Mac app also shows notifications of its own, about intrusions and new alerts to fix now, while its window is not in
+front. The page has the switch.
+Mac 软件自己也会弹通知：入侵，和要立即处理的新告警。窗口在前面时不弹。开关在同一页。
 
 ## How often KYUU looks for known flaws · 多久比对一次
 
@@ -73,6 +96,9 @@ kyuu backup create  kyuu.backup     # also while kyuu serve runs · KYUU 开着�
 kyuu backup restore kyuu.backup     # stop kyuu serve first · 先停下 kyuu serve
 ```
 
+A backup made on the page counts once you have downloaded it. After an hour KYUU deletes the file.
+在页面上做的备份，下载了才算数。一小时后 KYUU 会删掉那个文件。
+
 The password has at least 10 characters. Scripts give it in `KYUU_BACKUP_PASSWORD`. The page does both without stopping KYUU
 by hand.
 
@@ -91,10 +117,10 @@ The address is kept in the vault.
 
 停掉的程序没法自己报信。在 Healthchecks、Uptime Kuma 这类服务里新建一个监测，把网址填到 **设置 → 一直开着**。
 
-After it ended unexpectedly for 10 minutes or more, KYUU also sends a message through your channels once it is back, with the
-time in which nobody watched the servers.
+After it ended unexpectedly for 10 minutes or more, KYUU also sends a message through the channels in `kyuu.yaml` that get
+every message once it is back, with the time in which nobody watched the servers.
 
-意外停了 10 分钟以上，KYUU 恢复后会通过你设的通知渠道说明停了多久。
+意外停了 10 分钟以上，KYUU 恢复后会通过 `kyuu.yaml` 里每条消息都发的渠道，说明停了多久。
 
 ## kyuu.yaml
 
@@ -106,4 +132,12 @@ upkeep:
   compare_every: 24h            # all programs · 全部软件
   report_unfixed: true          # missing: off · 没补丁的大漏洞也提醒，没写就是关
   ping_url_vault_ref: upkeep_ping_url
+  no_messages: true             # you said no to notifications, and the page asks no more · 选了不要通知，页面不再问
+notifiers:
+  channels:
+    - id: console               # the one of the page · 页面上设的那个
+      type: ntfy
+      enabled: true
+      secret_vault_ref: notifier_console
+      only: {intrusions: true, urgent: true, approvals: false} # missing: every message · 没写就是每条都发
 ```

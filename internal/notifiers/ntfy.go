@@ -44,7 +44,21 @@ func (n *NtfyNotifier) ID() string {
 }
 
 func (n *NtfyNotifier) Notify(ctx context.Context, ev core.NotificationEvent) error {
+	headers := map[string]string{"Content-Type": "text/plain; charset=utf-8"}
 	base := strings.TrimSpace(n.Endpoint)
+	if strings.TrimSpace(n.SecretVaultRef) != "" {
+		token, err := ResolveVaultSecret(n.Vault, n.SecretVaultRef)
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(token, "http://") || strings.HasPrefix(token, "https://") {
+			base = token // whoever knows the topic can read it, so the vault may hold its address
+		} else if strings.HasPrefix(token, "Bearer ") || strings.HasPrefix(token, "Basic ") {
+			headers["Authorization"] = token
+		} else {
+			headers["Authorization"] = "Bearer " + token
+		}
+	}
 	if base == "" {
 		base = defaultNtfyEndpoint
 	}
@@ -54,19 +68,6 @@ func (n *NtfyNotifier) Notify(ctx context.Context, ev core.NotificationEvent) er
 		targetURL += "/" + topic
 	} else if u, err := url.Parse(targetURL); err != nil || strings.Trim(u.Path, "/") == "" {
 		return errors.New("notifiers(ntfy): topic is required")
-	}
-
-	headers := map[string]string{"Content-Type": "text/plain; charset=utf-8"}
-	if strings.TrimSpace(n.SecretVaultRef) != "" {
-		token, err := ResolveVaultSecret(n.Vault, n.SecretVaultRef)
-		if err != nil {
-			return err
-		}
-		if strings.HasPrefix(token, "Bearer ") || strings.HasPrefix(token, "Basic ") {
-			headers["Authorization"] = token
-		} else {
-			headers["Authorization"] = "Bearer " + token
-		}
 	}
 
 	rendered := FormatNotification(ev, n.MinimalDetail, PlainRiskLabel)
