@@ -174,7 +174,7 @@ func (x *HomeIntrusion) addBlock(actions []EnforcementActionView, marked time.Ti
 	}
 	x.Block = firstNonEmpty(found.With, found.ID)
 	for _, p := range x.on {
-		if p.able && !p.kept {
+		if p.able && !p.kept && found.State != StateUndoing {
 			x.BlockOn = append(x.BlockOn, p.server)
 		}
 	}
