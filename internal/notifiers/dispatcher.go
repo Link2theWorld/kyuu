@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -198,13 +199,48 @@ func BuildChannelNotifier(ch core.NotifierChannelConfig, globalMinimal bool, vau
 	}
 }
 
-// inLanguage is a channel that says everything in one language.
-type inLanguage struct {
-	core.Notifier
-	language string
+// Narrow returns what a channel with only says about ev, and false when that is nothing.
+func Narrow(only *core.NotifyOnly, ev core.NotificationEvent) (core.NotificationEvent, bool) {
+	if only == nil {
+		return ev, true
+	}
+	wanted := func(f core.Finding) bool {
+		return only.Urgent && f.Severity.Urgent() || only.Intrusions && f.Severity == core.RiskIntrusion
+	}
+	switch EffectiveKind(ev) {
+	case core.NotifyIntrusionAlert:
+		return ev, only.Intrusions
+	case core.NotifyEnforcement:
+		return ev, only.Approvals && ev.Enforcement != nil && ev.Enforcement.Event == core.NoticePending
+	case core.NotifyLiveFinding:
+		return ev, ev.Finding != nil && wanted(*ev.Finding)
+	case core.NotifyAuditSummary:
+		if ev.Report == nil {
+			return ev, false
+		}
+		// Each audit names all intrusions again, which had a message of their own.
+		report := *ev.Report
+		report.PushFindings = slices.DeleteFunc(slices.Clone(report.PushFindings), func(f core.Finding) bool { return !wanted(f) })
+		report.Findings, report.ActiveIntrusions, report.RemainingCount = report.PushFindings, nil, 0
+		ev.Report = &report
+		return ev, len(report.PushFindings) > 0
+	default:
+		return ev, false
+	}
 }
 
-func (n inLanguage) Notify(ctx context.Context, ev core.NotificationEvent) error {
+// configured is a channel that says everything in one language, and only what it is for.
+type configured struct {
+	core.Notifier
+	language string
+	only     *core.NotifyOnly
+}
+
+func (n configured) Notify(ctx context.Context, ev core.NotificationEvent) error {
+	ev, wanted := Narrow(n.only, ev)
+	if !wanted {
+		return nil
+	}
 	ev.Language = n.language
 	return n.Notifier.Notify(ctx, ev)
 }
@@ -214,7 +250,7 @@ func buildConfigured(ch core.NotifierChannelConfig, cfg core.NotifiersConfig, va
 	if err != nil {
 		return nil, err
 	}
-	return inLanguage{n, cfg.Language}, nil
+	return configured{n, cfg.Language, ch.Only}, nil
 }
 
 // RegisterConfigured instantiates and registers all enabled notification channels into reg.

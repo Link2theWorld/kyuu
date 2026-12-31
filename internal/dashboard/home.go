@@ -604,10 +604,10 @@ func (s *Server) command(args ...string) string {
 }
 
 func urgencyOf(sev core.RiskLevel) string {
-	switch sev {
-	case core.RiskIntrusion, core.RiskCritical:
+	switch {
+	case sev.Urgent():
 		return "now"
-	case core.RiskHigh:
+	case sev == core.RiskHigh:
 		return "soon"
 	default:
 		return "later"

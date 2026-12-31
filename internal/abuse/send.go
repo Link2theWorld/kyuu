@@ -101,6 +101,12 @@ func (s *Mailer) Send(ctx context.Context, m Mail) (string, error) {
 	return "", errors.Join(failed...)
 }
 
+// Submit hands msg, a whole letter with its headers, to the mail provider of the user.
+func (s *Mailer) Submit(ctx context.Context, to []string, msg []byte) error {
+	_, err := s.submit(ctx, to, msg)
+	return err
+}
+
 // submit hands the letter to the mail provider of the user.
 func (s *Mailer) submit(ctx context.Context, to []string, msg []byte) (string, error) {
 	c, err := s.provider(ctx)

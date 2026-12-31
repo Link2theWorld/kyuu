@@ -141,14 +141,15 @@ type NotificationEvent struct {
 	Upkeep      *UpkeepNotice      `json:"upkeep,omitempty"`  // of NotifyUpkeep
 }
 
-// UpkeepNotice is about KYUU itself: a new version is out, or KYUU did not run for a while.
+// UpkeepNotice is about KYUU itself: a new version is out, KYUU did not run for a while, or a channel is tried out.
 type UpkeepNotice struct {
 	Release  string    `json:"release,omitempty"` // the new version
 	Security bool      `json:"security,omitempty"`
 	URL      string    `json:"url,omitempty"`
 	From     time.Time `json:"from,omitzero"` // of the pause
 	To       time.Time `json:"to,omitzero"`
-	Why      string    `json:"why,omitempty"` // stopped, crashed or slept
+	Why      string    `json:"why,omitempty"`  // stopped, crashed or slept
+	Test     bool      `json:"test,omitempty"` // the owner tries a channel
 }
 
 // Notifier delivers findings or alerts to external notification/ticketing systems.

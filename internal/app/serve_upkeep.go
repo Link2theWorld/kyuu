@@ -40,6 +40,7 @@ type upkeeper struct {
 	tell    func(context.Context, core.UpkeepNotice) error
 	say     func(string)
 	changed func()
+	own     *ownChannel
 	desk    *setupDesk       // nil on a page that changes nothing
 	feeds   IntelSyncOptions // other places to ask, for the tests
 
@@ -354,10 +355,15 @@ func (u *upkeeper) sendPing(ctx context.Context) {
 
 func (u *upkeeper) dropOldBackup() {
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.backup != nil && u.g.nowUTC().Sub(u.backup.at) >= backupWaits {
-		_ = os.Remove(u.backup.path)
+	old := u.backup
+	due := old != nil && u.g.nowUTC().Sub(old.at) >= backupWaits
+	if due {
+		_ = os.Remove(old.path)
 		u.backup = nil
+	}
+	u.mu.Unlock()
+	if due {
+		u.changed()
 	}
 }
 
@@ -389,6 +395,7 @@ func (u *upkeeper) UpkeepState() dashboard.HomeUpkeep {
 		Compare: u.choice.CompareAdvisories, Comparing: u.comparing, ComparedAt: timeText(n.ComparedAt), CompareFailed: n.CompareFailed,
 		CompareEvery: int(pace.Minutes()), ExposedAt: timeText(n.ExposedAt), ExposedEvery: int(exposedPace.Minutes()), Unfixed: u.choice.ReportUnfixed,
 		Ping: u.ping != "", PingAt: timeText(u.pinged), PingFailed: u.pingFailed,
+		Notify:   u.notifyState(),
 		BackupAt: timeText(n.BackupAt),
 	}
 	if u.desk != nil {
@@ -415,19 +422,7 @@ func (u *upkeeper) UpkeepState() dashboard.HomeUpkeep {
 	return out
 }
 
-// config returns cfg with what the owner chose since serve began. u is nil when nobody can choose.
-func (u *upkeeper) config(cfg *core.Config) *core.Config {
-	if u == nil {
-		return cfg
-	}
-	now := *cfg
-	u.mu.Lock()
-	now.Upkeep = u.choice
-	u.mu.Unlock()
-	return &now
-}
-
-// change writes the section of kyuu.yaml. serve goes on, and its next audit gets the choice from config.
+// change writes the section of kyuu.yaml. serve goes on, and its next audit gets the choice from audit.
 func (u *upkeeper) change(edit func(*core.Config) error) error {
 	u.desk.mu.Lock()
 	defer u.desk.mu.Unlock()
@@ -584,7 +579,7 @@ func (u *upkeeper) Backup(ctx context.Context, req dashboard.BackupRequest) erro
 	if err != nil {
 		return err
 	}
-	made.HomeBackup = dashboard.HomeBackup{ID: id, Name: "KYUU-" + made.at.Local().Format("2006-01-02") + ".kyuubackup", Size: info.Size()}
+	made.HomeBackup = dashboard.HomeBackup{ID: id, Name: "KYUU-" + made.at.Local().Format("2006-01-02") + ".kyuubackup", Size: info.Size(), Until: timeText(made.at.Add(backupWaits))}
 	u.mu.Lock()
 	old := u.backup
 	u.backup = made
@@ -592,7 +587,7 @@ func (u *upkeeper) Backup(ctx context.Context, req dashboard.BackupRequest) erro
 	if old != nil {
 		_ = os.Remove(old.path)
 	}
-	u.note(func(n *upkeepNotes) { n.BackupAt = made.at })
+	u.changed()
 	return nil
 }
 
@@ -604,6 +599,20 @@ func (u *upkeeper) BackupFile(id string) (path, name string, ok bool) {
 		return "", "", false
 	}
 	return u.backup.path, u.backup.Name, true
+}
+
+// BackupTaken implements dashboard.UpkeepDesk.
+func (u *upkeeper) BackupTaken(id string) {
+	u.mu.Lock()
+	b := u.backup
+	taken := b != nil && b.ID == id && !b.Taken
+	if taken {
+		b.Taken = true
+	}
+	u.mu.Unlock()
+	if taken {
+		u.note(func(n *upkeepNotes) { n.BackupAt = b.at })
+	}
 }
 
 // OpenBackup implements dashboard.UpkeepDesk.

@@ -40,6 +40,9 @@ func (r RiskLevel) Valid() bool {
 	}
 }
 
+// Urgent reports whether a finding of this level is one to act on at once.
+func (r RiskLevel) Urgent() bool { return r == RiskIntrusion || r == RiskCritical }
+
 // Weight returns a deterministic numeric ordering for severity tie-breaking.
 func (r RiskLevel) Weight() int {
 	switch r {

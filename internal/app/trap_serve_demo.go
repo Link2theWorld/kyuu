@@ -781,11 +781,12 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 	defer st.Close()
 
-	reg, cleanupIntel, err := BuildRegistry(cfg, vault, g.HTTPClient, g.ExtraPlugins)
+	reg, cleanupIntel, err := BuildRegistry(withoutOwnChannel(cfg), vault, g.HTTPClient, g.ExtraPlugins)
 	if err != nil {
 		return err
 	}
 	defer cleanupIntel()
+	own := newOwnChannel(g, cfg, envFallbackSecretGetter{vault: vault})
 
 	var explainer *llm.Explainer
 	if cfg.LLM.Enabled() {
@@ -815,7 +816,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		explainer: explainer,
 		renderer:  renderer,
 		out:       writeOut,
-		inner:     reg.Notifiers(),
+		inner:     append(slices.Clip(reg.Notifiers()), own),
 		nowFn:     g.Now,
 	}
 
@@ -836,7 +837,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	// checkRT compares the servers with the records. The actions of `kyuu enforce apply` need that without any
 	// enforcement in kyuu.yaml too.
-	blocks := newBlockBoard(g.nowUTC, reg.Notifiers(), cfg.Notifiers.MinimalDetail, func(err error) {
+	blocks := newBlockBoard(g.nowUTC, append(slices.Clip(reg.Notifiers()), own), cfg.Notifiers.MinimalDetail, func(err error) {
 		writeOut(" KYUU enforce · notification not sent · " + core.SanitizeUntrustedText(err.Error(), 240))
 	})
 	enforceOpts := enforcementOptions{Vault: vault, Ledger: ledger, Notify: blocks.add, Host: opts.EnforcementChannel}
@@ -1014,10 +1015,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			TellLive: func(ctx context.Context, f core.Finding) error {
 				writeOut(liveFindingLine(f))
 				publishDashEvent(dashboard.StreamEvent{Kind: "info", Target: f.Asset.Host, Severity: string(f.Severity), Summary: f.Title})
-				if len(reg.Notifiers()) == 0 {
+				to := own.with(reg.Notifiers())
+				if len(to) == 0 {
 					return errNobodyToTell
 				}
-				disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
+				disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: to}
 				return disp.Dispatch(ctx, core.NotificationEvent{Kind: core.NotifyLiveFinding, MinimalDetail: cfg.Notifiers.MinimalDetail, Finding: &f})
 			},
 			OnWakeCompleted: func(rec anomaly.WakeRecord) {
@@ -1207,7 +1209,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		if !hasSources {
 			return nil
 		}
-		report, err := RunAuditWithConfig(ctx, g, keeper.config(cfg), AuditOptions{OnlyNew: true, Quiet: true})
+		auditG, auditCfg := keeper.audit(g, cfg)
+		report, err := RunAuditWithConfig(ctx, auditG, auditCfg, AuditOptions{OnlyNew: true, Quiet: true})
 		if err != nil && report == nil && ctx.Err() == nil {
 			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
 			noted, more := outage.record(ctx, st, disp, g.nowUTC(), err)
@@ -1221,7 +1224,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}}
 	var locked atomic.Bool // the terminal asks for the passphrase of a vault
 	if !opts.Once && !isSample(cfg) {
-		keeper = &upkeeper{g: g, cfg: cfg, st: st, audits: audits, choice: cfg.Upkeep, wake: make(chan struct{}, 1), say: writeOut, tell: func(ctx context.Context, n core.UpkeepNotice) error {
+		keeper = &upkeeper{g: g, cfg: cfg, st: st, audits: audits, own: own, choice: cfg.Upkeep, wake: make(chan struct{}, 1), say: writeOut, tell: func(ctx context.Context, n core.UpkeepNotice) error {
 			if len(reg.Notifiers()) == 0 {
 				return nil
 			}
