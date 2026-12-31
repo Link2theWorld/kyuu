@@ -428,6 +428,10 @@ type EnforcementRecord struct {
 	Hold string `json:"hold,omitempty"`
 	// HeldUntil is set on that request: its source is blocked until then, or until a person answers.
 	HeldUntil *time.Time `json:"held_until,omitempty"`
+	// EdgeBy is the action whose block at Cloudflare keeps the source of this one out too. This one has none of its own.
+	EdgeBy string `json:"edge_by,omitempty"`
+	// EdgeEnds is set until Cloudflare has let go of the source. The action goes on elsewhere.
+	EdgeEnds bool `json:"edge_ends,omitempty"`
 }
 
 // Why an action that was wrong is over.

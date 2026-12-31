@@ -200,7 +200,8 @@ func TestServerIsRemovedWithItsBlocks(t *testing.T) {
 	ctx, dir := context.Background(), t.TempDir()
 	now := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
 	g := GlobalOptions{ConfigPath: filepath.Join(dir, "kyuu.yaml"), Passphrase: "typed-on-the-page", NoLLM: true, NonInteractive: true, Stdout: io.Discard, Stderr: io.Discard, Now: func() time.Time { return now }}
-	for _, answers := range []bool{true, false} {
+	for n, state := range []string{"answers", "silent", "no firewall"} {
+		answers := state == "answers"
 		if _, err := RunInit(ctx, g, InitOptions{NonInteractive: true, Hosts: []string{"192.0.2.10"}}); err != nil {
 			t.Fatal(err)
 		}
@@ -209,7 +210,7 @@ func TestServerIsRemovedWithItsBlocks(t *testing.T) {
 			t.Fatal(cfg, err)
 		}
 		id := cfg.Targets[0].ID
-		if want := map[bool]string{true: "host-01", false: "host-02"}[answers]; id != want {
+		if want := fmt.Sprintf("host-%02d", n+1); id != want {
 			t.Errorf("the server is %s, want %s", id, want)
 		}
 		cfg.Targets[0].EnforceKeyVaultRef = enforceKeyName(id)
@@ -226,29 +227,37 @@ func TestServerIsRemovedWithItsBlocks(t *testing.T) {
 		if err := rt.store.PutEnforcementRecord(ctx, rec); err != nil {
 			t.Fatal(err)
 		}
-		tried := now
-		if !answers {
-			host.silent, tried = true, now.Add(time.Second)
-		}
-		raw, _ := json.Marshal(core.ServerCheck{Server: id, At: now, Tried: tried})
+		raw, _ := json.Marshal(core.ServerCheck{Server: id, At: now, Tried: now})
 		if err := rt.store.SetEnforcementState(ctx, "check:"+id, string(raw)); err != nil {
 			t.Fatal(err)
+		}
+		want, why := dashboard.CodeHasBlocks, ""
+		switch state {
+		case "silent":
+			host.silent, want, why = true, dashboard.CodeBlocksStay, "did not answer"
+		case "no firewall":
+			host.refuses, want, why = "no_firewall", dashboard.CodeNoFirewall, "neither nft nor iptables"
+		}
+		if !answers { // since the last time that KYUU read its rules
+			now = now.Add(20 * time.Minute)
+			if _, err := rt.enforcer.ExpireDue(ctx); err != nil {
+				t.Fatal(err)
+			}
 		}
 		desk := &serverDesk{enforcer: rt.enforcer, setupDesk: &setupDesk{key: &vaultKey{g: g}, g: g, cfg: cfg, st: rt.store,
 			load: func(GlobalOptions) (*core.Config, error) { return core.LoadConfig(g.ConfigPath) }, restart: func(*serveConfig) {}}}
 
 		var coded *dashboard.CodedError
-		want := map[bool]string{true: dashboard.CodeHasBlocks, false: dashboard.CodeBlocksStay}[answers]
 		if _, err := desk.RemoveServer(ctx, dashboard.ServerRemoval{ID: id}); !errors.As(err, &coded) || coded.Code != want {
-			t.Errorf("%s answers %v: %v, want %s", id, answers, err, want)
+			t.Errorf("%s, %s: %v, want %s", id, state, err, want)
 		}
 		if _, err := desk.RemoveServer(ctx, dashboard.ServerRemoval{ID: id, Anyway: true}); err != nil {
-			t.Errorf("%s answers %v: %v", id, answers, err)
+			t.Errorf("%s, %s: %v", id, state, err)
 		}
 		if asked := slices.Contains(host.reqs, id+" off "); !asked {
 			t.Errorf("KYUU did not try to undo the blocks on %s: %q", id, host.reqs)
 		}
-		if rec, err = rt.store.GetEnforcementRecord(ctx, rec.ID); err != nil || rec.Open() || (rec.Error == "") != answers {
+		if rec, err = rt.store.GetEnforcementRecord(ctx, rec.ID); err != nil || rec.Open() || (rec.Error == "") != answers || !strings.Contains(rec.Error, why) {
 			t.Errorf("the block on %s: %+v, %v", id, rec, err)
 		}
 		if cfg, err = core.LoadConfig(g.ConfigPath); err != nil || len(cfg.Targets) != 0 {

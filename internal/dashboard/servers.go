@@ -18,7 +18,8 @@ type ServerDesk interface {
 	// MoveServer gives a server another address. It stays the same server: KYUU expects the identity that it knows.
 	MoveServer(ctx context.Context, req ServerMove) error
 	// RemoveServer forgets a server. What KYUU put on it stays there until the person runs the command of the answer. While
-	// KYUU blocks something there it fails with CodeHasBlocks, or with CodeBlocksStay when the server does not answer.
+	// KYUU blocks something there it fails with CodeHasBlocks. When KYUU cannot undo that, it fails with CodeBlocksStay or
+	// CodeNoFirewall, and works with Anyway.
 	RemoveServer(ctx context.Context, req ServerRemoval) (ServerCleanup, error)
 }
 

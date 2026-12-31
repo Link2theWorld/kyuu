@@ -175,6 +175,13 @@ func (e *Enforcer) applyLeg(ctx context.Context, leg string, rec core.Enforcemen
 	case LegHost:
 		return e.applyHost(ctx, rec, c, EnforceApply)
 	case LegEdge:
+		open, err := e.openActions(ctx)
+		if err != nil {
+			return nil, refusal{err}
+		}
+		if by := atEdge(open, rec, c, true); by != nil || rec.EdgeEnds {
+			return nil, heldBy(by)
+		}
 		action := c.Block.EdgeAction
 		if action == "" {
 			action = cloudflare.WAFActionBlock
@@ -185,6 +192,9 @@ func (e *Enforcer) applyLeg(ctx context.Context, leg string, rec core.Enforcemen
 		})
 		if err == nil && r.Metadata["status"] == "queued_for_approval" {
 			err = errors.New("edge rule was queued, not applied")
+		}
+		if errors.Is(err, cloudflare.ErrSourceListed) && len(rec.Channels) > 1 {
+			return nil, heldBy(atEdge(open, rec, c, false)) // nil: a person has put it there
 		}
 		if err != nil {
 			if !errors.As(err, new(*cloudflare.WAFWriteError)) {
@@ -310,7 +320,8 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 		}
 	}
 	if !trial || unsure == nil {
-		for i, leg := range rec.Channels {
+		legs := rec.Channels
+		for i, leg := range legs {
 			if receipts[leg+".driver"] != "" {
 				continue // done before a trial that begins again
 			}
@@ -323,6 +334,14 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 				}
 			}
 			meta, err := e.applyLeg(work, leg, *rec, c)
+			if held := (heldAtEdge{}); errors.As(err, &held) {
+				if ours, err := e.keep(ctx, rec, receipts, held.keep); !ours {
+					return EventFailed, err
+				} else if err != nil {
+					return EventUnconfirmed, err
+				}
+				continue
+			}
 			if err == nil {
 				if leg != LegHost || !trial {
 					maps.Copy(receipts, meta)
@@ -335,9 +354,9 @@ func (e *Enforcer) carryOut(ctx context.Context, rec *core.EnforcementRecord, c 
 				unsure = err
 				continue
 			}
-			gone := rec.Channels[i+1:]
+			gone := legs[i+1:]
 			if refused {
-				gone = rec.Channels[i:]
+				gone = legs[i:]
 			}
 			return giveUp(err, gone)
 		}

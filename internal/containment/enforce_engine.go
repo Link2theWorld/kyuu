@@ -159,6 +159,8 @@ type Enforcer struct {
 	unstored atomic.Pointer[string]
 	pause    time.Duration
 	growing  sync.Map // the keys of the lists that this process adds to at the moment
+	// edgeFailed is when this process last told of trouble at Cloudflare, by action. See edgeTrouble.
+	edgeFailed sync.Map
 }
 
 // EnforcementOutcome is the result of processing one candidate.
@@ -853,10 +855,12 @@ func (e *Enforcer) sameRules(a, b Candidate) bool {
 	return a.Validate() == nil && a.Kind == b.Kind && reflect.DeepEqual(e.hostRequest(none, a, EnforceApply), e.hostRequest(none, b, EnforceApply))
 }
 
-// covers reports whether the stored action puts the rules of next on the same channels.
+// covers reports whether the stored action puts the rules of next on the same channels. One in effect can have let go of its
+// source at Cloudflare since, see letGoAtEdge.
 func (e *Enforcer) covers(rec core.EnforcementRecord, next Candidate) bool {
 	old, err := DecodeCandidate(rec)
-	return err == nil && e.sameRules(old, next) && (next.Block == nil || !next.Block.Edge || old.Block.Edge)
+	return err == nil && e.sameRules(old, next) && (next.Block == nil || !next.Block.Edge ||
+		old.Block.Edge && (!rec.Open() || !e.edgeEnabled() || throughEdge(rec) && !rec.EdgeEnds))
 }
 
 // join returns next with the channels of a waiting request, and whether both are the same action.
@@ -1043,8 +1047,9 @@ func (e *Enforcer) Reject(ctx context.Context, idOrPrefix, actor, channel string
 const endedManual = "manual"
 
 // Rollback reverts an action now. Until max_ttl has passed, KYUU does not take the same action again by itself. reason is
-// core.EndedMistake when the action was wrong. The other blocks of the same client at Cloudflare end with it: any one of
-// them keeps it out of every website there.
+// core.EndedMistake when the action was wrong. When it keeps a client out at Cloudflare, also by the block of another action,
+// all of them let go of that client there: any one would keep it out of every website. On other servers they go on. The
+// error is about this one.
 func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor, reason string) (core.EnforcementRecord, error) {
 	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, idOrPrefix)
 	if err != nil {
@@ -1059,20 +1064,16 @@ func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor, reason strin
 		return e.rollbackWAF(ctx, rec, actor, why)
 	}
 	undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: actor, Why: why, QuietUntil: timePtr(e.now().Add(e.cfg.MaxTTL))}
-	errs := []error{e.end(ctx, &rec, undo, nil)}
 	source, err := core.ParseAddrOrPrefix(rec.Subject)
-	if rec.Kind != string(ActionBlockSource) || err != nil || !core.OneClient(source) {
-		return rec, errs[0]
+	if rec.Kind != string(ActionBlockSource) || err != nil || !core.OneClient(source) || !throughEdge(rec) {
+		return rec, e.end(ctx, &rec, undo, nil)
 	}
-	open, err := e.openActions(ctx)
-	errs = append(errs, err)
-	for _, r := range open {
-		p, err := core.ParseAddrOrPrefix(r.Subject)
-		if r.ID != rec.ID && r.Kind == rec.Kind && slices.Contains(r.Channels, LegEdge) && err == nil && core.OneClient(p) && p.Overlaps(source) {
-			errs = append(errs, e.end(ctx, &r, undo, nil))
-		}
+	others, unstored := e.letGoAtEdge(ctx, rec, source, undo)
+	err = e.end(ctx, &rec, undo, nil)
+	if rec.Undo == nil || !slices.Contains(rec.Channels, LegEdge) || slices.Contains(rec.Undo.Gone, LegEdge) {
+		e.finishAtEdge(ctx, others) // or Cloudflare gives no answer now
 	}
-	return rec, errors.Join(errs...)
+	return rec, errors.Join(err, unstored)
 }
 
 // On clears the runtime mode set by Off or SetMode and returns to the configured mode.

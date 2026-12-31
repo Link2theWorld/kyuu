@@ -806,8 +806,17 @@ func (d *serverDesk) leave(ctx context.Context, req dashboard.ServerRemoval) err
 	}
 	code := dashboard.CodeHasBlocks
 	i := slices.IndexFunc(checks, func(ck core.ServerCheck) bool { return ck.Server == req.ID })
-	if !locked && (i < 0 || checks[i].At.Before(checks[i].Tried)) {
-		code = dashboard.CodeBlocksStay
+	if !locked {
+		noAnswer, noFirewall := i < 0, false
+		if i >= 0 {
+			noAnswer, noFirewall = containment.CannotUndo(checks[i])
+		}
+		switch {
+		case noAnswer:
+			code = dashboard.CodeBlocksStay
+		case noFirewall:
+			code = dashboard.CodeNoFirewall
+		}
 	}
 	return &dashboard.CodedError{Code: code, Err: fmt.Errorf("app: KYUU still blocks something on %s", req.ID)}
 }
