@@ -138,7 +138,7 @@ func (s *Store) RepointLoginDecoys(ctx context.Context, server, address string) 
 }
 
 // CarryLoginDecoys writes what another database knows about decoys and about the servers with their logins over what s
-// knows. How far the logins were read, and which uses KYUU told about, stays: s has no event of the later ones.
+// knows. How far the logins were read stays: whatever CarryLoginUses did not bring is read and told again.
 func (s *Store) CarryLoginDecoys(ctx context.Context, decoys []core.LoginDecoy, traps map[string]core.IssuedTrap, watches []core.LoginWatch) error {
 	for _, d := range decoys {
 		trap := traps[d.TrapID]
@@ -166,6 +166,85 @@ ON CONFLICT(server) DO UPDATE SET login = excluded.login, key_file = excluded.ke
 		}
 	}
 	return nil
+}
+
+// CarryLoginUses takes the uses of the decoys that KYUU told about, with their events, from another database. named gives the
+// ID that a server of the other one has in s.
+func (s *Store) CarryLoginUses(ctx context.Context, from *Store, decoys []core.LoginDecoy, named func(string) string) error {
+	verified, err := from.VerifiedTrapEvents(ctx)
+	if err != nil {
+		return err
+	}
+	for _, d := range decoys {
+		events, err := from.ListTrapEvents(ctx, TrapEventFilter{TrapID: d.TrapID})
+		if err != nil || len(events) == 0 {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		known, err := s.ListTrapEvents(ctx, TrapEventFilter{TrapID: d.TrapID})
+		if err != nil {
+			return err
+		}
+		has := make(map[string]bool, len(known))
+		for _, ev := range known {
+			has[ev.ID] = true
+		}
+		told := make(map[string]bool, len(events))
+		for _, ev := range events {
+			told[ev.Headers[core.LoginSeenOnHeader]+" "+ev.SourceIP] = true
+			if has[ev.ID] {
+				continue
+			}
+			ev.Host, ev.SourceVerified = named(ev.Host), verified[ev.ID]
+			for _, h := range []string{core.LoginSeenOnHeader, core.LoginFromServerHeader} {
+				if ev.Headers[h] != "" {
+					ev.Headers[h] = named(ev.Headers[h])
+				}
+			}
+			if err := s.RecordTrapEvent(ctx, ev); err != nil {
+				return fmt.Errorf("store: carry login use: %w", err)
+			}
+		}
+		rows, err := from.loginUses(ctx, d.TrapID)
+		if err != nil {
+			return err
+		}
+		for _, u := range rows {
+			if !told[u.seenOn+" "+u.source] {
+				continue
+			}
+			if err := s.MarkLoginUse(ctx, d.TrapID, named(u.seenOn), u.source, u.last); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+type loginUse struct {
+	seenOn, source string
+	last           time.Time
+}
+
+func (s *Store) loginUses(ctx context.Context, trapID string) ([]loginUse, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT seen_on, source, last FROM login_uses WHERE trap_id = ?`, trapID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list login uses: %w", err)
+	}
+	defer rows.Close()
+	var out []loginUse
+	for rows.Next() {
+		var u loginUse
+		var last int64
+		if err := rows.Scan(&u.seenOn, &u.source, &last); err != nil {
+			return nil, err
+		}
+		u.last = time.Unix(last, 0)
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }
 
 // LoginWatches returns what is known about the logins of each server, by its ID.

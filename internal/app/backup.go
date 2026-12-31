@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -315,7 +316,7 @@ func (b *openedBackup) install(ctx context.Context, g GlobalOptions, cfg *core.C
 			}
 		}
 	}
-	if err := b.carryDecoys(ctx, g.nowUTC(), cfg, &restored); err != nil {
+	if err := b.carryPresent(ctx, g.nowUTC(), cfg, &restored); err != nil {
 		return "", nil, err
 	}
 
@@ -391,9 +392,9 @@ func (b *openedBackup) install(ctx context.Context, g GlobalOptions, cfg *core.C
 	}, nil
 }
 
-// carryDecoys has the backup know the decoys as they are now: a restore changes no file on a server, and somebody may still
-// use one that was placed since. What was used since is read again, because the backup has no record of it.
-func (b *openedBackup) carryDecoys(ctx context.Context, at time.Time, cfg, restored *core.Config) error {
+// carryPresent has the backup know what a restore does not change: which addresses KYUU blocked and what a person said about
+// them, and the decoys on the servers, with who used them.
+func (b *openedBackup) carryPresent(ctx context.Context, at time.Time, cfg, restored *core.Config) error {
 	if _, err := os.Stat(cfg.Storage.DBPath); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -402,6 +403,44 @@ func (b *openedBackup) carryDecoys(ctx context.Context, at time.Time, cfg, resto
 		return err
 	}
 	defer now.Close()
+	st, err := store.Open(filepath.Join(b.dir, filepath.FromSlash(backupDBName)))
+	if err != nil {
+		return err
+	}
+	ids := make(map[string]string)
+	for _, t := range cfg.Targets {
+		if i := slices.IndexFunc(restored.Targets, func(r core.TargetConfig) bool { return serverAddress(r) == serverAddress(t) }); i >= 0 {
+			ids[t.ID] = restored.Targets[i].ID
+		}
+	}
+	return errors.Join(b.carryDecisions(ctx, now, st, ids), carryDecoys(ctx, at, now, st, cfg, ids), st.Close())
+}
+
+// carryDecisions takes the blocks of addresses that changed since the backup. None is in effect at a restore. Without them,
+// KYUU would block again what a person let go of, and ask again what they answered.
+func (b *openedBackup) carryDecisions(ctx context.Context, now, st *store.Store, ids map[string]string) error {
+	for _, kind := range []containment.ActionKind{containment.ActionBlockSource, containment.ActionBlockSources} {
+		recs, err := now.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: string(kind)})
+		if err != nil {
+			return err
+		}
+		for _, rec := range recs {
+			if rec.UpdatedAt.Before(b.Made.Add(-time.Minute)) {
+				continue
+			}
+			if moved, ok := containment.Moved(rec, func(id string) string { return ids[id] }); ok {
+				if err := st.PutEnforcementRecord(ctx, moved); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// carryDecoys takes the decoys as they are now: a restore changes no file on a server, and somebody may still use one that was
+// placed since.
+func carryDecoys(ctx context.Context, at time.Time, now, st *store.Store, cfg *core.Config, ids map[string]string) error {
 	decoys, err := now.LoginDecoys(ctx)
 	if err != nil {
 		return err
@@ -410,13 +449,9 @@ func (b *openedBackup) carryDecoys(ctx context.Context, at time.Time, cfg, resto
 	if err != nil || len(decoys) == 0 && len(watches) == 0 {
 		return err
 	}
-
-	ids, named := make(map[string]string), make(map[string]string)
+	named := make(map[string]string)
 	for _, t := range cfg.Targets {
-		named[t.ID] = shownAddress(decoyAddress(t), t.SSHPort)
-		if i := slices.IndexFunc(restored.Targets, func(r core.TargetConfig) bool { return serverAddress(r) == serverAddress(t) }); i >= 0 {
-			ids[t.ID], named[t.ID] = restored.Targets[i].ID, restored.Targets[i].ID
-		}
+		named[t.ID] = firstNonEmpty(ids[t.ID], shownAddress(decoyAddress(t), t.SSHPort))
 	}
 	issued := make(map[string]core.IssuedTrap, len(decoys))
 	for i, d := range decoys {
@@ -439,11 +474,10 @@ func (b *openedBackup) carryDecoys(ctx context.Context, at time.Time, cfg, resto
 			known = append(known, w)
 		}
 	}
-	st, err := store.Open(filepath.Join(b.dir, filepath.FromSlash(backupDBName)))
-	if err != nil {
+	if err := st.CarryLoginDecoys(ctx, decoys, issued, known); err != nil {
 		return err
 	}
-	return errors.Join(st.CarryLoginDecoys(ctx, decoys, issued, known), st.Close())
+	return st.CarryLoginUses(ctx, now, decoys, func(id string) string { return firstNonEmpty(ids[id], id) })
 }
 
 // holdState marks the data of cfg as in use. kyuu serve holds it with others, and a restore holds it alone.

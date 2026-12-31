@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"math/big"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 // LoginBait is a file with a login for another server, where no such account exists.
@@ -97,14 +99,29 @@ type LoginUse struct {
 	// FromServer is the server that Source belongs to, or "".
 	FromServer string
 	At         time.Time
+	// Logged is At by the clock of the server. It tells the use apart when KYUU reads the same line again.
+	Logged time.Time
 }
 
 // LoginTried handles the use of a decoy that KYUU found in the login log of a server. The SSH server there wrote down where
 // the connection came from, so the source counts as verified.
 func (r *Receiver) LoginTried(ctx context.Context, trap core.IssuedTrap, use LoginUse) {
 	now := r.now()
+	if use.Logged.IsZero() {
+		use.Logged = use.At
+	}
+	id := "ev_" + core.ComputeFingerprint(trap.ID, use.Source, strconv.FormatInt(use.Logged.Unix(), 10))[:16]
+	if r.cfg.Store != nil {
+		known, _ := r.cfg.Store.ListTrapEvents(ctx, store.TrapEventFilter{TrapID: trap.ID})
+		if i := slices.IndexFunc(known, func(ev core.TrapTriggerEvent) bool { return ev.ID == id }); i >= 0 {
+			use.At = known[i].TriggeredAt
+			if at, err := time.Parse(time.RFC3339Nano, known[i].Headers[core.LoginNoticedHeader]); err == nil {
+				now = at // KYUU told about it before, and what a person decided since stands
+			}
+		}
+	}
 	ev := &core.TrapTriggerEvent{
-		ID:             newEventID(trap.TokenID, use.Source, now),
+		ID:             id,
 		TokenID:        trap.TokenID,
 		SourceIP:       use.Source,
 		SourceVerified: true,

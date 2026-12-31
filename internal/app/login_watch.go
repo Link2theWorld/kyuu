@@ -263,7 +263,7 @@ func (w *loginWatch) tell(ctx context.Context, t core.TargetConfig, use loginUse
 	if err != nil {
 		return err
 	}
-	w.receiver.LoginTried(ctx, *trap, traps.LoginUse{Source: use.Source, SeenOn: t.ID, FromServer: from, At: at})
+	w.receiver.LoginTried(ctx, *trap, traps.LoginUse{Source: use.Source, SeenOn: t.ID, FromServer: from, At: at, Logged: use.Last})
 	return w.st.MarkLoginUse(ctx, use.decoy.TrapID, t.ID, use.Source, use.Last)
 }
 
