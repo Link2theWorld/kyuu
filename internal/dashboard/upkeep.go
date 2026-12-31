@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -14,7 +15,7 @@ import (
 // quiet, and its backups.
 type UpkeepDesk interface {
 	UpkeepState() HomeUpkeep
-	// Choose keeps what the person decided about the daily questions. A nil field stays as it is.
+	// Choose keeps what the person decided about these questions. A nil field stays as it is.
 	Choose(ctx context.Context, choice UpkeepChoice) error
 	// CompareNow asks for the known holes in what the servers run, once more and before the day is over.
 	CompareNow() error
@@ -32,10 +33,14 @@ type UpkeepDesk interface {
 	DropOpened()
 }
 
-// UpkeepChoice is what the person allows KYUU to ask every day.
+// UpkeepChoice is what the person allows KYUU to ask, and how often.
 type UpkeepChoice struct {
 	Releases *bool `json:"releases"` // GitHub, for a newer version
 	Compare  *bool `json:"compare"`  // osv.dev, which gets the names and versions of what the servers run
+	// Minutes from one comparison to the next, of the programs that strangers reach and of all programs.
+	ExposedEvery *int  `json:"exposed_every"`
+	CompareEvery *int  `json:"compare_every"`
+	Unfixed      *bool `json:"unfixed"` // also report the worst holes that have no update yet
 }
 
 // PingRequest names the address of a monitoring service, which is a secret.
@@ -64,6 +69,10 @@ type HomeUpkeep struct {
 	Comparing     bool   `json:"comparing"`
 	ComparedAt    string `json:"compared_at"`
 	CompareFailed bool   `json:"compare_failed"`
+	CompareEvery  int    `json:"compare_every"` // minutes
+	ExposedAt     string `json:"exposed_at"`    // the last time for the programs that strangers reach
+	ExposedEvery  int    `json:"exposed_every"` // minutes
+	Unfixed       bool   `json:"unfixed"`       // the worst holes without an update are reported as well
 
 	Ping       bool   `json:"ping"` // a monitoring service hears from KYUU
 	PingAt     string `json:"ping_at"`
@@ -149,7 +158,7 @@ func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
 	case "choose":
 		var req UpkeepChoice
 		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
-			if err = note(map[string]string{"releases": choiceText(req.Releases), "compare": choiceText(req.Compare)}); err == nil {
+			if err = note(map[string]string{"releases": choiceText(req.Releases), "compare": choiceText(req.Compare), "exposed_every": minutesText(req.ExposedEvery), "compare_every": minutesText(req.CompareEvery), "unfixed": choiceText(req.Unfixed)}); err == nil {
 				err = desk.Choose(r.Context(), req)
 			}
 		}
@@ -202,6 +211,13 @@ func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
 }
 
 var errLedgerWrite = errors.New("dashboard: audit ledger write failed")
+
+func minutesText(n *int) string {
+	if n == nil {
+		return "unchanged"
+	}
+	return strconv.Itoa(*n)
+}
 
 func choiceText(b *bool) string {
 	switch {

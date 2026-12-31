@@ -23,7 +23,7 @@ import (
 
 const (
 	upkeepDay     = 24 * time.Hour
-	upkeepRetry   = time.Hour // after a daily question that got no answer
+	upkeepRetry   = time.Hour // after a question that got no answer
 	pingEvery     = 5 * time.Minute
 	backupWaits   = time.Hour // for the person to take it
 	pauseShows    = 7 * upkeepDay
@@ -71,8 +71,9 @@ type madeBackup struct {
 type upkeepNotes struct {
 	Release       *upkeep.Release         `json:"release,omitempty"`
 	CheckedAt     time.Time               `json:"checked_at,omitzero"`
-	Told          string                  `json:"told,omitempty"` // the version that the last message was about
-	ComparedAt    time.Time               `json:"compared_at,omitzero"`
+	Told          string                  `json:"told,omitempty"`       // the version that the last message was about
+	ComparedAt    time.Time               `json:"compared_at,omitzero"` // all programs
+	ExposedAt     time.Time               `json:"exposed_at,omitzero"`  // at least those that strangers reach
 	CompareFailed bool                    `json:"compare_failed,omitempty"`
 	Pause         *upkeep.Pause           `json:"pause,omitempty"`
 	BackupAt      time.Time               `json:"backup_at,omitzero"`
@@ -111,6 +112,9 @@ func (u *upkeeper) start(ctx context.Context, vault *security.Vault) {
 		}
 	}
 	u.notes = readUpkeepNotes(u.cfg)
+	if u.notes.ExposedAt.IsZero() { // of a version before 0.14
+		u.notes.ExposedAt = u.notes.ComparedAt
+	}
 	if r := u.notes.Release; r != nil && !upkeep.Newer(r.Version, u.g.Version) {
 		u.notes.Release = nil // this is it
 	}
@@ -239,20 +243,36 @@ func (u *upkeeper) checkRelease(ctx context.Context, now bool) error {
 	return nil
 }
 
-// compare looks up the known holes in what the servers run, once a day, and has the next audit use them.
+// compareDue says what compare has to look up now: all programs, only those that strangers reach, or nothing. The caller
+// holds mu.
+func (u *upkeeper) compareDue(at time.Time) (all, exposed bool) {
+	if u.choice.CompareAdvisories == nil || !*u.choice.CompareAdvisories || u.comparing {
+		return false, false
+	}
+	exposedPace, pace := u.choice.ComparePace()
+	if !u.compareSoon && at.Sub(u.compareTried) < min(upkeepRetry, exposedPace, pace) {
+		return false, false
+	}
+	all = u.compareSoon || at.Sub(u.notes.ComparedAt) >= pace
+	return all, !all && at.Sub(u.notes.ExposedAt) >= exposedPace
+}
+
+// compare looks up the known holes in what the servers run, as often as the owner chose, and has the next audit use them.
 func (u *upkeeper) compare(ctx context.Context) {
 	if u.audits == nil || u.audits.State().First || !hasAuditSources(u.cfg) {
 		return // nobody knows yet what the servers run
 	}
 	at := u.g.nowUTC()
 	u.mu.Lock()
-	allowed := u.choice.CompareAdvisories != nil && *u.choice.CompareAdvisories
-	due := allowed && !u.comparing && (u.compareSoon || at.Sub(u.notes.ComparedAt) >= upkeepDay && at.Sub(u.compareTried) >= upkeepRetry)
-	if due {
-		u.comparing, u.compareSoon, u.compareTried = true, false, at
+	all, exposed := u.compareDue(at)
+	if all || exposed {
+		u.comparing, u.compareTried = true, at
+		if all {
+			u.compareSoon = false
+		}
 	}
 	u.mu.Unlock()
-	if !due {
+	if !all && !exposed {
 		return
 	}
 	u.changed()
@@ -260,7 +280,7 @@ func (u *upkeeper) compare(ctx context.Context) {
 		g := u.g
 		g.Stdout = io.Discard
 		feeds := u.feeds
-		feeds.Inventory = true
+		feeds.Inventory, feeds.Exposed = all, exposed
 		rep, err := RunIntelSync(ctx, g, feeds)
 		failed := rep == nil || rep.FeedErrors["osv"] != ""
 		if ctx.Err() != nil {
@@ -273,11 +293,16 @@ func (u *upkeeper) compare(ctx context.Context) {
 		u.comparing = false
 		u.mu.Unlock()
 		u.note(func(n *upkeepNotes) {
-			if n.CompareFailed = failed; !failed {
+			if n.CompareFailed = failed; failed {
+				return
+			}
+			n.ExposedAt = at
+			if all {
 				n.ComparedAt = at
 			}
 		})
-		if !failed {
+		// The next audit follows soon anyway. News about a program that strangers reach does not wait for it.
+		if !failed && (all || rep.OSVNew > 0 || rep.KernelScores > 0 || !rep.KEVNotModified) {
 			u.audits.Request()
 		}
 	})
@@ -333,6 +358,14 @@ func (u *upkeeper) dropOldBackup() {
 	}
 }
 
+// paceText is a number of minutes as kyuu.yaml has it: 6h, or 90m.
+func paceText(minutes int) string {
+	if minutes%60 == 0 {
+		return fmt.Sprintf("%dh", minutes/60)
+	}
+	return fmt.Sprintf("%dm", minutes)
+}
+
 func timeText(t time.Time) string {
 	if t.IsZero() {
 		return ""
@@ -346,10 +379,12 @@ func (u *upkeeper) UpkeepState() dashboard.HomeUpkeep {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	n := u.notes
+	exposedPace, pace := u.choice.ComparePace()
 	out := dashboard.HomeUpkeep{
 		Version:  u.g.Version,
 		Releases: u.choice.CheckReleases, CheckedAt: timeText(n.CheckedAt),
 		Compare: u.choice.CompareAdvisories, Comparing: u.comparing, ComparedAt: timeText(n.ComparedAt), CompareFailed: n.CompareFailed,
+		CompareEvery: int(pace.Minutes()), ExposedAt: timeText(n.ExposedAt), ExposedEvery: int(exposedPace.Minutes()), Unfixed: u.choice.ReportUnfixed,
 		Ping: u.ping != "", PingAt: timeText(u.pinged), PingFailed: u.pingFailed,
 		BackupAt: timeText(n.BackupAt),
 	}
@@ -377,7 +412,19 @@ func (u *upkeeper) UpkeepState() dashboard.HomeUpkeep {
 	return out
 }
 
-// change writes the section of kyuu.yaml. serve goes on: nothing that it audits is different.
+// config returns cfg with what the owner chose since serve began. u is nil when nobody can choose.
+func (u *upkeeper) config(cfg *core.Config) *core.Config {
+	if u == nil {
+		return cfg
+	}
+	now := *cfg
+	u.mu.Lock()
+	now.Upkeep = u.choice
+	u.mu.Unlock()
+	return &now
+}
+
+// change writes the section of kyuu.yaml. serve goes on, and its next audit gets the choice from config.
 func (u *upkeeper) change(edit func(*core.Config) error) error {
 	u.desk.mu.Lock()
 	defer u.desk.mu.Unlock()
@@ -401,15 +448,34 @@ func (u *upkeeper) change(edit func(*core.Config) error) error {
 
 // Choose implements dashboard.UpkeepDesk.
 func (u *upkeeper) Choose(_ context.Context, choice dashboard.UpkeepChoice) error {
-	return u.change(func(cfg *core.Config) error {
+	err := u.change(func(cfg *core.Config) error {
 		if choice.Releases != nil {
 			cfg.Upkeep.CheckReleases = choice.Releases
 		}
 		if choice.Compare != nil {
 			cfg.Upkeep.CompareAdvisories = choice.Compare
 		}
+		if choice.CompareEvery != nil {
+			cfg.Upkeep.CompareEvery = paceText(*choice.CompareEvery)
+		}
+		if choice.ExposedEvery != nil {
+			cfg.Upkeep.CompareExposedEvery = paceText(*choice.ExposedEvery)
+		}
+		if choice.Unfixed != nil {
+			cfg.Upkeep.ReportUnfixed = *choice.Unfixed
+		}
 		return nil
 	})
+	if err != nil || choice.Unfixed == nil {
+		return err
+	}
+	if *choice.Unfixed {
+		return u.CompareNow() // KYUU has not looked for those in the kernels yet
+	}
+	if u.audits != nil {
+		u.audits.Request()
+	}
+	return nil
 }
 
 // CompareNow implements dashboard.UpkeepDesk.

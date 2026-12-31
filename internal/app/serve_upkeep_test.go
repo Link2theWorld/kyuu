@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
@@ -176,5 +177,43 @@ func TestUpkeepAsksOnlyWhenItMay(t *testing.T) {
 	}
 	if strings.Contains(s.out.String(), "a-secret-path") {
 		t.Error("the output shows the address of the monitoring service")
+	}
+}
+
+// Programs that strangers reach have a pace of their own.
+func TestComparePaces(t *testing.T) {
+	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) time.Time { return at.Add(-d) }
+	for name, tc := range map[string]struct {
+		off            bool
+		exposed, every string
+		exposedAt      time.Time
+		comparedAt     time.Time
+		tried          time.Time
+		now            bool // somebody pressed the button
+		want           string
+	}{
+		"off":                         {off: true, want: ""},
+		"never compared":              {want: "all"},
+		"once a day, an hour later":   {exposedAt: ago(time.Hour), comparedAt: ago(time.Hour), tried: ago(time.Hour), want: ""},
+		"once a day, a day later":     {exposedAt: ago(24 * time.Hour), comparedAt: ago(24 * time.Hour), tried: ago(24 * time.Hour), want: "all"},
+		"hourly for the exposed":      {exposed: "1h", exposedAt: ago(time.Hour), comparedAt: ago(5 * time.Hour), tried: ago(time.Hour), want: "exposed"},
+		"and all of them on time":     {exposed: "1h", every: "6h", exposedAt: ago(time.Hour), comparedAt: ago(6 * time.Hour), tried: ago(time.Hour), want: "all"},
+		"no answer a minute ago":      {exposed: "1h", exposedAt: ago(3 * time.Hour), comparedAt: ago(30 * time.Hour), tried: ago(time.Minute), want: ""},
+		"the button does not wait":    {exposedAt: ago(time.Minute), comparedAt: ago(time.Minute), tried: ago(time.Minute), now: true, want: "all"},
+		"all of them more often even": {exposed: "24h", every: "1h", exposedAt: ago(time.Hour), comparedAt: ago(time.Hour), tried: ago(time.Hour), want: "all"},
+	} {
+		on := !tc.off
+		u := &upkeeper{compareSoon: tc.now, compareTried: tc.tried, notes: upkeepNotes{ComparedAt: tc.comparedAt, ExposedAt: tc.exposedAt},
+			choice: core.UpkeepConfig{CompareAdvisories: &on, CompareExposedEvery: tc.exposed, CompareEvery: tc.every}}
+		got := ""
+		if all, exposed := u.compareDue(at); all {
+			got = "all"
+		} else if exposed {
+			got = "exposed"
+		}
+		if got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
 	}
 }

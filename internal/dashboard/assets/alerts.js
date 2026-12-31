@@ -14,6 +14,7 @@ const DO = {
   restart: ['重启这个服务', 'Restart the service', '서비스 재시작', 'サービスを再起動'],
   upTo: ['升级到 {v}', 'Upgrade to {v}', '{v}(으)로 업그레이드', '{v} に更新'],
   wait: ['等修好的版本', 'Wait for a fixed version', '수정 버전 기다리기', '修正版を待つ'],
+  shut: ['补丁没出，先关 {port} 端口', 'No update yet, close port {port}', '업데이트가 나올 때까지 {port} 포트 닫기', '修正版が出るまでポート {port} を閉じる'],
   local: ['改为仅本机可连', 'Allow local access only', '로컬 접속만 허용', 'ローカル接続のみ許可'],
   inside: ['改为仅内网可用', 'Allow private network only', '내부망에서만 허용', '内部ネットワークのみ許可'],
   keys: ['改为只用钥匙登录', 'Allow key login only', '키 로그인만 허용', '鍵でのログインのみ許可'],
@@ -249,7 +250,12 @@ export function alertCopy(a, i, t) {
   const vars = { ...a.vars };
   if (vars.p?.startsWith('p:')) vars.p = t(vars.p);
   const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? FALLBACK[k]?.[i] ?? '');
-  const act = rule[1] === 'upTo' && !vars.v ? 'wait' : rule[1];
+  let act = rule[1];
+  if (act === 'upTo' && !vars.v) {
+    const shut = a.before?.find((n) => n.code === 'close_until_fixed');
+    act = shut ? 'shut' : 'wait';
+    vars.port ??= shut?.args.port;
+  }
   const title = fill(rule[0][i]);
   // An account name at the start keeps its own case.
   const named = vars[rule[0][i].match(/^\{(\w+)\}/)?.[1]];

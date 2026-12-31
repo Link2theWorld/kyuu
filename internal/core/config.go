@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -252,12 +253,47 @@ type Config struct {
 	Upkeep       UpkeepConfig       `json:"upkeep,omitzero" yaml:"upkeep,omitempty"`
 }
 
-// UpkeepConfig is about KYUU itself. The first two ask other computers for something every day. Nil means that nobody has
-// chosen yet, and then KYUU does not ask.
+// UpkeepConfig is about KYUU itself. The first two ask other computers for something, every day unless the owner chose
+// another pace. Nil means that nobody has chosen yet, and then KYUU does not ask.
 type UpkeepConfig struct {
-	CheckReleases     *bool  `json:"check_releases,omitempty" yaml:"check_releases,omitempty"`         // github.com, for a newer version
-	CompareAdvisories *bool  `json:"compare_advisories,omitempty" yaml:"compare_advisories,omitempty"` // osv.dev, which gets the names and versions of the programs
-	PingURLVaultRef   string `json:"ping_url_vault_ref,omitempty" yaml:"ping_url_vault_ref,omitempty"` // a monitoring service that tells when KYUU goes quiet
+	CheckReleases     *bool `json:"check_releases,omitempty" yaml:"check_releases,omitempty"`         // github.com, for a newer version
+	CompareAdvisories *bool `json:"compare_advisories,omitempty" yaml:"compare_advisories,omitempty"` // osv.dev, which gets the names and versions of the programs
+	// How often it asks osv.dev about the programs that strangers reach, and about all programs. Empty for once a day.
+	CompareExposedEvery string `json:"compare_exposed_every,omitempty" yaml:"compare_exposed_every,omitempty"`
+	CompareEvery        string `json:"compare_every,omitempty" yaml:"compare_every,omitempty"`
+	// ReportUnfixed also reports the worst holes that have no update yet, where others can reach them.
+	ReportUnfixed   bool   `json:"report_unfixed,omitempty" yaml:"report_unfixed,omitempty"`
+	PingURLVaultRef string `json:"ping_url_vault_ref,omitempty" yaml:"ping_url_vault_ref,omitempty"` // a monitoring service that tells when KYUU goes quiet
+}
+
+const (
+	comparePace    = 24 * time.Hour
+	minComparePace = 15 * time.Minute // osv.dev is free for everybody
+	maxComparePace = 7 * 24 * time.Hour
+)
+
+// ComparePace returns how often KYUU looks up the holes in the programs that strangers reach, and in all programs.
+func (u UpkeepConfig) ComparePace() (exposed, all time.Duration) {
+	pace := func(text string) time.Duration {
+		d, err := time.ParseDuration(text)
+		if err != nil {
+			return comparePace
+		}
+		return min(max(d, minComparePace), maxComparePace)
+	}
+	return pace(u.CompareExposedEvery), pace(u.CompareEvery)
+}
+
+func (u UpkeepConfig) validate() error {
+	for name, text := range map[string]string{"compare_exposed_every": u.CompareExposedEvery, "compare_every": u.CompareEvery} {
+		if text == "" {
+			continue
+		}
+		if d, err := time.ParseDuration(text); err != nil || d < minComparePace || d > maxComparePace {
+			return fmt.Errorf("core: upkeep.%s %q is not a time from 15m to 168h", name, text)
+		}
+	}
+	return nil
 }
 
 // TrapsConfig configures optional Module 5 decoy value kinds, external decoy routes, and the protocol listener.
@@ -884,6 +920,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.Abuse.Validate(); err != nil {
+		return err
+	}
+	if err := c.Upkeep.validate(); err != nil {
 		return err
 	}
 	if err := c.Tarpit.FakeConsole.Validate(); err != nil {

@@ -144,7 +144,7 @@ func evaluateHostPackages(ruleID string, db *IntelDB, eval core.EvalContext, wan
 	for _, p := range installedPrograms(eval) {
 		var affected []installedPackage
 		for _, pkg := range p.packages {
-			if pkg.holes = db.reportable(pkg.Package); len(pkg.holes) > 0 {
+			if pkg.holes = db.reportable(pkg.Package, p.unfixed(db, eval, pkg)); len(pkg.holes) > 0 {
 				affected = append(affected, pkg)
 			}
 		}
@@ -170,10 +170,10 @@ func evaluateHostPackages(ruleID string, db *IntelDB, eval core.EvalContext, wan
 }
 
 // reportable returns the holes in p that an update ends, and those that attackers use. The others wait for a fixed
-// version: nobody can end them.
-func (db *IntelDB) reportable(p Package) []core.VulnIntel {
+// version: nobody can end them, and only those count that also names. It can be nil.
+func (db *IntelDB) reportable(p Package, also func(core.VulnIntel) bool) []core.VulnIntel {
 	return slices.DeleteFunc(db.MatchPackage(p), func(v core.VulnIntel) bool {
-		return v.FixedVersion == "" && !v.KEV && !IsMalicious(v) || slices.Contains(p.Patched, holeID(v))
+		return v.FixedVersion == "" && !v.KEV && !IsMalicious(v) && (also == nil || !also(v)) || slices.Contains(p.Patched, holeID(v))
 	})
 }
 
@@ -309,15 +309,29 @@ func (p *program) mostExposed(pkgs []installedPackage, eval core.EvalContext) (b
 }
 
 func (p *program) finding(ruleID string, db *IntelDB, eval core.EvalContext, affected []installedPackage, pkg installedPackage, holes []core.VulnIntel, reach core.Reachability, sock *SocketMatch) core.Finding {
-	vuln, ids := db.Summarize(pkg.Package, holes)
+	wayTo := func(core.VulnIntel) (at core.Reachability, unsure bool) { return reach, false }
+	if p.kernel != nil {
+		wayTo = p.waysToKernel(db, eval, reach)
+	}
+	means := func(v core.VulnIntel) core.RiskLevel {
+		at, unsure := wayTo(v)
+		s := ClassifyNdaySeverity(v, at)
+		if v.FixedVersion == "" && !at.IsPublic() && s.Weight() > core.RiskMedium.Weight() {
+			s = core.RiskMedium // there is nothing to do but wait
+		}
+		// Nobody knows whether the program uses the part of a library that has the hole. An update would settle it.
+		unsure = unsure || v.FixedVersion == "" && sock != nil && sock.LoadedBy != ""
+		if unsure && !v.KEV && s.Weight() > core.RiskMedium.Weight() {
+			s = core.RiskMedium
+		}
+		return s
+	}
+	vuln, ids := db.Summarize(pkg.Package, holes, means)
+	reach, _ = wayTo(vuln)
 	open := openHoles(holes)
 	severity := core.RiskLow
 	for _, v := range holes {
-		s := ClassifyNdaySeverity(v, reach)
-		if v.FixedVersion == "" && !reach.IsPublic() && s.Weight() > core.RiskMedium.Weight() {
-			s = core.RiskMedium // there is nothing to do but wait
-		}
-		if s.Weight() > severity.Weight() {
+		if s := means(v); s.Weight() > severity.Weight() {
 			severity = s
 		}
 	}
@@ -351,6 +365,9 @@ func (p *program) finding(ruleID string, db *IntelDB, eval core.EvalContext, aff
 	}
 	if len(open) > 0 {
 		ev["open_holes"] = open
+	}
+	if vuln.FixedVersion == "" && !vuln.Published.IsZero() {
+		ev["published"] = vuln.Published.Format(time.DateOnly)
 	}
 	if held := p.held(); len(held) > 0 {
 		ev["held"] = held
@@ -504,14 +521,14 @@ const maxHolesListed = 50
 // DependencyHoles returns the worst hole of a dependency with the version that ends its holes, the IDs of all holes,
 // and those of the holes that stay. For a version that an attacker published, nothing else counts.
 func (db *IntelDB) DependencyHoles(pkg Package) (worst core.VulnIntel, ids, open []string) {
-	holes := db.reportable(pkg)
+	holes := db.reportable(pkg, nil)
 	if malicious := slices.DeleteFunc(slices.Clone(holes), func(v core.VulnIntel) bool { return !IsMalicious(v) }); len(malicious) > 0 {
 		holes = malicious
 	}
 	if len(holes) == 0 {
 		return worst, nil, nil
 	}
-	worst, ids = db.Summarize(pkg, holes)
+	worst, ids = db.Summarize(pkg, holes, nil)
 	return worst, ids, openHoles(holes)
 }
 

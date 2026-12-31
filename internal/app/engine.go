@@ -348,7 +348,10 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if err := round.compare(ctx, st, allFacts, scanNow); err != nil {
 		return nil, err
 	}
-	reconciled, err := st.UpsertRunFindings(ctx, ranked, store.Run{Kind: store.RunAudit, Version: g.versionString(), Time: scanNow, Keep: round.keepUnseen})
+	reconciled, err := st.UpsertRunFindings(ctx, ranked, store.Run{
+		Kind: store.RunAudit, Version: g.versionString(), Time: scanNow, Keep: round.keepUnseen,
+		Dropped: func(f core.Finding) bool { return nday.Dropped(f, &effCfg, scanNow) },
+	})
 	if err != nil {
 		return nil, err
 	}

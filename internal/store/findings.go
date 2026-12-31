@@ -168,6 +168,9 @@ func (s *Store) UpsertRunFindings(ctx context.Context, observed []core.Finding, 
 				f.ExpiresAt = nil
 			case core.StatusNotified:
 				f.Status = core.StatusNotified
+				if worse(f, prev) && anotherHole(f, prev) || fixCame(f, prev) {
+					f.Status = core.StatusNew
+				}
 				f.ExpiresAt = nil
 			case core.StatusTicketed:
 				f.Status = core.StatusTicketed
@@ -178,7 +181,7 @@ func (s *Store) UpsertRunFindings(ctx context.Context, observed []core.Finding, 
 			case core.StatusAccepted, core.StatusAllowlisted:
 				// Unexpired suppression (expired ones were reopened in Step 1). The row keeps the severity that was
 				// accepted, so that a finding that only comes back to it stays accepted.
-				if worse(f, prev) {
+				if worse(f, prev) || fixCame(f, prev) {
 					f.Status = core.StatusNew
 					f.ExpiresAt = nil
 					break
@@ -208,7 +211,7 @@ func (s *Store) UpsertRunFindings(ctx context.Context, observed []core.Finding, 
 			continue
 		}
 		switch {
-		case run.outdated(seenBy[fp]): // nobody fixed it
+		case run.outdated(seenBy[fp]) || active && run.Dropped != nil && run.Dropped(prev): // nobody fixed it
 			_, err = tx.ExecContext(ctx, `DELETE FROM findings WHERE fingerprint = ?`, fp)
 		case !active:
 			continue

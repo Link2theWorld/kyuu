@@ -66,6 +66,8 @@ type Run struct {
 	// Keep reports that this run cannot tell whether an unseen finding is fixed. seen is when a run of its kind
 	// saw it last, or zero when none did yet.
 	Keep func(f core.Finding, seen time.Time) bool
+	// Dropped reports that this run did not look for an unseen finding any more, so that nobody fixed it. It can be nil.
+	Dropped func(core.Finding) bool
 }
 
 // Gap is a part of a target that the runs of one kind have not read since a time. Since is zero for a part that
@@ -298,6 +300,35 @@ func merged(old []core.Finding) core.Finding {
 // worse reports whether a finding got worse since it was accepted as was.
 func worse(f, was core.Finding) bool {
 	return f.Severity.Weight() > was.Severity.Weight() || f.IsKEV() && !was.IsKEV()
+}
+
+// anotherHole reports whether something new is known about the holes in a program, which stay one finding until its update.
+// A finding that only changes with what the audit could read is not news.
+func anotherHole(f, was core.Finding) bool {
+	return f.Vuln != nil && was.Vuln != nil && (f.Vuln.ID != was.Vuln.ID || f.Vuln.CVE != was.Vuln.CVE || f.Vuln.KEV != was.Vuln.KEV || f.Vuln.CVSS != was.Vuln.CVSS)
+}
+
+// fixCame reports whether there is an update now for a hole that had none.
+func fixCame(f, was core.Finding) bool {
+	holes, open := texts(f.Evidence["holes"]), texts(f.Evidence["open_holes"])
+	return slices.ContainsFunc(texts(was.Evidence["open_holes"]), func(id string) bool { return slices.Contains(holes, id) && !slices.Contains(open, id) })
+}
+
+// texts reads a list from evidence, which can come from the database.
+func texts(v any) []string {
+	switch list := v.(type) {
+	case []string:
+		return list
+	case []any:
+		var out []string
+		for _, x := range list {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // Uncovered returns the targets of the last SetUncovered: their facts are of servers that no source reads any more.
