@@ -363,6 +363,7 @@ func (u *upkeeper) Digests(ctx context.Context) (out dashboard.DigestView, err e
 	since, now, f, err := u.preview(ctx)
 	if err != nil {
 		return out, err
+	f.Stale = f.Stale || u.auditLate(now)
 	}
 	choice, _ := u.digestChoice()
 	l, clock := wording.Of(choice.Language), upkeep.LocalZone()
