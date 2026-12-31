@@ -728,7 +728,9 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		}
 	}
 	if rec.Status == core.EnforcementPending {
-		rec.Channels, rec.ExpiresAt = legs, timePtr(now.Add(e.cfg.ApprovalTTL))
+		if rec.Channels, rec.ExpiresAt = legs, timePtr(now.Add(e.cfg.ApprovalTTL)); !c.Expiring() {
+			rec.RuleTTL = 0
+		}
 	}
 	tell := true
 	if w.waiting != nil {
@@ -1009,9 +1011,9 @@ func (e *Enforcer) approve(ctx context.Context, rec core.EnforcementRecord, acto
 		ttl = min(rec.RuleTTL, e.cfg.MaxTTL)
 	}
 	if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) {
-		r.Status, r.Actor, r.Channels, r.Error, r.ExpiresAt, r.RuleTTL, r.Trial, r.Auto = core.EnforcementApplying, actor, legs, "", nil, ttl, nil, false
+		r.Status, r.Actor, r.Channels, r.Error, r.ExpiresAt, r.RuleTTL, r.Trial, r.Auto = core.EnforcementApplying, actor, legs, "", nil, 0, nil, false
 		if c.Expiring() {
-			r.ExpiresAt = timePtr(now.Add(ttl))
+			r.ExpiresAt, r.RuleTTL = timePtr(now.Add(ttl)), ttl
 		}
 	}); err != nil {
 		return rec, notPending(err)
@@ -1360,6 +1362,11 @@ func NoticeOf(event string, recs ...core.EnforcementRecord) core.EnforcementNoti
 		}
 		if r.Joint != "" {
 			ns[i].Question = r.Question()
+		}
+		if r.TargetID != "" && slices.Contains(r.Channels, LegEdge) && !slices.Contains(r.Channels, LegHost) {
+			if ns[i].AtEdge = true; r.Kind == string(ActionBlockSource) && event != core.NoticeUndone { // whoever goes to the server itself still gets in
+				ns[i].Unable = []string{r.TargetID}
+			}
 		}
 		if list := r.Listed(); r.Kind == string(ActionBlockSources) && len(list) > 0 {
 			ns[i].Subject, ns[i].Subjects, ns[i].Count = list[0], list[:min(len(list), core.MaxNoticeSubjects)], len(list)

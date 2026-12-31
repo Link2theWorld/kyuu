@@ -78,6 +78,7 @@ const T = {
   // An address that is blocked on several servers: what is different on one of them
   'o:host': ['{host} 上封不了，KYUU 在那里只能看', 'Not on {host}: KYUU can only look there', '{host}에서는 차단 불가: KYUU가 보기만 할 수 있음', '{host} ではブロック不可：KYUU は見るだけです'],
   'o:no_channel': ['{host} 上封不了', 'KYUU cannot block on {host}', '{host}에서는 차단할 수 없음', '{host} ではブロックできません'],
+  'o:past': ['只拦经过 Cloudflare 的访问，直接连 {host} 的不拦', 'Only what comes through Cloudflare is blocked, not connections to {host} itself', 'Cloudflare를 거치는 접속만 차단하고, {host}에 직접 연결하는 접속은 차단하지 않음', 'Cloudflare 経由のアクセスだけをブロックし、{host} への直接の接続はブロックしません'],
   'o:failed': ['{host} 上没封成：{why}', 'Not blocked on {host}: {why}', '{host}에서 차단하지 못함: {why}', '{host} でブロックできず：{why}'],
 
   // An attack from many addresses
@@ -228,10 +229,15 @@ export const unsettled = (a) => a.state === 'undoing' || a.state === 'unsure';
 // The servers that the title of a card names, and a line about each of the others that the same question is about.
 const LIVE = ['active', 'applying'];
 const alike = (a) => (s) => (a.status === 'pending' ? s.status === 'pending' && !s.blocked === !a.approve_blocked : LIVE.includes(a.status) ? LIVE.includes(s.status) && (s.state || '') === (a.state || '') : s.status === a.status);
-export const places = (a) => (a.servers ? a.servers.filter(alike(a)) : [{ id: a.target_id, edge: a.channel?.includes('edge') }]);
-export const elsewhere = (t, a, { reason, ended }) => (a.servers || []).filter((s) => !alike(a)(s)).map((s) => {
+const single = (a, by = a.channel ? a.channel.split(',') : ['host']) => ({ id: a.target_id, status: a.status, state: a.state, blocked: a.approve_blocked, edge: a.target_id === 'edge' || by.includes('edge'), host: a.target_id !== 'edge' && by.includes('host') });
+const places = (a) => (a.servers ? a.servers.filter(alike(a)) : [single(a)]);
+export const placeNames = (a) => [...new Set(places(a).flatMap((s) => [s.host && nameOf(s.id), s.edge && 'Cloudflare']))].filter(Boolean).join(' + ') || nameOf(a.target_id);
+// Where only Cloudflare blocks, whoever goes to the server itself still gets in.
+const pastEdge = (a, s) => a.kind === 'block_source' && !a.decoy && s.id !== 'edge' && s.edge && !s.host && !s.blocked && (s.status === 'pending' || LIVE.includes(s.status));
+export const elsewhere = (t, a, { reason, ended }) => (a.servers || [single(a)]).filter((s) => a.servers && !alike(a)(s) || pastEdge(a, s)).map((s) => {
   const host = s.id === 'edge' ? 'Cloudflare' : nameOf(s.id);
   const line = (text) => ({ id: s.id, text });
+  if (alike(a)(s)) return { ...line(say(t, 'o:past', { host })), looks: true };
   if (s.blocked) return { ...line(T[`o:${s.blocked}`] ? say(t, `o:${s.blocked}`, { host }) : reason(s.blocked, { target_id: s.id })), looks: s.blocked === 'host' };
   if (s.status === 'failed') return line(WHOLE.includes(s.failure) ? failure(t, s.failure, s.id) : say(t, 'o:failed', { host, why: failure(t, s.failure, s.id) }));
   return line(join([host, s.status === 'pending' ? t('sAsk') : LIVE.includes(s.status) ? join([s.state ? say(t, s.state) : t('blocked'), unsettled(s) && s.failure && failure(t, s.failure, s.id)]) : ended(s)]));

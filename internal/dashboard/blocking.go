@@ -81,6 +81,7 @@ type HomeAllowed struct {
 type ActionServer struct {
 	ID      string `json:"id"` // or "edge"
 	Edge    bool   `json:"edge,omitempty"`
+	Host    bool   `json:"host,omitempty"` // the firewall of the server is among what blocks it
 	Status  string `json:"status"`
 	State   string `json:"state,omitempty"`
 	Failure string `json:"failure,omitempty"`
@@ -108,7 +109,8 @@ func joinActions(recs []core.EnforcementRecord, views []EnforcementActionView, b
 		var classes [3][]int
 		for k, i := range all {
 			r, v := recs[i], &views[i]
-			servers[k] = ActionServer{ID: v.TargetID, Edge: v.TargetID == "edge" || slices.Contains(r.Channels, "edge"), Status: v.Status, State: v.State, Failure: v.Failure, Ended: v.Ended, Blocked: v.ApproveBlocked}
+			servers[k] = ActionServer{ID: v.TargetID, Edge: v.TargetID == "edge" || slices.Contains(r.Channels, "edge"),
+				Host: v.TargetID != "edge" && (len(r.Channels) == 0 || slices.Contains(r.Channels, "host")), Status: v.Status, State: v.State, Failure: v.Failure, Ended: v.Ended, Blocked: v.ApproveBlocked}
 			class := 2
 			switch {
 			case r.Status == core.EnforcementPending:

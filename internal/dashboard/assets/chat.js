@@ -1,5 +1,5 @@
 // Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
-import { addresses, askCode, because, cost, elsewhere, ending, held, lines, places, requests, unsettled } from './blocking.js';
+import { addresses, askCode, because, cost, elsewhere, ending, held, lines, placeNames, requests, unsettled } from './blocking.js';
 import { guardButton } from './guard.js';
 import { html, putEach, renew } from './html.js';
 import { COPY_KEYS, nameOf } from './i18n.js';
@@ -217,8 +217,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const x = a.kind === 'restrict_service_port' || a.kind === 'rate_limit_port' ? port || a.subject : a.subject;
     if (a.decoy) return t('acDecoy', { x });
     if (a.kind === 'waf_rule' && !x) return t('acWafAny');
-    const on = [...new Set(places(a).flatMap((s) => [s.id !== 'edge' && nameOf(s.id), (s.id === 'edge' || s.edge) && 'Cloudflare']))].filter(Boolean).join(' + ');
-    return key ? t(key, { host: a.target_id, x, on, n: a.count }) : a.subject || a.kind;
+    return key ? t(key, { host: a.target_id, x, on: placeNames(a), n: a.count }) : a.subject || a.kind;
   }
   const verb = (a, v, label, cls) => html`<button class="${cls}" data-verb="${v}" data-id="${a.id}">${t(label)}</button>`;
   const over = (a) => ending(t, a) || t(ENDED[a.status] || 'xFailed');

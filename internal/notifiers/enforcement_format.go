@@ -33,7 +33,7 @@ func noticeMark(event string) string {
 var portNumber = regexp.MustCompile(`[:/](\d+)`)
 
 func enforcementTitle(l wording.Lang, n *core.EnforcementNotice) string {
-	on := n.TargetID
+	on := n.Place()
 	if len(n.Servers) > 1 {
 		on = l.List(n.Servers)
 	}

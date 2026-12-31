@@ -599,6 +599,15 @@ type EnforcementNotice struct {
 	AttackOn string   `json:"-"`
 	Servers  []string `json:"servers,omitempty"`
 	Unable   []string `json:"unable,omitempty"`
+	AtEdge   bool     `json:"-"` // Cloudflare blocks it, and the server does not
+}
+
+// Place is where the action is.
+func (n EnforcementNotice) Place() string {
+	if n.AtEdge {
+		return "Cloudflare"
+	}
+	return n.TargetID
 }
 
 // MaxNoticeSubjects is how many a notice names.
@@ -658,9 +667,9 @@ func joinServers(ns []EnforcementNotice) []EnforcementNotice {
 		}
 		one := &out[i]
 		if len(one.Servers) == 0 {
-			one.Servers = addServers(nil, one.TargetID)
+			one.Servers = addServers(nil, one.Place())
 		}
-		one.Servers = addServers(one.Servers, append(slices.Clone(n.Servers), n.TargetID)...)
+		one.Servers = addServers(one.Servers, append(slices.Clone(n.Servers), n.Place())...)
 		one.Unable = addServers(one.Unable, n.Unable...)
 		if n.Attack == "" && one.Attack != "" { // this one waits for a reason of its own
 			one.Attack, one.Owner, one.Reason = "", n.Owner, n.Reason
