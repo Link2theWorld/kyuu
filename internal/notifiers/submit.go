@@ -10,25 +10,36 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/abuse"
 )
 
-// submit hands msg to the mail server at address, which is host:port.
+// submit hands msg to the mail server at address, which is host:port. The error is abuse.ErrUnsure when the server took msg
+// and said nothing any more.
 func (n *EmailNotifier) submit(ctx context.Context, address, pass string, msg []byte) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
 	}
-	send := n.SendMail
-	if send == nil {
-		// smtp.SendMail does not speak TLS from the start, as port 465 wants, and waits without an end. Neither of the two
-		// gives a password to another computer without encryption.
-		if pass != "" && !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, host) {
-			m := abuse.Mailer{From: mail.Address{Address: n.From}, Server: address, User: n.SMTPUser, Password: pass}
-			return m.Submit(ctx, n.To, msg)
+	if n.SendMail != nil {
+		var auth smtp.Auth
+		if pass != "" {
+			auth = smtp.PlainAuth("", n.SMTPUser, pass, host)
 		}
-		send = smtp.SendMail
+		return n.SendMail(address, auth, n.From, n.To, msg)
 	}
-	var auth smtp.Auth
-	if pass != "" {
-		auth = smtp.PlainAuth("", n.SMTPUser, pass, host)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	m := abuse.Mailer{From: mail.Address{Address: n.From}, Server: address, User: n.SMTPUser, Password: pass, Dial: hangUpWith(ctx)}
+	if pass == "" || slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, host) {
+		return m.Relay(ctx, n.To, msg)
 	}
-	return send(address, auth, n.From, n.To, msg)
+	return m.Submit(ctx, n.To, msg)
+}
+
+// hangUpWith dials connections that end with ctx: a mail server that does not answer must not keep KYUU from ending.
+func hangUpWith(ctx context.Context) func(context.Context, string, string) (net.Conn, error) {
+	return func(dialing context.Context, network, address string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(dialing, network, address)
+		if err == nil {
+			context.AfterFunc(ctx, func() { _ = conn.Close() })
+		}
+		return conn, err
+	}
 }

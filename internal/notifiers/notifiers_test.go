@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/abuse"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
@@ -517,6 +519,37 @@ func TestEmailResendAndRealMockSMTP(t *testing.T) {
 	}
 	if subject, body := readMail(t, getReceived()); !strings.HasPrefix(subject, "[RECON] KYUU recon digest") || !strings.Contains(body, "Total hits: 42") {
 		t.Fatalf("unexpected real SMTP message:\n%s", getReceived())
+	}
+}
+
+// A mail server took the letter and says nothing any more. It may have arrived, and KYUU can end.
+func TestMailWithoutAnAnswer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, "220 localhost\r\n")
+		for lines := bufio.NewScanner(conn); lines.Scan(); {
+			switch line := lines.Text(); {
+			case line == "DATA":
+				_, _ = io.WriteString(conn, "354 go\r\n")
+			case line == ".":
+				cancel()
+			case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "MAIL"), strings.HasPrefix(line, "RCPT"):
+				_, _ = io.WriteString(conn, "250 ok\r\n")
+			}
+		}
+	}()
+	n := &EmailNotifier{Provider: "smtp", Endpoint: ln.Addr().String(), From: "kyuu@example.com", To: []string{"owner@example.com"}}
+	if err := n.Notify(ctx, core.NotificationEvent{Kind: core.NotifyDigest, Digest: &core.DigestNotice{Language: "en", Title: "Summary"}}); !errors.Is(err, abuse.ErrUnsure) {
+		t.Errorf("Notify = %v", err)
 	}
 }
 
