@@ -489,20 +489,8 @@ func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, min
 		out.Fields = append(out.Fields, RenderedField{Name: fmt.Sprintf("%s  %s", item.Label, item.Title), Value: fieldVal})
 	}
 
-	remaining := report.RemainingCount
-	if remaining <= 0 && len(report.Findings) > len(pushed) {
-		totalActionable := 0
-		for _, f := range report.Findings {
-			if isCountableFinding(f) {
-				totalActionable++
-			}
-		}
-		if totalActionable > len(pushed) {
-			remaining = totalActionable - len(pushed)
-		}
-	}
-	if remaining > 0 {
-		remLine := fmt.Sprintf("+%d", remaining)
+	if report.RemainingCount > 0 {
+		remLine := fmt.Sprintf("+%d", report.RemainingCount)
 		lines = append(lines, remLine)
 		out.Footer = remLine
 	}
