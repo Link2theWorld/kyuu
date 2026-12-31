@@ -587,6 +587,12 @@ func (c *dashboardChat) IntrusionSteps() map[string]dashboard.IntrusionProgress 
 	return out
 }
 
+// handled reports whether all response steps are done since alert.
+func (c *dashboardChat) handled(alert core.IntrusionAlert) bool {
+	_, _, id, ok := dashboard.DecoyUse(alert.Event, alert.Trap)
+	return ok && !slices.Contains(c.IntrusionSteps()[id].Steps(alert.Event.TriggeredAt), false)
+}
+
 // SetIntrusionStep marks one response step. What was done to a server or against an address counts for every attack of
 // the incident on that server or from that address.
 func (c *dashboardChat) SetIntrusionStep(ctx context.Context, id string, step int, done bool, _ string) error {

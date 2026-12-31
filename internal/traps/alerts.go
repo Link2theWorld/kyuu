@@ -14,6 +14,7 @@ import (
 const (
 	alertTimeout = 2 * time.Minute  // for one try
 	unsentAfter  = 20 * time.Minute // longer than all alertRetries take: whoever sent the alert has given up or ended
+	lateAfter    = time.Hour
 )
 
 // alertRetries is how long a channel that did not take an alert rests before each further try.
@@ -98,6 +99,10 @@ func (r *Receiver) SendUnsent(ctx context.Context) {
 		return // the next round comes soon
 	}
 	for _, alert := range alerts {
+		if r.cfg.Handled != nil && r.cfg.Handled(alert) {
+			_ = r.cfg.Store.DropAlert(ctx, decoyOf(alert.Event), core.ClientKey(alert.Event.SourceIP))
+			continue
+		}
 		use, to := alert.Event, r.channels(alert)
 		use.TriggeredAt = now
 		if len(to) == 0 || !r.repeats.alert(use) {
@@ -112,7 +117,8 @@ func (r *Receiver) SendUnsent(ctx context.Context) {
 }
 
 func (r *Receiver) message(alert *core.IntrusionAlert) core.NotificationEvent {
-	return core.NotificationEvent{Kind: core.NotifyIntrusionAlert, MinimalDetail: r.cfg.MinimalDetail, Intrusion: alert}
+	late := r.now().Sub(alert.Event.TriggeredAt) >= lateAfter
+	return core.NotificationEvent{Kind: core.NotifyIntrusionAlert, MinimalDetail: r.cfg.MinimalDetail, Intrusion: alert, Late: late}
 }
 
 // channels returns the Notifiers that want to know of alert.

@@ -21,7 +21,7 @@ function draw() {
     ? html`<form class="card">${mark(44)}<h1>${t('signInTitle')}</h1>
       <label>${t('token')}<input id="token" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required aria-describedby="why"></label>
       <p class="bad" id="why" role="alert">${failed ? t(...failed) : ''}</p><button class="btn">${t('signInGo')}</button></form>`
-    : html`<section class="card">${mark(44)}<h1>${t('onlyHere')}</h1><p class="muted">${t('needsToken')}</p></section>`);
+    : html`<section class="card">${mark(44)}<h1>${t('onlyHere')}</h1><p class="muted">${t('needsToken')}</p>${document.body.dataset.signIn === 'shell' && html`<p class="muted">${t('tunnelShell')}</p>`}</section>`);
   if (asks) $('token').value = typed;
 }
 function say(...why) {

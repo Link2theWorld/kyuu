@@ -76,7 +76,7 @@ func (n *WebhookNotifier) Notify(ctx context.Context, ev core.NotificationEvent)
 	}
 	body := bytes.TrimRight(buf.Bytes(), "\n")
 	hdrs := map[string]string{"Content-Type": "application/json", "X-Kyuu-Signature": SignWebhookPayload(hmacKey, body)}
-	return postRaw(ctx, n.Client, "webhook", targetURL, hdrs, body)
+	return unlessTaken(postRaw(ctx, n.Client, "webhook", targetURL, hdrs, body))
 }
 
 func (n *WebhookNotifier) resolveEndpointAndHMAC() (string, string, error) {

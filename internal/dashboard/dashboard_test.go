@@ -685,6 +685,31 @@ func TestSigningIn(t *testing.T) {
 	if tried > 1100 {
 		t.Errorf("made-up addresses behind a proxy: %d guesses", tried)
 	}
+	// One stranger who goes on after a thousand addresses, or behind a proxy that names nobody, does not keep the owner out.
+	now = now.Add(time.Minute)
+	for stranger, owner := range map[string]string{"198.51.100.7": "203.0.113.9", "unknown": "unknown"} {
+		refused := 0
+		for i := range 600 {
+			now = now.Add(100 * time.Millisecond)
+			signIn(fmt.Sprint("more", i), stranger)
+			if signIn(token, owner).StatusCode != http.StatusOK {
+				refused++
+			}
+		}
+		if refused > 0 {
+			t.Errorf("a stranger at %q keeps the owner out %d times of 600", stranger, refused)
+		}
+	}
+	tried = 0
+	for i := range 6000 {
+		now = now.Add(10 * time.Millisecond)
+		if signIn(fmt.Sprint("fast", i), "unknown").StatusCode != http.StatusTooManyRequests {
+			tried++
+		}
+	}
+	if tried < 900 || tried > 1100 {
+		t.Errorf("visitors that nobody tells apart: %d guesses in a minute", tried)
+	}
 	now = now.Add(16 * time.Minute)
 	for i := range 50 {
 		signIn(fmt.Sprint("slip", i), "")

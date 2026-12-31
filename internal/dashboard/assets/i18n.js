@@ -353,6 +353,7 @@ const T = {
   proxyHost: ['前面的反向代理没有把 Host 原样传过来，登录不了。', 'The reverse proxy in front does not pass on the Host header, so signing in fails.', '앞단의 리버스 프록시가 Host 헤더를 그대로 전달하지 않아 로그인할 수 없습니다.', '手前のリバースプロキシが Host ヘッダーをそのまま渡していないため、ログインできません。'],
   onlyHere: ['请在运行 KYUU 的电脑上打开', 'Open this on the computer that runs KYUU', 'KYUU를 실행하는 컴퓨터에서 여세요', 'KYUU を動かしているパソコンで開いてください'],
   needsToken: ['要从别处打开，先设访问令牌。', 'To open it from elsewhere, set an access token first.', '다른 곳에서 열려면 먼저 액세스 토큰을 설정하세요.', 'ほかの場所から開くには、先にアクセストークンを設定します。'],
+  tunnelShell: ['用 ssh 隧道连的，要换一个能登录系统的账号。', 'Through an ssh tunnel, use an account that can log in to the system.', 'ssh 터널로 연결했다면, 시스템에 로그인할 수 있는 계정을 쓰세요.', 'ssh トンネルでつなぐときは、システムにログインできるアカウントを使ってください。'],
   cfToken: ['Cloudflare 不认这个令牌。', 'Cloudflare did not accept this token.', 'Cloudflare가 이 토큰을 거부했습니다.', 'Cloudflare がこのトークンを受け付けませんでした。'],
   cfWriteToken: ['这个只读令牌也能修改规则。请用只有读取权限的令牌。', 'This read token can also edit rules. Use a read-only token.', '이 읽기 토큰은 규칙도 수정할 수 있습니다. 읽기 전용 토큰을 사용하세요.', 'この読み取りトークンは規則の変更もできます。読み取り専用のトークンを使ってください。'],
   cfSameToken: ['拦截令牌不能和只读令牌相同。', 'The blocking token must differ from the read token.', '차단 토큰은 읽기 토큰과 달라야 합니다.', 'ブロック用トークンは読み取りトークンと別にしてください。'],

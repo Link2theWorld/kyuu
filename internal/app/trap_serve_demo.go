@@ -1110,12 +1110,14 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 	}
 
+	handled := func(core.IntrusionAlert) bool { return false }
 	receiver, err := traps.NewReceiver(traps.ReceiverConfig{
 		Store:         st,
 		Registry:      reg,
 		Notifiers:     append(slices.Clip(reg.Notifiers()), own),
 		Explain:       (&intrusionExplainer{explainer: explainer, renderer: renderer, out: writeOut, nowFn: g.Now, ending: ctx.Done()}).explain,
 		OnNotSent:     notSent,
+		Handled:       func(alert core.IntrusionAlert) bool { return handled(alert) },
 		MinimalDetail: cfg.Notifiers.MinimalDetail,
 		HMACSecret:    hmacSecret,
 		Now:           g.Now,
@@ -1301,6 +1303,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			}
 			defer dashChat.Close()
 			chat = dashChat
+			handled = dashChat.handled
 			abuseSvc.writer = func() AbuseWriter {
 				ai, _, err := dashChat.lead("")
 				dashChat.dropSession("")

@@ -17,6 +17,8 @@ import (
 type phone struct {
 	mu     sync.Mutex
 	broken bool
+	tried  int
+	late   int
 	got    []string // addresses
 }
 
@@ -24,6 +26,10 @@ func (p *phone) ID() string { return "phone" }
 func (p *phone) Notify(_ context.Context, ev core.NotificationEvent) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.tried++
+	if ev.Late {
+		p.late++
+	}
 	if p.broken {
 		return errors.New("no answer")
 	}
@@ -116,5 +122,57 @@ func TestAnAlertGetsThroughOnce(t *testing.T) {
 		time.Sleep(time.Hour)
 		rec.SendUnsent(t.Context())
 		expect("an hour later", one)
+	})
+}
+
+// A channel can take each message and answer with an error. It gets few of them, and an outage of a night costs no more than
+// half as long again. What the owner has dealt with meanwhile is no news.
+func TestAnAlertIsNotSentForEver(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kyuu.db")
+	synctest.Test(t, func(t *testing.T) {
+		st, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		p, handled := &phone{broken: true}, false
+		rec, err := NewReceiver(ReceiverConfig{Store: st, Notifiers: []core.Notifier{p}, Handled: func(core.IntrusionAlert) bool { return handled }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		trap := core.IssuedTrap{ID: "env", TokenID: "tok", Tier: core.TrapTierInternal, Host: "web-1", Active: true}
+		use := func(ip string) {
+			now := time.Now()
+			rec.routeEvent(t.Context(), &trap, &core.TrapTriggerEvent{ID: newEventID("tok", ip, now), SourceIP: ip, TriggeredAt: now}, now, eventContext{})
+		}
+		pass := func(d time.Duration) {
+			for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(5 * time.Minute) {
+				rec.SendUnsent(t.Context())
+			}
+			synctest.Wait()
+		}
+		use("203.0.113.1")
+		pass(8 * 24 * time.Hour)
+		if p.tried < 15 || p.tried > 25 || p.late == 0 || p.late == p.tried {
+			t.Errorf("%d messages about one intrusion in a week, %d of them with the time", p.tried, p.late)
+		}
+
+		use("203.0.113.2")
+		pass(8 * time.Hour)
+		p.set(false)
+		pass(4 * time.Hour)
+		if got := p.take(); !slices.Equal(got, []string{"203.0.113.2"}) {
+			t.Errorf("after a night without a channel: %q", got)
+		}
+
+		p.set(true)
+		use("203.0.113.3")
+		pass(time.Hour)
+		p.set(false)
+		handled = true
+		pass(24 * time.Hour)
+		if got := p.take(); len(got) > 0 {
+			t.Errorf("the owner has dealt with it: %q", got)
+		}
 	})
 }

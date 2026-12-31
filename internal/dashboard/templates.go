@@ -10,7 +10,7 @@ type shellData struct {
 	AccentStyle string
 	Open        string // alert to open, from /findings/{id}
 	Missing     string // "page" or "alert" when the URL matches nothing
-	SignIn      string // "token", or "none" when no token is set
+	SignIn      string // "token", or "none" when no token is set, or "shell" when an account that can log in would do
 }
 
 var shellTemplate = template.Must(template.New("shell").Parse(`<!DOCTYPE html>

@@ -326,7 +326,7 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 
 	switch kind {
 	case core.NotifyIntrusionAlert:
-		formatIntrusion(&out, ev.Intrusion, minimal, labelFn)
+		formatIntrusion(&out, ev.Intrusion, minimal, ev.Late, labelFn)
 	case core.NotifyReconDigest:
 		formatRecon(&out, ev.Recon, minimal, labelFn)
 	case core.NotifyEnforcement:
@@ -508,7 +508,18 @@ func vulnID(f core.Finding) string {
 	return CleanCopy(core.SanitizeUntrustedText(firstNonEmpty(f.Vuln.CVE, f.Vuln.ID), 40))
 }
 
-func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, minimal bool, labelFn RiskLabelFunc) {
+func usedAt(l wording.Lang, alert *core.IntrusionAlert) string {
+	ts := alert.Event.TriggeredAt
+	if ts.IsZero() {
+		ts = alert.CreatedAt
+	}
+	if ts.IsZero() {
+		return l.Say("unknown", nil)
+	}
+	return ts.UTC().Format(time.RFC3339)
+}
+
+func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, minimal, late bool, labelFn RiskLabelFunc) {
 	l := out.Lang
 	if minimal || alert == nil {
 		out.Title = l.Say("intrusion", nil)
@@ -520,21 +531,17 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 			forbidden = []string{alert.Trap.Host, alert.Event.Host, alert.Event.SourceIP, alert.Trap.Location}
 		}
 		formatCount(out, countLine, "kyuu show "+safeOpaqueID(rawID, "intrusion", forbidden...))
+		if late && alert != nil { // or it reads as if it happened just now
+			when := RenderedField{Name: l.Say("time", nil), Value: usedAt(l, alert), Inline: true}
+			out.Fields = append(out.Fields, when)
+			out.PlainText += "\n" + l.Label(when.Name, when.Value)
+		}
 		return
 	}
 
 	unknown := l.Say("unknown", nil)
 	host := CleanCopy(firstNonEmpty(alert.Trap.Host, alert.Event.Host, unknown))
 	out.Title = l.DecoyUsed(CleanCopy(DefangURLsInText(alert.Title)), host)
-
-	ts := alert.Event.TriggeredAt
-	if ts.IsZero() {
-		ts = alert.CreatedAt
-	}
-	timeVal := unknown
-	if !ts.IsZero() {
-		timeVal = ts.UTC().Format(time.RFC3339)
-	}
 
 	decoyParts := []string{}
 	if alert.Trap.PluginID != "" {
@@ -573,7 +580,7 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 	))
 
 	out.Fields = []RenderedField{
-		{Name: l.Say("time", nil), Value: timeVal, Inline: true},
+		{Name: l.Say("time", nil), Value: usedAt(l, alert), Inline: true},
 		{Name: l.Say("host", nil), Value: host, Inline: true},
 		{Name: l.Say("decoy", nil), Value: decoyVal},
 		{Name: l.Say("sourceIP", nil), Value: srcIP, Inline: true},
