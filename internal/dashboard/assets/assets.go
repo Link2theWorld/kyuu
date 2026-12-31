@@ -4,5 +4,5 @@ package assets
 
 import "embed"
 
-//go:embed *.css *.js *.png providers/*.png providers/*.svg levels/*.css levels/*.js
+//go:embed *.css *.js *.png providers/*.png providers/*.svg levels/*.css levels/*.js levels/art/*.webp
 var FS embed.FS

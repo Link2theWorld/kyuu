@@ -148,7 +148,7 @@ const T = {
   auditAgain: ['再体检一次', 'Check again', '다시 점검', 'もう一度点検'],
   auditing: ['正在体检', 'Checking', '점검 중', '点検中'],
   levels: ['闯关', 'Levels', '스테이지', 'ステージ'],
-  levelsSub: ['守住三台服务器，顺便学会 KYUU', 'Defend three servers and learn KYUU on the way', '서버 세 대를 지키며 KYUU를 배웁니다', 'サーバー 3 台を守りながら KYUU を覚えます'],
+  levelsSub: ['今晚有贼要来，看图选答案守住小镇', 'A thief comes tonight. Pick answers and guard the town', '오늘 밤 도둑이 옵니다. 답을 골라 마을을 지키세요', '今夜、泥棒が来ます。答えを選んで町を守りましょう'],
   play: ['开始闯关', 'Start playing', '시작하기', 'はじめる'],
   connect: ['接入你的服务器', 'Connect your server', '내 서버 연결하기', '自分のサーバーを接続'],
   connectSub: ['拿到第一份真实体检报告', 'Get your first real checkup report', '첫 번째 실제 점검 결과를 받습니다', '最初の本物の点検結果を受け取ります'],
