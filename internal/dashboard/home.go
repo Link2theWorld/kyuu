@@ -112,7 +112,7 @@ type HomeRecord struct {
 // HomeAudits is the state of the audits that this process runs.
 type HomeAudits struct {
 	Running bool   `json:"running"` // one was asked for on the page and has not ended
-	Last    string `json:"last"`    // when the last one with results began; it did not read what an alert with an older Seen is about
+	Last    string `json:"last"`    // when the last one with results began, or empty; it did not read what an alert with an older Seen is about
 }
 
 // HomeCommands are KYUU commands for a terminal in the directory where this process was started.
@@ -404,7 +404,18 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 		Engines:  []ChatEngine{},
 	}
 	if s.cfg.Audits != nil {
-		out.Audits = &HomeAudits{Running: audits.Requested, Last: formatTimestampUTC(audits.Last, time.Time{})}
+		out.Audits = &HomeAudits{Running: audits.Requested}
+		last := audits.Last
+		if last.IsZero() && audit == "" { // the results are of a KYUU that ran before this one
+			for _, at := range lastRead {
+				if at.After(last) && !at.After(now) { // the clock of a server can be ahead
+					last = at
+				}
+			}
+		}
+		if !last.IsZero() {
+			out.Audits.Last = last.UTC().Format(time.RFC3339)
+		}
 	}
 
 	zt := s.buildZeroTrustView(facts, findings, now)

@@ -21,7 +21,7 @@ const T = {
 };
 const say = (t, key, v) => fill(T[key][t.at], v);
 const MAX_HOSTS = 8;
-const MANY_ALERTS = 20; // a list with more can be searched
+const MANY_ALERTS = 20; // a list with more can be searched; the box stays while there is something in it
 const FEW = 3; // servers with the same alert that each have a card of their own
 // What an alert is about, by the beginning of its rule.
 const SIGNS = [
@@ -67,7 +67,7 @@ function past(k, part) {
   const { t, d, ui } = k;
   const list = pastOf(d, part);
   const found = list.filter((a) => matches(ui.find, words(k, a)));
-  return html`<div class="grid">${tabs(k, part)}${list.length > MANY_ALERTS ? findBox(t, ui.find) : ''}<section class="card c12">${found.length ? html`<ul class="rows">${found.map((a) => PAST[part](k, a))}</ul>` : html`<div class="empty">${t('notFound')}</div>`}</section></div>`;
+  return html`<div class="grid">${tabs(k, part)}${list.length > MANY_ALERTS || ui.find ? findBox(t, ui.find) : ''}<section class="card c12">${found.length ? html`<ul class="rows">${found.map((a) => PAST[part](k, a))}</ul>` : html`<div class="empty">${t('notFound')}</div>`}</section></div>`;
 }
 function ignored(k, a) {
   const { t, copy } = k;
@@ -99,7 +99,7 @@ function all(k, lost) {
     const n = countBy(items);
     return html`<button class="stackrow" data-host="${host}" aria-pressed="${ui.host === host}"><span title="${nameOf(host)}">${nameOf(host)}</span><div class="stack" data-w="${(items.length / hosts[0][1].length) * 100}">${urgencies.filter((u) => n[u]).map((u) => html`<i class="${u}" data-grow="${n[u]}" data-tip="${`${nameOf(host)}\n${t(u)} ${n[u]}`}"></i>`)}</div><b class="num">${items.length}</b></button>`;
   });
-  return html`<div class="grid">${notice}${every.length > MANY_ALERTS || d.servers.length > MANY ? findBox(t, ui.find) : ''}<div class="facts-grid three c12">${urgencies.map(level)}</div>
+  return html`<div class="grid">${notice}${every.length > MANY_ALERTS || d.servers.length > MANY || ui.find ? findBox(t, ui.find) : ''}<div class="facts-grid three c12">${urgencies.map(level)}</div>
     <section class="card ${hosts.length > 1 ? 'c8' : 'c12'}">${list.length ? html`<ul class="rows">${list.map((r) => alertRow(k, r))}</ul>` : html`<div class="empty">${t('notFound')}</div>`}</section>
     ${hosts.length > 1 ? html`<section class="card c4 by-host">${k.head('assets', t('byServer'))}${bars}</section>` : ''}</div>`;
 }

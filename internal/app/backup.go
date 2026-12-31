@@ -392,6 +392,9 @@ func holdState(cfg *core.Config, alone bool) (release func(), err error) {
 		return nil, err
 	}
 	release, err = security.Hold(filepath.Join(upkeepDir(cfg), "in-use.lock"), alone)
+	if _, unopened := errors.AsType[*fs.PathError](err); unopened {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errServeRuns
 	}

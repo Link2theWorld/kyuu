@@ -41,8 +41,16 @@ func Open(dbPath string) (*Store, error) {
 	if trimmed == "" {
 		return nil, errors.New("store: database path cannot be empty")
 	}
-
 	isMemory := trimmed == ":memory:" || strings.Contains(trimmed, "mode=memory")
+	s, err := open(trimmed, isMemory)
+	if err != nil && !isMemory {
+		name, _, _ := strings.Cut(strings.TrimPrefix(trimmed, "file:"), "?")
+		err = OnFullDisk(name, err)
+	}
+	return s, err
+}
+
+func open(trimmed string, isMemory bool) (*Store, error) {
 	if !isMemory && !strings.HasPrefix(trimmed, "file:") {
 		if err := os.MkdirAll(filepath.Dir(trimmed), 0o700); err != nil {
 			return nil, fmt.Errorf("store: mkdir %s: %w", filepath.Dir(trimmed), err)
@@ -143,8 +151,7 @@ func (s *Store) configurePragmas(isMemory bool) error {
 
 func isBusy(err error) bool {
 	const sqliteBusy = 5
-	var coded interface{ Code() int }
-	return errors.As(err, &coded) && coded.Code()&0xff == sqliteBusy
+	return isCode(err, sqliteBusy)
 }
 
 type migration struct {

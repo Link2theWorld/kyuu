@@ -776,8 +776,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 
 	release, err := holdState(cfg, false)
-	if err != nil {
+	if errors.Is(err, errServeRuns) {
 		return errors.New("app: a backup is being restored into this data")
+	}
+	if err != nil {
+		return store.OnFullDisk(upkeepDir(cfg), err)
 	}
 	defer release()
 	st, err := store.Open(cfg.Storage.DBPath)
@@ -1126,7 +1129,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 
 	// The decoy inference service shares the receiver too. Its captures expire also after it is turned off.
-	if err := purgeInferenceCaptures(ctx, cfg, st, g.nowUTC()); err != nil {
+	if err := purgeInferenceCaptures(ctx, cfg, st, g.nowUTC()); err != nil && !store.Passing(err) {
 		return err
 	}
 	inferenceAddr := cfg.Traps.InferenceDecoy.ServeAddr()
@@ -1765,7 +1768,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			shutdownAll()
 			return sErr
 		case <-auditTicker.C:
-			audits.start()
+			if keeper == nil || keeper.woke.mayAudit(g.nowUTC()) {
+				audits.start()
+			}
 		case <-cfTicker.C:
 			if cfRefresh != nil {
 				cfWG.Go(func() { cfRefresh.refresh(auditCtx, false) })
