@@ -37,8 +37,8 @@ KYUU_NOTARY_PROFILE=kyuu-release \
 After the release is published, at its tag:
 
 ```sh
-./desktop/macos/release.sh v0.13.1            # makes and checks dist/KYUU-0.13.1-mac.dmg
-./desktop/macos/release.sh v0.13.1 --upload   # and adds it to the release
+./desktop/macos/release.sh v0.14.0            # makes and checks dist/KYUU-0.14.0-mac.dmg
+./desktop/macos/release.sh v0.14.0 --upload   # and adds it to the release
 ```
 
 The app then holds the `kyuu` programs of that release, checked against its `SHA256SUMS`. The certificate stays on the Mac of the maintainer; no build server has it.
