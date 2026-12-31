@@ -837,6 +837,7 @@ document.addEventListener('kyuupicture', refresh);
 document.addEventListener('kyuusaved', () => settings.saved().catch(console.warn)); // the Mac app has put a backup where the person wants it
 // Going up shows the page where the person left it.
 const tops = new Map();
+const ALERT_LISTS = /^alerts(\/(ignored|fixed))?$/; // each has a search of its own
 addEventListener('hashchange', () => {
   if (onShow === undefined) { frame(); return; } // start draws this address once there is data
   const from = onShow;
@@ -846,6 +847,7 @@ addEventListener('hashchange', () => {
   ui.missing = '';
   hideTrouble();
   if (from.split('/')[0] !== to.split('/')[0]) ui.find = ui.only = ui.host = '';
+  if (ALERT_LISTS.test(from) && ALERT_LISTS.test(to)) ui.find = '';
   zoom(from, to, () => {
     render();
     toTitle();

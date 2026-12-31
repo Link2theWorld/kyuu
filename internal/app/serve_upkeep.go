@@ -48,6 +48,7 @@ type upkeeper struct {
 	feeds   IntelSyncOptions // other places to ask, for the tests
 
 	alive *upkeep.Alive
+	woke  wakeUps
 	wake  chan struct{}
 	wg    sync.WaitGroup
 
@@ -134,18 +135,15 @@ func (u *upkeeper) start(ctx context.Context, vault *security.Vault) {
 		u.paused(ctx, pause)
 		minute := time.NewTicker(time.Minute)
 		defer minute.Stop()
-		var woke wakeUps
 		for {
-			if u.alive != nil {
-				now := u.g.nowUTC()
-				pause, err := u.alive.Beat(now)
-				if err != nil {
-					u.failed(err)
-				}
-				u.paused(ctx, pause)
-				if u.audits != nil && woke.settled(now, pause, func() bool { return serverAnswers(ctx, u.cfg.Targets) }) {
-					u.audits.refresh() // its ticker slept too
-				}
+			now := u.g.nowUTC()
+			pause, err := u.alive.Beat(now)
+			if err != nil {
+				u.failed(err)
+			}
+			u.paused(ctx, pause)
+			if u.woke.settled(now, pause, func() bool { return serverAnswers(ctx, u.cfg.Targets) }) {
+				u.audits.refresh() // its ticker slept too
 			}
 			u.sendPing(ctx)
 			u.checkRelease(ctx, false)
@@ -164,25 +162,53 @@ func (u *upkeeper) start(ctx context.Context, vault *security.Vault) {
 // wakeUps tells a computer that is in use again from one that wakes for some seconds in its sleep, or that has no network
 // yet. An audit at such a time reads nothing and reports every server as lost.
 type wakeUps struct {
-	at time.Time // the last one, until it is dealt with
+	mu   sync.Mutex
+	beat time.Time // the last one
+	at   time.Time // of the last wake-up, until it is dealt with
+	owed bool      // an audit follows then
 }
 
 const (
+	wakeGap     = 2 * time.Minute  // between two beats: the computer slept, if only for a short time
 	wakeSettles = 50 * time.Second // less than a beat
 	wakeGivesUp = 5 * time.Minute  // servers that do not answer by then are news
 )
 
-// settled is called at every beat, and is true once after each sleep. online reports whether a server can be reached.
+// settled is called at every beat, and is true when an audit that waited for the end of a sleep can begin. online reports
+// whether a server can be reached.
 func (w *wakeUps) settled(now time.Time, p *upkeep.Pause, online func() bool) bool {
 	now = now.Round(0)
+	w.mu.Lock()
 	if p != nil && p.Why == upkeep.Slept {
+		w.at, w.owed = now, true
+	} else if w.slept(now) || now.Before(w.at) { // or the clock went back
 		w.at = now
 	}
-	if w.at.IsZero() || now.Sub(w.at) < wakeSettles || now.Sub(w.at) < wakeGivesUp && !online() {
+	w.beat = now
+	at := w.at
+	w.mu.Unlock()
+	if at.IsZero() || now.Sub(at) < wakeSettles || now.Sub(at) < wakeGivesUp && !online() {
 		return false
 	}
-	w.at = time.Time{}
-	return true
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	owed := w.owed
+	w.at, w.owed = time.Time{}, false
+	return owed
+}
+
+func (w *wakeUps) slept(now time.Time) bool { return !w.beat.IsZero() && now.Sub(w.beat) >= wakeGap }
+
+// mayAudit reports whether an audit that nobody asked for can begin now. If not, settled is true for it soon.
+func (w *wakeUps) mayAudit(now time.Time) bool {
+	now = now.Round(0)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.at.IsZero() && w.slept(now) {
+		w.at = now
+	}
+	w.owed = w.owed || !w.at.IsZero()
+	return w.at.IsZero()
 }
 
 // serverAnswers reports whether one of the first servers takes a connection. Without a server to call there is nothing to wait for.
@@ -215,9 +241,7 @@ func serverAnswers(ctx context.Context, targets []core.TargetConfig) bool {
 // stop waits for the work to end, after its ctx is done.
 func (u *upkeeper) stop() {
 	u.wg.Wait()
-	if u.alive != nil {
-		_ = u.alive.Stop(u.g.nowUTC())
-	}
+	_ = u.alive.Stop(u.g.nowUTC())
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.backup != nil {
@@ -362,7 +386,7 @@ func (u *upkeeper) compare(ctx context.Context) {
 			}
 		})
 		// The next audit follows soon anyway. News about a program that strangers reach does not wait for it.
-		if !failed && (all || rep.OSVNew > 0 || rep.KernelScores > 0 || !rep.KEVNotModified) {
+		if !failed && (all || rep.OSVNew > 0 || rep.KernelScores > 0 || !rep.KEVNotModified) && u.woke.mayAudit(u.g.nowUTC()) {
 			u.audits.Request()
 		}
 	})

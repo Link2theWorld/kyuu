@@ -162,7 +162,7 @@ func New(ctx context.Context, cfg Config) (*Service, error) {
 			return nil, err
 		}
 	}
-	if _, err := captures.Purge(ctx, s.now(), s.decoy.RetentionDays); err != nil {
+	if _, err := captures.Purge(ctx, s.now(), s.decoy.RetentionDays); err != nil && !store.Passing(err) { // the next one is in an hour
 		return nil, err
 	}
 	return s, nil

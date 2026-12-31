@@ -189,6 +189,19 @@ func TestHomeTellsWhatTheLastAuditRead(t *testing.T) {
 	if home.Audits == nil || home.Audits.Running || home.Audits.Last != fixedNow.Add(-time.Hour).UTC().Format(time.RFC3339) {
 		t.Fatalf("audits = %+v", home.Audits)
 	}
+	// Before the first one ends, the page has what an earlier KYUU read, and no time where nobody knows it.
+	audits.state = dashboard.AuditState{First: true}
+	if home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }, Audits: audits}); home.Audits.Last != "" {
+		t.Errorf("last = %q without a reading", home.Audits.Last)
+	}
+	read := core.NewFact("ssh", "host-01", "host.meta", "meta", map[string]any{"os": "Debian"})
+	read.CollectedAt = fixedNow.Add(-3 * time.Hour)
+	if _, err := st.UpsertFacts(context.Background(), []core.Fact{read}); err != nil {
+		t.Fatal(err)
+	}
+	if home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }, Audits: audits}); home.Audits.Last != fixedNow.Add(-3*time.Hour).UTC().Format(time.RFC3339) {
+		t.Errorf("last = %q after an earlier KYUU", home.Audits.Last)
+	}
 	for _, a := range home.Alerts {
 		f, err := st.GetFinding(context.Background(), a.ID)
 		if err != nil {

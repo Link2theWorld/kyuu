@@ -41,7 +41,8 @@ type Alive struct {
 	last time.Time
 }
 
-// OpenAlive reads the note of the last run and begins that of this one. The pause is nil when there was none.
+// OpenAlive reads the note of the last run and begins that of this one. The pause is nil when there was none. An error is
+// about the note, as on a full disk: the next beat tries again.
 func OpenAlive(path string, now time.Time) (*Alive, *Pause, error) {
 	// Wall time only: a Mac's monotonic clock stands still in sleep.
 	now = now.Round(0)
@@ -56,13 +57,11 @@ func OpenAlive(path string, now time.Time) (*Alive, *Pause, error) {
 			pause = &Pause{From: from, To: now, Why: why}
 		}
 	}
-	if err := writeAliveNote(path, aliveNote{Last: now}); err != nil {
-		return nil, nil, err
-	}
-	return &Alive{path: path, last: now}, pause, nil
+	return &Alive{path: path, last: now}, pause, writeAliveNote(path, aliveNote{Last: now})
 }
 
-// Beat notes that KYUU runs. It returns a pause when the last beat of this run was too long ago.
+// Beat notes that KYUU runs. It returns a pause when the last beat of this run was too long ago, also when it cannot
+// write the note.
 func (a *Alive) Beat(now time.Time) (*Pause, error) {
 	now = now.Round(0)
 	a.mu.Lock()
@@ -72,11 +71,8 @@ func (a *Alive) Beat(now time.Time) (*Pause, error) {
 		// KYUU itself was running, so the computer slept or was suspended.
 		pause = &Pause{From: a.last, To: now, Why: Slept}
 	}
-	if err := writeAliveNote(a.path, aliveNote{Last: now}); err != nil {
-		return nil, err
-	}
 	a.last = now
-	return pause, nil
+	return pause, writeAliveNote(a.path, aliveNote{Last: now})
 }
 
 // Stop notes that its owner ended it.

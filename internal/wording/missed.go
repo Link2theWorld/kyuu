@@ -15,7 +15,7 @@ var missReasons = []struct {
 }{
 	{"no_results", regexp.MustCompile("^" + core.ErrNoResults.Error() + "$")},
 	{"ports", regexp.MustCompile("^" + core.ErrSocketsNotRead.Error() + "$")},
-	{"disk", regexp.MustCompile(`(?i)database or disk is full|no space left on device`)},
+	{"disk", regexp.MustCompile(`(?i)disk is full|no space left on device`)},
 	{"file", regexp.MustCompile(`(?i)unable to open database file|readonly database|disk I/O error`)},
 	{"host_key_changed", regexp.MustCompile(`host key mismatch|revoked in known_hosts`)},
 	{"host_key", regexp.MustCompile(`unknown ssh host|known_hosts`)},

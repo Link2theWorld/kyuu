@@ -251,7 +251,31 @@ func TestAuditAfterSleepWaits(t *testing.T) {
 	online = false
 	at = at.Add(time.Hour)
 	beat(at, slept(at))
+	for m := range 4 {
+		beat(at.Add(time.Duration(m)*time.Minute), nil)
+	}
 	if beat(at.Add(4*time.Minute), nil) || !beat(at.Add(5*time.Minute), nil) {
 		t.Error("servers that do not answer for five minutes are not looked at")
+	}
+
+	// The audit that is due at an interval waits too, and follows. A short sleep without one due is followed by none.
+	online = true
+	at = at.Add(6 * time.Minute)
+	if beat(at, nil); !w.mayAudit(at.Add(30 * time.Second)) {
+		t.Error("no audit while the computer is in use")
+	}
+	at = at.Add(4 * time.Minute) // too short for a pause
+	if w.mayAudit(at) || beat(at.Add(20*time.Second), nil) || w.mayAudit(at.Add(30*time.Second)) || !beat(at.Add(80*time.Second), nil) {
+		t.Error("an audit that was due as the computer woke did not wait, or was lost")
+	}
+	at = at.Add(6 * time.Minute)
+	if beat(at, nil) || beat(at.Add(time.Minute), nil) || !w.mayAudit(at.Add(time.Minute)) {
+		t.Error("an audit that nobody waits for, or a wait without end")
+	}
+	at = at.Add(5 * time.Minute)
+	beat(at, nil)
+	back := at.Add(-24 * time.Hour) // the clock was wrong as the computer woke
+	if w.mayAudit(at) || beat(back, nil) || !beat(back.Add(time.Minute), nil) {
+		t.Error("a clock that went back keeps the audits waiting")
 	}
 }

@@ -103,6 +103,13 @@ final class Server {
     var log: URL { folder.appendingPathComponent("kyuu.log") }
     // The log of the run before this one, which may say why it ended.
     var previousLog: URL { folder.appendingPathComponent("kyuu-previous.log") }
+    // On a full disk the log stays empty.
+    var diskFull: Bool {
+        let probe = folder.appendingPathComponent(".kyuu-space")
+        defer { try? FileManager.default.removeItem(at: probe) }
+        do { try Data(count: 1 << 16).write(to: probe) } catch { return (error as? CocoaError)?.code == .fileWriteOutOfSpace }
+        return false
+    }
     // The page keeps its language and the finished levels per address, so the port stays the same where it can.
     let port: Int
     // Where the console answers. When decoys call this address from the internet, KYUU gives the console another port and
@@ -539,7 +546,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         failures += 1
         let old = server
         DispatchQueue.global().async { old.stop() }
-        note.stringValue = say("KYUU 停了，正在重新启动…", "KYUU stopped. Starting it again…")
+        note.stringValue = old.diskFull ? say("磁盘满了。腾出空间后，KYUU 会自己启动。", "The disk is full. KYUU starts again once there is space.")
+            : say("KYUU 停了，正在重新启动…", "KYUU stopped. Starting it again…")
         web.isHidden = true
         note.isHidden = false
         updateStatusItem()
@@ -632,7 +640,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         updateStatusItem()
         let alert = NSAlert()
         alert.messageText = say("KYUU 没有启动成功", "KYUU did not start")
-        alert.informativeText = error?.localizedDescription ?? String((try? String(contentsOf: server.log, encoding: .utf8))?.suffix(600) ?? "")
+        alert.informativeText = server.diskFull ? say("磁盘满了。腾出空间后再打开 KYUU。", "The disk is full. Free some space, then open KYUU again.")
+            : error?.localizedDescription ?? String((try? String(contentsOf: server.log, encoding: .utf8))?.suffix(600) ?? "")
         alert.addButton(withTitle: say("退出", "Quit"))
         alert.runModal()
         NSApp.terminate(nil)

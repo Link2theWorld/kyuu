@@ -850,6 +850,8 @@ dialog .abuse-letter { max-height: 32vh; overflow: auto; padding: 14px 16px; bor
   .trail ol { flex-direction: column; gap: 26px; }
   .trail li + li::before { top: -17px; left: 50%; transform: translate(-50%, -50%) rotate(135deg); }
   .fact > b { font-size: 28px; }
+  .net { flex-wrap: wrap; gap: 6px 10px; padding: 10px 20px; border-radius: 30px; }
+  .net .pill { min-width: 0; white-space: normal; }
   .doors { gap: 8px; padding: 0 10px; }
   .door { font-size: 12.5px; }
   .tabs { flex-wrap: nowrap; margin-inline: -14px; padding-inline: 14px; overflow-x: auto; scrollbar-width: none; }
