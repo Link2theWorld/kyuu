@@ -14,7 +14,8 @@ var errNotPermitted = errors.New("not permitted: the person said no or works in 
 
 // lentSpec makes a tool that KYUU lends out one of an agent. It asks for permission each time.
 func lentSpec(t toolbridge.Tool, permit func(ctx context.Context, act core.AgentAct, tool, server string) (bool, error)) ToolSpec {
-	args, _ := json.Marshal(t.Schema["properties"])
+	fields, _ := t.Schema["properties"].(map[string]any)
+	args, _ := json.Marshal(fields)
 	return ToolSpec{
 		Name: t.Name, Description: t.Description, ArgsSchema: string(args), Schema: t.Schema,
 		Handler: func(ctx context.Context, args map[string]any) (any, error) {
@@ -24,7 +25,8 @@ func lentSpec(t toolbridge.Tool, permit func(ctx context.Context, act core.Agent
 					where = t.About(ctx, args)
 				}
 				for _, name := range []string{"server", "zone"} {
-					if s, _ := args[name].(string); where == "" {
+					// The model can add a field that the tool does not have, and would then choose what the person reads.
+					if s, _ := args[name].(string); where == "" && fields[name] != nil {
 						where = s
 					}
 				}

@@ -156,3 +156,59 @@ func TestReceiversNeedTheirSecret(t *testing.T) {
 		}
 	}
 }
+
+// A proxy can lead from the internet to the address that decoys call, and nothing tells its visitors from somebody on
+// this computer then. Without a token the console is not there.
+func TestTheConsoleLeavesTheAddressOfTheDecoys(t *testing.T) {
+	cfgPath, cfg := newPartialAuditConfig(t)
+	cfg.Serve.CanaryCallbackURL = "https://ops.example.com/in"
+	savePartialAuditConfig(t, cfgPath, &cfg)
+	ready := make(chan string, 1)
+	console := serveConsole(t, partialAuditGlobals(cfgPath, io.Discard), ServeOptions{ReadyCh: ready})
+	public := "http://" + <-ready
+	if console.url == public {
+		t.Fatal("the console is at the address of the decoys")
+	}
+	console.home()
+
+	client := &http.Client{
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	for _, tc := range []struct{ path, via, to string }{
+		{"/", "", console.url + "/"},
+		{"/", "ops.example.com", ""},
+		{"/api/v1/home", "", ""},
+		{"/api/v1/stream", "", ""},
+	} {
+		req, err := http.NewRequest(http.MethodGet, public+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.via != "" {
+			req.Header.Set("X-Forwarded-Host", tc.via)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK || resp.Header.Get("Location") != tc.to {
+			t.Errorf("%+v: %d, leads to %q", tc, resp.StatusCode, resp.Header.Get("Location"))
+		}
+	}
+	resp, err := client.Get(public + "/_kyuu/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("healthz: %d", resp.StatusCode)
+	}
+
+	// The buttons of a chat reach the same address.
+	cfg.Serve.CanaryCallbackURL, cfg.ChatOps.Discord.PublicKeyVaultRef = "", "discord_public_key"
+	if !strangersCall(&cfg, true) || strangersCall(&cfg, false) {
+		t.Error("the console shares its address with the buttons of a chat")
+	}
+}

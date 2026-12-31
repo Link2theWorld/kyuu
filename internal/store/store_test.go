@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,39 @@ func TestInactiveFindingsCannotBeResurrectedByDelayedNotificationOrTicketing(t *
 		if after.Status != before.Status || after.TicketURL != before.TicketURL {
 			t.Fatalf("inactive finding mutated: before status=%s ticket=%q, after status=%s ticket=%q", before.Status, before.TicketURL, after.Status, after.TicketURL)
 		}
+	}
+}
+
+// The database can lie in a directory that every account of the computer reads.
+func TestOtherAccountsCannotReadTheDatabase(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no mode bits")
+	}
+	path := filepath.Join(t.TempDir(), "kyuu.db")
+	files := []string{path, path + "-wal", path + "-shm"}
+	for _, when := range []string{"new", "made by an earlier KYUU"} {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range files {
+			if info, err := os.Stat(name); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("%s: %s: %v %v", when, filepath.Base(name), info.Mode(), err)
+			}
+			_ = os.Chmod(name, 0o644)
+		}
+		again, err := Open(path) // while the files beside it exist
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range files {
+			if info, err := os.Stat(name); err != nil || info.Mode().Perm() != 0o600 {
+				t.Errorf("%s, opened again: %s: %v %v", when, filepath.Base(name), info.Mode(), err)
+			}
+		}
+		_ = again.Close()
+		_ = st.Close()
+		_ = os.Chmod(path, 0o644)
 	}
 }
 

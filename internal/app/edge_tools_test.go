@@ -314,6 +314,10 @@ func TestEdgeToolsRedactionGuardEnforcerAndUnderAttack(t *testing.T) {
 	if uaTool.Act != core.ActChange {
 		t.Fatalf("cloudflare_under_attack Act = %q", uaTool.Act)
 	}
+	// The question to the person names the zone in kyuu.yaml, whatever the model writes.
+	if about := uaTool.About(ctx, map[string]any{"lifetime": "2h", "zone": "other.example"}); about != "example.org · 2 h" {
+		t.Errorf("the question is about %q", about)
+	}
 	uaOut, err := uaTool.Run(ctx, map[string]any{"lifetime": "30m", "reason": "L7 flood"})
 	if err != nil {
 		t.Fatalf("cloudflare_under_attack: %v", err)

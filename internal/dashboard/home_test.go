@@ -623,8 +623,8 @@ func TestChatRoutesRejectOtherSites(t *testing.T) {
 			change(req)
 			rec := httptest.NewRecorder()
 			srv.ServeHTTP(rec, req)
-			if rec.Code != http.StatusForbidden {
-				t.Errorf("%s: POST %s = %d, want 403", name, path, rec.Code)
+			if want := map[bool]int{true: http.StatusUnauthorized, false: http.StatusForbidden}[name == "rebound host"]; rec.Code != want {
+				t.Errorf("%s: POST %s = %d, want %d", name, path, rec.Code, want)
 			}
 		}
 	}

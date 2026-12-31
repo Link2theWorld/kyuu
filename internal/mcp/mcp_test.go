@@ -727,6 +727,7 @@ func TestMCPStdioDualFramingAndLocalHTTPTransport(t *testing.T) {
 	// Missing Bearer token rejected with 401
 	recNoAuth := httptest.NewRecorder()
 	reqNoAuth := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8788/mcp", strings.NewReader(clBody))
+	reqNoAuth.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(recNoAuth, reqNoAuth)
 	if recNoAuth.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without bearer token, got %d", recNoAuth.Code)
@@ -735,15 +736,34 @@ func TestMCPStdioDualFramingAndLocalHTTPTransport(t *testing.T) {
 	// Valid POST /mcp with Bearer token
 	recOK := httptest.NewRecorder()
 	reqOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8788/mcp", strings.NewReader(clBody))
+	reqOK.Header.Set("Content-Type", "application/json")
 	reqOK.Header.Set("Authorization", "Bearer local-mcp-token")
 	handler.ServeHTTP(recOK, reqOK)
 	if recOK.Code != http.StatusOK || !strings.Contains(recOK.Body.String(), `"result":{}`) {
 		t.Fatalf("expected 200 OK on authenticated POST /mcp, got %d: %s", recOK.Code, recOK.Body.String())
 	}
 
+	// What a page in a browser can send is refused, also with the token.
+	for name, change := range map[string]func(*http.Request){
+		"another site": func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
+		"rebound name": func(r *http.Request) { r.Host = "evil.example:8788" },
+		"plain text":   func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") },
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8788/mcp", strings.NewReader(clBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer local-mcp-token")
+		change(req)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden && rec.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("%s: status %d", name, rec.Code)
+		}
+	}
+
 	// Notification over HTTP returns 202 Accepted with empty body
 	recNotif := httptest.NewRecorder()
 	reqNotif := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8788/mcp", strings.NewReader(line2))
+	reqNotif.Header.Set("Content-Type", "application/json")
 	reqNotif.Header.Set("Authorization", "Bearer local-mcp-token")
 	handler.ServeHTTP(recNotif, reqNotif)
 	if recNotif.Code != http.StatusAccepted || recNotif.Body.Len() != 0 {

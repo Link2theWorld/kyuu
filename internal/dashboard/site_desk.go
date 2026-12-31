@@ -105,7 +105,7 @@ func (s *Server) handleAPISites(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
 	}
-	if s.cfg.Sites == nil || s.cfg.Sample || !onThisComputer(r) {
+	if s.cfg.Sites == nil || s.cfg.Sample || !OnThisComputer(r) {
 		s.writeJSONError(w, http.StatusForbidden, "Sites are looked at on the computer that runs KYUU")
 		return
 	}
@@ -152,7 +152,7 @@ func (s *Server) handleAPISites(w http.ResponseWriter, r *http.Request) {
 // writeSiteWork shows source code, so only the computer that runs KYUU gets it.
 func (s *Server) writeSiteWork(w http.ResponseWriter, r *http.Request) {
 	site, err := seo.SiteName(strings.TrimPrefix(r.URL.Path, "/api/v1/sites/"))
-	if err != nil || s.cfg.Sites == nil || !onThisComputer(r) {
+	if err != nil || s.cfg.Sites == nil || !OnThisComputer(r) {
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return
 	}

@@ -612,7 +612,7 @@ func TestStatusEndpointBehaviorRules(t *testing.T) {
 		if _, err := svc.SubmitAndWait(context.Background(), ev); err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequest(http.MethodGet, "/_kyuu/auto-defense/status", nil)
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/_kyuu/auto-defense/status", nil)
 		req.RemoteAddr = "127.0.0.1:4000"
 		rec := httptest.NewRecorder()
 		svc.HTTPHandler().ServeHTTP(rec, req)

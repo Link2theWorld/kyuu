@@ -572,8 +572,8 @@ flowchart LR
   I -- "No" --> E405["405 Method not allowed"]
   I -- "Yes" --> AUTH
   M -- "Yes" --> AUTH{"Token configured?"}
-  AUTH -- "No" --> LB{"Direct loopback request?"}
-  LB -- "No" --> E401["401 Unauthorized"]
+  AUTH -- "No" --> LB{"Loopback address and host name, no proxy?"}
+  LB -- "No" --> E401["401, for a page with the form to sign in"]
   LB -- "Yes" --> MUX["Routes"]
   AUTH -- "Yes" --> TOK{"Bearer token or session cookie valid?"}
   TOK -- "No" --> E401
@@ -601,7 +601,9 @@ flowchart LR
 - **Markup:** `assets/html.js` escapes every value and is the only file that writes `innerHTML`. A test enforces this.
 - **Copy:** `assets/i18n.js` holds every string in English, Chinese, Korean, and Japanese; `assets/levels/copy.js` and `nights.js` hold those of the levels. `assets/alerts.js` turns rule IDs into plain-language titles; a rule without an entry shows its original title.
 - **CSP:** `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
-- **Auth:** with no token configured, only direct unproxied loopback requests are served. With a token from the vault, the server accepts `Authorization: Bearer <token>` or an `HttpOnly`, `SameSite=Strict` session cookie holding an HMAC-SHA256 digest of the token, compared in constant time. When `dashboard.auth_token_vault_ref` names a token that the vault does not have, the console does not start.
+- **Auth:** with no token configured, a request is served only when it comes from a loopback address, names a loopback host, and shows no sign of a proxy: no forwarding header, and not HTTP/1.0, which nginx speaks by default. This holds for reads too, so a web page that gives its own name the address of KYUU reads nothing. With a token from the vault, the server accepts `Authorization: Bearer <token>` or an `HttpOnly`, `SameSite=Strict` session cookie, which `POST /api/v1/session` gives for the token. The cookie is an HMAC-SHA256 with a key that is new with every start. After 5 wrong tokens a visitor waits, from 1 second up to 1 minute; the computer of KYUU is counted apart from everybody else, and sessions go on.
+- **Decoys and the console:** a proxy or a forwarded port can lead to `kyuu serve` without any sign of it. With a public `serve.canary_callback_url`, or the HTTP buttons of Slack or Discord, and no token, the address of `kyuu serve` therefore answers only those, and the console listens on the next free loopback port. A browser on the same computer that opens the old address is sent on.
+- **Token missing:** when `dashboard.auth_token_vault_ref` names a token that the vault does not have, the console does not start.
 - **Appearance:** Myntra rose paper with a sky header, light by default. Red marks intrusions only.
 - **Read-only by default:** write routes return `405` unless `--dashboard-interactive` or `dashboard.interactive: true` is set. They then require a same-origin JSON request and are written to the ledger before they run.
 
@@ -654,7 +656,7 @@ The code agent reads a copy. KYUU leaves out what belongs to no program, such as
 flowchart LR
   CL["MCP client (Claude Code, Codex, Antigravity CLI, Cursor)"] --> TR{"Transport"}
   TR -- "stdio" --> RPC["JSON-RPC 2.0 handler"]
-  TR -- "loopback HTTP POST /mcp" --> BT["Optional bearer token"] --> RPC
+  TR -- "loopback HTTP POST /mcp" --> OR["JSON, local Host, no Origin"] --> BT["Optional bearer token"] --> RPC
   RPC --> TOOLS["7 read-only tools"]
   TOOLS --> RS["ReadOnlyStore interface"]
   RS --> DB[("SQLite")]

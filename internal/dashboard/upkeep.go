@@ -129,7 +129,7 @@ const maxBackupUpload = 8 << 30
 func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
 	what := strings.TrimPrefix(r.URL.Path, "/api/v1/upkeep/")
 	desk := s.cfg.Upkeep
-	allowed := desk != nil && s.chatEnabled() && onThisComputer(r)
+	allowed := desk != nil && s.chatEnabled() && OnThisComputer(r)
 	if id, ok := strings.CutPrefix(what, "backup/"); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		if !allowed {
 			s.writeJSONError(w, http.StatusNotFound, "Not found")

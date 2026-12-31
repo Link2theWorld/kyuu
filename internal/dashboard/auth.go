@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"time"
 )
 
 const (
@@ -57,10 +59,17 @@ func (s *Server) tokenUnreadable() bool {
 	return strings.TrimSpace(s.cfg.AuthTokenVaultRef) != "" && s.resolveExpectedToken() == ""
 }
 
+// sessionKey is new with every start of KYUU. Without it, a cookie would be a way to try tokens.
+var sessionKey = func() []byte {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	return key
+}()
+
 // computeSessionDigest derives an HMAC-SHA256 session cookie token so the raw bearer token need not sit in cookies.
 func computeSessionDigest(secret string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("kyuu-dashboard-session:v1"))
+	mac := hmac.New(sha256.New, sessionKey)
+	mac.Write([]byte("kyuu-dashboard-session:v2:" + secret))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -74,23 +83,23 @@ func constantTimeTokenEqual(candidate, expected string) bool {
 	return subtle.ConstantTimeCompare(sumA[:], sumB[:]) == 1
 }
 
-// isDirectLoopbackRequest reports whether r originated directly from a loopback IP (127.0.0.1 / ::1)
-// AND carries zero reverse-proxy forwarding headers (preventing X-Forwarded-For loopback bypass).
-func isDirectLoopbackRequest(r *http.Request) bool {
-	return directAddr(r).IsLoopback()
+// OnThisComputer reports whether r comes from a browser or a program on the computer of KYUU, or through a tunnel to it.
+// Behind a reverse proxy every visitor has a loopback address, and a web page can give its own name that address: neither
+// is the owner.
+func OnThisComputer(r *http.Request) bool {
+	return directAddr(r).IsLoopback() && isLoopbackHostHeader(r.Host)
 }
 
-// directAddr returns the address that r came from, or none when it carries the header of a proxy. What such a header says
-// about the client is not used, because a client can send it too.
+// directAddr returns the address that r came from, or none behind a proxy. What a proxy says about the client is not
+// used, because a client can say it too.
 func directAddr(r *http.Request) netip.Addr {
-	if r == nil {
+	if r == nil || viaProxy(r) {
 		return netip.Addr{}
 	}
-	for _, proxyHdr := range []string{"X-Forwarded-For", "X-Real-IP", "Forwarded", "CF-Connecting-IP"} {
-		if strings.TrimSpace(r.Header.Get(proxyHdr)) != "" {
-			return netip.Addr{}
-		}
-	}
+	return connAddr(r)
+}
+
+func connAddr(r *http.Request) netip.Addr {
 	host := strings.TrimSpace(r.RemoteAddr)
 	if parsed, _, err := net.SplitHostPort(host); err == nil {
 		host = parsed
@@ -100,6 +109,23 @@ func directAddr(r *http.Request) netip.Addr {
 		return netip.Addr{}
 	}
 	return addr.Unmap().WithZone("")
+}
+
+// viaProxy reports whether a reverse proxy passed r on. nginx, as long as nobody tells it otherwise, names itself in no
+// header and speaks HTTP/1.0, which no browser does.
+func viaProxy(r *http.Request) bool {
+	if !r.ProtoAtLeast(1, 1) {
+		return true
+	}
+	for name := range r.Header {
+		switch {
+		case strings.HasPrefix(name, "X-Forwarded"), strings.HasPrefix(name, "Cf-"), strings.HasSuffix(name, "-Client-Ip"):
+			return true
+		case name == "Forwarded", name == "Via", name == "X-Real-Ip", name == "X-Original-Forwarded-For":
+			return true
+		}
+	}
+	return false
 }
 
 // extractRequestCredential extracts a candidate bearer token or session cookie value from r.
@@ -119,45 +145,44 @@ func extractRequestCredential(r *http.Request) (token string, fromHeader bool) {
 	return "", false
 }
 
-// checkAuthorized evaluates loopback safety and optional Vault/Bearer/session token authentication.
-func (s *Server) checkAuthorized(w http.ResponseWriter, r *http.Request) bool {
+// checkAuthorized lets in the computer of KYUU when no token is configured, and otherwise whoever has the token or a
+// session. After too many wrong tokens it returns how long to wait.
+func (s *Server) checkAuthorized(w http.ResponseWriter, r *http.Request) (ok bool, wait time.Duration) {
 	if s.tokenUnreadable() {
-		return false
+		return false, 0
 	}
 	expected := s.resolveExpectedToken()
 	if expected == "" {
-		// No token configured: permit ONLY direct unproxied loopback connections (127.0.0.1 / ::1).
-		return isDirectLoopbackRequest(r)
+		return OnThisComputer(r), 0
 	}
 
-	if s.cfg.AllowLoopbackWithoutToken && isDirectLoopbackRequest(r) {
-		return true
+	if s.cfg.AllowLoopbackWithoutToken && OnThisComputer(r) {
+		return true, 0
 	}
 
 	candidate, fromHeader := extractRequestCredential(r)
 	if candidate == "" {
-		return false
+		return false, 0
 	}
+	if !fromHeader {
+		return constantTimeTokenEqual(candidate, computeSessionDigest(expected)), 0
+	}
+	if ok, wait = s.guesses.judge(r, candidate, expected, s.now()); ok {
+		// Browser asset and deep-link loads carry only the cookie.
+		startSession(w, r, expected)
+	}
+	return ok, wait
+}
 
-	expectedSession := computeSessionDigest(expected)
-	matchedRaw := constantTimeTokenEqual(candidate, expected)
-	matchedSession := constantTimeTokenEqual(candidate, expectedSession)
-	if !matchedRaw && !matchedSession {
-		return false
-	}
-
-	// When authenticated via header, issue an HttpOnly SameSite=Strict session cookie for browser asset/deep-link loads.
-	if fromHeader {
-		http.SetCookie(w, &http.Cookie{
-			Name:     SessionCookieName,
-			Value:    expectedSession,
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   r.TLS != nil,
-			SameSite: http.SameSiteStrictMode,
-		})
-	}
-	return true
+func startSession(w http.ResponseWriter, r *http.Request, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    computeSessionDigest(token),
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+		SameSite: http.SameSiteStrictMode,
+	})
 }
 
 func (s *Server) writeUnauthorized(w http.ResponseWriter, r *http.Request) {
@@ -172,9 +197,11 @@ func (s *Server) writeUnauthorized(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusUnauthorized)
-	_, _ = w.Write([]byte(msg + "\n"))
+	form := "token"
+	if strings.TrimSpace(s.cfg.AuthTokenVaultRef) == "" && s.resolveExpectedToken() == "" {
+		form = "none"
+	}
+	s.writePage(w, r, signInTemplate, http.StatusUnauthorized, shellData{SignIn: form})
 }
 
 // checkMutationOrigin enforces strict same-origin, loopback Host (anti-DNS-rebinding when tokenless),
@@ -267,7 +294,7 @@ func requestAuditActor(r *http.Request) string {
 	if c, err := r.Cookie(SessionCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
 		return "web:session"
 	}
-	if isDirectLoopbackRequest(r) {
+	if OnThisComputer(r) {
 		return "web:loopback"
 	}
 	return "web:operator"

@@ -33,6 +33,7 @@ export async function api(path, body) {
   } catch (e) {
     throw failure(e.message, 'offline');
   }
+  if (out.code === 'sign_in') location.reload(); // the session is over: the page to sign in comes
   if (!res.ok) throw failure(out.error || res.statusText, out.code, res.status);
   return out;
 }

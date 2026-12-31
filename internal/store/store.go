@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -45,6 +47,10 @@ func Open(dbPath string) (*Store, error) {
 		if err := os.MkdirAll(filepath.Dir(trimmed), 0o700); err != nil {
 			return nil, fmt.Errorf("store: mkdir %s: %w", filepath.Dir(trimmed), err)
 		}
+		name, _, _ := strings.Cut(trimmed, "?")
+		if err := ownerOnly(name); err != nil {
+			return nil, fmt.Errorf("store: create %s: %w", name, err)
+		}
 	}
 
 	// A transaction that reads first and asks for the right to write later fails at once when another process has written
@@ -71,6 +77,29 @@ func Open(dbPath string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+var creating sync.Mutex
+
+// ownerOnly keeps the other accounts of the computer out of the database, also of one that an earlier KYUU made. SQLite
+// gives its two files beside it the same mode.
+func ownerOnly(path string) error {
+	// Closing a file drops every lock that this process has on it, so the file is never opened once SQLite can use it.
+	creating.Lock()
+	defer creating.Unlock()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err == nil {
+		return f.Close()
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		if info, err := os.Stat(name); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o077 != 0 {
+			_ = os.Chmod(name, 0o600) // the file can belong to somebody else, who then decides
+		}
+	}
+	return nil
 }
 
 // Close cleanly closes the underlying SQLite connection pool.

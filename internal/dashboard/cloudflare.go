@@ -129,7 +129,7 @@ func (s *Server) handleAPICloudflare(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
 	}
-	if s.cfg.Cloudflare == nil || !onThisComputer(r) {
+	if s.cfg.Cloudflare == nil || !OnThisComputer(r) {
 		s.writeJSONError(w, http.StatusForbidden, "Cloudflare is connected on the computer that runs KYUU")
 		return
 	}

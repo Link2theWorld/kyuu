@@ -706,6 +706,30 @@ If KYUU runs on another machine, run this on your computer first, with the accou
 ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 ```
 
+Without a token, the console opens only on the computer of KYUU, at `127.0.0.1` or `localhost`, and through such a tunnel. To open it at a domain, set a token first:
+
+```sh
+./kyuu vault set console_token
+```
+
+```yaml
+dashboard:
+    auth_token_vault_ref: console_token
+```
+
+After the next start, every browser signs in with the token, and signs in again when KYUU was restarted. The reverse proxy has to serve HTTPS and pass on the host name:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+}
+```
+
 ### 7. Keep KYUU itself in order
 
 **Settings** in the interactive console looks for new versions, compares the software of your servers with known flaws every day, and makes and restores encrypted backups. Each daily request waits for your choice, and the page says what it sends. The same backup from a terminal:
@@ -729,6 +753,8 @@ See [Keeping KYUU in order](docs/UPKEEP.md).
 ```
 
 `--callback-url` is the public address of the Worker that the printed command deploys. Without it, the decoys call `kyuu serve` itself at `serve.canary_callback_url`; with neither, no decoys are planned. The address is written into the decoys, so choose a name that does not say what it is.
+
+With a public `serve.canary_callback_url`, or with `signing_secret_vault_ref` or a public key for the buttons of Slack or Discord, that port is open to strangers. Without a token, the console leaves it and takes the next free one, `127.0.0.1:8788` for example. The start prints it. `dashboard.listen_addr` sets a fixed one. Change the port of an `ssh -L` tunnel to match.
 
 When the decoys span several hosts, each host gets its own `./trap-bundles/latest/<target-id>/` with its `deploy.sh`, `rollback.sh`, `diff.patch`, and `files/`; `manifest.json` stays at the top level.
 
