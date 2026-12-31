@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -180,12 +181,13 @@ func (x *HomeIntrusion) addBlock(actions []EnforcementActionView, marked time.Ti
 }
 
 // blockOn returns the action that keeps ip out of a server, or with edge of the sites behind Cloudflare: one in effect, else
-// the newest. The actions come newest first.
-func blockOn(actions []EnforcementActionView, target, ip string, edge bool) (newest *EnforcementActionView) {
+// the newest. What KYUU blocks only while it asks gives way to the question. The actions come newest first.
+func blockOn(actions []EnforcementActionView, target, ip string, edge bool) *EnforcementActionView {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
 		return nil
 	}
+	var newest, question, hold *EnforcementActionView
 	for i := range actions {
 		a := &actions[i]
 		if a.TargetID != target && (!edge || a.TargetID != "edge") || !slices.ContainsFunc(a.listed, func(source string) bool {
@@ -194,12 +196,18 @@ func blockOn(actions []EnforcementActionView, target, ip string, edge bool) (new
 		}) {
 			continue
 		}
-		if a.Status == string(core.EnforcementActive) {
+		switch {
+		case a.Status == string(core.EnforcementActive) && !a.Hold:
 			return a
+		case a.Status == string(core.EnforcementActive):
+			hold = cmp.Or(hold, a)
+		case a.Status == string(core.EnforcementPending):
+			question = cmp.Or(question, a)
 		}
-		if newest == nil {
-			newest = a
-		}
+		newest = cmp.Or(newest, a)
+	}
+	if hold != nil {
+		return cmp.Or(question, hold)
 	}
 	return newest
 }
