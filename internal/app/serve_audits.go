@@ -95,6 +95,13 @@ func (a *serveAudits) State() dashboard.AuditState {
 	return a.state
 }
 
+// works reports whether an audit runs.
+func (a *serveAudits) works() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.running
+}
+
 // wait returns when no audit runs or ctx is done. It is for the end of serve: no audit begins once the
 // context of the audits is done.
 func (a *serveAudits) wait(ctx context.Context) {

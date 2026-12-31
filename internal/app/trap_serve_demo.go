@@ -822,11 +822,13 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	notSent := func(err error) { writeOut(notSentLine(err)) }
 
+	var keeper *upkeeper
 	prune := func() error {
-		if ahead, err := st.ClockAhead(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil || ahead {
+		days := keeper.retention(cfg)
+		if ahead, err := st.ClockAhead(ctx, days, g.nowUTC()); err != nil || ahead {
 			return err
 		}
-		_, err := st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
+		_, err := st.PruneRetention(ctx, days, g.nowUTC())
 		return err
 	}
 	if err := prune(); err != nil && !store.Passing(err) { // a full disk is no reason to watch nothing
@@ -1222,7 +1224,6 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 	hasSources := hasAuditSources(cfg)
 	var outage auditOutage
-	var keeper *upkeeper
 	audits := &serveAudits{ctx: auditCtx, now: g.nowUTC, done: make(chan error, 1), run: func(ctx context.Context) error {
 		if !hasSources {
 			return nil
@@ -1242,7 +1243,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}}
 	var locked atomic.Bool // the terminal asks for the passphrase of a vault
 	if !opts.Once && !isSample(cfg) {
-		keeper = &upkeeper{g: g, cfg: cfg, st: st, audits: audits, own: own, choice: cfg.Upkeep, wake: make(chan struct{}, 1), say: writeOut, tell: func(ctx context.Context, n core.UpkeepNotice) error {
+		keeper = &upkeeper{g: g, cfg: cfg, st: st, audits: audits, own: own, choice: cfg.Upkeep, days: cfg.Storage.RetentionDays, wake: make(chan struct{}, 1), say: writeOut, tell: func(ctx context.Context, n core.UpkeepNotice) error {
 			if len(reg.Notifiers()) == 0 {
 				return nil
 			}
@@ -1251,6 +1252,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}, changed: func() {
 			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "KYUU itself changed"})
 		}}
+		defer keeper.keep(cfg)
 	}
 	var consoleAudits dashboard.Audits // stays nil without sources: the console then offers no audit
 	if hasSources {

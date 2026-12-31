@@ -39,6 +39,15 @@ type UpkeepDesk interface {
 	// Restore replaces the data of this KYUU with what OpenBackup read, and KYUU starts again.
 	Restore(ctx context.Context, passphrase, actor string) error
 	DropOpened()
+	// Space adds up what this KYUU takes on the disk.
+	Space(ctx context.Context) (SpaceUse, error)
+	// Clean deletes what SpaceUse.Clean lists and nothing else, or the data from before the restore of that name.
+	Clean(ctx context.Context, before string) (Cleaned, error)
+	// WouldForget counts what Retain would delete, and changes nothing.
+	WouldForget(ctx context.Context, days int) (OldRecords, error)
+	// Retain keeps records for this many days. The older ones go now when sure is true, and it fails without that when
+	// the time gets shorter.
+	Retain(ctx context.Context, days int, sure bool) (OldRecords, error)
 }
 
 // UpkeepChoice is what the person allows KYUU to ask, and how often.
@@ -105,6 +114,9 @@ type HomeUpkeep struct {
 	Backup   *HomeBackup   `json:"backup"`    // it is ready for the person
 	Opened   *OpenedBackup `json:"opened"`    // it waits for the person to agree
 	Restored *HomeRestored `json:"restored"`
+
+	RetentionDays int  `json:"retention_days"`
+	DiskLow       bool `json:"disk_low"`
 }
 
 // HomeNotify is where the messages of KYUU go. The page never gets the secret of a channel.
@@ -159,17 +171,21 @@ type HomeRestored struct {
 
 const maxBackupUpload = 8 << 30
 
-// handleAPIUpkeep serves GET /api/v1/upkeep/backup/<id> and POST /api/v1/upkeep/<what>.
+// handleAPIUpkeep serves GET /api/v1/upkeep/backup/<id>, GET /api/v1/upkeep/space and POST /api/v1/upkeep/<what>.
 func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
 	what := strings.TrimPrefix(r.URL.Path, "/api/v1/upkeep/")
 	desk := s.cfg.Upkeep
 	allowed := desk != nil && s.chatEnabled() && OnThisComputer(r)
-	if id, ok := strings.CutPrefix(what, "backup/"); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		if !allowed {
+	id, isBackup := strings.CutPrefix(what, "backup/")
+	if (isBackup || what == "space") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		switch {
+		case !allowed:
 			s.writeJSONError(w, http.StatusNotFound, "Not found")
-			return
+		case isBackup:
+			s.sendBackup(w, r, id)
+		default:
+			s.writeSpace(w, r)
 		}
-		s.sendBackup(w, r, id)
 		return
 	}
 	if !s.allowMutation(w, r) {
@@ -254,6 +270,16 @@ func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
 		}
 	case "drop":
 		desk.DropOpened()
+	case "clean", "retention": // these answer more than home
+		if what == "clean" {
+			err = s.cleanUp(w, r, actor)
+		} else {
+			err = s.retain(w, r, actor)
+		}
+		if err != nil {
+			s.writeCodedError(w, http.StatusBadRequest, err)
+		}
+		return
 	default:
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return

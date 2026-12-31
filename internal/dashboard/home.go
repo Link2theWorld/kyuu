@@ -255,10 +255,19 @@ func (s *Server) handleAPIHome(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
-	home, err := s.buildHome(r.Context(), requestAuditActor(r))
+	home, err := s.homeFor(r)
 	if err != nil {
 		s.writeJSONError(w, http.StatusInternalServerError, s.bundle.msg(KeyErrorLoadFailed))
 		return
+	}
+	s.writeJSON(w, status, home)
+}
+
+// homeFor is home with what only the computer of KYUU may see or change.
+func (s *Server) homeFor(r *http.Request) (HomeResponse, error) {
+	home, err := s.buildHome(r.Context(), requestAuditActor(r))
+	if err != nil {
+		return home, err
 	}
 	if s.chatEnabled() && s.cfg.Servers != nil && OnThisComputer(r) {
 		setup := s.cfg.Servers.ServerSetup()
@@ -282,7 +291,7 @@ func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 	home.TakesKey = s.takesAPIKey(r) && slices.ContainsFunc(home.Engines, func(e ChatEngine) bool { return e.ID == "api" })
 	home.TakesSite = s.chatEnabled() && s.cfg.Sites != nil && !s.cfg.Sample && OnThisComputer(r)
 	home.TakesCode = s.takesAPIKey(r) && (home.Engine == "claude-code" || home.Engine == "codex") // see llm.CanUseTools
-	s.writeJSON(w, status, home)
+	return home, nil
 }
 
 // handleAPIAudits has the regular audit begin now: POST /api/v1/audits.

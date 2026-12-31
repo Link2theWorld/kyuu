@@ -171,14 +171,22 @@ func Make(ctx context.Context, folder string, skip ...string) (*Copy, error) {
 	return c, nil
 }
 
-// Sweep deletes the copies of runs of KYUU that were killed.
-func Sweep() {
-	left, _ := filepath.Glob(filepath.Join(os.TempDir(), "kyuu-code-*"))
-	for _, dir := range left {
+// Left lists the copies of runs of KYUU that were killed.
+func Left() (out []string) {
+	all, _ := filepath.Glob(filepath.Join(os.TempDir(), "kyuu-code-*"))
+	for _, dir := range all {
 		pid, _, _ := strings.Cut(strings.TrimPrefix(filepath.Base(dir), "kyuu-code-"), "-")
 		if n, err := strconv.Atoi(pid); err != nil || !alive(n) {
-			_ = os.RemoveAll(dir)
+			out = append(out, dir)
 		}
+	}
+	return out
+}
+
+// Sweep deletes them.
+func Sweep() {
+	for _, dir := range Left() {
+		_ = os.RemoveAll(dir)
 	}
 }
 

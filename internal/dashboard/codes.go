@@ -73,6 +73,9 @@ const (
 	CodeNoAlert         = "no_alert"         // no alert has this number
 	CodeFilesChanged    = "files_changed"    // the source code is no longer the one that the AI began with
 	CodeWorkChanged     = "work_changed"     // the AI did something else since the person looked
+	CodeNoRoom          = "no_room"          // the disk has no room to make the database smaller
+	CodeDBInUse         = "db_in_use"        // an audit or another process reads the database
+	CodeClockAhead      = "clock_ahead"      // the clock of this computer may be wrong
 )
 
 // CodedError is a failure that the page can explain. Err stays the text for API clients.

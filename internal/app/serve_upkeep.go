@@ -64,6 +64,12 @@ type upkeeper struct {
 	pingFailed   bool
 	backup       *madeBackup
 	opened       *openedBackup
+	days         int  // that records stay
+	diskLow      bool // almost nothing is left
+	held         bool // see hold
+	filesAt      time.Time
+	space        dashboard.SpaceUse
+	spaceAt      time.Time
 }
 
 type madeBackup struct {
@@ -149,6 +155,7 @@ func (u *upkeeper) start(ctx context.Context, vault *security.Vault) {
 			u.checkRelease(ctx, false)
 			u.compare(ctx)
 			u.dropOldBackup()
+			u.watchDisk()
 			select {
 			case <-ctx.Done():
 				return
@@ -477,6 +484,8 @@ func (u *upkeeper) UpkeepState() dashboard.HomeUpkeep {
 		Ping: u.ping != "", PingAt: timeText(u.pinged), PingFailed: u.pingFailed,
 		Notify:   u.notifyState(),
 		BackupAt: timeText(n.BackupAt),
+
+		RetentionDays: u.days, DiskLow: u.diskLow,
 	}
 	if u.desk != nil {
 		out.Passphrase = u.desk.key.asks(u.cfg.Storage.VaultPath)
@@ -636,6 +645,11 @@ func codedBackupError(err error) error {
 
 // Backup implements dashboard.UpkeepDesk.
 func (u *upkeeper) Backup(ctx context.Context, req dashboard.BackupRequest) error {
+	release, err := u.hold()
+	if err != nil {
+		return err
+	}
+	defer release()
 	var vault *security.Vault
 	if _, err := os.Stat(u.cfg.Storage.VaultPath); err == nil {
 		if vault, err = u.desk.key.open(u.cfg, req.Passphrase, false); err != nil {
@@ -697,6 +711,11 @@ func (u *upkeeper) BackupTaken(id string) {
 
 // OpenBackup implements dashboard.UpkeepDesk.
 func (u *upkeeper) OpenBackup(ctx context.Context, password string, file io.Reader) error {
+	release, err := u.hold()
+	if err != nil {
+		return err
+	}
+	defer release()
 	b, err := openBackup(ctx, u.cfg, password, file)
 	if err != nil {
 		return codedBackupError(err)
@@ -722,7 +741,16 @@ func (u *upkeeper) DropOpened() {
 }
 
 // Restore implements dashboard.UpkeepDesk. The data changes after serve has ended, see RunServe.
-func (u *upkeeper) Restore(ctx context.Context, passphrase, actor string) error {
+func (u *upkeeper) Restore(ctx context.Context, passphrase, actor string) (err error) {
+	release, err := u.hold()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil { // otherwise nothing else begins before serve ends
+			release()
+		}
+	}()
 	if err := blocksActive(ctx, u.st, u.cfg); err != nil {
 		return codedBackupError(err)
 	}
