@@ -87,11 +87,20 @@ const moveButton = (t, d, id) => (known(d, id) ? html`<button class="btn small q
 export const reachButtons = (t, d, s) => (s.why === 'unreachable' ? html`<div class="acts-line">${auditButton(t, d, 'btn small')}${moveButton(t, d, s.id)}</div>` : '');
 export const howToReach = (t, s, when) => (s.how ? html`<p class="muted">${say(t, `do:${s.how}`)}</p>${s.read ? html`<p class="muted">${say(t, 'lastRead', { time: when(s.read) })}</p>` : ''}` : '');
 
-// Why the command of the pending server p failed, and what to do.
+// Host and port of an address that has both.
+const hostPort = (address) => /^\[?(.+?)\]?:(\d+)$/.exec(address.includes('[') || address.split(':').length === 2 ? address : '')?.slice(1) || [];
+// Why the command for a server failed, and what to do. address has the port, unless that is 22.
+export function whyStopped(t, name, { login, address }) {
+  const why = `do:${name}` in T ? name : 'other';
+  const [host, port] = hostPort(address);
+  return {
+    title: COPY_KEYS.includes(`w:${why}`) && why !== 'other' ? t(`w:${why}`) : say(t, `e:${why}`),
+    todo: say(t, `do:${why}`, { login, forget: `ssh-keygen -R '${port ? `[${host}]:${port}` : address}'` }),
+  };
+}
 export function stopped(t, p) {
-  const at = p.port === 22 ? p.host : `[${p.host}]:${p.port}`;
-  const title = COPY_KEYS.includes(`w:${p.why}`) && p.why !== 'other' ? t(`w:${p.why}`) : say(t, `e:${p.why}`);
-  return html`<section role="alert"><p class="bad">${title}</p><p>${say(t, `do:${p.why}`, { login: p.login, forget: `ssh-keygen -R '${at}'` })}</p></section>`;
+  const { title, todo } = whyStopped(t, p.why, { login: p.login, address: p.port === 22 ? p.host : `[${p.host}]:${p.port}` });
+  return html`<section role="alert"><p class="bad">${title}</p><p>${todo}</p></section>`;
 }
 
 // The dialog. send posts a change, shows the new data on the page and returns it. post only posts it. words says why
@@ -222,7 +231,7 @@ export function createServers(box, { send, post, words }) {
       if (act) {
         of = id;
         anyway = false;
-        const [, host = server.address, port] = /^\[?(.+?)\]?:(\d+)$/.exec(server.address.includes('[') || server.address.split(':').length === 2 ? server.address : '') || [];
+        const [host = server.address, port] = hostPort(server.address);
         typed = { host, port };
         show(act === 'ask' ? 'remove' : 'move');
         return;

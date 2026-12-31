@@ -1,5 +1,6 @@
 // The pages about what the person has: all servers and sites, one of them, and one group of things on it.
 import { badge, fact, lead, serverBadge } from './charts.js';
+import { decoyButton, isLogin, loginsHere, loginsOn } from './decoys.js';
 import { fill, nameOf } from './i18n.js';
 import { bait, baitUse, baitsOn, honeypotFact, honeypotHours, honeypotPill } from './honeypots.js';
 import { html } from './html.js';
@@ -110,7 +111,8 @@ function all(k, wantsSites) {
 /* ---------- One server ---------- */
 const alertsOn = (k, s) => k.rowsNow().filter((r) => r.alerts.some((a) => a.host === s.id));
 // The decoys of KYUU, and those that came with a honeypot.
-const decoysOn = (d, s) => [...d.decoys.filter((x) => x.host === s.id), ...baitsOn(d, s)];
+const decoysOn = (d, s) => [...d.decoys.filter((x) => x.host === s.id && !isLogin(x)), ...baitsOn(d, s)];
+const decoyCount = (d, s) => decoysOn(d, s).length + loginsOn(d, s).length;
 function server(k, s) {
   const { t, d } = k;
   const st = k.serverState(s);
@@ -119,19 +121,20 @@ function server(k, s) {
   const fit = innerWidth < 760 ? DOORS_NARROW : DOORS;
   const shown = doors.length > fit ? doors.slice(0, fit - 1) : doors;
   const alerts = alertsOn(k, s);
-  const decoys = decoysOn(d, s);
+  const decoys = decoyCount(d, s);
+  const lure = !decoys && !s.why && decoyButton(t, d, s.id);
   const facts = [
     alerts.length && { ic: 'alerts', n: alerts.length, name: t('alerts'), href: `${here}/alerts`, tone: alerts[0].u },
     s.open.length && { ic: 'open', n: s.open.length, name: t('openDoors'), href: `${here}/open` },
     s.inside.length && { ic: 'lock', n: s.inside.length, name: t('insideOnly'), href: `${here}/inside` },
     s.apps.length && { ic: 'box', n: s.apps.length, name: say(t, 'apps'), href: `${here}/apps` },
-    decoys.length && { ic: 'file', n: decoys.length, name: t('decoys'), href: `${here}/decoys` },
+    decoys && { ic: 'file', n: decoys, name: t('decoys'), href: `${here}/decoys` },
     s.unread.length && { ic: 'ask', n: s.unread.length, name: t('unread'), href: `${here}/unread` },
   ].filter(Boolean);
   const shut = !s.open.length && !s.why && html`<div class="door shut">${icon('lock', 20)}<span>${say(t, 'shut')}</span></div>`;
-  return html`<div class="grid"><section class="card c12 street"><div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion?.host === s.id ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${k.country(d.intrusion.cc)}</span>` : ''}</div>
+  return html`<div class="grid"><section class="card c12 street"><div class="net">${icon('globe', 24)}${t('internet')}${d.intrusion?.host === s.id ? html`<span class="pill intr">${icon('person', 15)}${t('attacker')} · ${d.intrusion.from_server ? nameOf(d.intrusion.from_server) : k.country(d.intrusion.cc)}</span>` : ''}</div>
       <article class="house ${st.cls}"><div class="doors">${shown.map((x) => door(k, x))}${doors.length > shown.length ? html`<a class="door" href="${here}/open">${icon('list', 20)}<span>+${doors.length - shown.length}</span></a>` : ''}${shut}</div>
-        <div class="room">${serverBadge(t, s, st.cls, 32)}<div><h2>${st.name}</h2>${s.why ? html`<p>${whyMissed(t, d, s)}</p>` : ''}${howToReach(t, s, k.when)}<span class="muted">${[s.name && s.id, s.address !== s.id && s.address, s.provider && hostName(t, s.provider), s.os].filter(Boolean).join(' · ')}</span></div>${honeypotPill(t, s)}${SETUP.includes(s.why) ? againButton(t, d, s.id) : ''}${reachButtons(t, d, s)}</div></article></section>
+        <div class="room">${serverBadge(t, s, st.cls, 32)}<div><h2>${st.name}</h2>${s.why ? html`<p>${whyMissed(t, d, s)}</p>` : ''}${howToReach(t, s, k.when)}<span class="muted">${[s.name && s.id, s.address !== s.id && s.address, s.provider && hostName(t, s.provider), s.os].filter(Boolean).join(' · ')}</span></div>${honeypotPill(t, s)}${SETUP.includes(s.why) ? againButton(t, d, s.id) : ''}${reachButtons(t, d, s)}${lure ? html`<div class="acts-line">${lure}</div>` : ''}</div></article></section>
     <div class="facts-grid c12">${facts.map(fact)}${honeypotFact(t, d, s)}</div></div>`;
 }
 
@@ -142,14 +145,14 @@ const DRAW = {
   open: (k, s) => things(services(k, s.open).map((x) => thing(k, x))),
   inside: (k, s) => things(services(k, s.inside).map((x) => thing(k, x))),
   apps: (k, s) => things([...new Set(s.apps)].map((n) => html`<li class="thing">${badge('box', '', 22)}<div><b>${n}</b></div></li>`)),
-  decoys: (k, s) => things(decoysOn(k.d, s).map((x) => (x.host ? k.decoy(x) : bait(k.t, x)))),
+  decoys: (k, s) => html`${loginsHere(k.t, k.d, s)}${decoysOn(k.d, s).length ? things(decoysOn(k.d, s).map((x) => (x.host ? k.decoy(x) : bait(k.t, x)))) : ''}${decoyButton(k.t, k.d, s.id)}`,
   alerts: (k, s) => html`<section class="card c12"><ul class="rows">${alertsOn(k, s).map(k.alertRow)}</ul></section>`,
   unread: (k, s) => html`<section class="card c12"><ul class="rows">${s.unread.map((p) => html`<li class="row">${badge('ask', '', 20)}<span class="grow"><b>${named(k.t, 'u:', p)}</b>${(s.gaps || []).filter((g) => g.part === p).map((g) => html`<span class="sub">${say(k.t, g.why, g)}</span>`)}</span></li>`)}</ul>${s.setup ? againButton(k.t, k.d, s.id) : ''}${s.sync ? compareHere(k.t, k.d) || lookUp(k.t, k.d, [s]) : ''}</section>`,
 };
 const NAMES = { open: 'openDoors', inside: 'insideOnly', decoys: 'decoys', alerts: 'alerts', unread: 'unread' };
 
 // A group with nothing in it has no page of its own.
-const partOf = (k, s, part) => Object.hasOwn(DRAW, part) && (part === 'alerts' ? alertsOn(k, s) : part === 'decoys' ? decoysOn(k.d, s) : s[part]).length > 0;
+const partOf = (k, s, part) => Object.hasOwn(DRAW, part) && (part === 'decoys' ? decoyCount(k.d, s) : (part === 'alerts' ? alertsOn(k, s) : s[part]).length) > 0;
 
 const serverAt = (d, id) => d.servers.find((s) => s.id === id);
 // The site of an address. Links from before the list of sites have the domain where the server is now.
