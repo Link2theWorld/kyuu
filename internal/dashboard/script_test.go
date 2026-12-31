@@ -108,6 +108,47 @@ await new Promise((drawn) => {
 });
 `
 
+// A late chat list must not put an archived conversation back in the sidebar.
+func TestChatArchiveDuringListRefresh(t *testing.T) {
+	runScript(t, `
+import assert from 'node:assert/strict';
+import { createChat } from './chat.js';
+import { put } from './html.js';
+import { makeT } from './i18n.js';
+
+const a = { id: 'A', title: 'First', group: 'talk', agents: {}, messages: [] };
+const b = { ...a, id: 'B', title: 'Second' };
+let list = { chats: [a, b] };
+const chat = createChat({
+  api: async (path) => {
+    if (path === 'chats') return list;
+    if (path === 'chats/A') return a;
+    assert.equal(path, 'chats/A/archive');
+    return { ...a, archived: true };
+  },
+  icon: () => '', mark: () => '', menus: () => '', onChange() {},
+});
+chat.bind(makeT('en'), { incidents: [] });
+await chat.load();
+let finish;
+list = new Promise((yes) => { finish = yes; });
+const earlier = chat.changed({ chat_id: 'B' });
+list = { chats: [{ ...a, archived: true }, b] };
+await chat.click({ archive: '' }, (work) => work());
+const check = () => {
+  const el = {};
+  put(el, chat.view());
+  assert.ok(el.innerHTML.includes('data-shelf'));
+  assert.ok(!el.innerHTML.includes('data-conv="A"'));
+  assert.ok(el.innerHTML.includes('data-conv="B"'));
+};
+check();
+finish({ chats: [a, b] });
+await earlier;
+check();
+`)
+}
+
 // The reproduction from issue #77.
 func TestChatPageShowsALostConnection(t *testing.T) {
 	srv, _ := newChatServer(t, &stubChat{})
@@ -294,6 +335,57 @@ for (const [interactive, enabled, limit, hint] of [
   assert.equal(text.includes('enforcement:\n  mode: approve_only'), hint, limit + ' ' + interactive);
   assert.ok(!text.includes('mode: auto'), limit + ' recommends automatic blocking');
 }
+`)
+}
+
+// A live update for the conversation still on screen must not cancel a click on another one.
+func TestChatSwitchDuringUpdate(t *testing.T) {
+	runScript(t, `
+import assert from 'node:assert/strict';
+import { createChat } from './chat.js';
+import { put } from './html.js';
+import { makeT } from './i18n.js';
+
+const chats = ['A', 'B', 'C'].map((id) => ({ id, title: id, group: 'talk', agents: {}, messages: [] }));
+const details = Object.fromEntries(chats.map((v) => ['chats/' + v.id, v]));
+const chat = createChat({
+  api: async (path) => path === 'chats' ? { chats } : details[path],
+  icon: () => '', mark: () => '', menus: () => '', onChange() {},
+});
+chat.bind(makeT('en'), { incidents: [] });
+const open = (conv) => chat.click({ conv }, (work) => work());
+const selected = (id) => {
+  const el = {};
+  put(el, chat.view());
+  assert.ok(el.innerHTML.includes('data-conv="' + id + '" aria-current="true"'), 'expected ' + id);
+};
+await chat.load();
+selected('A');
+let finish;
+details['chats/B'] = new Promise((yes) => { finish = yes; });
+const b = open('B');
+await chat.changed({ chat_id: 'A' });
+finish(chats[1]);
+await b;
+selected('B');
+
+details['chats/C'] = Promise.reject(new Error('offline'));
+await assert.rejects(open('C'), /offline/);
+details['chats/B'] = { ...chats[1], title: 'Updated' };
+await chat.changed({ chat_id: 'B' });
+const el = {};
+put(el, chat.view());
+assert.ok(el.innerHTML.includes('<h2>Updated</h2>'));
+
+// Finishing the older click must not clear the newer one.
+const first = open('A');
+details['chats/C'] = new Promise((yes) => { finish = yes; });
+const last = open('C');
+await first;
+await chat.changed({ chat_id: 'B' });
+finish(chats[2]);
+await last;
+selected('C');
 `)
 }
 

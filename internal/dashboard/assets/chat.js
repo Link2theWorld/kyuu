@@ -2,6 +2,7 @@
 import { addresses, askCode, because, cost, ending, held, lines, requests, unsettled } from './blocking.js';
 import { html, putEach, renew } from './html.js';
 import { COPY_KEYS, nameOf } from './i18n.js';
+import { inOrder } from './page.js';
 
 export const ROLES = ['surface', 'identity', 'deception', 'forensics', 'response', 'code', 'guard', 'report'];
 const NAME = { lead: 'aLead', surface: 'aSurface', identity: 'aIdentity', deception: 'aDeception', forensics: 'aForensics', response: 'aResponse', code: 'aCode', guard: 'aGuard', report: 'aReport' };
@@ -32,6 +33,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   let history = false;
   let shelf = false; // whether the archive is open
   let latest = 0;
+  let opening; // While a conversation opens, news about the previous one may only update the list.
   let sending = false;
   let onShow; // the conversation in the log
   let writing = ''; // the answer that the AI is at
@@ -51,8 +53,11 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   c.bind = (nextT, nextD) => { t = nextT; d = nextD; };
 
   /* ---------- Data ---------- */
+  const beginList = inOrder();
   async function loadList() {
-    list = (await api('chats')).chats;
+    const newest = beginList();
+    const { chats } = await api('chats');
+    if (newest()) list = chats;
   }
   // Answers can arrive out of order. Only the newest request may change what is on screen.
   async function show(request) {
@@ -65,10 +70,16 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     return true;
   }
   async function open(id) {
-    if (!await show(api(`chats/${id}`))) return;
-    folder = undefined;
-    openAgent = null;
-    history = false;
+    const request = api(`chats/${id}`);
+    opening = request;
+    try {
+      if (!await show(request)) return;
+      folder = undefined;
+      openAgent = null;
+      history = false;
+    } finally {
+      if (opening === request) opening = undefined;
+    }
   }
   c.load = async () => {
     await loadList();
@@ -82,7 +93,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   // The server says a conversation moved on.
   c.changed = async (data) => {
     await loadList();
-    if (data?.chat_id === current.id) await show(api(`chats/${current.id}`));
+    if (!opening && data?.chat_id === current.id) await show(api(`chats/${current.id}`));
     onChange();
   };
   function rest() {
@@ -189,7 +200,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     }
     if ('respond' in k) return guard(respond);
     if ('archive' in k) return guard(async () => { await show(api(`chats/${current.id}/archive`, { done: !current.archived })); await loadList(); });
-    if ('new' in k) { latest++; stopWriting(); current = blank(); folder = undefined; history = false; openAgent = null; }
+    if ('new' in k) { latest++; opening = undefined; stopWriting(); current = blank(); folder = undefined; history = false; openAgent = null; }
     else if ('history' in k) history = !history;
     else if ('shelf' in k) shelf = !shelf;
     else if (k.agent) openAgent = openAgent === k.agent ? null : k.agent;
