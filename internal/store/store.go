@@ -96,6 +96,7 @@ func (s *Store) configurePragmas(isMemory bool) error {
 		pragmas = append(pragmas,
 			"PRAGMA journal_mode = WAL;",
 			"PRAGMA synchronous = NORMAL;",
+			"PRAGMA journal_size_limit = 16777216;", // the file would keep the size of the largest write
 		)
 	}
 	for _, p := range pragmas {
@@ -377,10 +378,42 @@ func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.
 		return stats, err
 	}
 
+	if err := pruneEnforcementTx(ctx, tx, cutoffStr); err != nil {
+		return stats, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return stats, err
 	}
+	s.shrink(ctx)
 	return stats, nil
+}
+
+// shrink gives the disk back what was deleted, once that is a third of the file. Nothing is lost when it fails: it needs
+// room for a second copy.
+func (s *Store) shrink(ctx context.Context) {
+	var pages, free int64
+	if s.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages) != nil || s.db.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&free) != nil {
+		return
+	}
+	if free > 1000 && free*3 > pages {
+		_, _ = s.db.ExecContext(ctx, `VACUUM`)
+	}
+}
+
+// ClockAhead reports whether now is so long after everything in the store that the clock is more likely wrong than KYUU was
+// off. What PruneRetention deletes at such a time does not come back.
+func (s *Store) ClockAhead(ctx context.Context, retentionDays int, now time.Time) (bool, error) {
+	if retentionDays <= 0 {
+		retentionDays = core.DefaultRetentionDays
+	}
+	var raw sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(at) FROM (
+SELECT MAX(updated_at) AS at FROM facts UNION ALL SELECT MAX(last_seen_at) FROM findings UNION ALL SELECT MAX(triggered_at) FROM trap_events)`).Scan(&raw); err != nil || !raw.Valid {
+		return false, err
+	}
+	latest, err := parseTime(raw.String)
+	return err == nil && now.Sub(latest) > time.Duration(retentionDays)*12*time.Hour, err
 }
 
 // formatTime formats timestamps using fixed-width 9-digit nanoseconds in UTC so lexicographical SQLite comparisons match chronological order.

@@ -45,18 +45,25 @@ func TestServeAuditsRunOneAtATime(t *testing.T) {
 
 	// The one that was asked for meanwhile begins, and only that one.
 	end <- errors.New("a server did not answer")
-	<-a.done
-	a.finish()
+	a.finish(<-a.done)
 	<-began
 	first := a.State()
 	if !first.Requested || first.First || first.Last.IsZero() {
 		t.Errorf("after the first audit: %+v", first)
 	}
 	end <- nil
-	<-a.done
-	a.finish()
+	a.finish(<-a.done)
 	if got := a.State(); got.Requested || got.First || !got.Last.After(first.Last) {
 		t.Errorf("after the second audit: %+v", got)
+	}
+	// Results that could not be stored are none: the page keeps the time of those it shows.
+	last := a.State().Last
+	a.start()
+	<-began
+	end <- stoppedAudit{error: errors.New("write facts: database or disk is full (13)")}
+	a.finish(<-a.done)
+	if got := a.State(); !got.Last.Equal(last) || got.Failed != "disk" {
+		t.Errorf("after an audit that a full disk stopped: %+v", got)
 	}
 	select {
 	case <-began:

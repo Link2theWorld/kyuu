@@ -32,7 +32,7 @@ const (
 	DefaultSSHCollectorCommand = "/usr/local/bin/kyuu-readonly-collect.sh"
 	maxSSHOutputBytes          = 32 << 20 // 32 MiB stdout safety cap
 	// MaxSSHCollection limits one connection. The script takes seconds, and minutes on a slow disk.
-	MaxSSHCollection = 10 * time.Minute
+	MaxSSHCollection = 5 * time.Minute
 )
 
 var (

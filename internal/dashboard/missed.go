@@ -32,7 +32,7 @@ func (h *HomeResponse) addMissed(cov core.Coverage, facts []core.Fact) {
 		why := wording.MissReason(f.Error)
 		switch f.Kind {
 		case core.SourceKindAudit:
-			h.Audit = AuditFailed
+			h.Audit, h.AuditWhy = AuditFailed, why
 		case core.SourceKindTarget:
 			server(f.ID).Why = why
 		case core.SourceKindTrust:

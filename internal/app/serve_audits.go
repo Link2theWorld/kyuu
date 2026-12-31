@@ -1,7 +1,9 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -48,12 +50,29 @@ func (a *serveAudits) launch() {
 	go func() { a.done <- a.run(a.ctx) }()
 }
 
-// finish records the end of an audit, whose outcome is in the store, and begins the one that was asked for meanwhile.
-func (a *serveAudits) finish() {
+// stoppedAudit is the error of an audit that has no results. Others may have failed too, at a server or with a message.
+type stoppedAudit struct {
+	error
+	noted bool // the store says so
+}
+
+func (e stoppedAudit) Unwrap() error { return e.error }
+
+// finish records the end of an audit, whose outcome is in the store, and begins the one that was asked for meanwhile. When
+// a full disk stopped the audit, the store may not even take a note of that.
+func (a *serveAudits) finish(err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.running = false
-	a.state = dashboard.AuditState{Requested: a.again, Last: a.began}
+	if stopped := (stoppedAudit{}); errors.As(err, &stopped) {
+		a.state = dashboard.AuditState{Last: a.state.Last}
+		if !stopped.noted {
+			a.state.Failed = cmp.Or(dashboard.FailureCode(err), "other")
+		}
+	} else {
+		a.state = dashboard.AuditState{Last: a.began}
+	}
+	a.state.Requested = a.again
 	if a.again {
 		a.again = false
 		a.launch()

@@ -187,16 +187,18 @@ const shows = (score, when) => {
   assert.ok(page.page.innerHTML.includes('>' + score + '</span></b>'), 'the score is not ' + score + ' after ' + when);
   assert.ok(!isOffline(), 'the page is offline after ' + when);
 };
-for (const [late, score] of [['score', 80], ['fail', 70]]) {
-  const runs = [refresh(), refresh()];
-  const [older, newer] = waiting.splice(0);
-  newer.score(score);
-  await runs[1];
-  shows(score, 'the newer answer');
-  older[late](90);
-  await runs[0];
-  shows(score, 'a late ' + late);
-}
+// Whoever asks during a request gets the answer to the next one, and there is one for all of them.
+const asked = [refresh(), refresh(), refresh()];
+assert.equal(waiting.length, 1);
+waiting.shift().score(80);
+await asked[0];
+shows(80, 'the first answer');
+await new Promise((go) => { setTimeout(go); });
+assert.equal(waiting.length, 1);
+waiting.shift().score(70);
+await Promise.all(asked);
+shows(70, 'the next answer');
+assert.equal(waiting.length, 0);
 
 const before = refresh();
 const pressed = press({ engine: 'rules' });
@@ -208,13 +210,13 @@ older.score(90);
 await before;
 shows(60, 'a request from before the action');
 
-// The connection comes back between two requests that began together.
+// The connection comes back.
 const runs = [refresh(), refresh()];
-const [lost, back] = waiting.splice(0);
-lost.fail();
+waiting.shift().fail();
 await runs[0];
 assert.ok(isOffline(), 'the page does not show the lost connection');
-back.score(60);
+await new Promise((go) => { setTimeout(go); });
+waiting.shift().score(60);
 await runs[1];
 shows(60, 'the connection came back');
 `)

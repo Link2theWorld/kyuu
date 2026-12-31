@@ -75,7 +75,19 @@ async function load() {
   }
   return setHome(home, newest);
 }
-async function refresh() {
+// One request at a time: what happens during one is in the next. One that hangs, as after a sleep, holds up nothing.
+let asking;
+let since;
+let next;
+function refresh() {
+  if (asking && Date.now() - since < 60000) return (next ||= asking.catch(() => {}).then(() => { next = undefined; return refresh(); }));
+  since = Date.now();
+  const mine = look().finally(() => { if (asking === mine) asking = undefined; });
+  asking = mine;
+  next = undefined;
+  return mine;
+}
+async function look() {
   let changed;
   let offline = false;
   try {
@@ -298,6 +310,7 @@ const count = (n) => n || (unsure(d) ? '–' : 0);
 // A number that runs up as the page arrives.
 const num = (n) => (typeof n === 'number' ? html`<span data-n="${n}">${n}</span>` : n);
 const nextCheck = (heading) => (canAudit(d) ? html`<div class="hero-foot">${auditButton(t, d, 'btn')}</div>` : command(t, 'audit', d.commands.audit, heading));
+const auditWhy = () => (d.audit_why && d.audit_why !== 'other' ? t(`w:${d.audit_why}`) : '');
 function hero() {
   const rows = rowsNow();
   const urgent = rows.filter((r) => r.u !== 'later').length;
@@ -315,7 +328,7 @@ function hero() {
   }
   if (d.audit === 'running') return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2, 'beat')}<h2>${t('firstCheck')}</h2></div></section>`;
   if (d.audit === 'failed') {
-    return html`<section class="card hero risk c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('firstCheckFailed')}</h2></div>${canAudit(d) ? html`<p>${t('inTerminal')}</p>` : ''}</div>${nextCheck(t('seeWhy'))}</section>`;
+    return html`<section class="card hero risk c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('firstCheckFailed')}</h2></div>${auditWhy() || canAudit(d) ? html`<p>${auditWhy() || t('inTerminal')}</p>` : ''}</div>${nextCheck(t('seeWhy'))}</section>`;
   }
   if (missed(d).length) return missedHero();
   if (!d.servers.length && d.locked) return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('lock', 40, 2)}<h2>${t('locked')}</h2></div><p>${t('lockedSub')}</p></div></section>`;
@@ -356,7 +369,7 @@ function gapLine(names) {
   const hosts = nameList(t, missed(d));
   const partly = d.servers.filter((s) => s.unread.length).length;
   const text = [
-    names && (d.audit === 'failed' ? t('firstCheckFailed') : hosts && t('uMissed', { hosts })),
+    names && (d.audit === 'failed' ? [t('firstCheckFailed'), auditWhy()].filter(Boolean).join(' · ') : hosts && t('uMissed', { hosts })),
     partly && t('unreadOn', { n: partly }),
   ].filter(Boolean).join(' · ');
   return text ? html`<a class="gaps c12" href="#assets">${text}${icon('chev', 16)}</a>` : '';

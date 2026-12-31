@@ -141,6 +141,7 @@ func TestInferenceKeys_MatchAndRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	notif.wait = remote.Wait
 	if err := remote.SetInferenceKeys(keys); err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +187,7 @@ func TestServeInference_OnlyIssuedKeysReachTheHandler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	notif.wait = rec.Wait
 	srv := httptest.NewServer(rec)
 	defer srv.Close()
 	bundle, err := PlanBundle(ctx, PlanOptions{Store: st, Now: clock.Now(), Specs: []core.TrapSpec{{PluginID: PluginIDFakeEnv, Host: "host-01", Location: "/srv/app/.env.bak",

@@ -199,6 +199,9 @@ func (u *upkeeper) paused(ctx context.Context, p *upkeep.Pause) {
 		return
 	}
 	u.note(func(n *upkeepNotes) { n.Pause = p })
+	if p.Why == upkeep.Slept && u.audits != nil {
+		u.audits.start() // its ticker slept too
+	}
 	if p.Why != upkeep.Crashed {
 		return
 	}

@@ -665,6 +665,9 @@ type intrusionEnrichingNotifier struct {
 
 func (n *intrusionEnrichingNotifier) ID() string { return "app.intrusion_pipeline" }
 
+// explainBeforeAlert is how long an alert waits for the AI.
+const explainBeforeAlert = 30 * time.Second
+
 func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.NotificationEvent) error {
 	if ev.Kind == core.NotifyIntrusionAlert && ev.Intrusion != nil {
 		now := time.Now().UTC()
@@ -673,8 +676,9 @@ func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.Notific
 		}
 		alert := *ev.Intrusion
 		if n.explainer != nil && n.explainer.Enabled() {
-			enriched, _ := n.explainer.ExplainIntrusion(ctx, alert, now)
-			alert = enriched
+			aiCtx, cancel := context.WithTimeout(ctx, explainBeforeAlert)
+			alert, _ = n.explainer.ExplainIntrusion(aiCtx, alert, now)
+			cancel()
 		}
 		ev.Intrusion = &alert
 		if n.renderer != nil && n.out != nil {
@@ -815,8 +819,13 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		nowFn:     g.Now,
 	}
 
-	if _, err := st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil {
+	// With a clock that is wrong by months, the history waits for the next day: an audit has run by then.
+	if ahead, err := st.ClockAhead(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil {
 		return err
+	} else if !ahead {
+		if _, err := st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil {
+			return err
+		}
 	}
 
 	// With a broken ledger, KYUU still ends what is in effect and puts nothing new there.
@@ -1192,6 +1201,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 	}
 	hasSources := hasAuditSources(cfg)
+	var outage auditOutage
 	var keeper *upkeeper
 	audits := &serveAudits{ctx: auditCtx, now: g.nowUTC, done: make(chan error, 1), run: func(ctx context.Context) error {
 		if !hasSources {
@@ -1200,7 +1210,10 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		report, err := RunAuditWithConfig(ctx, g, keeper.config(cfg), AuditOptions{OnlyNew: true, Quiet: true})
 		if err != nil && report == nil && ctx.Err() == nil {
 			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
-			err = errors.Join(err, recordStoppedAudit(ctx, st, disp, g.nowUTC(), err))
+			noted, more := outage.record(ctx, st, disp, g.nowUTC(), err)
+			err = stoppedAudit{errors.Join(err, more), noted}
+		} else if report != nil {
+			outage.told = false
 		}
 		// Refresh Cloudflare attack aggregates alongside audits; a failure never fails the audit.
 		cfRefresh.refresh(ctx, true)
@@ -1672,6 +1685,12 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				_ = srv.Close()
 			}
 		}
+		sent := make(chan struct{})
+		go func() { receiver.Wait(); close(sent) }()
+		select {
+		case <-sent:
+		case <-shutCtx.Done():
+		}
 		audits.wait(shutCtx)
 		cfWG.Wait()
 	}
@@ -1715,7 +1734,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				cfWG.Go(func() { cfRefresh.refresh(auditCtx, false) })
 			}
 		case err := <-audits.done:
-			audits.finish()
+			audits.finish(err)
 			if ctx.Err() == nil {
 				finishAudit(err)
 			}
@@ -1732,24 +1751,38 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 }
 
-// recordStoppedAudit records that an audit stopped with err, and sends one message per outage. The store still has the
-// results of an earlier audit, which must not pass for those of this one.
-func recordStoppedAudit(ctx context.Context, st *store.Store, disp *notifiers.Dispatcher, now time.Time, err error) error {
+// auditOutage records that audits stopped, and sends one message per outage.
+type auditOutage struct {
+	told bool // while the store takes no notes, as on a full disk
+}
+
+// record keeps that an audit stopped with err. The store still has the results of an earlier audit, which must not pass for
+// those of this one. noted reports whether the store took that.
+func (o *auditOutage) record(ctx context.Context, st *store.Store, disp *notifiers.Dispatcher, now time.Time, err error) (noted bool, _ error) {
 	stopped := []core.SourceFailure{core.NewSourceFailure(core.SourceKindAudit, "", "", err)}
-	if err := st.ReplaceFailedSources(ctx, stopped, nil); err != nil {
-		return err
+	due, storeErr := false, st.ReplaceFailedSources(ctx, stopped, nil)
+	if storeErr == nil {
+		due, storeErr = st.FailedSourcesToNotify(ctx)
 	}
-	if due, err := st.FailedSourcesToNotify(ctx); err != nil || !due || len(disp.Notifiers) == 0 {
-		return err
+	if storeErr != nil {
+		due = !o.told
+	}
+	noted = storeErr == nil
+	if !due || len(disp.Notifiers) == 0 {
+		return noted, storeErr
 	}
 	if err := disp.Dispatch(ctx, core.NotificationEvent{
 		Kind:          core.NotifyAuditSummary,
 		MinimalDetail: disp.MinimalDetail,
 		Report:        &core.AuditReport{GeneratedAt: now, FailedSources: stopped},
 	}); err != nil {
-		return err
+		return noted, errors.Join(storeErr, err)
 	}
-	return st.MarkFailedSourcesNotified(ctx)
+	o.told = true
+	if !noted {
+		return false, storeErr
+	}
+	return true, st.MarkFailedSourcesNotified(ctx)
 }
 
 // serveAuditErrorLines renders an audit error for the serve log: one line per failed

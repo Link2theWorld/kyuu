@@ -383,9 +383,9 @@ func (s *Server) collectKnownTargets(ctx context.Context) []string {
 			}
 		}
 	}
-	if facts, err := s.cfg.Store.ListFacts(ctx, "", ""); err == nil {
-		for _, f := range facts {
-			if tid := cleanSafeProse(f.TargetID); tid != "" {
+	if ids, err := s.cfg.Store.FactTargets(ctx); err == nil {
+		for _, id := range ids {
+			if tid := cleanSafeProse(id); tid != "" {
 				set[tid] = struct{}{}
 			}
 		}

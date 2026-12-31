@@ -20,9 +20,13 @@ func (s resultStore) Coverage(ctx context.Context) (core.Coverage, error) {
 	if err != nil {
 		return cov, err
 	}
-	facts, err := s.ListFacts(ctx, "", "")
+	ids, err := s.FactTargets(ctx)
 	if err != nil {
 		return cov, err
+	}
+	facts := make([]core.Fact, len(ids))
+	for i, id := range ids {
+		facts[i].TargetID = id
 	}
 	return cov.WithTargets(s.cfg.Targets, facts), nil
 }

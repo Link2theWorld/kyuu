@@ -308,6 +308,10 @@ type Receiver struct {
 
 	inference     http.Handler   // decoy inference service, nil when it does not run in this process
 	inferenceKeys []InferenceKey // keys imported on a host without the trap store
+
+	unstoredMu sync.Mutex
+	unstored   []core.TrapTriggerEvent // the store was busy or its disk full
+	sending    sync.WaitGroup          // alerts on their way
 }
 
 // NewReceiver creates a passive canary callback Receiver with all two-tier guardrails active.
@@ -736,6 +740,7 @@ func (r *Receiver) finalizeAndRouteEvent(ctx context.Context, matchedTrap *core.
 // routeEvent records ev and applies strict two-tier routing. A matched per-source external value use
 // is recorded as TrapEventExternalValueUsed (RECON digest intel), never as an intrusion.
 func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap, ev *core.TrapTriggerEvent, now time.Time, ec eventContext) {
+	ctx = context.WithoutCancel(ctx) // whoever touched the decoy may hang up
 	if ev.TriggeredAt.IsZero() {
 		ev.TriggeredAt = now
 	}
@@ -778,7 +783,7 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 	}
 
 	if r.cfg.Store != nil {
-		_ = r.cfg.Store.RecordTrapEvent(ctx, *ev)
+		r.record(ctx, *ev)
 	}
 	if r.cfg.OnEvent != nil {
 		r.cfg.OnEvent(*ev)
@@ -821,10 +826,61 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 			MinimalDetail: r.cfg.MinimalDetail,
 			Intrusion:     &alert,
 		}
-		for _, n := range r.cfg.Notifiers {
-			if n != nil {
-				_ = n.Notify(ctx, notifyEv)
+		// In the background: a slow answer would give the decoy away.
+		r.sending.Go(func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), alertTimeout)
+			defer cancel()
+			for _, n := range r.cfg.Notifiers {
+				if n != nil {
+					_ = n.Notify(ctx, notifyEv)
+				}
 			}
+		})
+	}
+}
+
+const (
+	alertTimeout  = 2 * time.Minute
+	unstoredMax   = 1000
+	unstoredRetry = 2 * time.Second
+)
+
+// Wait returns when the alerts so far are sent.
+func (r *Receiver) Wait() { r.sending.Wait() }
+
+// record stores ev. While the store takes nothing, because another process writes to it or the disk is full, the event waits
+// in memory.
+func (r *Receiver) record(ctx context.Context, ev core.TrapTriggerEvent) {
+	if err := r.cfg.Store.RecordTrapEvent(ctx, ev); err == nil || !store.Passing(err) {
+		return
+	}
+	r.unstoredMu.Lock()
+	defer r.unstoredMu.Unlock()
+	if len(r.unstored) == unstoredMax {
+		return
+	}
+	r.unstored = append(r.unstored, ev)
+	if len(r.unstored) == 1 {
+		go r.storeLate(ctx)
+	}
+}
+
+func (r *Receiver) storeLate(ctx context.Context) {
+	time.Sleep(unstoredRetry)
+	for {
+		r.unstoredMu.Lock()
+		ev := r.unstored[0]
+		r.unstoredMu.Unlock()
+		if err := r.cfg.Store.RecordTrapEvent(ctx, ev); store.Passing(err) {
+			time.Sleep(unstoredRetry)
+			continue
+		}
+		r.unstoredMu.Lock()
+		r.unstored = r.unstored[1:]
+		done := len(r.unstored) == 0
+		r.unstoredMu.Unlock()
+		if done {
+			return
 		}
 	}
 }

@@ -47,6 +47,7 @@ func newListenerFixture(t *testing.T) *listenerFixture {
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
+	f.notif.wait = rec.Wait
 	f.rec = rec
 	defaults, err := DecoyDefaults{ListenerHost: testListenerHost}.SpecParams()
 	if err != nil {

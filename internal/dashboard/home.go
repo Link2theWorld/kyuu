@@ -48,7 +48,8 @@ type Audits interface {
 type AuditState struct {
 	First     bool      // no audit has ended yet
 	Requested bool      // the audit from Request has not ended
-	Last      time.Time // when the last audit that ended began
+	Last      time.Time // when the last audit whose results are here began
+	Failed    string    // why the latest one has no results, as the copy under "w:", when the store does not say it
 }
 
 // HomeResponse is returned by GET /api/v1/home. It carries everything the Web Console pages draw.
@@ -58,6 +59,7 @@ type HomeResponse struct {
 	Interactive bool                    `json:"interactive"`
 	Identity    string                  `json:"identity"`             // the name under which this page approves actions
 	Audit       string                  `json:"audit"`                // why there are no results; empty after an audit
+	AuditWhy    string                  `json:"audit_why,omitempty"`  // why the last one failed, as the copy under "w:"
 	Audits      *HomeAudits             `json:"audits"`               // null when this process has nothing to audit
 	Locked      bool                    `json:"locked"`               // the terminal of this process asks for the passphrase of the vault
 	Sample      bool                    `json:"sample"`               // the servers are those of kyuu demo
@@ -107,7 +109,7 @@ type HomeRecord struct {
 // HomeAudits is the state of the audits that this process runs.
 type HomeAudits struct {
 	Running bool   `json:"running"` // one was asked for on the page and has not ended
-	Last    string `json:"last"`    // when the last one that ended began; it did not read what an alert with an older Seen is about
+	Last    string `json:"last"`    // when the last one with results began; it did not read what an alert with an older Seen is about
 }
 
 // HomeCommands are KYUU commands for a terminal in the directory where this process was started.
@@ -402,6 +404,9 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	var names []string
 	out.Servers, names = homeServers(topo.Graph, out.Alerts)
 	out.addMissed(cov, facts)
+	if audits.Failed != "" { // a full disk does not let KYUU store that
+		out.Audit, out.AuditWhy = AuditFailed, audits.Failed
+	}
 	if err := s.addHoneypots(ctx, &out, facts); err != nil {
 		return HomeResponse{}, err
 	}

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -16,20 +17,29 @@ import (
 // wayIn returns which way a request reached a site when the firewall of the server cannot stop whoever sent it. site is its
 // name, or "" when the log does not say. told and peer are what the line itself shows.
 func (s *AutoDefenseService) wayIn(ctx context.Context, server, site string, told anomaly.Through, peer string) anomaly.Through {
+	return s.wayAmong(sync.OnceValue(func() map[string]*remediation.Host { return s.hostsRead(ctx) }), server, site, told, peer)
+}
+
+// hostsRead returns the servers as the last audit saw them.
+func (s *AutoDefenseService) hostsRead(ctx context.Context) map[string]*remediation.Host {
+	if s.st == nil {
+		return nil
+	}
+	facts, err := s.st.ListFacts(ctx, "", "")
+	if err != nil {
+		return nil
+	}
+	return remediation.Hosts(facts)
+}
+
+func (s *AutoDefenseService) wayAmong(hosts func() map[string]*remediation.Host, server, site string, told anomaly.Through, peer string) anomaly.Through {
 	if told == anomaly.ThroughHidden || told == anomaly.ThroughCloudflare {
 		return told
 	}
 	if s.behindCloudflare(server, site) {
 		return anomaly.ThroughCloudflare
 	}
-	if s.st == nil {
-		return told
-	}
-	facts, err := s.st.ListFacts(ctx, "", "")
-	if err != nil {
-		return told
-	}
-	for id, h := range remediation.Hosts(facts) {
+	for id, h := range hosts() {
 		if id != server && configuredTargetFor(s.cfg.Targets, "", id) != server {
 			continue
 		}
@@ -46,12 +56,13 @@ func (s *AutoDefenseService) wayIn(ctx context.Context, server, site string, tol
 // wayOf is wayIn for the events of a bundle. Those that no website saw came another way.
 func (s *AutoDefenseService) wayOf(ctx context.Context, server string, events []anomaly.AnomalyEvent) anomaly.Through {
 	var way anomaly.Through
+	hosts := sync.OnceValue(func() map[string]*remediation.Host { return s.hostsRead(ctx) }) // reads the whole store
 	for i, ev := range events {
 		now := anomaly.ThroughCloudflare
 		switch ev.Source {
 		case anomaly.SourceCloudflareEdge:
 		case anomaly.SourceAccessLog:
-			now = s.wayIn(ctx, server, cmp.Or(ev.Hostname, ev.Metadata[anomaly.MetaLogHost]), ev.Through, ev.Peer)
+			now = s.wayAmong(hosts, server, cmp.Or(ev.Hostname, ev.Metadata[anomaly.MetaLogHost]), ev.Through, ev.Peer)
 		default:
 			return ""
 		}

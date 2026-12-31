@@ -19,7 +19,7 @@ const cloudflareEdgeMigrationVersion = 1050
 
 const (
 	maxEdgeKeysPerHour = 64
-	edgeSeenRetain     = 8 * 24 * time.Hour
+	edgeSeenRetain     = 48 * time.Hour // KYUU asks for the last 24 hours at most
 )
 
 func init() {

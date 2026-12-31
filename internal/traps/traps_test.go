@@ -628,6 +628,7 @@ func TestPlanBundle_ShellValidDeployAndRollback_DiffDefanged_StoreAndLedgerVerif
 }
 
 type captureNotifier struct {
+	wait   func() // for the alerts on their way
 	mu     sync.Mutex
 	events []core.NotificationEvent
 }
@@ -640,6 +641,7 @@ func (n *captureNotifier) Notify(_ context.Context, ev core.NotificationEvent) e
 	return nil
 }
 func (n *captureNotifier) list() []core.NotificationEvent {
+	n.wait()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	cp := make([]core.NotificationEvent, len(n.events))
@@ -668,6 +670,7 @@ func TestReceiver_WorkerHMAC_FalsePositiveControls_TwoTierRouting_AndReconDigest
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
+	notif.wait = rec.Wait
 	srv := httptest.NewServer(rec)
 	defer srv.Close()
 

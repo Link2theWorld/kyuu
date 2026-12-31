@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/exporters"
@@ -369,7 +372,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if err := honeypots().store(ctx, st); err != nil {
 		return nil, err
 	}
-	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
+	// The events of Cloudflare have served their purpose. The store counts them by the hour, see cloudflare_edge_hours.
+	kept := slices.DeleteFunc(slices.Clone(allFacts), func(f core.Fact) bool { return f.Kind == cloudflare.FactSecurityEvent })
+	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), kept); err != nil {
 		return nil, err
 	}
 	if !effCfg.LLM.Enabled() {
@@ -808,6 +813,9 @@ var builtinDispatchedCollectors = map[string]bool{
 	secrets.CollectorIDScanner:     true,
 }
 
+// targetsAtOnce is how many servers are read at the same time.
+const targetsAtOnce = 8
+
 // collectFacts collects trusted GitHub keys, then every target with its secret scanner and custom
 // collectors, and returns the facts with the IDs of the targets collected. With a non-nil round a
 // failing source is recorded and skipped; a target that fails at any collector contributes no facts.
@@ -836,24 +844,40 @@ func collectFacts(ctx context.Context, g GlobalOptions, vault *security.Vault, r
 		}
 	}
 
-	for _, target := range cfg.Targets {
-		var tFacts []core.Fact
-		collectorID := string(target.Type)
-		target, err := withSSHKey(g, vault, target)
-		if err == nil {
-			tFacts, collectorID, err = collectTarget(ctx, reg, target, secCol, customCollectors)
-		}
-		if err != nil {
-			src := sourceRef{kind: core.SourceKindTarget, id: target.ID, collector: collectorID, key: target.ID}
-			if err := round.fail(ctx, src, err); err != nil {
+	type reading struct {
+		target    core.TargetConfig
+		facts     []core.Fact
+		collector string
+		err       error
+	}
+	// A server that does not answer holds up only its own place. The round goes through the answers in the order of kyuu.yaml.
+	readings := make([]reading, len(cfg.Targets))
+	busy := make(chan struct{}, targetsAtOnce)
+	var wg sync.WaitGroup
+	for i, target := range cfg.Targets {
+		busy <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-busy }()
+			r := reading{collector: string(target.Type)}
+			if r.target, r.err = withSSHKey(g, vault, target); r.err == nil {
+				r.facts, r.collector, r.err = collectTarget(ctx, reg, r.target, secCol, customCollectors)
+			}
+			readings[i] = r
+		})
+	}
+	wg.Wait()
+	for _, r := range readings {
+		if r.err != nil {
+			src := sourceRef{kind: core.SourceKindTarget, id: r.target.ID, collector: r.collector, key: r.target.ID}
+			if err := round.fail(ctx, src, r.err); err != nil {
 				return nil, nil, err
 			}
 			continue
 		}
-		allFacts = append(allFacts, tFacts...)
-		targetIDs = append(targetIDs, target.ID)
-		round.ok(target.ID)
-		round.checkSockets(target, tFacts)
+		allFacts = append(allFacts, r.facts...)
+		targetIDs = append(targetIDs, r.target.ID)
+		round.ok(r.target.ID)
+		round.checkSockets(r.target, r.facts)
 	}
 	return allFacts, targetIDs, nil
 }

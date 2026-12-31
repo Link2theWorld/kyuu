@@ -48,7 +48,7 @@ func (s *Store) UpsertFacts(ctx context.Context, facts []core.Fact) ([]core.Fact
 // listed in replacedTargets that is no longer present in this batch. Targets not in replacedTargets
 // (such as failed or uncollected sources in a partial audit) are left untouched. Manual pre-assessed
 // Zero Trust law override facts ("zerotrust_law", "zt_law_assessment") and append-only historical
-// security event/correlation facts ("cloudflare.security_event", "cloudflare.security_event_correlation")
+// correlation facts ("cloudflare.security_event_correlation")
 // are preserved until retention pruning removes them.
 func (s *Store) ReplaceTargetsFacts(ctx context.Context, replacedTargets []string, facts []core.Fact) ([]core.Fact, error) {
 	if len(facts) == 0 && len(replacedTargets) == 0 {
@@ -164,7 +164,6 @@ func isPreservedOnTargetReplace(kind string) bool {
 	switch kind {
 	case "zerotrust_law",
 		"zt_law_assessment",
-		"cloudflare.security_event",
 		"cloudflare.security_event_correlation":
 		return true
 	default:

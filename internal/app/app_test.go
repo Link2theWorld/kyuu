@@ -757,9 +757,12 @@ func TestShow_TrapPlan_TrapTest_LiveServe_Ask_AndLedgerTamperCheck(t *testing.T)
 	}
 	_ = resp2.Body.Close()
 
-	alertMu.Lock()
-	gotIntrusions := len(intrusionEvents)
-	alertMu.Unlock()
+	gotIntrusions := 0
+	for end := time.Now().Add(10 * time.Second); gotIntrusions == 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		alertMu.Lock()
+		gotIntrusions = len(intrusionEvents)
+		alertMu.Unlock()
+	}
 	if gotIntrusions != 1 {
 		t.Fatalf("expected immediate INTRUSION webhook delivery, got %d", gotIntrusions)
 	}

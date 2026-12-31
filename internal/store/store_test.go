@@ -550,19 +550,17 @@ func TestReplaceTargetsFactsPrunesStaleAndPreservesUntouchedTargets(t *testing.T
 		t.Fatalf("untouched host-b facts = %+v (err=%v), want 1 preserved fact", factsB, err)
 	}
 
-	// Historical Cloudflare security events and correlations are append-only telemetry and MUST survive
-	// subsequent ReplaceTargetsFacts passes for their rolling-window target until retention pruning.
-	cfEvtOld := core.NewFact("cloudflare.security_events", "cloudflare-security-events:zone1", "cloudflare.security_event", "evt-hour-1", map[string]any{"source_ip": "198.51.100.10", "action": "block"})
-	cfCorrOld := core.NewFact("cloudflare.security_events", "cloudflare-security-events:zone1", "cloudflare.security_event_correlation", "corr-hour-1", map[string]any{"source_ip": "198.51.100.10", "kind": "tarpit"})
-	if _, err := st.UpsertFacts(ctx, []core.Fact{cfEvtOld, cfCorrOld}); err != nil {
-		t.Fatalf("seed CF event facts: %v", err)
+	// What Cloudflare events had to do with the decoys is history: it stays until retention pruning, also when a later round
+	// does not find it again.
+	const zone = "cloudflare-security-events:zone1"
+	matched := core.NewFact("cloudflare.security_events", zone, "cloudflare.security_event_correlation", "corr-hour-1", map[string]any{"source_ip": "198.51.100.10", "kind": "tarpit"})
+	if _, err := st.UpsertFacts(ctx, []core.Fact{matched}); err != nil {
+		t.Fatal(err)
 	}
-	cfEvtNew := core.NewFact("cloudflare.security_events", "cloudflare-security-events:zone1", "cloudflare.security_event", "evt-hour-2", map[string]any{"source_ip": "198.51.100.11", "action": "managed_challenge"})
-	if _, err := st.ReplaceTargetsFacts(ctx, []string{"cloudflare-security-events:zone1"}, []core.Fact{cfEvtNew}); err != nil {
-		t.Fatalf("ReplaceTargetsFacts(cf): %v", err)
+	if _, err := st.ReplaceTargetsFacts(ctx, []string{zone}, nil); err != nil {
+		t.Fatal(err)
 	}
-	cfFacts, err := st.ListFacts(ctx, "cloudflare-security-events:zone1", "")
-	if err != nil || len(cfFacts) != 3 {
-		t.Fatalf("historical Cloudflare security event/correlation facts were pruned: got %d (%+v), want 3", len(cfFacts), cfFacts)
+	if left, err := st.ListFacts(ctx, zone, ""); err != nil || len(left) != 1 {
+		t.Fatalf("%d correlations are left of 1, %v", len(left), err)
 	}
 }

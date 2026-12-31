@@ -25,7 +25,7 @@ func TestCloudflareEdgeAggregatesDeduplicateAndPrune(t *testing.T) {
 		Action: "managed_challenge", Bucket: "challenged", Source: "firewallCustom", Path: "/admin", RuleID: "r2",
 	}
 	ev3 := CloudflareEdgeEvent{
-		RayID: "ray3", ClientIP: "203.0.113.9", Country: "DE", At: now.Add(-50 * time.Hour),
+		RayID: "ray3", ClientIP: "203.0.113.9", Country: "DE", At: now.Add(-40 * time.Hour),
 		Action: "log", Bucket: "logged", Source: "waf", Path: "/api", RuleID: "r3",
 	}
 
