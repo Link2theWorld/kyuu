@@ -165,7 +165,12 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 		return nil, fmt.Errorf("collectors: dial ssh %s: %w", addr, err)
 	}
 	// The end of ctx closes the connection, and is then the reason for what fails.
-	why := func(err error) error { return cmp.Or(ctx.Err(), err) }
+	why := func(err error) error {
+		if lost := (*ssh.ExitMissingError)(nil); errors.As(err, &lost) {
+			err = errors.New("connection lost")
+		}
+		return cmp.Or(ctx.Err(), err)
+	}
 	if knownHosts != nil {
 		sshCfg.HostKeyAlgorithms = knownHosts.HostKeyAlgorithms(addr, rawConn.RemoteAddr())
 	}
@@ -273,7 +278,31 @@ func SSHHandshake(ctx context.Context, conn net.Conn, addr string, cfg *ssh.Clie
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
-	return ssh.NewClient(c, chans, reqs), nil
+	client := ssh.NewClient(c, chans, reqs)
+	go hangUpWhenSilent(client, cfg.Timeout)
+	return client, nil
+}
+
+// hangUpWhenSilent closes the connection of a server that is gone, such as after a change of the network. A script can take
+// minutes: sshd answers beside it.
+func hangUpWhenSilent(client *ssh.Client, every time.Duration) {
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		_ = client.Wait()
+	}()
+	for {
+		select {
+		case <-over:
+			return
+		case <-time.After(every):
+		}
+		late := time.AfterFunc(2*every, func() { _ = client.Close() })
+		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+		if late.Stop(); err != nil {
+			return
+		}
+	}
 }
 
 func (c *SSHCollector) dial(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
