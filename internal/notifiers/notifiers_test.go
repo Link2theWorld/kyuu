@@ -550,19 +550,20 @@ func TestMailWithoutAnAnswer(t *testing.T) {
 			}
 		}
 	}()
-	n := &EmailNotifier{Provider: "smtp", Endpoint: ln.Addr().String(), From: "kyuu@example.com", To: []string{"owner@example.com"}}
-	send := func(title string) error {
+	send := func(to, title string) error {
+		n := &EmailNotifier{Provider: "smtp", Endpoint: ln.Addr().String(), From: "kyuu@example.com", To: []string{to + "@example.com"}}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go func() { <-end; cancel() }()
 		return n.Notify(ctx, core.NotificationEvent{Kind: core.NotifyDigest, Digest: &core.DigestNotice{Language: "en", Title: title}})
 	}
-	for _, try := range []struct {
-		title  string
-		unsure bool
-	}{{"Summary", true}, {"Summary", false}, {"Another", true}} {
-		if err := send(try.title); errors.Is(err, abuse.ErrUnsure) != try.unsure || !try.unsure && err != nil {
-			t.Errorf("%s: %v", try.title, err)
+	for i, try := range []struct {
+		to, title string
+		unsure    bool
+	}{{"owner", "Summary", true}, {"team", "Summary", true}, {"owner", "Another", true},
+		{"owner", "Summary", false}, {"team", "Summary", false}, {"owner", "Another", false}} {
+		if err := send(try.to, try.title); errors.Is(err, abuse.ErrUnsure) != try.unsure || !try.unsure && err != nil {
+			t.Errorf("letter %d, %s to %s: %v", i, try.title, try.to, err)
 		}
 	}
 }
