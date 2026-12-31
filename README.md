@@ -567,6 +567,17 @@ The page shows one command to run in a terminal on this computer. It logs in wit
 
 On the Assets page, choose "Add" → "Cloudflare". Step 1 opens Cloudflare's token form with the read permissions filled in; KYUU checks the token and lists your active sites. For most tokens Cloudflare does not tell whether they can also write, so take the form as it is filled in. Step 2 (optional) takes a separate blocking token (`Firewall Services: Edit` and `Zone → Zone WAF → Edit`) for one site. Tokens stay in the encrypted vault and never enter `kyuu.yaml` or the audit ledger. Each site appears next to your servers with the attacks that Cloudflare stopped in 24 hours and 7 days. In the chat, ask who attacks the site, or have an address blocked at Cloudflare; blocking works for one site. Once blocking is connected, "Try a block" in the same window blocks an address that nobody uses (`192.0.2.1`), checks that the rule is there, and removes it.
 
+### Place decoys on the page
+
+Open "Intrusions", choose "Place decoys", pick the servers, and type their passwords in the terminal. KYUU puts one file on each server, with a fake login for another one. It adds no account. When somebody tries that login, KYUU alerts you. No public address is needed.
+
+- KYUU reads the login logs every 2 minutes. While the computer sleeps it sees nothing. Afterwards it reads what it missed, up to 14 days.
+- Works on Linux with the systemd journal. The log level of SSH must be INFO or more detailed.
+- Each file holds the address of another server of yours. Leave out servers that must not know of each other.
+- A login by you or by an AI of yours raises the alert too.
+- It finds only people who try the login, and does not replace updates.
+- Remove the decoys before you go back to an older version.
+
 ### 2. Initialize configuration and encrypted vault
 
 ```sh

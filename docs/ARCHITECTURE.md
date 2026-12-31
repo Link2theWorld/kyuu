@@ -141,6 +141,7 @@ Because a blue-team tool aggregates credentials across every monitored host and 
 - **SSH forced command:** OpenSSH has no native read-only key flag. `kyuu-target-init.sh` creates an unprivileged `kyuu-ro` user (excluded from `sudo`, `wheel`, and `docker`), installs `/usr/local/bin/kyuu-readonly-collect.sh` owned by `root:root` (`0755`), and writes `~kyuu-ro/.ssh/authorized_keys` (`0600`) with `command="/usr/local/bin/kyuu-readonly-collect.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty`. Any SSH session authenticated with that key executes only the fixed root-owned snapshot script.
 - **Minimal sudoers allowlist:** `/etc/sudoers.d/kyuu-ro` (`0440`, checked with `visudo -cf`) permits one command as root: `kyuu-readonly-collect.sh --read-protected`, the root-owned collector that prints the listening processes, the packages whose code each service runs, packet filter, effective sshd settings, containers, sudoers, other accounts' keys, and which accounts have a password, log in, and run programs or cron jobs. It writes nothing and prints no secret value.
 - **Logs of honeypots:** when the owner of a server names logs in `/etc/kyuu/decoy-logs`, each audit runs `kyuu-look.sh decoys` there. It sums up the last 24 hours on the server as root and prints addresses, counts, tags and the beginning of paths, never a body. It reads the list only when root alone can change the file and its directory, and follows no links: a program that an attacker took over could point its log at another file. A collector of an older KYUU does not report the list, and the audit then asks nothing. The lines `keys PATH` and `uses PATH` name the list of fake keys that a honeypot gave away and the log of the listener that these lead to. The script counts the keys and names the addresses that used one, never a key. An older script skips both lines.
+- **Fake logins:** the page can put one file with a made-up login for another server into `/etc/default` (`/etc/conf.d` on Alpine). `kyuu-target-init.sh` reads what to place from a file next to it, so no path or name is in a command line or in the log of `sudo`. Every 2 minutes KYUU then runs `kyuu-look.sh tried SECONDS`, which lists the accounts that do not exist and that somebody tried over SSH, when their name ends in seven digits. It reads only lines of the journal that `sshd` wrote as root. KYUU compares the names on the computer of the owner. The servers never learn them, and names of no decoy are not stored. On that computer, names and passwords are only in the files for the command, which go when it is done. Agents cannot ask for this list.
 - **Read-only Docker Socket Proxy:** Mounting `/var/run/docker.sock:ro` inside a container does not block `POST` requests to the Unix socket and remains equivalent to full host `root`. KYUU deploys `tecnativa/docker-socket-proxy` bound strictly to loopback (`127.0.0.1:2375:2375`) with `POST=0`, `EXEC=0`, `SECRETS=0`, `AUTH=0`, `--read-only`, `--cap-drop ALL`, and `no-new-privileges:true`. Both `Config.Validate()` and `DockerProxyCollector` reject direct `unix:///var/run/docker.sock` endpoints.
 
 ### Windows hosts (v0.5)
@@ -378,7 +379,7 @@ The team scenario (`kyuu demo --team`) supplies Org, cloud IAM, IdP, east-west, 
 
 ## 9. SQLite storage schema and retention rotation
 
-`internal/store` manages seven tables inside `.kyuu/kyuu.db`:
+`internal/store` manages these tables inside `.kyuu/kyuu.db`:
 
 | Table | Primary key | Purpose and retention behavior |
 |---|---|---|
@@ -386,6 +387,9 @@ The team scenario (`kyuu demo --team`) supplies Org, cloud IAM, IdP, east-west, 
 | `findings` | `fingerprint` | Ranked security findings, lifecycle status, remediation plans, ticket URLs, and expiration timestamps; `fixed` rows unseen for `retention_days` are pruned while active findings persist |
 | `login_history` | `(target_id, username)` | Accumulates observed account login spans across audits so hosts with short OS log rotation windows report factual spans such as `Last login: unknown · history 12 d` |
 | `traps` | `id` (`token_id` unique) | Metadata and defanged URLs for issued internal and external decoys |
+| `login_decoys` | `trap_id` | Where the page placed a fake login, and SHA-256 of its name and file. After its removal KYUU still looks for the name for 90 days |
+| `login_watch` | `server` | How the owner logs in to a server, up to when KYUU read its login log, and why it could not |
+| `login_uses` | `(trap_id, seen_on, source)` | The last use of a fake login that KYUU told about; pruned after 30 days |
 | `trap_events` | `id` | Sanitized canary trigger telemetry (`intrusion`, `recon`, `public_scanner_leak`, `self_test`); pruned after `retention_days` (default 90 days for GDPR / privacy compliance) |
 | `redaction_maps` | `session_id` | Vault-encrypted AES-256-GCM placeholder dictionaries for LLM and MCP sessions; pruned on `expires_at` (24h default) or `retention_days` |
 | `token_usage` | `(usage_date, provider, model)` | Daily and monthly prompt/completion token counters enforcing LLM cost caps; pruned after `retention_days` |
