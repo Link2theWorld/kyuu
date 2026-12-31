@@ -184,15 +184,18 @@ func (b *blockBoard) round(ctx context.Context, last bool) {
 				b.send(ctx, g, b.channels)
 			}
 		case len(g.owed) > 0 && (last || !now.Before(g.retry)):
+			n, ok, err := g.sent, true, error(nil)
 			if g.event == core.NoticePending {
-				n, ok, err := b.current(ctx, g)
-				if err != nil {
-					b.report(ctx, err)
-					continue
-				}
-				if g.sent = n; !ok {
-					g.owed = nil
-				}
+				n, ok, err = b.current(ctx, g)
+			} else if over, oerr := b.over(ctx, n); over || oerr != nil {
+				ok, err = false, oerr
+			}
+			if err != nil {
+				b.report(ctx, err)
+				continue
+			}
+			if g.sent = n; !ok {
+				g.owed = nil
 			}
 			b.send(ctx, g, g.owed)
 		case len(g.news) == 0 && now.Sub(g.since) >= forgetBlocksAfter:
@@ -205,7 +208,11 @@ func (b *blockBoard) round(ctx context.Context, last bool) {
 // about a block that is over.
 func (b *blockBoard) current(ctx context.Context, g *blockGroup) (core.EnforcementNotice, bool, error) {
 	if g.event == core.NoticeUndone || g.event == core.NoticeUnable || g.event == core.NoticeExecuted && len(g.news) == 1 {
-		n, err := b.withUnable(ctx, core.JoinNotices(g.news))
+		n := core.JoinNotices(g.news)
+		if over, err := b.over(ctx, n); over || err != nil {
+			return n, false, err
+		}
+		n, err := b.withUnable(ctx, n)
 		return n, err == nil, err
 	}
 	states, about := []core.EnforcementStatus{core.EnforcementPending}, g.asked
@@ -236,6 +243,19 @@ func (b *blockBoard) current(ctx context.Context, g *blockGroup) (core.Enforceme
 	}
 	n, err := b.withUnable(ctx, containment.NoticeOf(g.event, recs...))
 	return n, err == nil, err
+}
+
+// over reports whether a notice says that an action was carried out which has ended since.
+func (b *blockBoard) over(ctx context.Context, n core.EnforcementNotice) (bool, error) {
+	if n.Event != core.NoticeExecuted || n.ActionID == "" {
+		return false, nil
+	}
+	recs, err := b.list(ctx, core.EnforcementFilter{Kind: n.Kind})
+	about := func(r core.EnforcementRecord) bool {
+		return r.ID == n.ActionID || n.Question != "" && r.Question() == n.Question
+	}
+	goesOn := func(r core.EnforcementRecord) bool { return about(r) && r.Open() && r.Undo == nil }
+	return err == nil && slices.ContainsFunc(recs, about) && !slices.ContainsFunc(recs, goesOn), err
 }
 
 // withUnable adds the servers where KYUU could not do what a notice about one address says.

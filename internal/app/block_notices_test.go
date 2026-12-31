@@ -143,6 +143,12 @@ func TestBlockMessageIsSentAgain(t *testing.T) {
 	if len(fine.notices) != 1 {
 		t.Fatalf("a message about a request that is answered: %+v", fine.notices)
 	}
+	waiting = []core.EnforcementRecord{{ID: "enf_ba9876543210", Kind: "block_source", TargetID: "web-1", Subject: "198.51.100.8", Status: core.EnforcementRolledBack}}
+	board.add(ctx, core.EnforcementNotice{Event: core.NoticeExecuted, Auto: true, ActionID: "enf_ba9876543210", Kind: "block_source", TargetID: "web-1", Subject: "198.51.100.8"})
+	board.round(ctx, false)
+	if len(fine.notices) != 1 {
+		t.Fatalf("a message says that an address is blocked which was let go: %+v", fine.notices)
+	}
 }
 
 type flakyNotifier struct {
