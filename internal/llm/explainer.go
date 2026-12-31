@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,9 +69,10 @@ type Explainer struct {
 	allowedIDs []string
 	language   string
 
-	mu    sync.Mutex
-	cache map[string]cachedExplanation
-	hung  time.Time // when the AI last left a question without an answer
+	mu     sync.Mutex
+	cache  map[string]cachedExplanation
+	hung   time.Time       // when the AI last left a question without an answer
+	failed map[string]bool // the findings, by fingerprint, about which the AI failed last
 }
 
 type cachedExplanation struct {
@@ -262,13 +264,14 @@ func (e *Explainer) ExplainFindings(ctx context.Context, findings []core.Finding
 
 // Explain asks the AI about the findings that have no explanation of it, the first ones first, and gives said each one that
 // got it. A round ends after explainAll and one more answer, or when the AI fails twice in a row: a local model can need the
-// first time to load. The findings that are left wait for another round.
+// first time to load. The findings that are left wait for another round. What the AI failed at comes last: it can refuse some
+// questions and answer the others.
 func (e *Explainer) Explain(ctx context.Context, findings []core.Finding, now time.Time, said func(core.Finding)) (used bool) {
 	if !e.Enabled() || e.rests() {
 		return false
 	}
 	began, fails := time.Now(), 0
-	for _, f := range findings {
+	for _, f := range e.failedLast(findings) {
 		if fails == explainFails || time.Since(began) >= explainAll || ctx.Err() != nil {
 			break
 		}
@@ -281,13 +284,11 @@ func (e *Explainer) Explain(ctx context.Context, findings []core.Finding, now ti
 			var err error
 			f, err = e.ask(one, f, now)
 			stop()
-			switch {
-			case err == nil:
-				used, fails = true, 0
-			case errors.Is(err, errNoExplanation):
-				fails = 0
-			default:
+			failed := err != nil && !errors.Is(err, errNoExplanation)
+			if e.note(f, failed); failed {
 				fails++
+			} else {
+				used, fails = used || err == nil, 0
 			}
 		}
 		if f.AIExplanation != "" {
@@ -295,6 +296,32 @@ func (e *Explainer) Explain(ctx context.Context, findings []core.Finding, now ti
 		}
 	}
 	return used
+}
+
+// failedLast puts the findings at the end about which the AI failed.
+func (e *Explainer) failedLast(findings []core.Finding) []core.Finding {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rank := func(f core.Finding) int {
+		if e.failed[f.Fingerprint] {
+			return 1
+		}
+		return 0
+	}
+	out := slices.Clone(findings)
+	slices.SortStableFunc(out, func(a, b core.Finding) int { return rank(a) - rank(b) })
+	return out
+}
+
+func (e *Explainer) note(f core.Finding, failed bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.failed == nil {
+		e.failed = make(map[string]bool)
+	}
+	if e.failed[f.Fingerprint] = true; !failed {
+		delete(e.failed, f.Fingerprint)
+	}
 }
 
 // rests reports whether the AI hung a short time ago.
