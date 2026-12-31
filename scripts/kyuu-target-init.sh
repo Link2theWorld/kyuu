@@ -42,6 +42,7 @@ ENFORCE_PUBKEY="${KYUU_ENFORCE_PUBKEY:-}"
 ENFORCE_SRC=""
 DECOY_LIST="/etc/kyuu/decoy-logs"
 DECOY_LOGS=""
+WITH_FILES=0
 
 usage() {
     cat <<'EOF'
@@ -57,6 +58,7 @@ Options:
                           /etc/kyuu/decoy-logs
   --decoy-keys PATH       List of the fake keys that a honeypot gave away
   --decoy-uses PATH       Log of a listener that the fake keys lead to
+  --files                 Do what kyuu-target-init.list next to this script says, and delete that list
   --enforce               Install the kyuu-enforce write channel (separate user, key and sudoers entry)
   --enforce-pubkey KEY    SSH public key of the write identity (or set KYUU_ENFORCE_PUBKEY)
   --enforce-src PATH      Path to kyuu-enforce.sh (defaults to sibling script)
@@ -102,6 +104,10 @@ while [ "$#" -gt 0 ]; do
 " ;;
             esac
             shift 2
+            ;;
+        --files)
+            WITH_FILES=1
+            shift
             ;;
         --enforce)
             ENFORCE=1
@@ -200,9 +206,10 @@ if [ "$ENFORCE" -eq 1 ]; then
     fi
 fi
 
-# Files that the person wants on this server come in a list next to this script. It is read once, and then it is gone.
+# Files that the person wants on this server come in a list next to this script. It is read once, and then it is gone. One
+# that a broken connection left behind says nothing about this run.
 FILE_LIST=""
-if [ -f "${SCRIPT_DIR}/kyuu-target-init.list" ] && [ "$DRY_RUN" -eq 0 ]; then
+if [ "$WITH_FILES" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
     FILE_LIST=$(cat "${SCRIPT_DIR}/kyuu-target-init.list"; echo .)
     rm -f "${SCRIPT_DIR}/kyuu-target-init.list"
 fi
@@ -506,7 +513,9 @@ place_files() {
                     [ -f "$pf_path" ] && [ ! -L "$pf_path" ] && [ "$(sed '$d' | sha256sum)" = "$(sha256sum < "$pf_path")" ] || return 5
                     return "$pf_stays"
                 fi
-                (umask 022; set -C; sed '$d' > "$pf_path") || return 5
+                (umask 022; set -C; : > "$pf_path") || return 5
+                # On a full disk a part of the file would stay, and the next run would take it for that of somebody else.
+                sed '$d' > "$pf_path" || { rm -f "$pf_path"; return 3; }
                 touch -d "@$pf_rest" /dev/fd/3 3>> "$pf_path" || true
                 return "$pf_stays"
                 ;;

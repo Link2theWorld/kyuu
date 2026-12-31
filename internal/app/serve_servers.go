@@ -562,7 +562,7 @@ func (c setupScript) with() string {
 
 // removal returns the command that takes the copies off the server.
 func (c setupScript) removal() string {
-	copies := []string{targetInitScriptName, collectScriptName, lookScriptName, enforceScriptName}
+	copies := []string{targetInitScriptName, collectScriptName, lookScriptName, enforceScriptName, fileListName}
 	for _, file := range c.files {
 		copies = appendUniqueString(copies, filepath.Base(file))
 	}

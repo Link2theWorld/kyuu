@@ -87,6 +87,9 @@ func whyNoDecoy(t core.TargetConfig, h *remediation.Host) string {
 func (d *serverDesk) PlaceDecoys(ctx context.Context, req dashboard.DecoyRequest) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.decoys != nil {
+		d.lookDecoys(ctx) // the command before may have ended just now
+	}
 	cfg, err := core.LoadConfig(d.g.configFile())
 	if err != nil {
 		return err
@@ -311,7 +314,7 @@ func decoyScript(p *pendingDecoys, i int, login *pendingServer, key sshKey, asse
 		host: login.Host, port: login.Port, login: login.Login, keyFile: login.KeyFile, done: p.done(i),
 		begin: fmt.Sprintf(begin[0], login.Login+"@"+login.Host), end: fmt.Sprintf(say[0], id), fail: fmt.Sprintf(say[2], id),
 		files: []string{filepath.Join(assets, lookScriptName), filepath.Join(p.dir, strconv.Itoa(i+1), fileListName)},
-		run:   "sh " + targetInitScriptName + " --pubkey " + shellArg(key.authorizedKey()),
+		run:   "sh " + targetInitScriptName + " --files --pubkey " + shellArg(key.authorizedKey()),
 	}
 	stays := c.end + "\n" + fmt.Sprintf(say[6], id, p.Jobs[i].File)
 	if p.Off {

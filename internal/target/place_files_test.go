@@ -102,6 +102,19 @@ func TestOnboardingPlacesOnlyItsOwnFiles(t *testing.T) {
 			}
 		}
 
+		// The disk is full. Nothing of the file may stay, or the next run would take it for that of somebody else.
+		list, whole := "KYUU-FILES/1\nput "+at("offsite-sync")+" 1759300000\n"+decoy, script
+		script = "sed() { command sed \"$@\"; return 4; }\n" + whole
+		if code := run(list); code != 3 {
+			t.Errorf("exit %d on a full disk", code)
+		}
+		if _, err := os.Lstat(at("offsite-sync")); err == nil {
+			t.Error("a part of the file stays")
+		}
+		if script = whole; run(list) != 0 {
+			t.Error("the next run does not place the file")
+		}
+
 		victim := filepath.Join(root, "victim")
 		if err := os.WriteFile(victim, []byte("theirs\n"), 0o644); err != nil {
 			t.Fatal(err)
