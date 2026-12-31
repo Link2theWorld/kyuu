@@ -21,6 +21,9 @@ func (c *dashboardConsoleController) addressBlocker(ctx context.Context, mode co
 		return rt.candidateContext(ctx)
 	})
 	return func(alert core.IntrusionAlert) dashboard.AddressBlock {
+		if alert.Event.Headers[core.LoginFromServerHeader] != "" { // the address of a server that the owner has
+			return dashboard.AddressBlock{Code: dashboard.CodeRefused, Keep: dashboard.KeepOwner}
+		}
 		cand, ok := containment.CandidateFromIntrusion(alert, facts())
 		if !ok || c.cfg.Enforcer == nil {
 			return dashboard.AddressBlock{Code: dashboard.CodeNoChannel, Keep: dashboard.KeepProtected}

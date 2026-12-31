@@ -34,6 +34,7 @@ const (
 
 	decoysShown   = 10 * time.Minute    // how long the page shows what became of a command
 	namesCompared = 90 * 24 * time.Hour // how long KYUU looks for a decoy that is gone: whoever read it can still use it
+	staysMark     = "stays"             // what a script leaves for an old decoy that is still there
 	testAgain     = 5 * time.Minute     // a server may shut out an address whose logins fail, mostly after 5 in 10 minutes
 	testWaits     = 20 * time.Second
 	waysKept      = 30 * time.Second
@@ -55,6 +56,7 @@ type pendingDecoys struct {
 type decoyJob struct {
 	Trap    string   `json:"trap"` // of the new decoy, or ""
 	Takes   []string `json:"takes"`
+	File    string   `json:"file"` // of the old decoy, or ""
 	KeyFile string   `json:"key_file"`
 }
 
@@ -181,7 +183,11 @@ func (d *serverDesk) writeDecoys(ctx context.Context, p *pendingDecoys, cfg *cor
 		mine := decoysOn(placed, t.ID, p.Since)
 		for _, old := range mine {
 			job.Takes = append(job.Takes, old.TrapID)
-			list += "take " + old.File + " " + old.ContentSum + "\n"
+			take := "drop "
+			if old.State == core.LoginDecoyPlaced {
+				take, job.File = "take ", old.File
+			}
+			list += take + old.File + " " + old.ContentSum + "\n"
 		}
 		if !p.Off {
 			decoy, content, err := d.newDecoy(ctx, t, next[t.ID], hosts[t.ID], mine, p.Since)
@@ -257,8 +263,7 @@ func decoyAddress(t core.TargetConfig) string { return cmp.Or(t.PublicIP, t.Host
 func pointsTo(cfg *core.Config, chosen []core.TargetConfig, hosts map[string]*remediation.Host, watches map[string]core.LoginWatch) map[string]core.TargetConfig {
 	circle := slices.Clone(chosen)
 	for _, t := range cfg.Targets {
-		w := watches[t.ID]
-		if t.Type == core.TargetTypeSSH && w.Watched && w.Error == "" && whyNoDecoy(t, hosts[t.ID]) == "" &&
+		if t.Type == core.TargetTypeSSH && readsLogins(watches[t.ID]) && whyNoDecoy(t, hosts[t.ID]) == "" &&
 			!slices.ContainsFunc(chosen, func(c core.TargetConfig) bool { return c.ID == t.ID }) {
 			circle = append(circle, t)
 		}
@@ -271,6 +276,9 @@ func pointsTo(cfg *core.Config, chosen []core.TargetConfig, hosts map[string]*re
 	return out
 }
 
+// readsLogins reports whether a decoy may point to a server that gets none itself.
+func readsLogins(w core.LoginWatch) bool { return w.Watched && w.Error == "" }
+
 // decoysOn returns the decoys whose files are on a server, or may be: a command that did not end does not say.
 func decoysOn(all []core.LoginDecoy, server string, now time.Time) []core.LoginDecoy {
 	return slices.DeleteFunc(slices.Clone(all), func(d core.LoginDecoy) bool {
@@ -279,12 +287,12 @@ func decoysOn(all []core.LoginDecoy, server string, now time.Time) []core.LoginD
 }
 
 // What the scripts for decoys say: at the end with one server, for a decoy placed, one removed and a failure, and at the end
-// of all, how many are done, which are not, and where to go on.
-var decoyCopy = map[string][6]string{
-	"zh": {"%s 放好了。", "%s 撤掉了。", "%s 没做完，原因在上面。", "做完了 %s 台。", "没做完：%s", "回到 KYUU 的页面。"},
-	"en": {"%s: in place.", "%s: removed.", "%s: not done. The reason is above.", "%s done.", "Not done: %s", "Go back to the page of KYUU."},
-	"ko": {"%s: 놓았습니다.", "%s: 치웠습니다.", "%s: 마치지 못했습니다. 원인은 위에 있습니다.", "%s대를 마쳤습니다.", "마치지 못함: %s", "KYUU 페이지로 돌아가세요."},
-	"ja": {"%s：置きました。", "%s：撤去しました。", "%s：終わりませんでした。理由は上に出ています。", "%s 台が終わりました。", "終わらなかったもの：%s", "KYUU のページに戻ってください。"},
+// of all, how many are done, which are not, and where to go on. The last is for an old decoy that stays.
+var decoyCopy = map[string][7]string{
+	"zh": {"%s 放好了。", "%s 撤掉了。", "%s 没做完，原因在上面。", "做完了 %s 台。", "没做完：%s", "回到 KYUU 的页面。", "%s 上的旧诱饵被人改过，还在原处：%s"},
+	"en": {"%s: in place.", "%s: removed.", "%s: not done. The reason is above.", "%s done.", "Not done: %s", "Go back to the page of KYUU.", "%s: someone changed the old decoy, so it stays: %s"},
+	"ko": {"%s: 놓았습니다.", "%s: 치웠습니다.", "%s: 마치지 못했습니다. 원인은 위에 있습니다.", "%s대를 마쳤습니다.", "마치지 못함: %s", "KYUU 페이지로 돌아가세요.", "%s: 누군가 이전 미끼를 바꿔서 그대로 두었습니다: %s"},
+	"ja": {"%s：置きました。", "%s：撤去しました。", "%s：終わりませんでした。理由は上に出ています。", "%s 台が終わりました。", "終わらなかったもの：%s", "KYUU のページに戻ってください。", "%s：古いおとりは変更されていたため、残しました：%s"},
 }
 
 // decoyScript returns the script for the server number i.
@@ -305,8 +313,13 @@ func decoyScript(p *pendingDecoys, i int, login *pendingServer, key sshKey, asse
 		files: []string{filepath.Join(assets, lookScriptName), filepath.Join(p.dir, strconv.Itoa(i+1), fileListName)},
 		run:   "sh " + targetInitScriptName + " --pubkey " + shellArg(key.authorizedKey()),
 	}
+	stays := c.end + "\n" + fmt.Sprintf(say[6], id, p.Jobs[i].File)
 	if p.Off {
 		c.does, c.end = "Takes the files off the server that an earlier command put there.", fmt.Sprintf(say[1], id)
+		stays = fmt.Sprintf(say[6], id, p.Jobs[i].File)
+	}
+	if p.Jobs[i].File != "" {
+		c.stays = stays
 	}
 	if c.login != "root" {
 		// The status 1 is then that of sudo, and decoyFailure sees the others.
@@ -320,7 +333,7 @@ func decoyScript(p *pendingDecoys, i int, login *pendingServer, key sshKey, asse
 }
 
 // decoysScript returns the script that the person runs.
-func decoysScript(p *pendingDecoys, say [6]string) string {
+func decoysScript(p *pendingDecoys, say [7]string) string {
 	var names []string
 	for _, s := range p.Servers {
 		names = append(names, "'"+strings.ReplaceAll(s.ID, "'", `'\''`)+"'")
@@ -451,8 +464,10 @@ func (d *serverDesk) lookDecoys(ctx context.Context) {
 			continue
 		}
 		step, why := "wait", ""
-		if _, err := os.Stat(p.done(i)); err == nil {
-			step = "done"
+		if said, err := readFileLimit(p.done(i), 1<<20); err == nil {
+			if step = "done"; string(said) == staysMark+"\n" {
+				why, s.File = "stays", p.Jobs[i].File
+			}
 		} else if state, err := readFileLimit(p.done(i)+".state", 4096); err == nil {
 			if step, why = "run", decoyFailure(string(state), s.Login); why != "" {
 				step = "failed"
@@ -549,6 +564,7 @@ func (d *serverDesk) waysNow(ctx context.Context) ([]dashboard.DecoyWay, map[str
 		w := dashboard.DecoyWay{ID: t.ID, No: whyNoDecoy(t, hosts[t.ID])}
 		if w.No == "" {
 			w.DecoyLogin, w.Sure = knownWay(watches[t.ID], hosts[t.ID], own)
+			w.Read = readsLogins(watches[t.ID])
 		}
 		ways = append(ways, w)
 	}
@@ -623,18 +639,9 @@ func (d *serverDesk) TestDecoy(ctx context.Context, id string) (dashboard.DecoyT
 		return out, nil
 	}
 	logins := newLoginReader(d.g, vault)
-
-	d.mu.Lock()
-	early := time.Since(d.tested[t.ID]) < testAgain
-	if !early {
-		if d.tested == nil {
-			d.tested = map[string]time.Time{}
-		}
-		d.tested[t.ID] = time.Now()
-	}
-	d.mu.Unlock()
-	if early {
-		return out, &dashboard.CodedError{Code: dashboard.CodeTriedLately, Err: fmt.Errorf("app: %s was tried less than %v ago", t.ID, testAgain)}
+	last, err := d.testNow(ctx, t.ID)
+	if err != nil {
+		return out, err
 	}
 
 	name := traps.LoginName()
@@ -642,11 +649,11 @@ func (d *serverDesk) TestDecoy(ctx context.Context, id string) (dashboard.DecoyT
 	began := time.Now()
 	if err := logins.try(ctx, t, name); err != nil {
 		if out.Why = whyUnread(err); out.Why == "unreachable" { // so it counts nothing
-			d.mu.Lock()
-			delete(d.tested, t.ID)
-			d.mu.Unlock()
+			err = d.st.SaveLoginTest(ctx, t.ID, last)
+		} else {
+			err = nil
 		}
-		return out, nil
+		return out, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, testWaits)
 	defer cancel()
@@ -668,6 +675,21 @@ func (d *serverDesk) TestDecoy(ctx context.Context, id string) (dashboard.DecoyT
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// testNow records that KYUU is about to try a login at a server, and returns when it last did.
+func (d *serverDesk) testNow(ctx context.Context, server string) (time.Time, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	watches, err := d.st.LoginWatches(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	now, last := d.g.nowUTC(), watches[server].TestedAt
+	if ago := now.Sub(last); ago >= 0 && ago < testAgain { // the clock may have been set back
+		return last, &dashboard.CodedError{Code: dashboard.CodeTriedLately, Err: fmt.Errorf("app: %s was tried less than %v ago", server, testAgain)}
+	}
+	return last, d.st.SaveLoginTest(ctx, server, now)
 }
 
 // loginDecoys tells the page where decoys are, and whether KYUU would see that somebody uses them.
@@ -715,17 +737,27 @@ func loginDecoys(st *store.Store, cfg *core.Config, now func() time.Time) func(c
 	}
 }
 
-// removeDecoys returns the commands that take the decoys off a server.
+// removeDecoys returns the commands that take the decoys off a server. They set kept when one stays.
 func removeDecoys(on []core.LoginDecoy) string {
 	var b strings.Builder
 	for _, l := range on {
-		fmt.Fprintf(&b, `if [ -f %[1]s ] && [ ! -L %[1]s ] && [ "$(sha256sum < %[1]s | cut -c1-64)" = %[2]s ]; then rm -f %[1]s; fi`+"\n", shellArg(l.File), shellArg(l.ContentSum))
+		stays := ""
+		if l.State == core.LoginDecoyPlaced { // of the others KYUU does not know that they were there
+			stays = fmt.Sprintf(" elif [ -e %[1]s ] || [ -L %[1]s ]; then echo %[2]s; kept=1;", shellArg(l.File), shellArg("Kept: "+l.File+", which somebody changed."))
+		}
+		fmt.Fprintf(&b, `if [ -f %[1]s ] && [ ! -L %[1]s ] && [ "$(sha256sum < %[1]s | cut -c1-64)" = %[2]s ]; then rm -f %[1]s;%[3]s fi`+"\n", shellArg(l.File), shellArg(l.ContentSum), stays)
 	}
 	return b.String()
 }
 
 // forgetDecoys follows the removal of a server. Whoever read its decoys can still use them elsewhere.
 func (d *serverDesk) forgetDecoys(ctx context.Context, server string, on []core.LoginDecoy) error {
+	// The last command would still put a file there, or the page would offer to try again.
+	if d.decoys != nil && slices.ContainsFunc(d.decoys.Servers, func(s dashboard.DecoyStep) bool { return s.ID == server }) {
+		if err := d.dropDecoys(ctx); err != nil {
+			return err
+		}
+	}
 	for _, l := range on {
 		if err := d.st.SetLoginDecoyState(ctx, l.TrapID, core.LoginDecoyRetired, d.g.nowUTC()); err != nil {
 			return err

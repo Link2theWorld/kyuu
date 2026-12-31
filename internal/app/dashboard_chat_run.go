@@ -427,7 +427,7 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 		for _, done := range x.Steps {
 			handled = handled && done
 		}
-		out.Intrusions = append(out.Intrusions, llm.ChatIntrusion{ID: x.ID, Incident: x.Incident, Host: x.Host, IP: x.IP, At: chatTime(x.At), Handled: handled})
+		out.Intrusions = append(out.Intrusions, llm.ChatIntrusion{ID: x.ID, Incident: x.Incident, Host: x.Host, IP: x.IP, At: chatTime(x.At), Handled: handled, TriedOn: x.SeenOn, FromServer: x.FromServer})
 	}
 	out.About = r.about()
 	for _, in := range home.Incidents {

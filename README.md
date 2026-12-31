@@ -576,6 +576,7 @@ Open "Intrusions", choose "Place decoys", pick the servers, and type their passw
 - Each file holds the address of another server of yours. Leave out servers that must not know of each other.
 - A login by you or by an AI of yours raises the alert too.
 - It finds only people who try the login, and does not replace updates.
+- A file that somebody changed stays on the server when its decoy goes. The page and the terminal name it.
 - Remove the decoys before you go back to an older version.
 
 ### 2. Initialize configuration and encrypted vault

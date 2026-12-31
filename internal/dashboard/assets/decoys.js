@@ -51,6 +51,9 @@ const T = {
   'off:none': ['{n} 台没撤掉', 'Not removed from {n} server{s}', '서버 {n}대에서 치우지 못했습니다', '{n} 台から撤去できませんでした'],
   again: ['再试这 {n} 台', 'Try {n} again', '{n}대 다시 시도', '{n} 台をもう一度'],
   relogin: ['改登录账号', 'Change the login', '로그인 계정 변경', 'ログインを変更'],
+  stays: ['有人改过 {file}，它还在原处。', 'Someone changed {file}, so it stays.', '누군가 {file}을(를) 바꿔서 그대로 두었습니다.', '{file} は変更されていたため、残しました。'],
+  left: ['旧文件还在', 'The old file is still there', '이전 파일이 남아 있음', '古いファイルが残っています'],
+  reason: ['看原因', 'See why', '이유 보기', '理由を見る'],
   taken: ['同名文件已经在那里，没有动它。再试一次会换个位置。', 'A file with that name was there and was left alone. Try again to use another place.', '같은 이름의 파일이 있어 그대로 두었습니다. 다시 시도하면 다른 위치에 놓습니다.', '同じ名前のファイルがあったため、そのままにしました。もう一度試すと別の場所に置きます。'],
   real: ['真有人用时，会出现在“入侵”里。', 'A real one shows up under Intrusions.', '실제로 사용되면 ‘침입’에 나타납니다.', '実際に使われると「侵入」に表示されます。'],
 
@@ -75,8 +78,8 @@ const T = {
   unreachable: ['连不上 {host}', 'Cannot reach {host}', '{host}에 연결할 수 없음', '{host} に接続できません'],
   login: ['{host} 不让 KYUU 登录', '{host} does not let KYUU log in', '{host}에 KYUU가 로그인할 수 없음', '{host} に KYUU がログインできません'],
   locked: ['KYUU 还锁着，先输入口令', 'KYUU is locked. Enter the passphrase first', 'KYUU가 잠겨 있습니다. 먼저 암호를 입력하세요', 'KYUU はロック中です。先にパスフレーズを入力します'],
-  old_script: ['{host} 上的脚本太旧，换掉那里的诱饵就会更新', 'The script on {host} is old. Replace the decoy there to update it', '{host}의 스크립트가 오래됐습니다. 그 서버의 미끼를 바꾸면 업데이트됩니다', '{host} のスクリプトが古いです。そこのおとりを取り替えると更新されます'],
-  gone: ['{host} 已经移除，换一个', '{host} was removed. Replace this decoy', '{host}이(가) 제거됐습니다. 미끼를 바꾸세요', '{host} は削除されました。おとりを取り替えます'],
+  old_script: ['{host} 上的脚本太旧，在那里放个新诱饵就会更新', 'The script on {host} is old. A new decoy there updates it', '{host}의 스크립트가 오래됐습니다. 그 서버에 새 미끼를 놓으면 업데이트됩니다', '{host} のスクリプトが古いです。そこに新しいおとりを置くと更新されます'],
+  gone: ['KYUU 不再查看 {host}，换一个', 'KYUU no longer watches {host}. Replace this decoy', 'KYUU가 더 이상 {host}을(를) 확인하지 않습니다. 미끼를 바꾸세요', 'KYUU は {host} をもう確認していません。おとりを取り替えます'],
 };
 const say = (t, key, v) => fill(T[key][t.at], v);
 const FEW = 5; // servers in a form whose list has no box for all of them
@@ -108,7 +111,7 @@ const waits = (d) => (d.interactive && d.setup?.decoys && !d.setup.decoys.finish
 // One that removes is left out: the buttons for that make a new one.
 const placing = (d) => waits(d) && !waits(d).off;
 // A decoy holds the address of another server that gets one too, or whose login log KYUU reads. Without one it holds its own.
-const alone = (d, ids) => new Set([...ids, ...d.login_decoys.filter((x) => x.state !== 'blind').map((x) => x.points_to)]).size < 2;
+const alone = (d, ids) => new Set([...ids, ...ways(d).filter((w) => w.read).map((w) => w.id)]).size < 2;
 
 // The way to a decoy on the server with this ID, or on all that have none.
 export const decoyButton = (t, d, id = '') => ((id ? free(d).some((w) => w.id === id) : free(d).length || placing(d))
@@ -118,6 +121,14 @@ export function decoyHint(t, d) {
   const [no] = ways(d).map((w) => w.no);
   const text = d.interactive && !d.setup && d.upkeep?.here === false && !d.sample && d.servers.length ? say(t, 'elsewhere') : no && ways(d).every((w) => w.no === no) ? say(t, no) : '';
   return text && html`<p class="muted hint">${text}</p>`;
+}
+
+// Where the last command did not do what it should. The person may have closed the dialog before its end.
+function leftover(t, d) {
+  const p = d.interactive && d.setup?.decoys?.finished && d.setup.decoys;
+  if (!p || p.servers.every((s) => s.step === 'done' && !s.why)) return '';
+  const line = (list, text) => (list.length ? html`<li class="row">${badge('assets', 'soon', 20)}<span class="grow"><b>${list.map((s) => nameOf(s.id)).join(', ')}</b><span class="sub">${say(t, text)}</span></span><span class="acts-line"><button class="btn small quiet" data-decoys="" data-act="why">${say(t, 'reason')}</button></span></li>` : '');
+  return html`${line(p.servers.filter((s) => s.step !== 'done'), p.off ? 'off:failed' : 'failed')}${line(p.servers.filter((s) => s.why === 'stays'), 'left')}`;
 }
 
 const stop = (ic, name, sub = '', tone = '') => html`<div class="stop ${tone}"><i>${icon(ic, 26)}</i><b>${name}</b>${sub ? html`<span>${sub}</span>` : ''}</div>`;
@@ -134,10 +145,10 @@ const STATE = { on: ['good', 'unused'], checking: ['', 'checking'], blind: ['soo
 function row(t, d, x) {
   const [tone, state] = x.used ? ['intr', ''] : STATE[x.state];
   const act = (what, label, cls = ' quiet', id = x.server) => html`<button class="btn small${cls}" data-decoys="${id}" data-act="${what}" aria-label="${say(t, label)} ${nameOf(id)}">${say(t, label)}</button>`;
-  // A test cannot help where only another decoy does. The script gets new with the decoy on the same server.
-  const old = x.state === 'blind' && x.why === 'old_script' && has(d, x.points_to);
-  const swap = old || (x.state === 'blind' && x.why === 'gone');
-  return html`<li class="row">${badge('key', tone, 20)}<span class="grow"><b>${nameOf(x.server)} <span class="pill ${tone}">${state ? say(t, state) : t('dUsed')}</span></b><span class="sub">${say(t, 'to', { host: x.points_to })} · <span class="mono">${x.file}</span></span>${x.state === 'blind' ? html`<span class="sub">${why(t, x.why, x.points_to)}</span>` : ''}${x.why === 'cut' ? html`<span class="sub">${say(t, 'cut')}</span>` : ''}${x.alone ? html`<span class="sub">${say(t, 'alone')}</span>` : ''}</span>${ways(d).length ? html`<span class="acts-line">${swap ? act('swap', 'swap', '', old ? x.points_to : x.server) : html`${act('test', 'test')}${act('swap', 'swap')}`}${act('off', 'offOne')}</span>` : ''}</li>`;
+  // A test cannot help where only another decoy does. The script gets new with a decoy on the same server.
+  const fix = x.state !== 'blind' ? '' : x.why === 'gone' ? act('swap', 'swap', '')
+    : x.why === 'old_script' ? (has(d, x.points_to) ? act('swap', 'swap', '', x.points_to) : decoyButton(t, d, x.points_to)) : '';
+  return html`<li class="row">${badge('key', tone, 20)}<span class="grow"><b>${nameOf(x.server)} <span class="pill ${tone}">${state ? say(t, state) : t('dUsed')}</span></b><span class="sub">${say(t, 'to', { host: x.points_to })} · <span class="mono">${x.file}</span></span>${x.state === 'blind' ? html`<span class="sub">${why(t, x.why, x.points_to)}</span>` : ''}${x.why === 'cut' ? html`<span class="sub">${say(t, 'cut')}</span>` : ''}${x.alone ? html`<span class="sub">${say(t, 'alone')}</span>` : ''}</span>${ways(d).length ? html`<span class="acts-line">${fix || html`${act('test', 'test')}${act('swap', 'swap')}`}${act('off', 'offOne')}</span>` : ''}</li>`;
 }
 const ORDER = { blind: 0, checking: 1, on: 2 };
 const sorted = (d) => [...d.login_decoys].sort((a, b) => b.used - a.used || ORDER[a.state] - ORDER[b.state]);
@@ -145,11 +156,12 @@ const sorted = (d) => [...d.login_decoys].sort((a, b) => b.used - a.used || ORDE
 export function decoyList(k, few) {
   const { t, d, head, more } = k;
   const all = sorted(d);
-  if (!all.length) return '';
+  const left = leftover(t, d);
+  if (!all.length) return left && html`<section class="card c12"><ul class="rows">${left}</ul></section>`;
   const list = few ? all.slice(0, few) : all;
   const off = ways(d).length && all.length > 1 ? html`<button class="btn small quiet" data-decoys="" data-act="off">${say(t, 'offAll')}</button>` : '';
   const foot = list.length < all.length ? [] : [few ? '' : decoyButton(t, d), off].filter(Boolean);
-  return html`<section class="card c12">${few ? head('key', t('dLogin'), '', html`<span class="go-end">${decoyButton(t, d)}</span>`) : ''}<ul class="rows">${list.map((x) => row(t, d, x))}</ul>${more(all.length - list.length, 'intrusions/logins')}${foot.length ? html`<div class="acts-line foot">${foot}</div>` : ''}</section>`;
+  return html`<section class="card c12">${few ? head('key', t('dLogin'), '', html`<span class="go-end">${decoyButton(t, d)}</span>`) : ''}<ul class="rows">${left}${list.map((x) => row(t, d, x))}</ul>${more(all.length - list.length, 'intrusions/logins')}${foot.length ? html`<div class="acts-line foot">${foot}</div>` : ''}</section>`;
 }
 export const loginsOn = (d, s) => d.login_decoys.filter((x) => x.server === s.id);
 export const loginsHere = (t, d, s) => (loginsOn(d, s).length ? html`<section class="card c12"><ul class="rows">${loginsOn(d, s).map((x) => row(t, d, x))}</ul></section>` : '');
@@ -189,7 +201,7 @@ export function createDecoys(box, { send, post, words }) {
   const steps = (p) => html`${p.servers.map((s) => html`<li class="pill ${STEP[s.step][0]}">${STEP[s.step][1]}${nameOf(s.id)} <span class="sr">${say(t, off(s.step))}</span></li>`)}`;
   // Servers with the same trouble share a line.
   function trouble(failed) {
-    const reason = (s) => (s.why === 'taken' ? { title: say(t, 'taken') }
+    const reason = (s) => (['taken', 'stays'].includes(s.why) ? { title: say(t, s.why, { file: s.file }) }
       : whyStopped(t, s.why, { login: s.login, address: d.setup?.connected.find((x) => x.id === s.id)?.address || s.id }));
     return html`<ul class="rows">${groups(failed, (s) => Object.values(reason(s)).join(' ')).map(([, list]) => {
       const { title, todo } = reason(list[0]);
@@ -197,6 +209,7 @@ export function createDecoys(box, { send, post, words }) {
     })}</ul>`;
   }
   const lost = () => batch.servers.filter((s) => s.step !== 'done');
+  const stays = () => batch.servers.filter((s) => s.why === 'stays');
   // The decoy of the last command that a test can use.
   const fresh = () => d.login_decoys.find((x) => batch.servers.some((s) => s.id === x.server) && x.state !== 'blind');
 
@@ -220,16 +233,17 @@ export function createDecoys(box, { send, post, words }) {
         <div>${quietly('back', says(t, 'change'))}${quietly('close', t('cancel'))}</div></form>`;
     },
     done() {
-      const failed = lost();
-      const [n, m] = [failed.length, batch.servers.length - failed.length];
+      const [failed, old] = [lost(), stays()];
+      const n = failed.length + (act === 'off' ? old.length : 0);
+      const m = batch.servers.length - n;
       if (!n) {
         const test = act !== 'off' && fresh();
-        return html`<form role="status"><h2 class="ok">${icon('okRing', 26, 2)}${say(t, off(m > 1 ? 'all' : 'done'), { n: m })}</h2>${act === 'off' ? '' : html`<p>${say(t, 'real')}</p>`}
+        return html`<form role="status"><h2 class="ok">${icon('okRing', 26, 2)}${say(t, off(m > 1 ? 'all' : 'done'), { n: m })}</h2>${act === 'off' ? '' : html`<p>${say(t, 'real')}</p>`}${old.length ? html`<section>${trouble(old)}</section>` : ''}
           <div>${test ? html`<button type="button" class="btn" data-act="test">${say(t, 'test')}</button>` : ''}${quietly('close', t('sDone'))}</div></form>`;
       }
       const account = failed.some((s) => ['login', 'sudo'].includes(s.why));
-      return html`<form class="decoys" role="status"><h2>${say(t, off(m ? 'some' : n > 1 ? 'none' : 'failed'), { n, m })}</h2><section>${trouble(failed)}</section>
-        <div><button type="button" class="btn" data-act="again">${say(t, 'again', { n })}</button>${account ? quietly('back', say(t, 'relogin')) : ''}${quietly('close', says(t, 'close'))}</div></form>`;
+      return html`<form class="decoys" role="status"><h2>${say(t, off(m ? 'some' : n > 1 ? 'none' : 'failed'), { n, m })}</h2><section>${trouble([...failed, ...old])}</section>
+        <div>${failed.length ? html`<button type="button" class="btn" data-act="again">${say(t, 'again', { n: failed.length })}</button>` : ''}${account ? quietly('back', say(t, 'relogin')) : ''}${quietly('close', says(t, 'close'))}</div></form>`;
     },
     test() {
       const host = decoy.points_to;
@@ -376,7 +390,12 @@ export function createDecoys(box, { send, post, words }) {
       [t, d] = [nextT, nextD];
       if (what === 'test') return test(d.login_decoys.find((x) => x.server === id));
       typed = {};
-      if (!what && placing(d)) {
+      if (what === 'why') {
+        batch = d.setup.decoys;
+        act = batch.off ? 'off' : '';
+        return show('done');
+      }
+      if (!what && placing(d) && (!id || waits(d).servers.some((s) => s.id === id))) {
         act = '';
         chosen = listed = waits(d).servers.map((s) => s.id);
         return show('command');

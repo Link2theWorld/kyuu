@@ -208,6 +208,12 @@ func TestCandidateFromIntrusion(t *testing.T) {
 	if c, ok := CandidateFromIntrusion(alert("../x", "203.0.113.7", nil), edge); !ok || c.TargetID != "" || !c.Block.Edge {
 		t.Fatalf("invalid target falls back to edge only: %+v", c)
 	}
+	fromServer := func(a *core.IntrusionAlert) {
+		a.Event.Headers = map[string]string{core.LoginFromServerHeader: "web-2"}
+	}
+	if _, ok := CandidateFromIntrusion(alert("web-1", "203.0.113.7", fromServer), edge); ok {
+		t.Fatal("the address of another server of the owner must not produce a candidate")
+	}
 	if _, ok := CandidateFromIntrusion(alert("", "10.0.0.5", nil), edge); ok {
 		t.Fatal("no target and no edge must not produce a candidate")
 	}

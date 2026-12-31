@@ -259,6 +259,10 @@ func buildIntrusionAlert(trap core.IssuedTrap, ev core.TrapTriggerEvent, intel u
 
 	alertID := "alert_" + core.ComputeFingerprint(safeTrap.ID, safeEv.ID, now.Format(time.RFC3339Nano))[:16]
 	title := fmt.Sprintf("Decoy used · %s", host)
+	checklist := DefaultResponseChecklist()
+	if safeEv.Headers[core.LoginFromServerHeader] != "" { // nobody should block a server of their own
+		checklist = slices.DeleteFunc(checklist, func(step string) bool { return step == "Block source" })
+	}
 
 	return core.IntrusionAlert{
 		ID:                alertID,
@@ -267,7 +271,7 @@ func buildIntrusionAlert(trap core.IssuedTrap, ev core.TrapTriggerEvent, intel u
 		Trap:              safeTrap,
 		Event:             safeEv,
 		IntelBrief:        buildIntelBrief(safeTrap, safeEv, intel),
-		ResponseChecklist: DefaultResponseChecklist(),
+		ResponseChecklist: checklist,
 		CreatedAt:         now,
 	}
 }

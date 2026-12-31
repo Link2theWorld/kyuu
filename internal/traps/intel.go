@@ -135,5 +135,8 @@ func buildIntelBrief(trap core.IssuedTrap, ev core.TrapTriggerEvent, intel useIn
 		readLine,
 		fmt.Sprintf("Credential: %s · User-Agent: %s · Request: %s", sanitizeCopyText(cred), sanitizeCopyText(ua), sanitizeCopyText(reqSummary)),
 	}
+	if ev.Headers[core.LoginSeenOnHeader] != "" {
+		lines = lines[:4] // the log of a server has none of the last line, and the name in the decoy goes nowhere
+	}
 	return strings.Join(lines, "\n")
 }

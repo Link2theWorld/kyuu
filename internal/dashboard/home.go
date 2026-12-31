@@ -241,6 +241,8 @@ type HomeEvent struct {
 	IP      string `json:"ip"`
 	Country string `json:"cc"`
 	Path    string `json:"path"`
+
+	FromServer string `json:"from_server,omitempty"` // see HomeIntrusion
 }
 
 // HomeDecoy is one deployed decoy.
@@ -1081,6 +1083,7 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 			used[trap.ID] = true
 			view.Kind = "intrusion"
 			view.Path = escapeUntrustedField(core.DefangURL(trap.Location), 120)
+			view.FromServer = escapeUntrustedField(ev.Headers[core.LoginFromServerHeader], 64)
 			attack := attacks[id]
 			if attack == nil {
 				attack = &incident.Attack{ID: id, Host: host, IP: ip, Last: ev.TriggeredAt, Apart: steps[id].Apart}
@@ -1107,7 +1110,7 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 					Steps:   steps[id].Steps(ev.TriggeredAt),
 
 					SeenOn:     escapeUntrustedField(ev.Headers[core.LoginSeenOnHeader], 64),
-					FromServer: escapeUntrustedField(ev.Headers[core.LoginFromServerHeader], 64),
+					FromServer: view.FromServer,
 				}
 				x.addBlock(out.Actions, firstNonEmpty(trap.TargetID, host), steps[id].UpdatedAt)
 				if x.Keep = KeepUnknown; blockOf != nil {

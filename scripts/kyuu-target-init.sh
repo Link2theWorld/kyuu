@@ -476,8 +476,10 @@ EOF
 fi
 
 # place_files: reads the list: "KYUU-FILES/1", then "take PATH SHA256" lines, then at most one "put PATH TIME", after which
-# everything is the content. No program gets a path or a word of a file as its argument: every account can read those.
+# everything is the content. "drop" is a "take" of a file that may never have been there. No program gets a path or a word
+# of a file as its argument: every account can read those. The status 6 says that all is done, but a file stays.
 place_files() {
+    pf_stays=0
     read -r pf_head && [ "$pf_head" = "KYUU-FILES/1" ] || return 4
     while read -r pf_do pf_path pf_rest; do
         [ "$pf_do" != . ] || break
@@ -488,10 +490,12 @@ place_files() {
         esac
         case "${pf_path##*/}" in '' | *[!a-z0-9-]*) return 4 ;; esac
         case "$pf_do" in
-            take)
+            take | drop)
                 # A file that somebody changed since is no longer ours.
                 if [ -f "$pf_path" ] && [ ! -L "$pf_path" ] && [ "$(sha256sum < "$pf_path" | cut -c1-64)" = "$pf_rest" ]; then
                     rm -f "$pf_path" || return 3
+                elif [ "$pf_do" = take ] && { [ -e "$pf_path" ] || [ -L "$pf_path" ]; }; then
+                    pf_stays=6
                 fi
                 ;;
             put)
@@ -500,22 +504,24 @@ place_files() {
                 if [ -e "$pf_path" ] || [ -L "$pf_path" ]; then
                     # The run before this one may have put it there and lost the connection before it could say so.
                     [ -f "$pf_path" ] && [ ! -L "$pf_path" ] && [ "$(sed '$d' | sha256sum)" = "$(sha256sum < "$pf_path")" ] || return 5
-                    return 0
+                    return "$pf_stays"
                 fi
                 (umask 022; set -C; sed '$d' > "$pf_path") || return 5
                 touch -d "@$pf_rest" /dev/fd/3 3>> "$pf_path" || true
-                return 0
+                return "$pf_stays"
                 ;;
             *) return 4 ;;
         esac
     done
+    return "$pf_stays"
 }
+pf_status=0
 if [ -n "$FILE_LIST" ]; then
-    pf_status=0
     place_files <<EOF || pf_status=$?
 $FILE_LIST
 EOF
-    [ "$pf_status" -eq 0 ] || { echo "error: the file could not be put in place (${pf_status})" >&2; exit "$pf_status"; }
+    case "$pf_status" in 0 | 6) ;; *) echo "error: the file could not be put in place (${pf_status})" >&2; exit "$pf_status" ;; esac
 fi
 
 echo "KYUU target onboarding complete for user '${KYUU_USER}'."
+exit "$pf_status"

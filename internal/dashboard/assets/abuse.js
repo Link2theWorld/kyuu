@@ -289,7 +289,8 @@ function recordedEvents(t, d) {
     seen.add(id);
     out.push({ id, label });
   };
-  for (const x of d.intrusions || []) {
+  const others = (list) => (list || []).filter((x) => !x.from_server); // nobody reports a server of their own
+  for (const x of others(d.intrusions)) {
     push(`intrusion:${x.id}`, `${nameOf(x.host)} · ${x.ip} · ${fmtTime(t, x.at)}`);
   }
   for (const inc of d.incidents || []) {
@@ -303,7 +304,7 @@ function recordedEvents(t, d) {
   for (const k of d.blocking?.allowed || []) {
     push(`attack:${k.id}`, nameOf(k.host));
   }
-  for (const e of d.events || []) {
+  for (const e of others(d.events)) {
     if (e.id) push(`trap:${e.id}`, `${e.ip} · ${e.path} · ${fmtTime(t, e.at)}`);
   }
   return out;

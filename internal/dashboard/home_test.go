@@ -887,7 +887,7 @@ func decoyServers() *stubServers {
 		setup: dashboard.ServerSetup{
 			Connected: []dashboard.ConnectedServer{{ID: "tokyo", Address: "203.0.113.10"}, {ID: "paris", Address: "203.0.113.20"}},
 			Ways: []dashboard.DecoyWay{
-				{ID: "tokyo", DecoyLogin: dashboard.DecoyLogin{Login: "root"}, Sure: true},
+				{ID: "tokyo", DecoyLogin: dashboard.DecoyLogin{Login: "root"}, Sure: true, Read: true},
 				{ID: "paris", DecoyLogin: dashboard.DecoyLogin{Login: "debian", KeyFile: "/home/me/.ssh/paris"}},
 				{ID: "win1", No: "windows"},
 			},
@@ -1002,8 +1002,8 @@ func TestDecoysOfThePage(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, postConsole("/api/v1/servers/decoys", place))
 	for _, want := range []string{
-		`"ways":[{"id":"tokyo","login":"root","key_file":"","sure":true,"no":""}`,
-		`"decoys":{"off":false,"command":"sh '/home/me/.kyuu/decoys.sh'","script":"#!/bin/sh\n","finished":false,"servers":[{"id":"tokyo","step":"done","why":"","login":"root"},{"id":"paris","step":"failed","why":"taken","login":"debian"}]}`,
+		`"ways":[{"id":"tokyo","login":"root","key_file":"","sure":true,"read":true,"no":""}`,
+		`"decoys":{"off":false,"command":"sh '/home/me/.kyuu/decoys.sh'","script":"#!/bin/sh\n","finished":false,"servers":[{"id":"tokyo","step":"done","why":"","file":"","login":"root"},{"id":"paris","step":"failed","why":"taken","file":"","login":"debian"}]}`,
 		decoys,
 	} {
 		// The page gets the quote of a shell escaped.

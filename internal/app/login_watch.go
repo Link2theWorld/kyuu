@@ -283,12 +283,12 @@ func (w *loginWatch) serverAt(ctx context.Context, source, seenOn string) (strin
 }
 
 // blocksLogin reports whether KYUU may block the source of an alert without asking. For the use of a fake login it does not
-// when the source is in the own network, where it may be the gateway, or when the login is from yesterday: the address may
-// be somebody else's by now.
+// when the source is another server of the owner, or in the own network, where it may be the gateway, or when the login is
+// from yesterday: the address may be somebody else's by now.
 func blocksLogin(alert core.IntrusionAlert, now time.Time) bool {
 	if alert.Trap.PluginID != traps.PluginIDLogin {
 		return true
 	}
 	addr, err := netip.ParseAddr(alert.Event.SourceIP)
-	return err == nil && containment.IsPublicUnicast(addr) && now.Sub(alert.Event.TriggeredAt) <= 24*time.Hour
+	return err == nil && alert.Event.Headers[core.LoginFromServerHeader] == "" && containment.IsPublicUnicast(addr) && now.Sub(alert.Event.TriggeredAt) <= 24*time.Hour
 }

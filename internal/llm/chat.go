@@ -62,6 +62,9 @@ type ChatIntrusion struct {
 	IP       string `json:"ip"`
 	At       string `json:"at"`
 	Handled  bool   `json:"handled"`
+
+	TriedOn    string `json:"tried_on,omitempty"`    // where somebody tried the login that a decoy on Host has
+	FromServer string `json:"from_server,omitempty"` // the server of the person that has the address IP
 }
 
 // ChatIncident holds several intrusions that probably have the same people behind them.

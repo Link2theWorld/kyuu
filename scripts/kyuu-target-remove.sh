@@ -77,5 +77,8 @@ if [ -n "$home" ]; then
     for name in target-init readonly-collect look enforce target-remove; do rm -f "$home/kyuu-$name.sh"; done
 fi
 
-[ ! -d /var/lib/kyuu-evidence ] || echo "Kept: /var/lib/kyuu-evidence, the files that you put aside after an intrusion."
+if [ -d /var/lib/kyuu-evidence ]; then
+    echo "Kept: /var/lib/kyuu-evidence, the files that you put aside after an intrusion."
+    kept=1 # for the command that the page shows
+fi
 echo "KYUU is gone from this server."

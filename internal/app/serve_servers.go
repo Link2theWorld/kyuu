@@ -137,8 +137,7 @@ type serverDesk struct {
 	pending  *pendingServer
 
 	decoys *pendingDecoys
-	placed func()               // tells loginWatch of a server with new scripts
-	tested map[string]time.Time // when TestDecoy logged in to a server
+	placed func() // tells loginWatch of a server with new scripts
 
 	waysAt   time.Time // of what waysNow keeps
 	wayList  []dashboard.DecoyWay
@@ -488,6 +487,7 @@ type setupScript struct {
 	files            []string
 	run              string // on the server
 	tidy             string // what else it does after a failure
+	stays            string // what it says in place of end when an old file is still there, see kyuu-target-init.sh
 }
 
 // text returns the script. All its steps share one login. The first step opens it and reads the host keys, which KYUU
@@ -497,7 +497,16 @@ func (c setupScript) text(scripts string) string {
 	if strings.Contains(c.host, ":") {
 		copyTo = c.login + "@[" + c.host + "]:"
 	}
-	files := ""
+	files, run := "", shellArg(c.run)
+	last := `mv "$done.new" "$done"
+printf '\n%s\n' ` + shellArg(c.end)
+	if c.stays != "" {
+		run += ` || { status=$?; [ "$status" -eq 6 ] || exit "$status"; stays=1; }`
+		last = `trap '' INT TERM HUP # it is done, so nothing may say otherwise now
+[ -z "${stays:-}" ] || echo ` + staysMark + ` > "$done.new"
+mv "$done.new" "$done"
+if [ -z "${stays:-}" ]; then printf '\n%s\n' ` + shellArg(c.end) + `; else printf '\n%s\n' ` + shellArg(c.stays) + `; fi`
+	}
 	for _, file := range append([]string{filepath.Join(scripts, targetInitScriptName), filepath.Join(scripts, collectScriptName)}, c.files...) {
 		files += shellArg(file) + " "
 	}
@@ -536,11 +545,10 @@ step=setup
 ssh -t -p %[6]d %[7]s %[3]s %[10]s
 ssh -p %[6]d %[7]s %[3]s %[12]s || true
 
-mv "$done.new" "$done"
-printf '\n%%s\n' %[11]s
+%[11]s
 `,
 		c.does, shellArg(c.done), shellArg(login), shellArg(c.fail), shellArg(c.begin),
-		c.port, c.with(), files, shellArg(copyTo), shellArg(c.run), shellArg(c.end), shellArg(c.removal()), c.tidy)
+		c.port, c.with(), files, shellArg(copyTo), run, last, shellArg(c.removal()), c.tidy)
 }
 
 // with returns the options with which ssh shares the login.
@@ -927,16 +935,18 @@ func (d *serverDesk) leave(ctx context.Context, req dashboard.ServerRemoval) err
 	return &dashboard.CodedError{Code: code, Err: fmt.Errorf("app: KYUU still blocks something on %s", req.ID)}
 }
 
-// What the script of a removal asks and says: the account, the key file, a wrong account, its end, and a failure.
-var cleanupCopy = map[string][5]string{
-	"zh": {"用哪个账号登录 %s？直接回车就是 root：", "你的密钥文件（用密码登录就直接回车）：", "账号名不对。", "清干净了，服务器上不再有 KYUU 的东西。", "没有清完，原因在上面。改好后再运行一次这条命令。"},
-	"en": {"Log in to %s as (Enter for root):", "Your key file (Enter if you use a password):", "This is not the name of an account.", "Done. Nothing of KYUU is left on the server.", "Not finished. The reason is above. Run the command again after the fix."},
-	"ko": {"%s에 로그인할 계정 (Enter를 누르면 root):", "내 키 파일 (비밀번호로 로그인하면 Enter):", "계정 이름이 아닙니다.", "정리했습니다. 서버에 KYUU가 남긴 것이 없습니다.", "정리를 마치지 못했습니다. 원인은 위에 있습니다. 고친 뒤 이 명령을 다시 실행하세요."},
-	"ja": {"%s にログインするアカウント（Enter だけで root）:", "自分の鍵ファイル（パスワードでログインするなら Enter）:", "アカウント名ではありません。", "片付きました。サーバーに KYUU のものは残っていません。", "片付けが終わっていません。理由は上に出ています。直してから、このコマンドをもう一度実行します。"},
+// What the script of a removal asks and says: the account, the key file, a wrong account, its end, a failure, and the end
+// when something stays, see cleanupOnServer.
+var cleanupCopy = map[string][6]string{
+	"zh": {"用哪个账号登录 %s？直接回车就是 root：", "你的密钥文件（用密码登录就直接回车）：", "账号名不对。", "清干净了，服务器上不再有 KYUU 的东西。", "没有清完，原因在上面。改好后再运行一次这条命令。", "KYUU 的账号和脚本删掉了。上面以 Kept 开头的还留在服务器上。"},
+	"en": {"Log in to %s as (Enter for root):", "Your key file (Enter if you use a password):", "This is not the name of an account.", "Done. Nothing of KYUU is left on the server.", "Not finished. The reason is above. Run the command again after the fix.", "The account and the scripts of KYUU are gone. What the lines with Kept name is still on the server."},
+	"ko": {"%s에 로그인할 계정 (Enter를 누르면 root):", "내 키 파일 (비밀번호로 로그인하면 Enter):", "계정 이름이 아닙니다.", "정리했습니다. 서버에 KYUU가 남긴 것이 없습니다.", "정리를 마치지 못했습니다. 원인은 위에 있습니다. 고친 뒤 이 명령을 다시 실행하세요.", "KYUU의 계정과 스크립트를 지웠습니다. 위에서 Kept로 시작하는 줄에 나온 것은 서버에 남아 있습니다."},
+	"ja": {"%s にログインするアカウント（Enter だけで root）:", "自分の鍵ファイル（パスワードでログインするなら Enter）:", "アカウント名ではありません。", "片付きました。サーバーに KYUU のものは残っていません。", "片付けが終わっていません。理由は上に出ています。直してから、このコマンドをもう一度実行します。", "KYUU のアカウントとスクリプトは消えました。上の Kept で始まる行のものは、サーバーに残っています。"},
 }
 
 // writeCleanup writes the script that takes off a server what KYUU put on it, and returns the command that runs it. first are
-// commands for the server that go before kyuu-target-remove.sh. The Mac app opens remove.sh in a terminal, which leads there.
+// commands for the server that go before kyuu-target-remove.sh, see removeDecoys. The Mac app opens remove.sh in a terminal,
+// which leads there.
 func writeCleanup(cfg *core.Config, t core.TargetConfig, first, lang string) (dashboard.ServerCleanup, error) {
 	home, err := filepath.Abs(filepath.Dir(cfg.Storage.VaultPath))
 	if err != nil {
@@ -954,7 +964,12 @@ func writeCleanup(cfg *core.Config, t core.TargetConfig, first, lang string) (da
 		return dashboard.ServerCleanup{}, err
 	}
 	err = os.WriteFile(filepath.Join(home, "remove.sh"), []byte("#!/bin/sh\nexec "+command+"\n"), 0o700)
-	return dashboard.ServerCleanup{Command: command, Script: first + scripts.TargetRemove}, err
+	return dashboard.ServerCleanup{Command: command, Script: cleanupOnServer(first)}, err
+}
+
+// cleanupOnServer returns what runs on the server. It ends with 6 when it said that something stays there.
+func cleanupOnServer(first string) string {
+	return first + scripts.TargetRemove + `[ -z "${kept:-}" ] || exit 6` + "\n"
 }
 
 // cleanupScript logs in to t with the rights of the person, whom KYUU does not know, and runs kyuu-target-remove.sh there.
@@ -985,14 +1000,18 @@ case "$key" in
 esac
 sudo='sudo '
 [ "$login" != root ] || sudo=
-if ssh "$@" "$login"@%[7]s "$sudo"%[8]s; then
-    printf '\n%%s\n' %[4]s
-else
-    printf '\n%%s\n' %[5]s
-    exit 1
-fi
+status=0
+ssh "$@" "$login"@%[7]s "$sudo"%[8]s || status=$?
+case "$status" in
+    0) printf '\n%%s\n' %[4]s ;;
+    6) printf '\n%%s\n' %[9]s ;;
+    *)
+        printf '\n%%s\n' %[5]s
+        exit 1
+        ;;
+esac
 `, shellArg(fmt.Sprintf(say[0], t.Host)), shellArg(say[1]), shellArg(say[2]), shellArg(say[3]), shellArg(say[4]),
-		cmp.Or(t.SSHPort, 22), shellArg(t.Host), shellArg("sh -c "+shellArg(first+scripts.TargetRemove)))
+		cmp.Or(t.SSHPort, 22), shellArg(t.Host), shellArg("sh -c "+shellArg(cleanupOnServer(first))), shellArg(say[5]))
 }
 
 // isSample reports whether cfg is that of kyuu demo. Its servers are files that come with KYUU.

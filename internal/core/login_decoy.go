@@ -41,5 +41,6 @@ type LoginWatch struct {
 	ReadUntil time.Time // by the clock of the server
 	ReadAt    time.Time // when the last reading succeeded
 	CutAt     time.Time // when a reading last came without a part of the log
+	TestedAt  time.Time // when KYUU last tried a login there to see whether it notices
 	Error     string    // why the last reading failed, or ""
 }

@@ -345,6 +345,9 @@ func CandidateFromIntrusion(alert core.IntrusionAlert, cc CandidateContext) (Can
 	if (alert.Event.Kind != "" && alert.Event.Kind != core.TrapEventIntrusion) || alert.Event.Tier == core.TrapTierExternal {
 		return Candidate{}, false
 	}
+	if alert.Event.Headers[core.LoginFromServerHeader] != "" { // the address of another server of the owner
+		return Candidate{}, false
+	}
 	src, err := CanonicalSource(alert.Event.SourceIP)
 	if err != nil || strings.Contains(src, "/") {
 		return Candidate{}, false

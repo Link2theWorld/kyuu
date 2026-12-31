@@ -26,8 +26,10 @@ As another user than `root`, put `sudo` before `sh`. When the file is missing, `
 | The accounts `kyuu-ro` and `kyuu-enforce`, with their keys and sudo rules · 账号 `kyuu-ro` 和 `kyuu-enforce`，连同钥匙和 sudo 规则 | What you changed with the fixes that KYUU gave you · 按 KYUU 的修复命令改过的设置 |
 | The scripts of KYUU, `/etc/kyuu`, and the container `kyuu-docker-socket-proxy` · KYUU 的脚本、`/etc/kyuu` 和容器 `kyuu-docker-socket-proxy` | Evidence in `/var/lib/kyuu-evidence`, and `sudo` · `/var/lib/kyuu-evidence` 里的证据，以及 `sudo` |
 
-Decoys have a `rollback.sh` of their own in `trap-bundles`.
-诱饵用 `trap-bundles` 里的 `rollback.sh` 撤掉。
+The command of the page also takes the decoys that the page placed. One that somebody changed stays, and the command names
+it. Without the page, press **Remove all** under **Intrusions** first. The decoys of `trap-bundles` have a `rollback.sh` there.
+页面给出的命令会一起删掉在页面上放的诱饵。被人改过的会留下，命令会写出是哪个。不用页面清理的话，先在 **入侵** 里点 **全部撤掉**。
+`trap-bundles` 里的诱饵用那里的 `rollback.sh` 撤掉。
 
 ### Windows
 

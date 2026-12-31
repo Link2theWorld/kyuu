@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -26,10 +28,11 @@ func TestConsolePlacesDecoys(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("KYUU_PASSPHRASE", "")
 	t.Chdir(t.TempDir())
-	// scp keeps the list for each port. While the file "taken" exists, the script on the second server finds its place taken.
-	lists, taken := filepath.Join(bin, "lists"), filepath.Join(bin, "taken")
+	// scp keeps the list for each port. While the file "taken" exists, the script on the second server finds its place taken,
+	// and while "changed" exists, the one on the first finds an old decoy that is no longer as KYUU made it.
+	lists, taken, edited := filepath.Join(bin, "lists"), filepath.Join(bin, "taken"), filepath.Join(bin, "changed")
 	for name, text := range map[string]string{
-		"ssh": "#!/bin/sh\ncase \"$*\" in *-p\\ 2\\ *--pubkey*) [ ! -e " + taken + " ] || exit 5 ;; esac\n",
+		"ssh": "#!/bin/sh\ncase \"$*\" in *-p\\ 2\\ *--pubkey*) [ ! -e " + taken + " ] || exit 5 ;; *-p\\ 1\\ *--pubkey*) [ ! -e " + edited + " ] || exit 6 ;; esac\n",
 		"scp": "#!/bin/sh\nport=$3\nfor f; do case \"$f\" in *.list) cat \"$f\" >> " + lists + ".$port; echo >> " + lists + ".$port ;; esac; done\n",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
@@ -124,7 +127,10 @@ func TestConsolePlacesDecoys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if steps := do(dashboard.DecoyRequest{IDs: []string{"host-01", "host-02"}, Off: true, Lang: "en"}); steps != "host-01 done \nhost-02 done \n" {
+	if err := os.WriteFile(edited, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if steps := do(dashboard.DecoyRequest{IDs: []string{"host-01", "host-02"}, Off: true, Lang: "en"}); steps != "host-01 done stays\nhost-02 done \n" {
 		t.Fatalf("steps:\n%s", steps)
 	}
 	if full, _ = s.fullHome(); len(full.LoginDecoys) != 0 {
@@ -133,7 +139,8 @@ func TestConsolePlacesDecoys(t *testing.T) {
 	for _, port := range []string{"1", "2"} {
 		list, _ := os.ReadFile(lists + "." + port)
 		for _, put := range regexp.MustCompile(`(?m)^put (\S+) `).FindAllStringSubmatch(string(list), -1) {
-			if !strings.Contains(string(list), "\ntake "+put[1]+" ") {
+			// "drop" is for the one that the second server refused: KYUU does not know whether it is there.
+			if !strings.Contains(string(list), "\ntake "+put[1]+" ") && !strings.Contains(string(list), "\ndrop "+put[1]+" ") {
 				t.Errorf("%s stays on the server", put[1])
 			}
 		}
@@ -150,5 +157,37 @@ func TestDecoysNameAnotherServer(t *testing.T) {
 	}
 	if got := pointsTo(cfg, cfg.Targets[:1], nil, nil); got["a"].ID != "a" {
 		t.Errorf("alone, a points to %q", got["a"].ID)
+	}
+}
+
+// The command that takes KYUU off a server deletes only what KYUU put there, and says so when a decoy stays.
+func TestCleanupKeepsChangedDecoys(t *testing.T) {
+	if _, err := exec.LookPath("sha256sum"); err != nil {
+		t.Skip("needs sha256sum")
+	}
+	dir := t.TempDir()
+	decoy := func(name, text string, state string) core.LoginDecoy {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return core.LoginDecoy{File: file, ContentSum: fmt.Sprintf("%x", sha256.Sum256([]byte("ours"))), State: state}
+	}
+	ours, theirs := decoy("ours", "ours", core.LoginDecoyPlaced), decoy("theirs", "theirs", core.LoginDecoyWaiting)
+	for _, c := range []struct {
+		on   []core.LoginDecoy
+		says string
+	}{
+		{[]core.LoginDecoy{ours, theirs}, ""},
+		{[]core.LoginDecoy{decoy("changed", "ours, and more", core.LoginDecoyPlaced)}, "Kept: " + filepath.Join(dir, "changed") + ", which somebody changed.\n1\n"},
+	} {
+		out, err := exec.Command("sh", "-uc", removeDecoys(c.on)+`[ -z "${kept:-}" ] || echo "$kept"`).CombinedOutput()
+		if err != nil || string(out) != c.says {
+			t.Errorf("%q, %v", out, err)
+		}
+	}
+	left, _ := filepath.Glob(filepath.Join(dir, "*"))
+	if len(left) != 2 || filepath.Base(left[0]) != "changed" || filepath.Base(left[1]) != "theirs" {
+		t.Errorf("left: %v", left)
 	}
 }

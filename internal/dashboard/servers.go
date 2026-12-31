@@ -98,6 +98,7 @@ type DecoyWay struct {
 	ID string `json:"id"`
 	DecoyLogin
 	Sure bool   `json:"sure"` // false for the default
+	Read bool   `json:"read"` // KYUU reads who logs in there, so a decoy elsewhere can point to it
 	No   string `json:"no"`   // why the server can get no decoy: "windows", "account", or ""
 }
 
@@ -114,7 +115,8 @@ type PendingDecoys struct {
 type DecoyStep struct {
 	ID    string `json:"id"`
 	Step  string `json:"step"` // "wait", "run", "done" or "failed"
-	Why   string `json:"why"`  // why it failed: a name as in PendingServer.Why, or "taken"
+	Why   string `json:"why"`  // why it failed: a name as in PendingServer.Why, or "taken". With "done": "stays" or ""
+	File  string `json:"file"` // with "stays": the old decoy, which is still there because somebody changed it
 	Login string `json:"login"`
 }
 

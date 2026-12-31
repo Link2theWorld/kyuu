@@ -413,6 +413,21 @@ func TestAbuseLetterFromRecordsHidesDecoy(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Nobody reports a login that came through another server of the owner.
+	if err := st.SaveTrap(ctx, core.IssuedTrap{ID: "trap-2", TokenID: "login_0123456789abcdef", PluginID: "trap.login", Tier: core.TrapTierInternal, TargetID: "web-01", Host: "web-01", Location: "/etc/default/restic-mirror", Active: true, CreatedAt: abuseNow.Add(-24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	for source, headers := range map[string]map[string]string{
+		"198.51.100.7": {core.LoginSeenOnHeader: "db-01"},
+		"198.51.100.9": {core.LoginSeenOnHeader: "db-01", core.LoginFromServerHeader: "db-02"},
+	} {
+		if err := st.RecordTrapEvent(ctx, core.TrapTriggerEvent{
+			ID: "login-" + source, TrapID: "trap-2", TokenID: "login_0123456789abcdef", Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion, Host: "web-01",
+			SourceIP: source, RoutePath: "ssh:login", RequestSummary: "SSH login", Headers: headers, TriggeredAt: abuseNow.Add(-time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := st.PutEnforcementRecord(ctx, core.EnforcementRecord{
 		ID:        "enf_0123456789ab",
 		Key:       "block:198.51.100.8",
@@ -445,7 +460,7 @@ func TestAbuseLetterFromRecordsHidesDecoy(t *testing.T) {
 			t.Fatal(err)
 		}
 		text := strings.ToLower(string(raw))
-		for _, forbidden := range []string{decoyToken, "decoy", "canary", "honeypot", "web-01", "203.0.113.10"} {
+		for _, forbidden := range []string{decoyToken, "decoy", "canary", "honeypot", "web-01", "203.0.113.10", "restic-mirror", "db-01", "198.51.100.9"} {
 			if strings.Contains(text, strings.ToLower(forbidden)) {
 				t.Errorf("%s leaked %q:\n%s", filepath.Base(path), forbidden, raw)
 			}

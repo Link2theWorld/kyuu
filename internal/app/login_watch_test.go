@@ -127,6 +127,11 @@ func TestOldAndPrivateLoginsAreNotBlocked(t *testing.T) {
 		if got := blocksLogin(alert, now); got != want {
 			t.Errorf("%q: %v", source, got)
 		}
+		alert.Event.Headers = map[string]string{core.LoginFromServerHeader: "paris"}
+		if blocksLogin(alert, now) {
+			t.Errorf("%q of another server is blocked", source)
+		}
+		alert.Event.Headers = nil
 		if alert.Event.TriggeredAt = now.Add(-25 * time.Hour); blocksLogin(alert, now) {
 			t.Errorf("%q from yesterday is blocked", source)
 		}

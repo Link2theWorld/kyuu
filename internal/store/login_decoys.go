@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"time"
 
@@ -36,6 +35,7 @@ CREATE TABLE IF NOT EXISTS login_watch (
 	read_until INTEGER NOT NULL DEFAULT 0, -- in seconds, by the clock of the server
 	read_at    TEXT NOT NULL DEFAULT '',
 	cut_at     TEXT NOT NULL DEFAULT '',
+	tested_at  TEXT NOT NULL DEFAULT '',
 	error      TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS login_uses (
@@ -139,7 +139,7 @@ func (s *Store) RepointLoginDecoys(ctx context.Context, server, address string) 
 
 // LoginWatches returns what is known about the logins of each server, by its ID.
 func (s *Store) LoginWatches(ctx context.Context) (map[string]core.LoginWatch, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT server, login, key_file, watched, read_until, read_at, cut_at, error FROM login_watch`)
+	rows, err := s.db.QueryContext(ctx, `SELECT server, login, key_file, watched, read_until, read_at, cut_at, tested_at, error FROM login_watch`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list login watches: %w", err)
 	}
@@ -148,8 +148,8 @@ func (s *Store) LoginWatches(ctx context.Context) (map[string]core.LoginWatch, e
 	for rows.Next() {
 		var w core.LoginWatch
 		var until int64
-		var read, cut string
-		if err := rows.Scan(&w.Server, &w.Login, &w.KeyFile, &w.Watched, &until, &read, &cut, &w.Error); err != nil {
+		var read, cut, tested string
+		if err := rows.Scan(&w.Server, &w.Login, &w.KeyFile, &w.Watched, &until, &read, &cut, &tested, &w.Error); err != nil {
 			return nil, err
 		}
 		if until > 0 {
@@ -159,6 +159,9 @@ func (s *Store) LoginWatches(ctx context.Context) (map[string]core.LoginWatch, e
 			return nil, err
 		}
 		if w.CutAt, err = parseTimeOrZero(cut); err != nil {
+			return nil, err
+		}
+		if w.TestedAt, err = parseTimeOrZero(tested); err != nil {
 			return nil, err
 		}
 		out[w.Server] = w
@@ -187,6 +190,16 @@ INSERT INTO login_watch (server, watched) VALUES (?, 1) ON CONFLICT(server) DO U
 	return nil
 }
 
+// SaveLoginTest says when KYUU tried a login at a server itself.
+func (s *Store) SaveLoginTest(ctx context.Context, server string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO login_watch (server, tested_at) VALUES (?, ?) ON CONFLICT(server) DO UPDATE SET tested_at = excluded.tested_at`, server, formatTimeOrEmpty(at))
+	if err != nil {
+		return fmt.Errorf("store: save login test: %w", err)
+	}
+	return nil
+}
+
 // ForgetLogins drops what is known about a server that was removed.
 func (s *Store) ForgetLogins(ctx context.Context, server string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM login_watch WHERE server = ?`, server)
@@ -208,14 +221,14 @@ func (s *Store) SaveLoginRead(ctx context.Context, w core.LoginWatch) error {
 	return nil
 }
 
-// SeenLoginUse reports whether KYUU already told about the use of a decoy from source that a server logged at last.
+// SeenLoginUse reports whether KYUU already told about the use of a decoy from source that a server logged at last. A
+// server that was removed and added again has a new ID and the same log, so the same second counts on any server.
 func (s *Store) SeenLoginUse(ctx context.Context, trapID, seenOn, source string, last time.Time) (bool, error) {
-	var known int64
-	err := s.db.QueryRowContext(ctx, `SELECT last FROM login_uses WHERE trap_id = ? AND seen_on = ? AND source = ?`, trapID, seenOn, source).Scan(&known)
-	if err == sql.ErrNoRows {
-		return false, nil
-	}
-	return err == nil && known >= last.Unix(), err
+	var seen bool
+	err := s.db.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM login_uses WHERE trap_id = ?1 AND source = ?2 AND (last = ?4 OR seen_on = ?3 AND last > ?4))`,
+		trapID, source, seenOn, last.Unix()).Scan(&seen)
+	return seen, err
 }
 
 // MarkLoginUse remembers that KYUU told about a use.

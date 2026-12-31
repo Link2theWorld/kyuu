@@ -21,7 +21,7 @@ func TestOnboardingPlacesOnlyItsOwnFiles(t *testing.T) {
 	}
 	_, part, begins := strings.Cut(string(raw), "\nplace_files() {")
 	part, _, ends := strings.Cut(part, "\necho \"KYUU target onboarding complete")
-	if !begins || !ends || strings.Count(part, "/etc/default") != 2 {
+	if !begins || !ends || strings.Count(part, "/etc/default") != 2 || !strings.HasSuffix(string(raw), "\nexit \"$pf_status\"\n") {
 		t.Fatal("the script places files another way")
 	}
 	sum := func(text string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(text))) }
@@ -32,7 +32,7 @@ func TestOnboardingPlacesOnlyItsOwnFiles(t *testing.T) {
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		script := "set -eu\numask 077\nFILE_LIST=$(cat \"$1\"; echo .)\nplace_files() {" + strings.NewReplacer("/etc/default", dir, "/etc/conf.d", root+"/conf.d").Replace(part)
+		script := "set -eu\numask 077\nFILE_LIST=$(cat \"$1\"; echo .)\nplace_files() {" + strings.NewReplacer("/etc/default", dir, "/etc/conf.d", root+"/conf.d").Replace(part) + "\nexit \"$pf_status\"\n"
 		run := func(list string) int {
 			t.Helper()
 			file := filepath.Join(root, "list")
@@ -86,11 +86,16 @@ func TestOnboardingPlacesOnlyItsOwnFiles(t *testing.T) {
 				t.Errorf("%s: exit %d", name, code)
 			}
 		}
-		if code := run("KYUU-FILES/1\ntake " + at("changed") + " " + sum("mine\n") + "\ntake " + at("gone") + " " + sum("") + "\ntake " + at("restic-mirror") + " " + sum(decoy) + "\n"); code != 0 {
+		// The page tells of a file that stays, unless KYUU never knew that it was there. The rest goes on in any case.
+		if code := run("KYUU-FILES/1\ntake " + at("gone") + " " + sum("") + "\ndrop " + at("changed") + " " + sum("mine\n") + "\n"); code != 0 {
+			t.Errorf("exit %d", code)
+		}
+		if code := run("KYUU-FILES/1\ntake " + at("changed") + " " + sum("mine\n") + "\ntake " + at("restic-mirror") + " " + sum(decoy) + "\nput " + at("nightly-copy") + " 1759300000\n" + decoy); code != 6 {
 			t.Errorf("exit %d", code)
 		}
 		is("grub", "theirs\n")
 		is("changed", "mine, and theirs\n")
+		is("nightly-copy", decoy)
 		for _, name := range []string{"nowhere", "restic-mirror"} {
 			if _, err := os.Lstat(at(name)); err == nil {
 				t.Errorf("%s is there", name)

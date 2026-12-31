@@ -3,6 +3,8 @@ package wording
 import (
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -330,8 +332,13 @@ func (l Lang) Steps(stored []string, host, source string) []string {
 	if len(stored) == 0 {
 		stored = own
 	}
-	if l == English || strings.Join(stored, "|") != strings.Join(own, "|") {
+	if l == English || slices.ContainsFunc(stored, func(step string) bool { return !slices.Contains(own, step) }) {
 		return stored
 	}
-	return []string{l.Console("step1", Vars{"host": host}), l.Console("step2", Vars{"ip": source}), l.Console("step3", nil), l.Console("step4", nil)}
+	steps := make([]string, len(stored))
+	for i, step := range stored {
+		at := slices.Index(own, step)
+		steps[i] = l.Console("step"+strconv.Itoa(at+1), Vars{"host": host, "ip": source})
+	}
+	return steps
 }

@@ -42,7 +42,8 @@ func TestLoginDecoys(t *testing.T) {
 	do(s.SetLoginDecoyState(ctx, "trap-1", core.LoginDecoyPlaced, at)) // an old command that ends late
 	state(core.LoginDecoyRetired, false)
 
-	// Only a newer use from the same address is news, and a use on another server.
+	// Only a newer use from the same address is news, and a use on another server. The same second there is the same log:
+	// somebody removed the server and added it again.
 	do(s.MarkLoginUse(ctx, "trap-1", "paris", "203.0.113.9", at))
 	do(s.MarkLoginUse(ctx, "trap-1", "paris", "203.0.113.9", at.Add(-time.Hour)))
 	for _, use := range []struct {
@@ -52,7 +53,8 @@ func TestLoginDecoys(t *testing.T) {
 	}{
 		{"paris", "203.0.113.9", at, true},
 		{"paris", "203.0.113.9", at.Add(time.Second), false},
-		{"tokyo", "203.0.113.9", at, false},
+		{"tokyo", "203.0.113.9", at, true},
+		{"tokyo", "203.0.113.9", at.Add(-time.Second), false},
 		{"paris", "203.0.113.10", at, false},
 	} {
 		if seen, err := s.SeenLoginUse(ctx, "trap-1", use.on, use.source, use.last); err != nil || seen != use.seen {
@@ -66,8 +68,9 @@ func TestLoginDecoys(t *testing.T) {
 	do(s.SaveLoginRead(ctx, core.LoginWatch{Server: "paris", ReadUntil: at, ReadAt: at, CutAt: at}))
 	do(s.SaveLoginRead(ctx, core.LoginWatch{Server: "paris", Error: "unreachable"}))
 	do(s.SaveLoginWay(ctx, "paris", "root", ""))
+	do(s.SaveLoginTest(ctx, "paris", at))
 	watches, err := s.LoginWatches(ctx)
-	want := core.LoginWatch{Server: "paris", Login: "root", Watched: true, ReadUntil: at, ReadAt: at, CutAt: at, Error: "unreachable"}
+	want := core.LoginWatch{Server: "paris", Login: "root", Watched: true, ReadUntil: at, ReadAt: at, CutAt: at, Error: "unreachable", TestedAt: at}
 	if err != nil || watches["paris"] != want {
 		t.Fatalf("got %+v, %v", watches["paris"], err)
 	}

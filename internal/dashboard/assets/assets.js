@@ -122,7 +122,7 @@ function server(k, s) {
   const shown = doors.length > fit ? doors.slice(0, fit - 1) : doors;
   const alerts = alertsOn(k, s);
   const decoys = decoyCount(d, s);
-  const lure = !decoys && !s.why && decoyButton(t, d, s.id);
+  const lure = !decoys && !['unreachable', ...SETUP].includes(s.why) && decoyButton(t, d, s.id);
   const facts = [
     alerts.length && { ic: 'alerts', n: alerts.length, name: t('alerts'), href: `${here}/alerts`, tone: alerts[0].u },
     s.open.length && { ic: 'open', n: s.open.length, name: t('openDoors'), href: `${here}/open` },

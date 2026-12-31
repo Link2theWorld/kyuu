@@ -562,6 +562,9 @@ func byAttacker(ev core.TrapTriggerEvent) bool {
 	if ev.SelfTest || ev.PublicScanner || ev.Kind == core.TrapEventSelfTest || ev.Kind == core.TrapEventPublicLeak {
 		return false
 	}
+	if ev.Headers[core.LoginFromServerHeader] != "" { // it came through another server of the owner
+		return false
+	}
 	_, err := core.ParseAddrOrPrefix(ev.SourceIP)
 	return err == nil
 }

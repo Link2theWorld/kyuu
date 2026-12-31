@@ -75,7 +75,7 @@ function open(k, x) {
     ${others.length ? html`<section class="card c12">${head('intrusions', t('others'))}<ul class="rows">${others.map((i) => html`<li>${i.intrusions.length > 1 ? gangRow(k, i) : attackRow(k, at(d, i.intrusions[0]))}</li>`)}</ul></section>` : ''}`;
 }
 
-const eventRow = ({ t, d, when, country }, e) => html`<li class="row">${badge(e.kind === 'intrusion' ? 'warn' : 'globe', e.kind === 'intrusion' ? 'intr' : 'probe', 20)}<span class="grow"><b>${e.kind === 'intrusion' ? t(e.n === 'dEnv' ? 'evUsed' : 'evDecoy') : t('evTried', { p: e.path })}</b><span class="sub">${country(e.cc)} · ${e.ip}</span></span><span class="sub">${when(e.at)}</span>${d.interactive && d.abuse && e.id ? html`<button class="btn small quiet" data-report-event="trap:${e.id}">${reportLabel(t)}</button>` : ''}</li>`;
+const eventRow = ({ t, d, when, country }, e) => html`<li class="row">${badge(e.kind === 'intrusion' ? 'warn' : 'globe', e.kind === 'intrusion' ? 'intr' : 'probe', 20)}<span class="grow"><b>${e.kind === 'intrusion' ? t(e.n === 'dEnv' ? 'evUsed' : 'evDecoy') : t('evTried', { p: e.path })}</b><span class="sub">${e.from_server ? nameOf(e.from_server) : country(e.cc)} · ${e.ip}</span></span><span class="sub">${when(e.at)}</span>${d.interactive && d.abuse && e.id && !e.from_server ? html`<button class="btn small quiet" data-report-event="trap:${e.id}">${reportLabel(t)}</button>` : ''}</li>`;
 const events = (k, few) => html`<ul class="rows">${k.d.events.slice(0, few).map((e) => eventRow(k, e))}</ul>`;
 
 // Who touched the decoys of KYUU. Without a decoy there is nothing to touch. The fake logins have a list of their own.
@@ -104,5 +104,5 @@ export function intrusionsPage(k, [part, ...rest]) {
   if (at(d, part)) return html`<div class="grid">${open(k, at(d, part))}</div>`;
   const x = d.intrusion || d.intrusions[0];
   return html`<div class="grid">${x ? open(k, x) : lead(...(k.blind() ? [d.servers.length ? 'eye' : 'assets', k.calm()] : missed(d).length ? ['ask', `${k.calm()} · ${missedTitle(t, d)}`] : seeingAll(d) ? ['okRing', k.calm(), 'good'] : ['ask', k.calm()]))}
-    ${d.decoys.length || d.login_decoys.length ? '' : decoyOffer(t, d)}${decoyList(k, FEW)}${honeypots(t, d, k)}${probes(k)}</div>`;
+    ${d.decoys.every(isLogin) && !d.login_decoys.length ? decoyOffer(t, d) : ''}${decoyList(k, FEW)}${honeypots(t, d, k)}${probes(k)}</div>`;
 }
