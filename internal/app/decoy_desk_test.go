@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
@@ -74,6 +75,19 @@ func TestConsolePlacesDecoys(t *testing.T) {
 	}
 	if steps := do(dashboard.DecoyRequest{IDs: []string{"host-01", "host-02"}, Lang: "en"}); steps != "host-01 done \nhost-02 failed taken\n" {
 		t.Fatalf("steps:\n%s", steps)
+	}
+	// A cleaning takes what an older command left, and nothing of the one that the page offers to run again.
+	old := time.Now().Add(-48 * time.Hour)
+	forgotten := filepath.Join(".kyuu", "connect-0123456789abcdef.done")
+	again, _ := filepath.Glob(filepath.Join(".kyuu", decoysDirPrefix+"*"))
+	if err := os.WriteFile(forgotten, []byte("a host key\n"), 0o600); err != nil || len(again) != 1 {
+		t.Fatalf("%v, %v", again, err)
+	}
+	if err := errors.Join(os.Chtimes(forgotten, old, old), os.Chtimes(again[0], old, old)); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, why := s.upkeep("clean", "application/json", strings.NewReader("{}")); code != http.StatusOK || there(forgotten) || !there(filepath.Join(again[0], "2.sh")) {
+		t.Fatalf("clean = %d %s, the old one is there: %v", code, why, there(forgotten))
 	}
 	if err := os.Remove(taken); err != nil {
 		t.Fatal(err)

@@ -415,9 +415,12 @@ func (d *serverDesk) dropDecoys(ctx context.Context) error {
 // clearDecoyFiles removes the command and the lists with the names.
 func clearDecoyFiles(home string) error {
 	err := os.RemoveAll(filepath.Join(home, decoysScriptName))
-	old, _ := filepath.Glob(filepath.Join(home, decoysDirPrefix+"*"))
-	for _, dir := range old {
-		err = errors.Join(err, os.RemoveAll(dir))
+	for _, paths := range setupFiles(home) {
+		for _, path := range paths {
+			if strings.HasPrefix(filepath.Base(path), decoysDirPrefix) {
+				err = errors.Join(err, os.RemoveAll(path))
+			}
+		}
 	}
 	return err
 }

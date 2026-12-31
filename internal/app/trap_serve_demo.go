@@ -1386,6 +1386,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				desk.resumeDecoys(ctx)
 				go desk.watch(ctx)
 				servers = desk
+				if keeper != nil {
+					keeper.setups = desk.unused
+				}
 			}
 		}
 

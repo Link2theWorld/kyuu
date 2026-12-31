@@ -45,8 +45,9 @@ type upkeeper struct {
 	say     func(string)
 	changed func()
 	own     *ownChannel
-	desk    *setupDesk       // nil on a page that changes nothing
-	feeds   IntelSyncOptions // other places to ask, for the tests
+	desk    *setupDesk                      // nil on a page that changes nothing
+	setups  func(before time.Time) []string // see serverDesk.unused, nil without one
+	feeds   IntelSyncOptions                // other places to ask, for the tests
 
 	auditEvery time.Duration
 	channels   func() []core.Notifier // that messages go to now

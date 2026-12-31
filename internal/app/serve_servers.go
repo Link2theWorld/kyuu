@@ -333,6 +333,43 @@ const (
 	pendingFileName   = "connect.json"
 )
 
+// setupName is the name of what a command for servers works with. It has the attempt.
+var setupName = regexp.MustCompile(`^(?:connect-([0-9a-f]{16})\.done(?:\.(?:new|why|state))?|decoys-([0-9a-f]{16}))$`)
+
+// setupFiles lists the files of the commands for servers by their attempt.
+func setupFiles(home string) map[string][]string {
+	out := map[string][]string{}
+	entries, _ := os.ReadDir(home)
+	for _, e := range entries {
+		if m := setupName.FindStringSubmatch(e.Name()); m != nil {
+			out[m[1]+m[2]] = append(out[m[1]+m[2]], filepath.Join(home, e.Name()))
+		}
+	}
+	return out
+}
+
+// unused lists what commands left behind before a time. The files of a command that KYUU waits for, or that the page
+// offers to run again, are not among them.
+func (d *serverDesk) unused(before time.Time) (out []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	home, err := d.home()
+	if err != nil {
+		return nil
+	}
+	for attempt, paths := range setupFiles(home) {
+		if d.pending != nil && d.pending.Attempt == attempt || d.decoys != nil && d.decoys.Attempt == attempt {
+			continue
+		}
+		for _, path := range paths {
+			if info, err := os.Lstat(path); err == nil && info.ModTime().Before(before) {
+				out = append(out, path)
+			}
+		}
+	}
+	return out
+}
+
 // keep stores the pending server for the next start of kyuu serve.
 func (d *serverDesk) keep() error {
 	home, err := d.home()

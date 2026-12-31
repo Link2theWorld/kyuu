@@ -99,7 +99,7 @@ func (u *upkeeper) ownFiles(sites []store.SiteCheck) map[string][]string {
 		}
 		return out
 	}
-	intel, conf := StateIntelDir(u.cfg), filepath.Dir(u.g.configFile())
+	intel, conf, home := StateIntelDir(u.cfg), filepath.Dir(u.g.configFile()), filepath.Dir(u.cfg.Storage.VaultPath)
 	files := map[string][]string{
 		"records": {db, db + "-wal", db + "-shm", filepath.Join(top, consoleStateFile), filepath.Join(top, "cloudflare_waf_rules.json"),
 			filepath.Join(top, "cloudflare_pending"), filepath.Join(own, "notes.json"), filepath.Join(own, "alive.json")},
@@ -110,6 +110,12 @@ func (u *upkeeper) ownFiles(sites []store.SiteCheck) map[string][]string {
 		"intel":    append(all(filepath.Join(intel, "*_sync.json")), filepath.Join(intel, "sync_meta.json"), filepath.Join(top, "codecheck")),
 		"logs":     {filepath.Join(conf, "kyuu.log"), filepath.Join(conf, previousLog)},
 		"temp":     upkeep.Forgotten(os.TempDir(), time.Now().Add(upkeepDay), append([]string{"kyuu-code-"}, tempFolders...)...),
+	}
+	for _, name := range []string{connectScriptName, pendingFileName, decoysScriptName, decoysFileName} {
+		files["temp"] = append(files["temp"], filepath.Join(home, name))
+	}
+	for _, paths := range setupFiles(home) {
+		files["temp"] = append(files["temp"], paths...)
 	}
 	for _, path := range ledgerFiles(u.cfg) {
 		files["keys"] = append(files["keys"], path)
@@ -141,6 +147,9 @@ func (u *upkeeper) leftovers(sites []store.SiteCheck) map[string][]string {
 		if slices.Contains(dead, dir) {
 			files["temp"] = append(files["temp"], dir)
 		}
+	}
+	if u.setups != nil {
+		files["temp"] = append(files["temp"], u.setups(time.Now().Add(-tempWaits))...)
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
