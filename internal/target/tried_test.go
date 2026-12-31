@@ -114,6 +114,9 @@ func TestTriedReadsNamesThatStrangersChose(t *testing.T) {
 		if got, err := readJournal(t, shell, now.Add(-time.Hour), now.Add(-time.Minute), own); err != nil || !got.Cut {
 			t.Errorf("the older lines are gone: %+v, %v", got, err)
 		}
+		if got, err := readJournal(t, shell, now.Add(-20*24*time.Hour), now.Add(-30*24*time.Hour), own); err != nil || !got.Cut {
+			t.Errorf("KYUU did not run for longer than the script looks back: %+v, %v", got, err)
+		}
 		flood := append([]string{own}, slices.Repeat([]string{line(time.Hour/2, "Connection closed by 203.0.113.9 port 51000 [preauth]")}, 5000)...)
 		if got, err := readJournal(t, shell, now.Add(-time.Hour), now.Add(-2*time.Hour), flood...); err != nil || !got.Cut {
 			t.Errorf("a flood: %+v, %v", got, err)

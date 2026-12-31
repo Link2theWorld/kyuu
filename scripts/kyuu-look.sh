@@ -748,7 +748,8 @@ tried)
     now=$(date +%s)
     # The journal keeps what it has. A clock that jumped asks for the last minutes.
     [ "$since" -le "$now" ] || since=$((now - 600))
-    [ "$since" -ge $((now - 1209600)) ] || since=$((now - 1209600))
+    short=0
+    [ "$since" -ge $((now - 1209600)) ] || { since=$((now - 1209600)); short=1; }
     who="${SUDO_USER:-$(id -un)}"
     if ! command -v journalctl >/dev/null 2>&1; then
         put now "$now"; unread tried log
@@ -769,7 +770,7 @@ tried)
                     # How far back the lines of the system go. The other accounts have files of their own, which can outlast
                     # these: whoever writes a lot there pushes out the login of somebody else.
                     timeout 5 journalctl -q --no-pager -o short-unix _UID=0 2>/dev/null </dev/null | head -n 1 | awk '{ print "oldest", $1 }'
-                } | awk -v since="$since" -v account="$who" -v port="$port" -v per=64 -v most=3000 '
+                } | awk -v since="$since" -v cut="$short" -v account="$who" -v port="$port" -v per=64 -v most=3000 '
                     $1 == "status" && NF == 2 { if ($2 == 124) cut = 1; else if ($2) failed = 1; next }
                     $1 == "dropped" { cut = 1; next }
                     $1 == "oldest" && NF == 2 { oldest = $2; next }

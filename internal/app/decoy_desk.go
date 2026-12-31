@@ -454,10 +454,6 @@ func (d *serverDesk) lookDecoys(ctx context.Context) {
 		}
 		return
 	}
-	if now.Sub(p.Since) > pendingFor {
-		d.endDecoys(ctx)
-		return
-	}
 	_, err := os.Stat(filepath.Join(p.dir, "finished"))
 	finished := err == nil
 	changed := finished != p.Finished // a second run can end before the next look, so the steps count too
@@ -490,6 +486,9 @@ func (d *serverDesk) lookDecoys(ctx context.Context) {
 		s.Step, s.Why, changed = step, why, true
 	}
 	if !changed {
+		if now.Sub(p.Since) > pendingFor { // the command can have ended long ago, while KYUU did not run
+			d.endDecoys(ctx)
+		}
 		return
 	}
 	if p.Finished = finished; finished {
