@@ -51,6 +51,7 @@ func (u *upkeeper) retention(cfg *core.Config) int {
 
 // keep writes what the page changed into cfg, after serve has ended: it can begin again with the same one.
 func (u *upkeeper) keep(cfg *core.Config) {
+	u.own.keep(cfg)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	cfg.Upkeep, cfg.Storage.RetentionDays = u.choice, u.days

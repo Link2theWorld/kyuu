@@ -121,6 +121,37 @@ func TestMessagesGoOnlyWhereTheOwnerWants(t *testing.T) {
 	}
 }
 
+// When the new config or a restored backup does not work, serve begins again with its old config. A channel that the owner
+// set or ended meanwhile stays that way.
+func TestOldConfigKeepsTheChannelOfThePage(t *testing.T) {
+	phone := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer phone.Close()
+	_, g, cfg := spaceData(t)
+	s := serveConsole(t, g, ServeOptions{DashboardInteractive: true})
+	if code, _, why := s.upkeep("notify", "application/json", jsonBody(t, map[string]string{"kind": "ntfy", "secret": phone.URL + "/ours", "lang": "zh"})); code != http.StatusOK {
+		t.Fatalf("notify = %d %s", code, why)
+	}
+	if code, _, why := s.upkeep("notify/kinds", "application/json", strings.NewReader(`{"intrusions":true}`)); code != http.StatusOK {
+		t.Fatalf("kinds = %d %s", code, why)
+	}
+	cfg.Targets = []core.TargetConfig{demoFixtureTarget(t, "host-02")}
+	cfg.Storage.DBPath = filepath.Join(g.ConfigPath, "kyuu.db")
+	if err := core.SaveConfig(g.ConfigPath, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	s.openedAgain(2)
+	if n := s.upkeepNow().Notify; n.Kind != "ntfy" || !n.Intrusions || n.Urgent {
+		t.Errorf("the channel is lost: %+v", n)
+	}
+	if code, _, why := s.upkeep("notify", "application/json", strings.NewReader(`{}`)); code != http.StatusOK {
+		t.Fatalf("end = %d %s", code, why)
+	}
+	s.openedAgain(3) // the page changed the config that does not work, so KYUU tried it again
+	if n := s.upkeepNow().Notify; n.Kind != "" {
+		t.Errorf("the channel is back: %+v", n)
+	}
+}
+
 func unsent(t *testing.T, st *store.Store, later time.Duration) int {
 	alerts, err := st.UnsentAlerts(t.Context(), time.Now().Add(later), time.Minute)
 	if err != nil {

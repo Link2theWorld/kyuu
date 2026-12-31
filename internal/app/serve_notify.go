@@ -45,6 +45,10 @@ type ownChannel struct {
 	sent   time.Time
 	failed bool
 	told   map[string]time.Time // intrusions
+
+	chosen   bool                       // on the page, since serve began
+	saved    core.NotifierChannelConfig // as in kyuu.yaml
+	language string                     // of its messages
 }
 
 type oneSecret string
@@ -69,7 +73,22 @@ func newOwnChannel(g GlobalOptions, cfg *core.Config, vault notifiers.SecretGett
 			_ = c.set(ch, secret, cfg.Notifiers)
 		}
 	}
+	c.chosen = false
 	return c
+}
+
+// keep writes what the page chose into cfg, with which serve can begin again. A channel from before would get messages that
+// the owner ended or sent elsewhere.
+func (c *ownChannel) keep(cfg *core.Config) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.chosen {
+		return // cfg may also have one whose secret is missing
+	}
+	cfg.Notifiers.Channels = slices.DeleteFunc(slices.Clone(cfg.Notifiers.Channels), isOwnChannel)
+	if c.to != nil {
+		cfg.Notifiers.Channels, cfg.Notifiers.Language = append(cfg.Notifiers.Channels, c.saved), c.language
+	}
 }
 
 func (c *ownChannel) build(ch core.NotifierChannelConfig, secret string, all core.NotifiersConfig) (core.Notifier, error) {
@@ -81,7 +100,7 @@ func (c *ownChannel) build(ch core.NotifierChannelConfig, secret string, all cor
 }
 
 func (c *ownChannel) set(ch core.NotifierChannelConfig, secret string, all core.NotifiersConfig) error {
-	only := ownKinds(ch)
+	only, saved := ownKinds(ch), ch
 	ch.Only = nil // Notify looks at that itself
 	to, err := c.build(ch, secret, all)
 	if err != nil {
@@ -90,6 +109,7 @@ func (c *ownChannel) set(ch core.NotifierChannelConfig, secret string, all core.
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.kind, c.only, c.to = ch.Type, only, to
+	c.chosen, c.saved, c.language = true, saved, all.Language
 	c.sent, c.failed = time.Time{}, false
 	return nil
 }
@@ -98,12 +118,13 @@ func (c *ownChannel) choose(only core.NotifyOnly) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.only = only
+	c.chosen, c.saved.Only = c.chosen || c.to != nil, &only
 }
 
 func (c *ownChannel) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.kind, c.to = "", nil
+	c.kind, c.to, c.chosen = "", nil, true
 	c.sent, c.failed = time.Time{}, false
 }
 
