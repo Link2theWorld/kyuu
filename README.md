@@ -882,6 +882,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | [Checks of Source Code](docs/CODE_CHECKS.md) | Gitleaks, Semgrep, and Trivy in containers without a network: versions, limits, what stays unchecked |
 | [Abuse Reports](docs/ABUSE_REPORTS.md) | `kyuu abuse`: who is reported, what the letters say, and how they leave |
 | [Keeping KYUU in order](docs/UPKEEP.md) | New versions, known flaws, backups, and what tells you when KYUU stops |
+| [How a website is found](docs/SITES.md) | What keeps a website out of search results and AI answers, and how Claude Code or Codex changes its source code |
 | [Operator Troubleshooting](docs/TROUBLESHOOTING.md) & [FAQ](docs/FAQ.md) | `kyuu-enforce` rollback, SSH `known_hosts`, Docker proxy, Windows partial collection, MCP vault unlock, and bilingual Q&A |
 | [Demo Lab Guide](demo/README.md) | Offline 3-host golden set, 15-person SaaS team fixture, and isolated Docker Compose lab |
 | [Tarpit Deployment Guide](deploy/tarpit/README.md) | Isolated DMZ container, host firewall rules, daily LLM token caps, and retention |

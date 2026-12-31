@@ -58,6 +58,10 @@ const (
 	CodeNoRelease       = "no_release"       // GitHub did not answer
 	CodeBadLabel        = "bad_label"        // a name for a server or a site that KYUU does not take
 	CodeNameTaken       = "name_taken"       // another server or site has this name
+	CodeNotSite         = "not_site"         // what was entered is not the name of a website
+	CodeNoCoder         = "no_coder"         // neither Claude Code nor Codex can be started
+	CodeOtherSite       = "other_site"       // nothing in the folder names the website
+	CodeFilesChanged    = "files_changed"    // the source code is no longer the one that the AI began with
 )
 
 // CodedError is a failure that the page can explain. Err stays the text for API clients.

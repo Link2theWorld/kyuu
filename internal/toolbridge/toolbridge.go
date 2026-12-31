@@ -87,6 +87,13 @@ func Start(ctx context.Context, tools []Tool) (*Bridge, error) {
 	return b, nil
 }
 
+// Allow sets how many calls the run gets.
+func (b *Bridge) Allow(calls int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.max = calls
+}
+
 // URL is where the CLI finds the tools.
 func (b *Bridge) URL() string { return "http://" + b.addr + path }
 

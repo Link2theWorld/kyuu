@@ -440,6 +440,7 @@ kyuu ask "列出高危问题" --provider antigravity
 - v0.4 多智能体防御与加密取证规范：[docs/MULTI_AGENT_DFIR.md](docs/MULTI_AGENT_DFIR.md)
 - 系统架构文档：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 代码检查：[docs/CODE_CHECKS.md](docs/CODE_CHECKS.md)，在断网容器里跑 Gitleaks、Semgrep、Trivy，写明版本和查不到的东西
+- 网站怎么被搜到：[docs/SITES.md](docs/SITES.md)，查搜索引擎和 AI 看不到什么，让 Claude Code 或 Codex 改源代码
 - 修复对照表：[docs/FIXES.md](docs/FIXES.md)，每条修复在 Ubuntu、Debian、Rocky Linux 上的实测结果；[docs/FIXLAB.md](docs/FIXLAB.md) 说明怎么重跑
 - `<100 行 Go` 插件开发指南：[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md)
 - 贡献指南（无 CLA）：[CONTRIBUTING.md](CONTRIBUTING.md)

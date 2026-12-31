@@ -35,6 +35,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/notifiers"
 	"github.com/Link2theWorld/kyuu/internal/secrets"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/seo"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/traps"
 	"github.com/Link2theWorld/kyuu/internal/ui"
@@ -1282,7 +1283,27 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			cfDesk  dashboard.CloudflareDesk
 			trust   dashboard.TrustDesk
 			upkeeps dashboard.UpkeepDesk
+			sites   dashboard.SiteDesk
 		)
+		if dashboardInteractive {
+			desk := &siteDesk{ctx: ctx, st: st, ledger: ledger, dir: sitesDir(cfg), now: g.nowUTC,
+				check: func(ctx context.Context, site string) (*seo.Report, error) { return seo.Check(ctx, site, nil) },
+				coder: func(engine string) (llm.Client, error) {
+					if c, ok := chat.(*dashboardChat); ok {
+						return c.coder(engine)
+					}
+					return nil, nil
+				},
+				changed: func() { publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Sites changed"}) },
+			}
+			if isSample(cfg) {
+				desk.sample()
+			} else if err := desk.load(ctx); err != nil {
+				return err
+			}
+			defer desk.Close()
+			sites = desk
+		}
 		if dashboardInteractive && !isSample(cfg) {
 			shared := &setupDesk{key: abuseSvc.key, g: g, cfg: cfg, st: st, load: run.watch.load, say: writeOut, restart: func(c *serveConfig) {
 				select {
@@ -1324,6 +1345,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Abuse:             abuseSvc,
 			Servers:           servers,
 			Cloudflare:        cfDesk,
+			Sites:             sites,
 			Trust:             trust,
 			Upkeep:            upkeeps,
 			Sample:            isSample(cfg),

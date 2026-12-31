@@ -21,6 +21,7 @@
 - [Architecture Specification](https://github.com/Link2theWorld/kyuu/blob/main/docs/ARCHITECTURE.md): Read-only collection boundary, `kyuu-enforce` write channel, redaction, and 6-law Zero Trust engine.
 - [Plugin Developer Guide](https://github.com/Link2theWorld/kyuu/blob/main/docs/PLUGIN_GUIDE.md): `<100 LoC` Go tutorials for custom collectors, rules, and notifiers.
 - [Keeping KYUU in Order](https://github.com/Link2theWorld/kyuu/blob/main/docs/UPKEEP.md): Release notices, comparison with known flaws, encrypted backups, and a sign when KYUU stops; each is off until chosen.
+- [How a Website Is Found](https://github.com/Link2theWorld/kyuu/blob/main/docs/SITES.md): `kyuu site check` lists what keeps a website out of search results and AI answers; Claude Code or Codex can change a copy of its source code, and the person approves each file.
 - [Operator Troubleshooting Guide](https://github.com/Link2theWorld/kyuu/blob/main/docs/TROUBLESHOOTING.md): Read-only SSH onboarding, `kyuu-enforce` rollback, Windows/Docker collection, MCP vault unlock, and tarpit isolation.
 - [Fixes Tried on Real Systems](https://github.com/Link2theWorld/kyuu/blob/main/docs/FIXES.md): Result of every fix on Ubuntu, Debian, and Rocky Linux, by setup: audit, fix, audit again, restart, undo.
 - [Bilingual FAQ](https://github.com/Link2theWorld/kyuu/blob/main/docs/FAQ.md): Citation-ready Q&A for operators and AI assistants.

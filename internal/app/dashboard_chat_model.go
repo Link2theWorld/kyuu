@@ -115,3 +115,21 @@ func (c *dashboardChat) SetModel(ctx context.Context, id, _ string) error {
 	c.mu.Unlock()
 	return c.save()
 }
+
+// coder returns a coding CLI for work that is not part of a chat.
+func (c *dashboardChat) coder(engine string) (llm.Client, error) {
+	if engine != llm.ProviderClaudeCode && engine != llm.ProviderCodex || c.cfg.Global.NoLLM || c.cfg.Config == nil {
+		return nil, nil
+	}
+	c.mu.Lock()
+	cfg, vault := c.llmConfigLocked(engine), c.vault
+	c.mu.Unlock()
+	client := c.cfg.LLMClient
+	if client == nil {
+		var err error
+		if client, err = llm.NewClient(cfg, vault, c.cfg.Global.HTTPClient); err != nil || client == nil {
+			return nil, err
+		}
+	}
+	return llm.WithChoice(client, func(level llm.Level) llm.Choice { return c.choice(engine, level) }), nil
+}

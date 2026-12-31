@@ -186,6 +186,9 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "backup":
 		return runBackupCmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "site":
+		return runSiteCmd(ctx, &g, cmdArgs, stdout, stderr)
+
 	case "vault":
 		return runVaultCmd(ctx, &g, cmdArgs, stdin, stdout, stderr)
 
@@ -1105,6 +1108,7 @@ Commands:
   intel sync|status     Refresh OSV, CISA KEV, and FIRST EPSS intelligence or show its age
   ad check              Test connection and bind to configured Active Directory domains
   backup                Write everything KYUU knows into one encrypted file, or restore it
+  site check <domain>   See what keeps a website out of search results and AI answers
   vault set|list|delete Store, list, or remove secrets referenced by *_vault_ref
   version               Print KYUU version
   help [command]        Show command usage reference
@@ -1329,6 +1333,8 @@ Flags:
 		_, _ = fmt.Fprint(w, abuseHelp)
 	case "backup":
 		_, _ = fmt.Fprint(w, backupHelp)
+	case "site":
+		_, _ = fmt.Fprint(w, siteHelp)
 	case "waf":
 		printWAFTopicHelp(w)
 	case "capabilities":

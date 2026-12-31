@@ -156,7 +156,7 @@ svg { display: block; flex: none; }
 .top h1 { margin-right: auto; font-size: 28px; line-height: 1.2; font-weight: 700; }
 .round, .top .pick > button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; min-width: 40px; border-radius: 99px; background: color-mix(in srgb, var(--card) 72%, transparent); }
 .round:hover, .top .pick > button:hover { background: var(--card); }
-.round:is([data-audit], [data-server], [data-shell], [data-label]) { padding: 0 16px 0 13px; font-weight: 600; white-space: nowrap; }
+.round:is([data-audit], [data-server], [data-shell], [data-label], [data-find]) { padding: 0 16px 0 13px; font-weight: 600; white-space: nowrap; }
 .back { padding: 0 16px 0 9px; font-weight: 600; white-space: nowrap; }
 .back svg { rotate: 180deg; }
 .back + h1 { overflow-wrap: anywhere; }
@@ -766,8 +766,8 @@ dialog .abuse-letter { max-height: 32vh; overflow: auto; padding: 14px 16px; bor
   .setting > .segs { flex-wrap: wrap; }
   .setting > div:not(.segs) { flex-basis: calc(100% - 66px); }
   .more-link[href="/levels"] { display: flex; gap: 10px; min-height: 48px; }
-  .round:is([data-audit], [data-server], [data-shell], [data-label]) { padding: 0; }
-  .round:is([data-audit], [data-server], [data-shell], [data-label]) span { display: none; }
+  .round:is([data-audit], [data-server], [data-shell], [data-label], [data-find]) { padding: 0; }
+  .round:is([data-audit], [data-server], [data-shell], [data-label], [data-find]) span { display: none; }
   .site-top { flex-direction: column; align-items: stretch; gap: 16px; }
   .site-top .shot { flex: none; }
   .ways { grid-template-columns: minmax(0, 1fr); }
@@ -901,6 +901,47 @@ a.row:hover::before { background: var(--hover); }
 a.row:active::before { background: var(--chosen); }
 .go svg, .more-link svg, .gaps svg { transition: translate .4s var(--spring); }
 :is(.go, .more-link, .gaps):hover svg:last-child { translate: 3px 0; }
+
+/* How a site is found */
+.found { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 28px; align-items: center; margin-bottom: 18px; }
+.found-dial { display: grid; justify-items: center; gap: 4px; text-align: center; }
+.found-dial .gauge-in span { font-size: 14px; color: var(--muted); }
+.found-dial p { font-size: 14px; }
+.gates { display: grid; gap: 8px; min-width: 0; }
+.gates h3 { font-size: 14px; font-weight: 600; color: var(--muted); }
+.gates .chips + h3 { margin-top: 10px; }
+.gates details { margin-top: 4px; }
+.gate.good { background: var(--good-soft); color: var(--on-good-soft); }
+.gate.now { background: var(--warn-soft); color: var(--on-warn-soft); }
+.urgency { margin: 20px 0 2px; font-size: 14px; font-weight: 600; color: var(--muted); }
+.when { font-size: 14px; font-weight: 400; }
+.site-work { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; }
+.site-work > div:first-child { flex: 1 1 320px; min-width: 0; display: grid; gap: 8px; }
+.site-work h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 18px; font-weight: 600; }
+.site-work p { white-space: pre-line; overflow-wrap: anywhere; }
+.site-work.running { background: var(--accent-soft); color: var(--on-accent-soft); }
+.steps { display: grid; gap: 4px; font-size: 14px; }
+.steps li { display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.steps svg { flex: none; }
+.plus { color: var(--good); }
+.minus { color: var(--intr); }
+dialog:has(> form.wide) { width: min(780px, calc(100vw - 32px)); max-width: none; }
+.with { display: flex; gap: 8px; align-items: center; }
+.with input { flex: 1; min-width: 0; }
+.changes .rows { max-height: 58vh; }
+.changes .row { align-items: flex-start; }
+.changes .row > input { width: 18px; height: 18px; min-height: 0; margin: 4px 0 0; padding: 0; flex: none; accent-color: var(--accent); }
+.changes details { flex: 1; min-width: 0; }
+.changes summary { overflow-wrap: anywhere; font-size: 14px; }
+.changes summary b { display: inline; }
+.changes .row > details { margin-top: 0; }
+.diff { display: grid; margin-top: 10px; padding: 12px 0; overflow-x: auto; border-radius: var(--r-block); background: var(--block); font-size: 12.5px; line-height: 1.55; }
+.diff > span { padding: 0 14px; white-space: pre; min-height: 1.55em; }
+.diff > .plus { background: var(--good-soft); color: var(--on-good-soft); }
+.diff > .minus { background: var(--intr-soft); color: var(--on-intr-soft); }
+.diff > .gap { color: var(--muted); }
+.brief pre { max-height: 44vh; overflow: auto; white-space: pre-wrap; }
+@media (max-width: 760px) { .found { grid-template-columns: minmax(0, 1fr); } }
 
 /* The Mac app has the buttons of the window over the page. */
 @media (min-width: 761px) { [data-shell="mac"] .side { padding-top: 50px; } }

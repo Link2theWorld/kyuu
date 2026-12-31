@@ -20,6 +20,7 @@ Unified index of architecture specs, agentic-defense guides, operator troublesho
 | [FIXLAB.md](FIXLAB.md) | The lab that tries the fixes, what a run checks, and how to run it |
 | [CODE_CHECKS.md](CODE_CHECKS.md) | The three checkers for source code, their versions, and what they leave unchecked |
 | [UPKEEP.md](UPKEEP.md) | New versions, known flaws, backups, and what tells you when KYUU stops (English / 中文) |
+| [SITES.md](SITES.md) | What keeps a website out of search results and AI answers, and how an AI changes its source code (English / 中文) |
 | [ABUSE_REPORTS.md](ABUSE_REPORTS.md) | `kyuu abuse`: who is reported, what the letters say, how they leave (English / 中文) |
 | [FAQ.md](FAQ.md) | Bilingual (English / 中文) citation-ready Q&A covering CTEM, `--no-llm`, Wazuh comparison, anti-lockout safety, and self-hosted AI audits |
 | [Demo Lab Guide](../demo/README.md) | Offline 3-host golden lab, 15-person SaaS team scenario, and isolated Docker Compose lab |

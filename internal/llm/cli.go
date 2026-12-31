@@ -185,8 +185,9 @@ func (c *cliClient) request(req CompletionRequest, codexLimits []string) ([]stri
 
 // Preserve local client sign-in locations, never KYUU_PASSPHRASE, deployment
 // credentials, API keys or a parent agent's session identifiers.
+// What the person wrote down for their own work with Claude Code is not meant for the runs of KYUU.
 func cliEnvironment() []string {
-	env := []string{"NO_COLOR=1"}
+	env := []string{"NO_COLOR=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"}
 	for _, name := range []string{
 		"HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL", "TMPDIR", "TMP", "TEMP",
 		"SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT",

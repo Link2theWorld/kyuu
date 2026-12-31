@@ -14,6 +14,9 @@ type HomeSite struct {
 	Name    string   `json:"name,omitempty"`
 	Below   []string `json:"below"`
 	Picture int64    `json:"picture,omitempty"` // when the one of its home page was taken, in seconds since 1970
+	// Search says how it is found. Added is a site that only the person named, and nothing that KYUU reads.
+	Search *SiteSearch `json:"search,omitempty"`
+	Added  bool        `json:"added,omitempty"`
 }
 
 // sharedSecond are names that nobody owns below a country: the owner of a.co.uk is not that of b.co.uk.

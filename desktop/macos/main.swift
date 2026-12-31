@@ -423,6 +423,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         case "background-off": setBackground(false); return
         case "login-on": setLogin(true); return
         case "login-off": setLogin(false); return
+        case "folder": if server.shows == .mine { chooseFolder() }; return
         default: break
         }
         if let shows = Shows(rawValue: text) { return show(shows) }
@@ -431,6 +432,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         guard text == "terminal", FileManager.default.fileExists(atPath: server.connect.path),
               let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
         NSWorkspace.shared.open([server.connect], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    // The source code of a site. The page gets the path in its form, and the person still has to send that.
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.beginSheetModal(for: window) { [weak self] in
+            guard $0 == .OK, let path = panel.url?.path, let json = try? JSONEncoder().encode(path), let text = String(data: json, encoding: .utf8) else { return }
+            self?.web.evaluateJavaScript("document.dispatchEvent(new CustomEvent('kyuufolder', { detail: \(text) }))", completionHandler: nil)
+        }
     }
 
     // The first start makes the sample data, which takes a few seconds.

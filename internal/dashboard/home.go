@@ -91,6 +91,7 @@ type HomeResponse struct {
 	Engines     []ChatEngine            `json:"engines"`
 	TakesKey    bool                    `json:"takes_key,omitempty"`  // this page may enter an API key
 	TakesCode   bool                    `json:"takes_code,omitempty"` // this page may choose a folder with source code
+	TakesSite   bool                    `json:"takes_site,omitempty"` // this page may look at how a site is found
 }
 
 // HomeRecord is what the person has done with KYUU so far. It names no server and no address.
@@ -257,6 +258,7 @@ func (s *Server) writeHome(w http.ResponseWriter, r *http.Request, status int) {
 		home.Upkeep = &upkeep
 	}
 	home.TakesKey = s.takesAPIKey(r) && slices.ContainsFunc(home.Engines, func(e ChatEngine) bool { return e.ID == "api" })
+	home.TakesSite = s.chatEnabled() && s.cfg.Sites != nil && !s.cfg.Sample && onThisComputer(r)
 	home.TakesCode = s.takesAPIKey(r) && (home.Engine == "claude-code" || home.Engine == "codex") // see llm.CanUseTools
 	s.writeJSON(w, status, home)
 }
@@ -410,7 +412,8 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	for _, z := range out.Cloudflare {
 		zones = append(zones, z.Name)
 	}
-	out.Sites = homeSites(names, zones)
+	out.Sites = s.addSearch(homeSites(names, zones))
+	slices.SortFunc(out.Sites, func(a, b HomeSite) int { return strings.Compare(a.ID, b.ID) })
 	if err := s.addLabels(ctx, &out, s.serverAddresses(topo.Graph)); err != nil {
 		return HomeResponse{}, err
 	}

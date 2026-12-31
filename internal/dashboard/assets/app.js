@@ -16,6 +16,7 @@ import { createLabels, renameButton } from './labels.js';
 import { morph, still, turnTheme, watchFocus, zoom } from './motion.js';
 import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, inOrder, isNew, keepFocus, languages, menu as choices, missed, missedTitle, nameList, onNews, openIntrusion, pick, plan, saved, showTip, showTips, story, themes, undo, unsure, whyMissed } from './page.js';
 import { protectionPage, protectionTrail } from './protection.js';
+import { addSite, createSearch, forgetSite } from './search.js';
 import { createSettings, settingsPage, settingsTrail, upkeepAsks, upkeepNews } from './settings.js';
 import { addButton, createServers, samplePill, toMine, toSample, toShell } from './servers.js';
 import { askPictures } from './sites.js';
@@ -128,6 +129,20 @@ const labels = createLabels($('ask'), {
     repaint();
   },
   words: (code) => reason(code),
+});
+
+const search = createSearch($('ask'), {
+  send: async (body) => {
+    setHome(await api('sites', body));
+    repaint();
+    return d;
+  },
+  words: (code) => reason(code),
+  // One site has news, and the rest of the page is as it was.
+  redraw: (id, now) => {
+    d.sites = d.sites.map((x) => (x.id === id ? { ...x, search: now } : x));
+    repaint();
+  },
 });
 
 const keyForm = createKeyForm($('ask'), {
@@ -445,11 +460,15 @@ async function change(b, k) {
 function addControl() {
   if (ui.page === 'assets') {
     const open = assetOpen(d, ui.path);
-    if (open) return renameButton(t, d, ...open);
+    if (open) {
+      const site = open[0] === 'site' && d.sites.find((x) => x.id === open[1]);
+      return html`${renameButton(t, d, ...open)}${site ? forgetSite(t, d, site) : ''}`;
+    }
     if (trail().length) return '';
     const items = [];
     if (d.setup) items.push({ attr: html`data-server=""`, label: t('server') });
     if (d.cf_setup) items.push({ attr: html`data-cloudflare=""`, label: 'Cloudflare' });
+    if (d.takes_site) items.push(addSite(t));
     return items.length ? menu('add', html`${icon('plus', 19)}<span>${t('add')}</span>`, t('add'), items) : '';
   }
   return ui.page === 'overview' && d.servers.length ? addButton(t, d, 'round') : '';
@@ -487,6 +506,7 @@ function draw() {
   document.body.dataset.page = ui.page;
   chat.bind(t, d);
   settings.bind(t, d);
+  search.bind(t, d);
   updateAbuse(t, d);
   side();
   topBar();
@@ -574,6 +594,10 @@ document.addEventListener('click', async (e) => {
   } else if ('cloudflare' in k) {
     if (wasOpen) repaint();
     cloudflare.open(t, d);
+    return;
+  } else if (k.find) {
+    if (wasOpen) repaint();
+    await act(b, () => search.click(k));
     return;
   } else if ('apikey' in k) {
     repaint();

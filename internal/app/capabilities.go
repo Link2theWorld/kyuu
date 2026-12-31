@@ -185,6 +185,7 @@ func BuildCapabilitiesManifest(g GlobalOptions) CapabilitiesManifest {
 			{Name: "intel", Subcommands: []string{"sync", "status"}, JSONSupported: true, Summary: "Refresh OSV, CISA KEV, and FIRST EPSS feeds or inspect freshness"},
 			{Name: "ad", Subcommands: []string{"check"}, JSONSupported: true, Summary: "Test read-only connectivity and bind to configured Active Directory domains"},
 			{Name: "backup", Subcommands: []string{"create", "restore"}, JSONSupported: true, Mutating: true, Summary: "Write everything KYUU knows into one encrypted file, or replace its data with that of such a file"},
+			{Name: "site", Subcommands: []string{"check", "brief"}, JSONSupported: true, Summary: "Read a website as a crawler does and list what keeps it out of search results and AI answers"},
 			{Name: "vault", Subcommands: []string{"set", "list", "delete"}, JSONSupported: true, Mutating: true, Summary: "Store, list, or delete encrypted vault secret references"},
 			{Name: "version", JSONSupported: true, Summary: "Print Kyuu version"},
 		},
