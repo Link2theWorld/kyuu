@@ -130,8 +130,18 @@ export function wayTo(t, d, host, id) {
   const way = loginTo(d, host);
   return way ? [command(t, `${id} ssh`, way.ssh, t('logIn', { host })), t('thenRun')] : ['', t('fixOn', { host })];
 }
+// A tunnel to a server goes through the login that KYUU knows, instead of one that the person has to fill in.
+function throughLogin(d, a) {
+  const way = loginTo(d, a.host);
+  const own = (n) => {
+    const [, tunnel] = /^ssh((?: -L \S+)+) <user>@\S+$/.exec(n.args?.command) || [];
+    return tunnel ? { ...n, args: { ...n.args, command: way.ssh.replace('ssh', () => `ssh${tunnel}`) } } : n;
+  };
+  return way ? { ...a, before: a.before?.map(own), after: a.after?.map(own) } : a;
+}
 // The parts of a fix on a server, or with title somewhere else.
-export function planOn(t, d, a, title) {
+export function planOn(t, d, alert, title) {
+  const a = throughLogin(d, alert);
   const first = a.before || [];
   // A fix that names a login needs that one, mostly of another account.
   const known = !title && a.cmd?.length && !first.some((n) => n.args?.login);
