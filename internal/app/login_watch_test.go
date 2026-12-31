@@ -68,7 +68,7 @@ func TestLoginWatchTellsOfEachUse(t *testing.T) {
 				t.Errorf("KYUU asks %s", asked.ID)
 			}
 			since = from
-			return target.TriedLogins{Now: now.Add(ahead), Rows: rows}, fails
+			return target.TriedLogins{Now: now.Add(ahead), Self: "198.51.100.7", Rows: rows}, fails
 		}},
 	}
 	round := func(want int) {
@@ -104,6 +104,16 @@ func TestLoginWatchTellsOfEachUse(t *testing.T) {
 	round(1)
 	if !since.Equal(read.Add(-time.Minute)) {
 		t.Errorf("KYUU asks since %v, want a little before %v", since, read)
+	}
+
+	// The owner tries the file on the computer where KYUU runs. A person then decides about that address.
+	if owners, err := st.Owners(ctx); err != nil || len(owners) != 0 {
+		t.Errorf("owners %+v, %v", owners, err)
+	}
+	rows = append(rows, use("restic-1000001", "198.51.100.7", 0))
+	round(1)
+	if owners, err := st.Owners(ctx); err != nil || len(owners) != 1 || owners[0].Address != "198.51.100.7" {
+		t.Errorf("owners %+v, %v", owners, err)
 	}
 
 	files, _ := filepath.Glob(filepath.Join(dir, "*"))

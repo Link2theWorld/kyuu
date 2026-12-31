@@ -18,7 +18,7 @@ import (
 const (
 	lookTried = "tried"
 	// The script gives up earlier, like that of decoysTimeout.
-	triedTimeout = 40 * time.Second
+	triedTimeout = 50 * time.Second
 	tryTimeout   = 10 * time.Second
 	// triedMaxLines holds the 3000 rows that the script prints at most, and a few lines around them.
 	triedMaxLines = 3100
@@ -31,6 +31,7 @@ var ErrNoLoginLog = errors.New("target: the server shows no log of its SSH login
 type TriedLogins struct {
 	Now  time.Time // by the clock of the server, like the times of Rows
 	Cut  bool      // part of the log is missing
+	Self string    // where KYUU itself logged in from, as the server sees it
 	Rows []TriedLogin
 }
 
@@ -88,6 +89,8 @@ func readTried(res LookResult) (TriedLogins, error) {
 			out.Now = lookSeconds(v.Value)
 		case "cut":
 			out.Cut, read = v.Value != "0", true
+		case "self":
+			out.Self = loginSource(v.Value)
 		}
 	}
 	if out.Now.IsZero() || !read {
@@ -98,16 +101,23 @@ func readTried(res LookResult) (TriedLogins, error) {
 			if len(row) != 5 {
 				continue
 			}
-			source, err := netip.ParseAddr(row[1])
-			l := TriedLogin{Name: row[0], Times: lookCount(row[2]), First: lookSeconds(row[3]), Last: lookSeconds(row[4])}
-			if err != nil || l.Name == "" || l.Times == 0 || l.Last.IsZero() {
+			l := TriedLogin{Name: row[0], Source: loginSource(row[1]), Times: lookCount(row[2]), First: lookSeconds(row[3]), Last: lookSeconds(row[4])}
+			if l.Source == "" || l.Name == "" || l.Times == 0 || l.Last.IsZero() {
 				continue
 			}
-			l.Source = source.Unmap().WithZone("").String()
 			out.Rows = append(out.Rows, l)
 		}
 	}
 	return out, nil
+}
+
+// loginSource returns an address that sshd logged the way KYUU writes it, or "".
+func loginSource(s string) string {
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return ""
+	}
+	return addr.Unmap().WithZone("").String()
 }
 
 func lookSeconds(s string) time.Time {

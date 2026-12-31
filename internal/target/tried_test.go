@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,9 @@ func readJournal(t *testing.T, shell string, since time.Time, oldest time.Time, 
 case "$*" in
     *"_UID=0 _COMM=sshd _COMM=sshd-session"*) cat "` + bin + `/journal" ;;
     *MESSAGE_ID=*) ;;
-    *) cat "` + bin + `/oldest" ;;
+    *_SYSTEMD_UNIT=*) grep sshd "` + bin + `/journal" ;;
+    *_UID=0*) cat "` + bin + `/oldest" ;;
+    *) echo "1.000001 web eve: a file of her own" ;;
 esac
 `,
 	} {
@@ -104,8 +107,16 @@ func TestTriedReadsNamesThatStrangersChose(t *testing.T) {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
-		if got, err := readJournal(t, shell, now.Add(-time.Hour), now.Add(-2*time.Hour), own); err != nil || got.Cut || len(got.Rows) != 0 {
+		if got, err := readJournal(t, shell, now.Add(-time.Hour), now.Add(-2*time.Hour), own); err != nil || got.Cut || got.Self != "192.0.2.50" || len(got.Rows) != 0 {
 			t.Errorf("a quiet server: %+v, %v", got, err)
+		}
+		// Somebody made the server write so much that the login of another one is gone, and the journal does not say so.
+		if got, err := readJournal(t, shell, now.Add(-time.Hour), now.Add(-time.Minute), own); err != nil || !got.Cut {
+			t.Errorf("the older lines are gone: %+v, %v", got, err)
+		}
+		flood := append([]string{own}, slices.Repeat([]string{line(time.Hour/2, "Connection closed by 203.0.113.9 port 51000 [preauth]")}, 5000)...)
+		if got, err := readJournal(t, shell, now.Add(-time.Hour), now.Add(-2*time.Hour), flood...); err != nil || !got.Cut {
+			t.Errorf("a flood: %+v, %v", got, err)
 		}
 	})
 }

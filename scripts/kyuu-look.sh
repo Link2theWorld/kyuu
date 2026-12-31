@@ -761,15 +761,20 @@ tried)
                     # _UID and _COMM come from the system and not from the sender of a line.
                     timeout 25 nice -n 19 journalctl -q -r --no-pager -o short-unix --since "@$since" _UID=0 _COMM=sshd _COMM=sshd-session 2>/dev/null </dev/null || status=$?
                     echo "status $status"
-                    # What the journal dropped because sshd wrote too much, and how far back it goes.
-                    timeout 5 journalctl -q --no-pager -o short-unix --since "@$since" MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e 2>/dev/null </dev/null | grep 'from ssh' | sed 's/.*/dropped 1/;q' || true
-                    timeout 5 journalctl -q --no-pager -o short-unix 2>/dev/null </dev/null | head -n 1 | awk '{ print "oldest", $1 }'
+                    # What the journal dropped because sshd wrote too much. It forgets to say so when another service is
+                    # the next to write, but it drops nothing before 10000 lines in 30 seconds.
+                    timeout 5 journalctl -q --no-pager -o short-unix --since "@$since" _TRANSPORT=driver MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e 2>/dev/null </dev/null | grep 'from ssh' | sed 's/.*/dropped 1/;q' || true
+                    { timeout 8 nice -n 19 journalctl -q --no-pager -o short-unix --since "@$since" _SYSTEMD_UNIT=ssh.service _SYSTEMD_UNIT=sshd.service </dev/null || echo unknown; } 2>/dev/null |
+                        awk '$1 == "unknown" || ++lines[int($1 / 30)] >= 5000 { print "dropped 1"; exit }'
+                    # How far back the lines of the system go. The other accounts have files of their own, which can outlast
+                    # these: whoever writes a lot there pushes out the login of somebody else.
+                    timeout 5 journalctl -q --no-pager -o short-unix _UID=0 2>/dev/null </dev/null | head -n 1 | awk '{ print "oldest", $1 }'
                 } | awk -v since="$since" -v account="$who" -v port="$port" -v per=64 -v most=3000 '
                     $1 == "status" && NF == 2 { if ($2 == 124) cut = 1; else if ($2) failed = 1; next }
                     $1 == "dropped" { cut = 1; next }
-                    $1 == "oldest" && NF == 2 { if ($2 + 0 > since + 0) cut = 1; next }
+                    $1 == "oldest" && NF == 2 { oldest = $2; next }
                     # The login that asks shows that this is the journal of sshd.
-                    $4 == "Accepted" && $6 == "for" && $7 == account && $8 == "from" && $10 == "port" { if (port == "" || $11 == port) own = 1; next }
+                    $4 == "Accepted" && $6 == "for" && $7 == account && $8 == "from" && $10 == "port" { if (port == "" || $11 == port) own = $9; next }
                     # "Invalid user NAME from ADDRESS port NUMBER". Whoever logs in chooses NAME. One with a space in it
                     # makes more words than this. A link-local ADDRESS ends in %eth0.
                     $4 != "Invalid" || $5 != "user" || $7 != "from" || !(NF == 8 || NF == 10 && $9 == "port") { next }
@@ -784,9 +789,10 @@ tried)
                         times[key]++; first[key] = int($1)
                     }
                     END {
-                        if (failed || !own) { print "unread|tried|log"; exit }
-                        if (kept > most) cut = 1
+                        if (failed || own == "") { print "unread|tried|log"; exit }
+                        if (kept > most || oldest == "" || oldest + 0 > since + 0) cut = 1
                         print "cut|" cut + 0
+                        print "self|" own
                         print "columns|name|address|times|first|last"
                         # Who tries many names comes last, so that nobody can push out the one name of somebody else.
                         for (n = 1; n <= 128 && rows < most; n *= 2)

@@ -214,6 +214,12 @@ func (w *loginWatch) look(ctx context.Context, t core.TargetConfig, last core.Lo
 	}
 	now := w.g.nowUTC()
 	for _, use := range usesIn(read, names) {
+		if read.Self != "" && core.ClientKey(use.Source) == core.ClientKey(read.Self) {
+			// KYUU runs there too, so it may be the owner. A server that KYUU may not ask for its logins cannot tell.
+			if err := w.seeOwner(ctx, t, read.Self, now); err != nil {
+				return err
+			}
+		}
 		if err := w.tell(ctx, t, use, now.Add(-max(read.Now.Sub(use.Last), 0))); err != nil {
 			return err // the next round reads this again
 		}
@@ -229,6 +235,19 @@ func (w *loginWatch) look(ctx context.Context, t core.TargetConfig, last core.Lo
 		w.changed()
 	}
 	return err
+}
+
+// seeOwner keeps KYUU from blocking its own address by itself, here and at Cloudflare.
+func (w *loginWatch) seeOwner(ctx context.Context, t core.TargetConfig, source string, at time.Time) error {
+	addr, err := netip.ParseAddr(source)
+	if err != nil {
+		return nil
+	}
+	address, ok := core.OwnerAddress(addr)
+	if !ok {
+		return nil
+	}
+	return w.st.SeeOwner(ctx, core.Owner{Address: address, How: core.OwnerByKey, Account: t.SSHUser, Server: t.ID, LastSeen: at})
 }
 
 func (w *loginWatch) tell(ctx context.Context, t core.TargetConfig, use loginUse, at time.Time) error {
