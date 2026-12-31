@@ -436,6 +436,8 @@ type EnforcementRecord struct {
 	// of the source on both, see Question.
 	Began string `json:"began,omitempty"`
 	Joint string `json:"joint,omitempty"`
+	// Again is set for a request about a new use of a decoy, whose source a person had let go of. There is one a day.
+	Again bool `json:"again,omitempty"`
 }
 
 // Why an action that was wrong is over.

@@ -211,20 +211,7 @@ func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c
 	if e.onPF(rec.TargetID) && slices.Contains(legs, LegHost) {
 		return string(core.AskNoExpiry), nil
 	}
-	word, err := e.lastWord(ctx, c)
-	if err == nil && word == nil && c.Kind == ActionBlockSource { // the same address, on another server or on a list
-		var recs, lists []core.EnforcementRecord
-		recs, err = e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: rec.Kind, Subject: rec.Subject})
-		if err == nil {
-			lists, err = e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: string(ActionBlockSources)})
-		}
-		for _, l := range lists {
-			if slices.Contains(l.Listed(), rec.Subject) {
-				recs = append(recs, l)
-			}
-		}
-		word = lastWord(recs, e.now())
-	}
+	word, _, err := e.wordAbout(ctx, rec, c)
 	if err != nil || word != nil {
 		return string(core.AskUndoneBefore), err
 	}
@@ -241,6 +228,48 @@ func (e *Enforcer) asksFirst(ctx context.Context, rec *core.EnforcementRecord, c
 		}
 	}
 	return "", err
+}
+
+// wordAbout returns the last word of a person about an action, as long as KYUU keeps to that, and what else there is about the
+// source of a block: on every server and on the lists.
+func (e *Enforcer) wordAbout(ctx context.Context, rec *core.EnforcementRecord, c Candidate) (*core.EnforcementRecord, []core.EnforcementRecord, error) {
+	word, err := e.lastWord(ctx, c)
+	if err != nil || c.Kind != ActionBlockSource {
+		return word, nil, err
+	}
+	recs, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: rec.Kind, Subject: rec.Subject})
+	if err != nil {
+		return nil, nil, err
+	}
+	lists, err := e.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: string(ActionBlockSources)})
+	for _, l := range lists {
+		if slices.Contains(l.Listed(), rec.Subject) {
+			recs = append(recs, l)
+		}
+	}
+	if word == nil {
+		word = lastWord(recs, e.now())
+	}
+	return word, recs, err
+}
+
+// askAgainAfter is how long KYUU waits with the next question about a source that goes on using decoys after a person let go
+// of it. Every use is an intrusion on the page and in the alarm meanwhile.
+const askAgainAfter = 24 * time.Hour
+
+// askedLately reports whether rec, a request about the use of a decoy, would be one too many. It marks one that is not.
+func (e *Enforcer) askedLately(ctx context.Context, rec *core.EnforcementRecord, c Candidate) (bool, error) {
+	word, recs, err := e.wordAbout(ctx, rec, c)
+	if err != nil || word == nil || rec.Deed.Worse(word.Deed) {
+		return false, err
+	}
+	for _, r := range recs {
+		if r.Again && r.Question() != rec.Question() && e.now().Sub(r.CreatedAt).Abs() < askAgainAfter {
+			return true, nil
+		}
+	}
+	rec.Again = true
+	return false, nil
 }
 
 // onPF reports whether a server has pf. A person decides about every action there: a process of KYUU ends the rules and not

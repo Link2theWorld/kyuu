@@ -678,7 +678,7 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		return nil, err
 	}
 	if same {
-		rec.Joint = w.waiting.Joint
+		rec.Joint, rec.Again = w.waiting.Joint, w.waiting.Again
 	}
 	if rec.Joint, err = e.joint(ctx, rec); err != nil {
 		return nil, err
@@ -730,6 +730,11 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 	if rec.Status == core.EnforcementPending {
 		if rec.Channels, rec.ExpiresAt = legs, timePtr(now.Add(e.cfg.ApprovalTTL)); !c.Expiring() {
 			rec.RuleTTL = 0
+		}
+	}
+	if rec.Status == core.EnforcementPending && rec.Deed == core.DeedDecoy && byItself && !same && !c.Past {
+		if lately, err := e.askedLately(ctx, &rec, c); err != nil || lately {
+			return nil, err
 		}
 	}
 	tell := true

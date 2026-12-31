@@ -139,12 +139,12 @@ func TestTheOwnerIsBlockedOnNeitherServer(t *testing.T) {
 	}
 }
 
-// After a person let go of an address, KYUU asks about a new use of a decoy and never blocks by itself.
+// After a person let go of an address, KYUU asks about a new use of a decoy, once a day, and never blocks by itself.
 func TestANewUseAsksAgainAndNeverBlocks(t *testing.T) {
 	ctx := context.Background()
 	for _, mode := range []Mode{ModeAuto, ModeApproveOnly} {
 		for _, answer := range []string{"undone", "refused", "released"} {
-			h := newEnforceHarness(t, ModeApproveOnly, core.EnforcementRules{}, "web-1", "db-1")
+			h := newEnforceHarness(t, ModeApproveOnly, core.EnforcementRules{}, "web-1", "db-1", "cache-1")
 			old := h.stolen()
 			h.process(old...)
 			id, err := h.on("web-1").ID, error(nil)
@@ -178,6 +178,32 @@ func TestANewUseAsksAgainAndNeverBlocks(t *testing.T) {
 			if len(h.notices) != 1 || h.on("web-1").Status != core.EnforcementPending || h.on("db-1").Status != core.EnforcementPending || h.blocked() != [2]bool{} {
 				t.Errorf("%s, %s: after a new use: notices %+v, web-1 %s, db-1 %s, blocked %v",
 					mode, answer, h.notices, h.on("web-1").Status, h.on("db-1").Status, h.blocked())
+			}
+
+			if _, err = h.e.Reject(ctx, h.on("db-1").ID, "cli:alice", "cli"); err != nil {
+				t.Fatal(err)
+			}
+			h.notices, h.e = nil, h.enforcer(mode, core.EnforcementRules{})
+			other := func() Candidate { // the decoy of a server that nobody was asked about
+				c := h.stolen()[1]
+				c.Key, c.TargetID, c.Began = candidateKey(ActionBlockSource, "cache-1", thief), "cache-1", ""
+				c.Block = &SourceBlockSpec{TargetID: "cache-1", Source: thief}
+				return c
+			}
+			for range 23 {
+				h.wait(time.Hour)
+				h.process(append(h.stolen(), other())...)
+			}
+			h.minute()
+			if len(h.notices) != 0 || h.blocked() != [2]bool{} || h.blocks("cache-1", thief) {
+				t.Errorf("%s, %s: within a day of the last question: notices %+v", mode, answer, h.notices)
+			}
+			h.wait(time.Hour)
+			for range 3 {
+				h.process(append(h.stolen(), other())...)
+			}
+			if len(h.notices) != 1 || h.on("web-1").Status != core.EnforcementPending || h.blocked() != [2]bool{} {
+				t.Errorf("%s, %s: a day later: notices %+v, web-1 %s", mode, answer, h.notices, h.on("web-1").Status)
 			}
 		}
 	}
