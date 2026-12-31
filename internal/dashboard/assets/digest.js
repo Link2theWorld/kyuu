@@ -4,7 +4,7 @@ import { html } from './html.js';
 import { fill } from './i18n.js';
 import { icon } from './icons.js';
 import { api, menu } from './page.js';
-import { act, day, line, muted, pill } from './settings.js';
+import { act, day, line, muted, pill, toggle } from './settings.js';
 import { providerName } from './ai.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
@@ -98,7 +98,7 @@ function time(k, x) {
   const { t, d: { upkeep: { here, digest: g } } } = k;
   const h = g[x];
   const pick = h !== null && (here ? menu(k.ui.menu === x, x, html`${hour(t, h)}${icon('chev', 15, 2.2, 'down')}`, say(t, x), HOURS[x].map((n) => ({ attr: html`data-upkeep="${x}:${n}"`, label: hour(t, n), on: n === h }))) : html`<p>${hour(t, h)}</p>`);
-  return line(x === 'morning' ? 'sun' : 'moon', say(t, x), pick || '', html`<div class="segs">${[['', 'off'], [USUAL[x], 'on']].map(([v, name]) => html`<button class="seg" data-upkeep="${x}:${name === 'on' && h !== null ? h : v}" aria-pressed="${(h !== null) === (name === 'on')}"${here ? '' : ' disabled'}>${say(t, name)}</button>`)}</div>`, h === null ? '' : 'good');
+  return line(x === 'morning' ? 'sun' : 'moon', say(t, x), pick || '', html`<div class="segs">${[[USUAL[x], 'on'], ['', 'off']].map(([v, name]) => html`<button class="seg" data-upkeep="${x}:${name === 'on' && h !== null ? h : v}" aria-pressed="${(h !== null) === (name === 'on')}"${here ? '' : ' disabled'}>${say(t, name)}</button>`)}</div>`, h === null ? '' : 'good');
 }
 // PagerDuty takes only intrusions.
 const channels = ({ kind, others }) => [kind, ...others].filter((x) => x && x !== 'pagerduty');
@@ -122,7 +122,7 @@ function byAI(k) {
   if (none) return line('spark', title, '', html`<a class="btn small quiet" href="#chat">${say(t, 'aiNone')}</a>`);
   const gets = here && g.ai && view?.ai_gets;
   return line('spark', title, html`${muted(say(t, 'aiGets', { ai }))}${muted(say(t, 'aiCost'))}
-    ${gets ? html`<details data-fold="ai gets"><summary>${say(t, 'aiSees')}</summary><pre class="mono">${JSON.stringify(gets, null, 2)}</pre></details>${trying ? pill('', say(t, 'writing'), true) : act(k, 'digesttry', say(t, 'tryAI'), 'btn small quiet')}` : ''}`, two(k, 'digestai', g.ai, ['off', 'on']), g.ai ? 'good' : '');
+    ${gets ? html`<details data-fold="ai gets"><summary>${say(t, 'aiSees')}</summary><pre class="mono">${JSON.stringify(gets, null, 2)}</pre></details>${trying ? pill('', say(t, 'writing'), true) : act(k, 'digesttry', say(t, 'tryAI'), 'btn small quiet')}` : ''}`, toggle(k, 'digestai', g.ai), g.ai ? 'good' : '');
 }
 
 const text = (title, lines, before = '') => html`<div class="note">${title ? html`<p><b>${title}</b></p>` : ''}${before}${lines.map((x) => html`<p>${x}</p>`)}</div>`;
@@ -136,7 +136,7 @@ function credit(k, x) {
 }
 function preview(k) {
   const { t, d: { upkeep: { digest: g } } } = k;
-  const head = html`<div class="head"><h2>${say(t, 'looks')}</h2>${runs(g) && g.next ? html`<span class="legend">${say(t, 'next', { time: day(t, g.next) })}</span>` : ''}</div>`;
+  const head = html`<div class="head"><h2>${say(t, 'looks')}</h2>${runs(g) && g.next ? html`<span class="legend">${say(t, 'next', { time: k.when(g.next) })}</span>` : ''}</div>`;
   if (!view) return html`<section class="card c12 digest">${head}${muted(say(t, view === null ? 'unread' : 'reading'))}</section>`;
   // A message has the language that the page had when the owner chose it.
   const sent = runs(g) && g.send;

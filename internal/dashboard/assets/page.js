@@ -185,9 +185,11 @@ export async function copyNear(button, t) {
 // Redraws without moving the focus or folding what is open.
 export function keepFocus(work, from = document.activeElement?.closest('button, a, summary, h1')) {
   const now = twinOf(from);
-  const open = [...document.querySelectorAll('details[open]')].map((el) => el.dataset.fold);
+  const folds = [...document.querySelectorAll('details')].map((el) => [el.dataset.fold, el.open]);
+  const [there, open] = [folds.map(([id]) => id), folds.filter(([, is]) => is).map(([id]) => id)];
   work();
-  for (const el of document.querySelectorAll('details')) el.open = open.includes(el.dataset.fold);
+  // One that was not there before keeps the state it was drawn with.
+  for (const el of document.querySelectorAll('details')) if (there.includes(el.dataset.fold)) el.open = open.includes(el.dataset.fold);
   now()?.focus({ preventScroll: true });
 }
 // Returns a function that finds a button, link, summary or the title again after a redraw.

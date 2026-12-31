@@ -212,7 +212,7 @@ const spot = (k, part) => {
 };
 // One of several values. what is the data-upkeep of the buttons, up to their value.
 const pick = (k, what, now, values) => html`<div class="segs">${values.map(([v, is, name]) => html`<button class="seg" data-upkeep="${what}:${v}" aria-pressed="${now === is}"${k.d.upkeep.here ? '' : ' disabled'}>${say(k.t, name)}</button>`)}</div>`;
-const toggle = (k, what, on) => pick(k, what, on, [['1', true, 'on'], ['0', false, 'off']]);
+export const toggle = (k, what, on) => pick(k, what, on, [['1', true, 'on'], ['0', false, 'off']]);
 const pace = (k, what, now) => pick(k, what, now, [60, 360, 1440].map((n) => [n, n, `e${n}`]));
 const shellToggle = (k, what) => html`<div class="segs">${['on', 'off'].map((v) => html`<button class="seg" data-shell="${what}-${v}" aria-pressed="${shell()[what] === v}">${say(k.t, v)}</button>`)}</div>`;
 export const line = (ic, title, sub, right, tone = '') => html`<section class="card c12 setting">${badge(ic, tone)}<div><h2>${title}</h2>${sub}</div>${right}</section>`;
