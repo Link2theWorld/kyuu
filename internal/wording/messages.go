@@ -355,9 +355,25 @@ var briefWords = map[string][4]string{
 var (
 	briefLabel = regexp.MustCompile(`(^|\n|· )([A-Z][A-Za-z -]*): `)
 	briefLogin = regexp.MustCompile(`fake SSH login · tried on (.*)`)
+	briefFirst = regexp.MustCompile(`(First use: )(\d+)([smhd])(?:\d+[smh])? earlier`)
+	briefNet   = regexp.MustCompile(` · (same|different|unknown) network\b`)
 )
 
-// Brief translates the labels of the stored intel brief of an intrusion. The values stay, except what KYUU calls a fake login.
+// briefAgo are the ends of a time that has passed since, by its unit.
+var briefAgo = map[string][4]string{
+	"s": {" 秒前", "", "초 전", " 秒前"},
+	"m": {" 分钟前", "", "분 전", " 分前"},
+	"h": {" 小时前", "", "시간 전", " 時間前"},
+	"d": {" 天前", "", "일 전", " 日前"},
+}
+
+var briefNets = map[string][4]string{
+	"same":      {"同一个网络", "", "같은 네트워크", "同じネットワーク"},
+	"different": {"不同的网络", "", "다른 네트워크", "別のネットワーク"},
+	"unknown":   {"未知网络", "", "알 수 없는 네트워크", "不明なネットワーク"},
+}
+
+// Brief translates the labels of the stored intel brief of an intrusion, and the values that are words of KYUU.
 func (l Lang) Brief(text string) string {
 	if l == English {
 		return text
@@ -365,6 +381,11 @@ func (l Lang) Brief(text string) string {
 	if m := briefLogin.FindStringSubmatch(text); m != nil {
 		text = strings.Replace(text, m[0], l.Say("decoyLogin", Vars{"host": m[1]}), 1)
 	}
+	text = briefFirst.ReplaceAllStringFunc(text, func(m string) string {
+		p := briefFirst.FindStringSubmatch(m)
+		return p[1] + p[2] + briefAgo[p[3]][l]
+	})
+	text = briefNet.ReplaceAllStringFunc(text, func(m string) string { return " · " + briefNets[briefNet.FindStringSubmatch(m)[1]][l] })
 	return briefLabel.ReplaceAllStringFunc(text, func(m string) string {
 		p := briefLabel.FindStringSubmatch(m)
 		row, ok := briefWords[p[2]]
