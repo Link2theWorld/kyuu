@@ -488,6 +488,19 @@ SELECT MAX(updated_at) AS at FROM facts UNION ALL SELECT MAX(last_seen_at) FROM 
 	return ahead, err
 }
 
+// ClockJumped notes that the clock went from one time to another while KYUU did nothing. ClockAhead cannot see that any more once
+// an audit or an attack was stored with the new time.
+func (s *Store) ClockJumped(ctx context.Context, retentionDays int, from, to time.Time) error {
+	if to.Sub(from) <= time.Duration(retentionDays)*12*time.Hour {
+		return nil
+	}
+	states, err := s.EnforcementStates(ctx, clockDoubtKey)
+	if err != nil || len(states) > 0 {
+		return err
+	}
+	return s.SetEnforcementState(ctx, clockDoubtKey, formatTime(from)+" "+formatTime(to))
+}
+
 // formatTime formats timestamps using fixed-width 9-digit nanoseconds in UTC so lexicographical SQLite comparisons match chronological order.
 const sqliteTimeLayout = "2006-01-02T15:04:05.000000000Z"
 

@@ -69,6 +69,18 @@ func TestHistoryOutlivesAWrongClock(t *testing.T) {
 		}
 		read(step.at)
 	}
+
+	// Something was stored with the wrong time before anybody asked.
+	st = openEmpty(t)
+	read(now)
+	ahead := now.Add(200 * 24 * time.Hour)
+	if err := st.ClockJumped(t.Context(), 90, now, ahead); err != nil {
+		t.Fatal(err)
+	}
+	read(ahead)
+	if got, err := st.ClockAhead(t.Context(), 90, ahead); err != nil || !got {
+		t.Errorf("after an audit with the wrong time: ahead = %v, err=%v", got, err)
+	}
 }
 
 // Versions before 0.15 kept every event of Cloudflare.

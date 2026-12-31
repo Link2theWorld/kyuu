@@ -304,7 +304,13 @@ func (u *upkeeper) note(change func(*upkeepNotes)) {
 // paused remembers that nobody watched the servers for a while. The owner knows of the times when they ended KYUU or closed
 // their computer; a message is for the others.
 func (u *upkeeper) paused(ctx context.Context, p *upkeep.Pause) {
-	if p == nil || !hasAuditSources(u.cfg) {
+	if p == nil {
+		return
+	}
+	if err := u.st.ClockJumped(ctx, u.retention(u.cfg), p.From, p.To); err != nil {
+		u.failed(err)
+	}
+	if !hasAuditSources(u.cfg) {
 		return
 	}
 	u.note(func(n *upkeepNotes) { n.addPause(*p) })
