@@ -100,6 +100,8 @@ final class Server {
     var connect: URL { folder.appendingPathComponent(".kyuu/connect.sh") }
     // The same for a server that somebody has removed.
     var cleanup: URL { folder.appendingPathComponent(".kyuu/remove.sh") }
+    // And for decoys, to place them or to take them away.
+    var decoys: URL { folder.appendingPathComponent(".kyuu/decoys.sh") }
     // The console reads them there, see sites.go.
     var pictures: URL { folder.appendingPathComponent(".kyuu/pictures") }
     var log: URL { folder.appendingPathComponent("kyuu.log") }
@@ -490,7 +492,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         if let shows = Shows(rawValue: text) { return show(shows) }
         let words = text.split(separator: " ").map(String.init)
         if words.first == "pictures", server.shows == .mine { return camera.take(Array(words.dropFirst()), to: server.pictures) }
-        guard let script = ["terminal": server.connect, "cleanup": server.cleanup][text], FileManager.default.fileExists(atPath: script.path),
+        guard let script = ["terminal": server.connect, "cleanup": server.cleanup, "decoys": server.decoys][text], FileManager.default.fileExists(atPath: script.path),
               let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
         NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
     }
