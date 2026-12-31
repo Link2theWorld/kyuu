@@ -15,6 +15,7 @@ type AddressBlock struct {
 	Code string
 	// Keep is why no command to block it is shown either, or "": it would lock out more than the attacker.
 	Keep string
+	On   []string // the servers where KYUU can block it, or "" for Cloudflare
 }
 
 // Values of AddressBlock.Keep.
@@ -96,42 +97,97 @@ func (h *HomeResponse) addByHand() {
 		linux[s.ID] = s.OS != "" && s.OS != "Windows" && s.OS != "macOS"
 	}
 	for i := range h.Intrusions {
-		if x := &h.Intrusions[i]; linux[x.Host] {
+		x := &h.Intrusions[i]
+		for _, p := range x.on {
+			if linux[p.server] && !p.kept && (x.Block == "" || !p.able) {
+				x.HandOn = append(x.HandOn, p.server)
+			}
+		}
+		if linux[x.Host] {
 			x.ByHand = byHand(*x)
+		} else if len(x.HandOn) > 0 {
+			x.ByHand = make([]HomeByHand, intrusionStepCount)
+			x.ByHand[1] = byHand(*x)[1]
 		}
 	}
 }
 
-// addBlock finds the action about the address on this server, or at the edge when the server has no write channel. Step 2
-// is that block: it is done when KYUU has blocked the address, and open again when somebody took that back.
-func (x *HomeIntrusion) addBlock(actions []EnforcementActionView, target string, marked time.Time) {
-	a := blockOn(actions, target, x.IP)
-	if a == nil {
-		return
-	}
-	switch core.EnforcementStatus(a.Status) {
-	case core.EnforcementActive:
-		x.Block, x.Steps[1] = a.ID, true
-	case core.EnforcementApplying, core.EnforcementPending:
-		x.Block = a.ID
-	case core.EnforcementExpired:
-		// An intrusion that was handled stays so when its block ends as planned.
-		x.Steps[1] = x.Steps[1] || a.CreatedAt >= x.At && x.Steps[0] && x.Steps[2] && x.Steps[3]
-	case core.EnforcementRolledBack:
-		x.Steps[1] = x.Steps[1] && a.UpdatedAt <= marked.UTC().Format(time.RFC3339)
+// blockPlace is a server where a block of the address of an intrusion makes a difference.
+type blockPlace struct {
+	server string
+	able   bool // KYUU can block there
+	kept   bool // it does already, or waits for an answer
+}
+
+func (x *HomeIntrusion) goesTo(server string) {
+	if server != "" && !slices.ContainsFunc(x.on, func(p blockPlace) bool { return p.server == server }) {
+		x.on = append(x.on, blockPlace{server: server})
 	}
 }
 
-// blockOn returns the action that keeps ip out of a server or of the sites behind Cloudflare: one in effect, else the
-// newest. The actions come newest first.
-func blockOn(actions []EnforcementActionView, target, ip string) (newest *EnforcementActionView) {
+// can keeps what is known about blocking the address. What works on one server is worth a button.
+func (x *HomeIntrusion) can(b AddressBlock) {
+	if x.Keep == KeepUnknown || b.Code == "" {
+		x.NoBlock, x.Keep = b.Code, b.Keep
+	}
+	for i := range x.on {
+		x.on[i].able = x.on[i].able || slices.ContainsFunc(b.On, func(id string) bool { return serverID(id) == x.on[i].server || id == x.on[i].server })
+	}
+}
+
+// addBlock finds the actions about the address on the servers that it is about. For the one with the decoy, a block at the
+// edge counts too. Step 2 is these blocks: it is done when KYUU has blocked the address on all of them, and open again when
+// somebody took one back.
+func (x *HomeIntrusion) addBlock(actions []EnforcementActionView, marked time.Time) {
+	ticked, done := x.Steps[1], true
+	var found *EnforcementActionView
+	for i := range x.on {
+		p := &x.on[i]
+		a := blockOn(actions, p.server, x.IP, i == 0)
+		if a == nil {
+			done = done && ticked
+			continue
+		}
+		switch core.EnforcementStatus(a.Status) {
+		case core.EnforcementActive:
+			p.kept = true
+		case core.EnforcementApplying, core.EnforcementPending:
+			p.kept, done = true, done && ticked
+		case core.EnforcementExpired:
+			// An intrusion that was handled stays so when its block ends as planned.
+			done = done && (ticked || a.CreatedAt >= x.At && x.Steps[0] && x.Steps[2] && x.Steps[3])
+		case core.EnforcementRolledBack:
+			done = done && ticked && a.UpdatedAt <= marked.UTC().Format(time.RFC3339)
+		default:
+			done = done && ticked
+		}
+		// One that waits for an answer comes first.
+		if p.kept && (found == nil || a.Status == string(core.EnforcementPending) && found.Status != a.Status) {
+			found = a
+		}
+	}
+	x.Steps[1] = done
+	if found == nil {
+		return
+	}
+	x.Block = firstNonEmpty(found.With, found.ID)
+	for _, p := range x.on {
+		if p.able && !p.kept {
+			x.BlockOn = append(x.BlockOn, p.server)
+		}
+	}
+}
+
+// blockOn returns the action that keeps ip out of a server, or with edge of the sites behind Cloudflare: one in effect, else
+// the newest. The actions come newest first.
+func blockOn(actions []EnforcementActionView, target, ip string, edge bool) (newest *EnforcementActionView) {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {
 		return nil
 	}
 	for i := range actions {
 		a := &actions[i]
-		if a.TargetID != target && a.TargetID != "edge" || !slices.ContainsFunc(a.listed, func(source string) bool {
+		if a.TargetID != target && (!edge || a.TargetID != "edge") || !slices.ContainsFunc(a.listed, func(source string) bool {
 			p, err := core.ParseAddrOrPrefix(source)
 			return err == nil && p.Contains(addr.Unmap())
 		}) {

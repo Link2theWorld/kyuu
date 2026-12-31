@@ -151,6 +151,12 @@ type HomeIntrusion struct {
 	NoBlock string       `json:"no_block,omitempty"` // see AddressBlock.Code
 	Keep    string       `json:"keep,omitempty"`     // see AddressBlock.Keep
 	ByHand  []HomeByHand `json:"by_hand,omitempty"`  // by step
+
+	// Besides Block: the servers where KYUU does not block the address yet and can, and those where only the person can.
+	BlockOn []string `json:"block_on,omitempty"`
+	HandOn  []string `json:"hand_on,omitempty"`
+
+	on []blockPlace // the server with the decoy first, then those that a fake login was tried on
 }
 
 // HomeIncident is one or more intrusions that probably have the same people behind them. Its ID is that of its first one.
@@ -1050,8 +1056,9 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 	used := make(map[string]bool)
 	countries := make(map[string]int)
 
-	attacks := make(map[string]*incident.Attack) // by intrusion ID
-	probes := make(map[string]int)               // by address
+	attacks := make(map[string]*incident.Attack)              // by intrusion ID
+	logins := make(map[string]map[string]core.IntrusionAlert) // by intrusion ID, the last one on each server
+	probes := make(map[string]int)                            // by address
 	seen := make(map[string]int)
 
 	sort.SliceStable(events, func(i, j int) bool { return events[i].TriggeredAt.After(events[j].TriggeredAt) })
@@ -1105,8 +1112,19 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 			attack.Decoys = addNew(attack.Decoys, firstNonEmpty(ev.TokenID, trap.TokenID))
 			attack.Tools = addNew(attack.Tools, ev.UserAgent)
 			attack.ReadBy = addNew(attack.ReadBy, traps.ReadNetwork(ev))
+			tried := ""
+			if ev.Headers[core.LoginFromServerHeader] == "" {
+				tried = escapeUntrustedField(ev.Headers[core.LoginSeenOnHeader], 64)
+			}
+			if _, known := logins[id][tried]; tried != "" && !known {
+				if logins[id] == nil {
+					logins[id] = make(map[string]core.IntrusionAlert)
+				}
+				logins[id][tried] = traps.BuildIntrusionAlert(trap, ev)
+			}
 			if i, ok := seen[id]; ok {
 				out.Intrusions[i].Count++
+				out.Intrusions[i].goesTo(tried)
 			} else {
 				seen[id] = len(out.Intrusions)
 				x := HomeIntrusion{
@@ -1123,10 +1141,10 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 					SeenOn:     escapeUntrustedField(ev.Headers[core.LoginSeenOnHeader], 64),
 					FromServer: view.FromServer,
 				}
-				x.addBlock(out.Actions, firstNonEmpty(trap.TargetID, host), steps[id].UpdatedAt)
+				x.goesTo(firstNonEmpty(trap.TargetID, host))
+				x.goesTo(tried)
 				if x.Keep = KeepUnknown; blockOf != nil {
-					can := blockOf(traps.BuildIntrusionAlert(trap, ev))
-					x.NoBlock, x.Keep = can.Code, can.Keep
+					x.can(blockOf(traps.BuildIntrusionAlert(trap, ev)))
 				}
 				out.Intrusions = append(out.Intrusions, x)
 			}
@@ -1136,6 +1154,15 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 		}
 	}
 
+	for i := range out.Intrusions {
+		x := &out.Intrusions[i]
+		for _, use := range logins[x.ID] {
+			if blockOf != nil {
+				x.can(blockOf(use))
+			}
+		}
+		x.addBlock(out.Actions, steps[x.ID].UpdatedAt)
+	}
 	out.Incidents = incidentsOf(out.Intrusions, attacks, probes)
 
 	out.Sources = make([]HomeSource, 0, len(countries))

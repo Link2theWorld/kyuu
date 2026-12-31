@@ -103,7 +103,7 @@ const PARTS = {
   },
   blocked(k) {
     const { t, d } = k;
-    const active = d.actions.filter((a) => a.status === 'active' || a.status === 'applying');
+    const active = d.actions.filter((a) => (a.status === 'active' || a.status === 'applying') && !a.with);
     const cards = [...allowed(t, d, k.when), ...active.map(k.action)];
     const rest = d.blocking.active - active.length;
     const why = d.blocking.mode === 'observe' ? say(t, 'readOnly') : canBlock(d) ? say(t, 'idle') : reachText(t, d);

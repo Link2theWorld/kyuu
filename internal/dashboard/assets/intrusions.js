@@ -12,6 +12,7 @@ import { command, incidentOf, missed, missedTitle, story, undo } from './page.js
 const T = {
   done: ['做完了：{step}', 'Done: {step}', '완료: {step}', '完了：{step}'],
   block: ['封锁', 'Block', '차단', 'ブロック'],
+  blockOn: ['在 {host} 上封锁', 'Block on {host}', '{host}에서 차단', '{host} でブロック'],
   command: ['命令', 'Command', '명령', 'コマンド'],
   run: ['登录 {host} 后运行', 'Log in to {host}, then run', '{host}에 로그인한 뒤 실행', '{host} にログインして実行'],
   runDirect: ['用公网地址或服务商的网页终端登录 {host} 后运行', 'Log in to {host} at its public address or in the web console of its provider, then run', '공인 주소나 호스팅 업체의 웹 터미널로 {host}에 로그인한 뒤 실행', '公開アドレスか事業者の Web ターミナルで {host} にログインして実行'],
@@ -56,14 +57,17 @@ function step(k, x, name, i) {
   const hand = x.by_hand?.[i]?.cmd && x.by_hand[i];
   const id = `${x.id} ${i}`;
   const isOpen = ui.open === id;
-  const does = action ? ''
-    : i === BLOCK && !x.steps[i] && d.interactive && !x.no_block && x.keep !== 'owner' ? html`<button class="btn small" data-block="${x.id}">${icon('block', 18)}${say(t, 'block')}</button>`
+  // The block of an address can concern two servers. What is left is where nothing blocks it yet.
+  const left = i === BLOCK && action ? x.block_on || [] : [];
+  const onto = (i === BLOCK && x.hand_on || [x.host]).map(nameOf).join(' + ');
+  const does = action && (x.steps[i] || !left.length && !x.hand_on) ? ''
+    : i === BLOCK && !x.steps[i] && d.interactive && !x.no_block && x.keep !== 'owner' && (!action || left.length) ? html`<button class="btn small" data-block="${x.id}">${icon('block', 18)}${left.length ? say(t, 'blockOn', { host: left.map(nameOf).join(' + ') }) : say(t, 'block')}</button>`
       : hand ? html`<button class="btn small quiet" data-open="${id}" aria-expanded="${isOpen}">${icon('code', 18)}${say(t, 'command')}</button>` : '';
   const why = i === BLOCK && !keep && x.no_block && x.no_block !== 'no_channel' ? html`<p class="muted">${k.reason(x.no_block, { target_id: x.host })}</p>` : '';
   return html`<li><div class="do">${d.interactive
     ? html`<button class="tick" data-step="${i}" data-of="${x.id}" aria-pressed="${x.steps[i]}" aria-label="${say(t, 'done', { step: name })}"${action && x.steps[i] ? ' disabled' : ''}>${icon('check', 17, 2.4)}</button>`
     : html`<i class="tick at">${i + 1}</i>`}<span class="grow"><b>${name}</b>${keep ? html`<span class="sub">${keep}</span>` : i === 0 && hand && !x.steps[i] ? html`<span class="sub">${say(t, 'cut')}</span>` : ''}</span>${does}</div>
-    ${action ? k.action(action) : ''}${hand && isOpen && does ? html`<div class="by-hand">${command(t, id, hand.cmd.join('\n'), say(t, hand.confirm ? 'runDirect' : 'run', { host: x.host }))}${hand.confirm ? command(t, `${id} keep`, hand.confirm.join('\n'), say(t, 'keep')) : ''}${undo(t, { id, undo: hand.undo })}${why}</div>` : ''}</li>`;
+    ${action ? k.action(action) : ''}${hand && isOpen && does ? html`<div class="by-hand">${command(t, id, hand.cmd.join('\n'), say(t, hand.confirm ? 'runDirect' : 'run', { host: onto }))}${hand.confirm ? command(t, `${id} keep`, hand.confirm.join('\n'), say(t, 'keep')) : ''}${undo(t, { id, undo: hand.undo })}${why}</div>` : ''}</li>`;
 }
 
 function open(k, x) {

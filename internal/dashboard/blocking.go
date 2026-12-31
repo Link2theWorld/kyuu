@@ -77,8 +77,93 @@ type HomeAllowed struct {
 	Until string `json:"until"`
 }
 
+// ActionServer is one of the servers that a question about an address concerns, and what became of the block there.
+type ActionServer struct {
+	ID      string `json:"id"` // or "edge"
+	Edge    bool   `json:"edge,omitempty"`
+	Status  string `json:"status"`
+	State   string `json:"state,omitempty"`
+	Failure string `json:"failure,omitempty"`
+	Ended   string `json:"ended,omitempty"`
+	Blocked string `json:"blocked,omitempty"` // the Code of what keeps KYUU from blocking there
+}
+
+// joinActions gives the actions of one question the names of the others. One that waits, one in effect and one that is over
+// each stand for those like them. views are those of recs, which come newest first.
+func joinActions(recs []core.EnforcementRecord, views []EnforcementActionView, blocked func(core.EnforcementRecord) string) {
+	questions := make(map[string][]int)
+	for i, r := range recs {
+		if r.Joint != "" && !slices.ContainsFunc(questions[r.Question()], func(k int) bool { return recs[k].TargetID == r.TargetID }) {
+			questions[r.Question()] = append(questions[r.Question()], i)
+		}
+	}
+	for _, all := range questions {
+		if len(all) < 2 {
+			continue
+		}
+		slices.SortFunc(all, func(a, b int) int { // the server with the decoy first
+			return cmp.Or(cmp.Compare(btoi(recs[a].TargetID != recs[a].Began), btoi(recs[b].TargetID != recs[b].Began)), cmp.Compare(recs[a].TargetID, recs[b].TargetID))
+		})
+		servers := make([]ActionServer, len(all))
+		var classes [3][]int
+		for k, i := range all {
+			r, v := recs[i], &views[i]
+			servers[k] = ActionServer{ID: v.TargetID, Edge: v.TargetID == "edge" || slices.Contains(r.Channels, "edge"), Status: v.Status, State: v.State, Failure: v.Failure, Ended: v.Ended, Blocked: v.ApproveBlocked}
+			class := 2
+			switch {
+			case r.Status == core.EnforcementPending:
+				class = 0
+			case r.Open():
+				class = 1
+			case r.Error == core.NoEnforcementChannel:
+				servers[k].Blocked, servers[k].Failure = blocked(r), ""
+			}
+			classes[class] = append(classes[class], i)
+		}
+		leads := make([]string, 0, len(classes))
+		for _, class := range classes {
+			if len(class) == 0 {
+				continue
+			}
+			lead := slices.MinFunc(class, func(a, b int) int {
+				return cmp.Or(cmp.Compare(btoi(views[a].ApproveBlocked != ""), btoi(views[b].ApproveBlocked != "")),
+					cmp.Compare(btoi(views[a].Attack != ""), btoi(views[b].Attack != "")), // one that waits for a reason of its own
+					cmp.Compare(btoi(views[a].State != ""), btoi(views[b].State != "")), cmp.Compare(slices.Index(all, a), slices.Index(all, b)))
+			})
+			views[lead].Servers = servers
+			for _, i := range class {
+				if i != lead {
+					views[i].With = views[lead].ID
+				}
+			}
+			leads = append(leads, views[lead].ID)
+		}
+		for _, i := range classes[2] {
+			if len(leads) > 1 {
+				views[i].Servers, views[i].With = nil, leads[0]
+			}
+		}
+	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// questions counts what a person decides one by one.
+func questions(recs []core.EnforcementRecord) int {
+	seen := make(map[string]bool, len(recs))
+	for _, r := range recs {
+		seen[r.Question()] = true
+	}
+	return len(seen)
+}
+
 func homeAttack(a core.WaitingAttack, approved bool, actor string, blocked func(core.EnforcementRecord, string) string) HomeAttack {
-	out := HomeAttack{ID: a.ID, Host: serverID(a.Server), Deed: string(a.Deed), Requests: len(a.Requests), Sources: len(core.SubjectsOf(a.Requests))}
+	out := HomeAttack{ID: a.ID, Host: serverID(a.Server), Deed: string(a.Deed), Requests: questions(a.Requests), Sources: len(core.SubjectsOf(a.Requests))}
 	for _, rec := range a.Requests {
 		out.Unsure = out.Unsure || rec.UnsureServer()
 		if rec.Error != "" {
@@ -90,12 +175,12 @@ func homeAttack(a core.WaitingAttack, approved bool, actor string, blocked func(
 	if blocked == nil {
 		return out
 	}
-	kinds := make(map[string]bool) // what is missing depends on the server, which they share, and on the kind of action
+	kinds := make(map[string]bool) // what is missing depends on the server and on the kind of action
 	for _, rec := range a.Requests {
-		if kinds[rec.Kind] {
+		if kinds[rec.TargetID+" "+rec.Kind] {
 			continue
 		}
-		kinds[rec.Kind] = true
+		kinds[rec.TargetID+" "+rec.Kind] = true
 		if out.Blocked = blocked(rec, actor); out.Blocked == "" {
 			break
 		}
@@ -232,7 +317,7 @@ func actionState(rec core.EnforcementRecord) string {
 }
 
 // listActions returns the actions that wait for a person or are open, at most maxListed of each, together with the
-// newest of all, the attacks of all that wait, and how many wait and are open. Without the first two a block disappeared
+// newest of all, the attacks of all that wait, and how many questions wait and are open. Without the first two a block disappeared
 // from the console as soon as enough others came after it.
 func (s *Server) listActions(ctx context.Context) (recs []core.EnforcementRecord, attacks []core.WaitingAttack, waiting, open int, err error) {
 	recs, err = s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: maxListed})
@@ -263,7 +348,7 @@ func (s *Server) listActions(ctx context.Context) (recs []core.EnforcementRecord
 	slices.SortStableFunc(recs, func(a, b core.EnforcementRecord) int {
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(b.ID, a.ID))
 	})
-	return recs, core.WaitingAttacks(pending), len(pending), len(inEffect), nil
+	return recs, core.WaitingAttacks(pending), questions(pending), questions(inEffect), nil
 }
 
 // answerAttack handles POST /api/v1/enforcement/atk_…/approve and /deny. The answer holds when it returns; the servers get

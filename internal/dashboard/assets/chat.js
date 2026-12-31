@@ -1,5 +1,6 @@
 // Chat page: conversations, the agent team and approvals. The server runs the agents; this file draws them.
-import { addresses, askCode, because, cost, ending, held, lines, requests, unsettled } from './blocking.js';
+import { addresses, askCode, because, cost, elsewhere, ending, held, lines, places, requests, unsettled } from './blocking.js';
+import { guardButton } from './guard.js';
 import { html, putEach, renew } from './html.js';
 import { COPY_KEYS, nameOf } from './i18n.js';
 import { inOrder } from './page.js';
@@ -216,23 +217,26 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const x = a.kind === 'restrict_service_port' || a.kind === 'rate_limit_port' ? port || a.subject : a.subject;
     if (a.decoy) return t('acDecoy', { x });
     if (a.kind === 'waf_rule' && !x) return t('acWafAny');
-    const on = [a.target_id !== 'edge' && nameOf(a.target_id), (a.target_id === 'edge' || a.channel?.includes('edge')) && 'Cloudflare'].filter(Boolean).join(' + ');
+    const on = [...new Set(places(a).flatMap((s) => [s.id !== 'edge' && nameOf(s.id), (s.id === 'edge' || s.edge) && 'Cloudflare']))].filter(Boolean).join(' + ');
     return key ? t(key, { host: a.target_id, x, on, n: a.count }) : a.subject || a.kind;
   }
   const verb = (a, v, label, cls) => html`<button class="${cls}" data-verb="${v}" data-id="${a.id}">${t(label)}</button>`;
+  const over = (a) => ending(t, a) || t(ENDED[a.status] || 'xFailed');
   // One enforcement action, always in its latest state.
   c.action = (a) => {
     if (!a) return '';
     const title = actionTitle(a);
+    const others = elsewhere(t, a, { reason, ended: over });
     if (a.status === 'pending') {
       const why = because(t, a);
       const undo = a.approve_blocked ? reason(a.approve_blocked, a) : a.reason !== 'irreversible' && !a.page_rule && (a.hours ? t('forHours', { n: a.hours }) : t('canUndo')); // a page rule says it above
-      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b>${why ? html`<span>${why}</span>` : ''}${a.held_until ? html`<p>${held(t, a, when)}</p>` : ''}${cost(t, a).map((x) => html`<p>${x}</p>`)}${addresses(t, a)}${undo ? html`<p>${undo}</p>` : ''}${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
+      return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b>${why ? html`<span>${why}</span>` : ''}${a.held_until ? html`<p>${held(t, a, when)}</p>` : ''}${cost(t, a).map((x) => html`<p>${x}</p>`)}${addresses(t, a)}${undo ? html`<p>${undo}</p>` : ''}${others.map((o) => html`<p>${o.text}</p>${o.looks ? guardButton(t, d, o.id) : ''}`)}${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
     }
     if (a.status === 'active' || a.status === 'applying') {
-      return html`<div class="did${unsettled(a) ? ' soon' : ''}">${icon(unsettled(a) ? 'again' : 'okRing', 22)}<span><b>${title}</b>${lines(t, a, when)}${a.page_rule ? html`<small>${cost(t, a)[0]}</small>` : ''}${addresses(t, a)}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;
+      const open = [a, ...(a.servers || [])].some(unsettled);
+      return html`<div class="did${open || others.length ? ' soon' : ''}">${icon(open ? 'again' : 'okRing', 22)}<span><b>${title}</b>${lines(t, a, when)}${others.map((o) => html`<small>${o.text}</small>${o.looks ? guardButton(t, d, o.id) : ''}`)}${a.page_rule ? html`<small>${cost(t, a)[0]}</small>` : ''}${addresses(t, a)}</span>${a.can_rollback ? verb(a, 'rollback', 'undo', '') : ''}</div>`;
     }
-    return html`<div class="did off">${icon(a.status === 'rolled_back' ? 'undo' : 'block', 20)}<span>${ending(t, a) || t(ENDED[a.status] || 'xFailed')} · ${title}</span></div>`;
+    return html`<div class="did off">${icon(a.status === 'rolled_back' ? 'undo' : 'block', 20)}<span>${over(a)} · ${title}${others.map((o) => html`<small>${o.text}</small>`)}</span></div>`;
   };
 
   /* ---------- Views ---------- */
@@ -265,7 +269,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     if (m.k === 'me') return html`<div class="me">${line(m.text)}</div>`;
     if (m.k === 'team') return html`<div class="out"><span>${t('teamOut', { n: m.roles.length })}</span>${m.roles.map((r) => html`<span class="chip">${icon(ICON[r], 15)}${t(NAME[r])}${m.goals?.[r] ? html`<span>${m.goals[r]}</span>` : ''}</span>`)}</div>`;
     if (m.k === 'update') return html`<div class="upd"><i>${icon(ICON[m.role], 17)}</i><span><small>${[t(NAME[m.role]), by(m.by)].filter(Boolean).join(' · ')}</small>${line(m.text)}</span>${m.text?.k?.startsWith('uNoSeal') ? '' : icon('check', 17, 2.2)}</div>`;
-    if (m.k === 'action') return c.action(actionById(m.action));
+    if (m.k === 'action') return c.action(actionById(actionById(m.action)?.with) || actionById(m.action));
     const alert = alertById(m.alert);
     const title = alert && m.text.k === 'lTop' ? copy(alert).title : line(m.text);
     return html`<div class="says">${face}<div><p>${title}</p>${alert && m.text.k === 'lTop' ? html`<small class="by">${nameOf(alert.host)}</small>` : ''}${m.by ? html`<small class="by">${by(m.by)}</small>` : ''}${m.alert ? fix(m.alert) : ''}${m.text.k === 'lFailed' ? again() : ''}${m.to && !(m.to === 'intrusions' && next()) ? html`<a class="seg" href="#${m.to}">${t(LINK[m.to])}${icon('chev', 16)}</a>` : ''}</div></div>`;

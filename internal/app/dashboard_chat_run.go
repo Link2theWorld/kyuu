@@ -902,7 +902,7 @@ func (r *chatRun) respond(ctx context.Context, home dashboard.HomeResponse, atta
 		actions = append(actions, done...)
 	}
 	if len(actions) > 0 {
-		r.report("response", copyText("uActs", "n", strconv.Itoa(len(actions))))
+		r.report("response", copyText("uActs", "n", strconv.Itoa(len(oneForEach(actions)))))
 	} else {
 		r.agent("response", dashboard.ChatAgentDone, "")
 	}
@@ -992,17 +992,7 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 		return nil, nil
 	}
 	cc := rt.candidateContext(ctx)
-	var cands []containment.Candidate
-	blocked := make(map[string]bool)
-	for _, alert := range alerts { // newest first, so each address goes by its latest use
-		if _, _, id, _ := dashboard.DecoyUse(alert.Event, alert.Trap); !blocked[id] {
-			blocked[id] = true
-			if c, ok := containment.CandidateFromIntrusion(alert, cc); ok {
-				cands = append(cands, c)
-			}
-		}
-	}
-	cands = append(cands, containment.CandidatesFromFindings(attributeForensicFindings(r.c.cfg.Config.Targets, spec.TargetID, host, found), cc)...)
+	cands := append(containment.CandidatesFromUses(alerts, cc), containment.CandidatesFromFindings(attributeForensicFindings(r.c.cfg.Config.Targets, spec.TargetID, host, found), cc)...)
 	return r.enforce(ctx, cands)
 }
 
@@ -1197,7 +1187,7 @@ func (r *chatRun) enforce(ctx context.Context, cands []containment.Candidate) ([
 }
 
 func countActions(recs []core.EnforcementRecord) (pending, active int) {
-	for _, rec := range recs {
+	for _, rec := range oneForEach(recs) {
 		switch rec.Status {
 		case core.EnforcementPending:
 			pending++
@@ -1208,7 +1198,25 @@ func countActions(recs []core.EnforcementRecord) (pending, active int) {
 	return pending, active
 }
 
+// oneForEach leaves one action of each question: the one that waits for an answer, or else the one in effect.
+func oneForEach(recs []core.EnforcementRecord) []core.EnforcementRecord {
+	rank := func(r core.EnforcementRecord) int {
+		return slices.Index([]core.EnforcementStatus{core.EnforcementApplying, core.EnforcementActive, core.EnforcementPending}, r.Status)
+	}
+	var out []core.EnforcementRecord
+	for _, rec := range recs {
+		i := slices.IndexFunc(out, func(r core.EnforcementRecord) bool { return r.Question() == rec.Question() })
+		if i < 0 {
+			out = append(out, rec)
+		} else if rank(rec) > rank(out[i]) {
+			out[i] = rec
+		}
+	}
+	return out
+}
+
 func (r *chatRun) showActions(recs []core.EnforcementRecord) {
+	recs = oneForEach(recs)
 	r.edit(func(ch *dashboard.Chat) {
 		known := make(map[string]bool, len(ch.Actions))
 		for _, id := range ch.Actions {

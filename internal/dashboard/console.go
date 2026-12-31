@@ -83,6 +83,10 @@ type EnforcementActionView struct {
 	Decoy     bool   `json:"decoy,omitempty"` // the source sees the decoy site in place of the website
 	// PageRule is what a rule about one page does to its visitors.
 	PageRule *core.PageRule `json:"page_rule,omitempty"`
+	// Servers is set on the action that stands for all of its question, and With names that one on the others, see
+	// core.EnforcementRecord.Question.
+	Servers []ActionServer `json:"servers,omitempty"`
+	With    string         `json:"with,omitempty"`
 }
 
 // AutoDefenseStatusView summarizes the autonomous wake controller posture.
@@ -340,11 +344,19 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 			v.CanApprove = v.ApproveBlocked == ""
 		}
 		recent = append(recent, v)
+	}
+	joinActions(records, recent, func(rec core.EnforcementRecord) string {
+		if approveBlocked == nil {
+			return CodeNoHostChannel
+		}
+		return approveBlocked(rec, actor)
+	})
+	for i, rec := range records {
 		switch rec.Status {
 		case core.EnforcementPending:
-			pending = append(pending, v)
+			pending = append(pending, recent[i])
 		case core.EnforcementActive, core.EnforcementApplying:
-			active = append(active, v)
+			active = append(active, recent[i])
 		}
 	}
 
@@ -787,8 +799,9 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 	}
 	status, outcome := http.StatusOK, "completed"
 	if err != nil {
-		// KYUU goes on with an action that a channel has not confirmed, and the console says how far it is.
-		now, gErr := s.cfg.Store.GetEnforcementRecord(context.WithoutCancel(r.Context()), id)
+		// KYUU goes on with an action that a channel has not confirmed, and the console says how far it is. On several servers it
+		// can be another action than the one that was named.
+		now, gErr := s.cfg.Store.GetEnforcementRecord(context.WithoutCancel(r.Context()), firstNonEmpty(rec.ID, id))
 		if gErr == nil && (verb == "approve" && now.Status == core.EnforcementApplying || verb == "rollback" && actionState(now) == StateUndoing) {
 			rec, err, status, outcome = now, nil, http.StatusAccepted, "not confirmed yet"
 		}

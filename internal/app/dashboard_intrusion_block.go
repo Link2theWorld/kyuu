@@ -24,20 +24,27 @@ func (c *dashboardConsoleController) addressBlocker(ctx context.Context, mode co
 		if alert.Event.Headers[core.LoginFromServerHeader] != "" { // the address of a server that the owner has
 			return dashboard.AddressBlock{Code: dashboard.CodeRefused, Keep: dashboard.KeepOwner}
 		}
-		cand, ok := containment.CandidateFromIntrusion(alert, facts())
-		if !ok || c.cfg.Enforcer == nil {
+		cands := containment.CandidatesFromIntrusion(alert, facts())
+		if len(cands) == 0 || c.cfg.Enforcer == nil {
 			return dashboard.AddressBlock{Code: dashboard.CodeNoChannel, Keep: dashboard.KeepProtected}
 		}
-		out := dashboard.AddressBlock{Keep: keepsAddress(c.cfg.Enforcer, cand, owners)}
+		out := dashboard.AddressBlock{Keep: keepsAddress(c.cfg.Enforcer, cands[0], owners)}
 		switch {
 		case out.Keep == dashboard.KeepProtected:
 			out.Code = dashboard.CodeRefused
 		case rt == nil || rt.enforcer == nil:
 			out.Code = dashboard.CodeNoRuntime
 		default:
-			out.Code = missingChannelOf(ctx, rt, cand, func() map[string]bool { return facts().NoHostFirewall })
+			for _, cand := range cands {
+				why := missingChannelOf(ctx, rt, cand, func() map[string]bool { return facts().NoHostFirewall })
+				if why == "" {
+					out.Code, out.On = "", append(out.On, cand.TargetID)
+				} else if len(out.On) == 0 {
+					out.Code = why
+				}
+			}
 			if out.Code == "" && mode != containment.ModeAuto && mode != containment.ModeApproveOnly {
-				out.Code = dashboard.CodePaused
+				out.Code, out.On = dashboard.CodePaused, nil
 			}
 		}
 		return out
@@ -65,8 +72,8 @@ func keepsAddress(e *containment.Enforcer, cand containment.Candidate, owners []
 	return keep
 }
 
-// BlockIntrusion makes a request to block the address of an intrusion. It waits for a yes in every mode: the card of the
-// request is where the page says whose address it is.
+// BlockIntrusion makes a request to block the address of an intrusion, on every server that it is about. It waits for a yes in
+// every mode: the card of the request is where the page says whose address it is.
 func (c *dashboardChat) BlockIntrusion(ctx context.Context, id, actor string) error {
 	home, err := c.cfg.Home(ctx)
 	if err != nil {
@@ -94,20 +101,15 @@ func (c *dashboardChat) BlockIntrusion(ctx context.Context, id, actor string) er
 	if err != nil {
 		return err
 	}
-	// The store leaves this out, and the request would call the address unverified.
-	alerts[0].Event.SourceVerified = verified[alerts[0].Event.ID]
-	cand, ok := containment.CandidateFromIntrusion(alerts[0], rt.candidateContext(ctx)) // the latest use
-	if !ok {
+	for i := range alerts { // The store leaves this out, and the request would call the address unverified.
+		alerts[i].Event.SourceVerified = verified[alerts[i].Event.ID]
+	}
+	cands := containment.CandidatesFromUses(alerts, rt.candidateContext(ctx))
+	if len(cands) == 0 {
 		return &dashboard.CodedError{Code: dashboard.CodeNoChannel, Err: errors.New("nothing can block this address")}
 	}
 	c.blockMu.Lock()
 	defer c.blockMu.Unlock()
-	open, err := rt.enforcer.List(ctx, core.EnforcementFilter{
-		Key: cand.Key, Statuses: []core.EnforcementStatus{core.EnforcementPending, core.EnforcementApplying, core.EnforcementActive}, Limit: 1,
-	})
-	if err != nil || len(open) > 0 {
-		return err
-	}
 	ctrl, err := containment.NewHotDeployController(containment.HotDeployConfig{
 		Mode: containment.ModeApproveOnly, Enforcer: rt.enforcer, Ledger: c.cfg.Ledger, Actor: actor,
 		Clock: c.cfg.Global.nowUTC, DefaultTTL: rt.defaultTTL,
@@ -116,18 +118,37 @@ func (c *dashboardChat) BlockIntrusion(ctx context.Context, id, actor string) er
 	if err != nil {
 		return err
 	}
-	res, err := ctrl.HotDeployFirewallRule(ctx, containment.FirewallHotDeployRequest{
-		TargetID: cand.TargetID, Kind: cand.Kind, Source: cand.Block.Source, Edge: cand.Block.Edge,
-		Confirmed: cand.Confirmed, Severity: cand.Severity, Deed: cand.Deed, Reason: cand.Summary, Actor: actor,
-		ModeOverride: containment.ModeApproveOnly,
-	})
-	switch {
-	case err != nil:
-		return codedEnforcementError(err)
-	case res.Status == "refused":
-		return &dashboard.CodedError{Code: dashboard.CodeRefused, Err: errors.New(res.RefusalReason)}
-	case res.Status != "queued_approval":
-		return &dashboard.CodedError{Code: dashboard.CodePaused, Err: errors.New(res.Summary)}
+	var (
+		first error
+		asked bool
+	)
+	for _, cand := range cands {
+		if there, err := rt.enforcer.Tie(ctx, cand); err != nil {
+			return err
+		} else if there {
+			continue
+		}
+		res, err := ctrl.HotDeployFirewallRule(ctx, containment.FirewallHotDeployRequest{
+			TargetID: cand.TargetID, Kind: cand.Kind, Source: cand.Block.Source, Edge: cand.Block.Edge,
+			Confirmed: cand.Confirmed, Severity: cand.Severity, Deed: cand.Deed, Reason: cand.Summary, Actor: actor,
+			ModeOverride: containment.ModeApproveOnly, AnomalyID: cand.SourceRef, Began: cand.Began,
+		})
+		switch {
+		case err != nil:
+			err = codedEnforcementError(err)
+		case res.Status == "refused":
+			err = &dashboard.CodedError{Code: dashboard.CodeRefused, Err: errors.New(res.RefusalReason)}
+		case res.Status != "queued_approval":
+			err = &dashboard.CodedError{Code: dashboard.CodePaused, Err: errors.New(res.Summary)}
+		}
+		if err != nil && first == nil {
+			first = err
+		} else if err == nil {
+			asked = true
+		}
 	}
-	return nil
+	if asked {
+		return nil // what keeps another server from it stands in the request
+	}
+	return first
 }

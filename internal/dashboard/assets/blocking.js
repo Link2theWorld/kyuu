@@ -75,6 +75,11 @@ const T = {
   'l:secrets_taken': ['封锁后文件仍在它手里：换掉里面的密码和密钥', 'It keeps the files after a block. Replace the passwords and keys in them', '차단해도 파일은 상대에게 남습니다. 안에 있는 비밀번호와 키를 바꾸세요', 'ブロックしてもファイルは相手の手元に残ります。中のパスワードとキーを交換してください'],
   'l:flood': ['如果你刚发了会有很多人打开的链接，先别批准', 'Do not approve this if you just shared a link that many people open', '방금 많은 사람이 여는 링크를 공유했다면 승인하지 마세요', '多くの人が開くリンクを共有した直後なら、承認しないでください'],
 
+  // An address that is blocked on several servers: what is different on one of them
+  'o:host': ['{host} 上封不了，KYUU 在那里只能看', 'Not on {host}: KYUU can only look there', '{host}에서는 차단 불가: KYUU가 보기만 할 수 있음', '{host} ではブロック不可：KYUU は見るだけです'],
+  'o:no_channel': ['{host} 上封不了', 'KYUU cannot block on {host}', '{host}에서는 차단할 수 없음', '{host} ではブロックできません'],
+  'o:failed': ['{host} 上没封成：{why}', 'Not blocked on {host}: {why}', '{host}에서 차단하지 못함: {why}', '{host} でブロックできず：{why}'],
+
   // An attack from many addresses
   many: ['封锁攻击 {host} 的 {n} 个地址', 'Block {n} addresses that attack {host}', '{host}을(를) 공격하는 주소 {n}개 차단', '{host} を攻撃する {n} 個のアドレスをブロック'],
   later: ['批准后，24 小时内做同样事情的新地址也会直接封锁', 'If approved, new addresses that do the same are blocked too for 24 hours', '승인하면 24시간 동안 같은 행동을 하는 새 주소도 바로 차단합니다', '承認すると、24 時間は同じことをする新しいアドレスも直接ブロックします'],
@@ -157,6 +162,8 @@ const about = (t, kind, name, v) => (T[`${kind}:${name}`] ? say(t, `${kind}:${na
 export const deed = (t, a) => about(t, 'd', a.deed);
 export const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : code === 'no_tool' ? t('noTool', { host }) : code === 'pf' ? t('pfUnread') : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
 const join = (list) => list.filter(Boolean).join(' · ').replace(/[。.] · /g, ' · ');
+// These say themselves what is about which server.
+const WHOLE = ['old_script', 'no_tool'];
 
 /* ---------- Records and rules ---------- */
 // The numbers are those of the servers that were read. The others are named: nobody knows what is on them.
@@ -200,13 +207,13 @@ export const because = (t, a) => {
 // The requests of a page: each attack with several of them or with a list that grows, and the others one by one.
 export function requests(d) {
   const attacks = d.blocking.attacks.filter((k) => k.requests > 1 || k.sources > 1 || k.deed === 'flood');
-  const pending = d.actions.filter((a) => a.status === 'pending');
+  const pending = d.actions.filter((a) => a.status === 'pending' && !a.with);
   const alone = pending.filter((a) => !attacks.some((k) => k.id === a.attack));
   return { attacks, alone, count: attacks.length + d.blocking.waiting - attacks.reduce((n, k) => n + k.requests, 0) };
 }
 // One attack, which one answer decides.
 export function attack(t, d, k, { open, card, reason }) {
-  const rows = d.actions.filter((a) => a.status === 'pending' && a.attack === k.id);
+  const rows = d.actions.filter((a) => a.status === 'pending' && a.attack === k.id && !a.with);
   const more = k.requests - rows.length;
   return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${say(t, 'many', { host: k.host, n: k.sources })}</b><span>${about(t, 'd', k.deed)}</span>
     ${T[`l:${k.deed}`] ? html`<p>${say(t, `l:${k.deed}`)}</p>` : ''}${k.unsure ? html`<p>${say(t, 'y:unsure_server')}</p>` : ''}<p>${k.working ? say(t, 'working') : k.failure ? failure(t, k.failure, k.host) : k.blocked ? reason(k.blocked, { target_id: k.host }) : say(t, 'later')}</p>
@@ -218,6 +225,17 @@ export const allowed = (t, d, when) => d.blocking.allowed.map((k) => html`<div c
 export const ending = (t, a) => (a.ended === 'removed' && a.failure ? say(t, 'stays') : about(t, 'e', a.ended));
 // An open action that no server has confirmed, or whose end none has.
 export const unsettled = (a) => a.state === 'undoing' || a.state === 'unsure';
+// The servers that the title of a card names, and a line about each of the others that the same question is about.
+const LIVE = ['active', 'applying'];
+const alike = (a) => (s) => (a.status === 'pending' ? s.status === 'pending' && !s.blocked === !a.approve_blocked : LIVE.includes(a.status) ? LIVE.includes(s.status) && (s.state || '') === (a.state || '') : s.status === a.status);
+export const places = (a) => (a.servers ? a.servers.filter(alike(a)) : [{ id: a.target_id, edge: a.channel?.includes('edge') }]);
+export const elsewhere = (t, a, { reason, ended }) => (a.servers || []).filter((s) => !alike(a)(s)).map((s) => {
+  const host = s.id === 'edge' ? 'Cloudflare' : nameOf(s.id);
+  const line = (text) => ({ id: s.id, text });
+  if (s.blocked) return { ...line(T[`o:${s.blocked}`] ? say(t, `o:${s.blocked}`, { host }) : reason(s.blocked, { target_id: s.id })), looks: s.blocked === 'host' };
+  if (s.status === 'failed') return line(WHOLE.includes(s.failure) ? failure(t, s.failure, s.id) : say(t, 'o:failed', { host, why: failure(t, s.failure, s.id) }));
+  return line(join([host, s.status === 'pending' ? t('sAsk') : LIVE.includes(s.status) ? join([s.state ? say(t, s.state) : t('blocked'), unsettled(s) && s.failure && failure(t, s.failure, s.id)]) : ended(s)]));
+});
 export function lines(t, a, when) {
   const state = a.state
     ? join([say(t, a.state), unsettled(a) && a.failure && failure(t, a.failure, a.target_id)])
