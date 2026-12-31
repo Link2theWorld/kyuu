@@ -11,6 +11,9 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/codecopy"
 )
 
+// What a visitor sends to a page in PHP.
+const visitor = `\$_(get|post|request|cookie|server)\b`
+
 var (
 	// The host in an address, also in one that a browser puts right: with backslashes, a name before an @, or one slash.
 	hostIn = regexp.MustCompile("(?i)(?:(?:https?|wss?|ftp):[/\\\\]*|(?:[\"'`(]|=\\s*[\"']?\\s*)[/\\\\]{2,})([^/\\\\\\s\"'`<>()?#,;]*)")
@@ -19,17 +22,28 @@ var (
 	escaped    = regexp.MustCompile(`(?i)\\u\{?([0-9a-f]{2,6})\}?|\\x([0-9a-f]{2})|\\(/)`)
 	// What runs in the browser of a visitor or on the server, or loads something that does.
 	active = regexp.MustCompile(`(?i)<script[^>]*|<(iframe|object|embed|base|form|link)\b|\bsrcdoc\b|\bhttp-equiv\b|\bon[a-z]{4,}\s*=|javascript:|data:text/html|` +
-		`\b(fetch|eval|atob|importscripts|sendbeacon|xmlhttprequest|websocket|eventsource|fromcharcode|document\.(write|cookie)|localstorage|base64_decode|shell_exec|passthru|proc_open|popen|system|exec|spawn|execsync|child_process|subprocess|unserialize|__import__|constructor)\b|\b(new\s+)?Function\s*\(\s*["'` + "`" + `]|\bimport\s*\(|\binclude\s*\(?\s*["'$]`)
+		`\b(fetch|eval|atob|importscripts|sendbeacon|xmlhttprequest|websocket|eventsource|fromcharcode|document\.(write|cookie)|localstorage|base64_decode|shell_exec|passthru|proc_open|popen|system|exec|spawn|execsync|child_process|subprocess|unserialize|__import__|constructor|` +
+		`execfile(sync)?|spawnsync|(exec|spawn)[lv]p?e?|posix_spawnp?|pcntl_exec|call_user_func(_array)?|create_function|(instance|class|module)_(eval|exec)|open3|importlib|(pickle|marshal)\.loads?|runin(new|this)?context|processbuilder|process\.start|create_subprocess_(exec|shell))\b|\b(from\s+(pickle|marshal)\s+import|import\s+(pickle|marshal))\b|` +
+		`\b(new\s+)?Function\s*\(\s*["'` + "`" + `]|(?-i:\bFunction\(|\bnew\s+Function\s*\()|\bset(timeout|interval)\s*\(\s*["'` + "`" + `]|\bcreateelement\s*\(\s*["'` + "`" + `]script\b|\bimport\s*\(|` +
+		`\b(include(_once)?|require_once)\s*\(?\s*["'$]|\brequire\s*(\(?\s*\$|["'])|\b(include|require)(_once)?\b[^;]*\$_(get|post|request|cookie)\b|` +
+		// A function whose name comes from elsewhere, or is put together or called as a text.
+		visitor + `\s*\[[^\]]*\]\s*\(|(\$\w+|\b(assert|array_map))\s*\(\s*` + visitor + `|\b(array_(filter|walk|reduce)|u[ak]?sort)\s*\([^;]*,\s*` + visitor + `|\bgetattr\s*\(\s*(os|builtins|__builtins__)\b|\b(window|globalthis|document)\s*\[|` +
+		`\[\s*["'][^"'\]]*["']\s*\+\s*["']|(^|[^\w$\s\])])\s*\(\s*["'][^()]*["']\s*\)\s*\(|\b(public_)?send\s*\(?\s*(params\b|["'][^"']*["']\s*\+\s*["'])|\bopen\s*\(?\s*["']\|`)
+	// In PHP and Ruby a text in these quotes is a command. Within another text they are around the names of a table, unless
+	// code goes on in there.
+	command   = regexp.MustCompile("(?i)(^|[=(;{\\[&|)]|<<|<%-?|(^|[\\s=(;{])[@!]|[\\s)\\]\"]\\?([^`]*:)?|([\"')\\]]|\\$\\w+)\\s*[.,]|\\b(echo|print|puts|return|else|php)\\b)\\s*`\\s*[^`\\s;,)]|%x[({\\[<|!/]")
+	inQuotes  = regexp.MustCompile(`"([^"\\<{;]|\\.)*"|'([^'\\<{;]|\\.)*'`)
+	shellFile = regexp.MustCompile(`(?i)\.(php|phtml|rb|erb|haml|slim)$`)
 	// The link of a page to its own address, to other languages and to its icon loads nothing that runs.
 	plainTag = regexp.MustCompile(`(?i)^<script.*application/ld\+json|^<link$`)
 	loads    = regexp.MustCompile(`(?i)rel\s*=\s*\{?["']?[^"'>]*(stylesheet|preload|modulepreload|import)`)
 
 	// Words of active that people write too. In a sentence, where a zero byte stands for the word, they run nothing. Ruby
-	// calls without a sign, so there is no telling.
+	// calls without a sign, and Python gives a function another name without one, so there is no telling.
 	plainWord = regexp.MustCompile(`(?i)^(fetch|spawn|system|constructor)$`)
 	sentence  = regexp.MustCompile(`(["'>“「（]|[:,]\s+)\x00(\s*|-)[\p{L}\p{N}]|[\p{L}\p{N}](\s*|-)\x00([.,!?:]?(\s+[\p{L}\p{N}&|–—·•+-]|\s*$|["'<’)”」）])|[\p{L}“”、。，-])`)
-	statement = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}])(return|default|await|yield|typeof|void|case|else|do|then|echo|print|php)\s+\x00`)
-	rubyFile  = regexp.MustCompile(`(?i)\.(rb|erb|haml|slim)$`)
+	statement = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}])(return|default|await|yield|typeof|void|case|else|do|then|echo|print|php|import|function|alias)\s+\x00|,\s*\x00\s+as\s+[\w$]`)
+	noTelling = regexp.MustCompile(`(?i)\.(rb|erb|haml|slim|py)$`)
 )
 
 // plainText undoes what hides an address from the eye: the escapes of HTML, of JavaScript and of addresses.
@@ -83,7 +97,7 @@ func activeIn(file string, lines []codecopy.Line, gone string) []string {
 	var out []string
 	for _, at := range active.FindAllStringIndex(text, -1) {
 		x := strings.ToLower(strings.TrimSpace(text[at[0]:at[1]]))
-		if plainWord.MatchString(x) && !rubyFile.MatchString(file) {
+		if plainWord.MatchString(x) && !noTelling.MatchString(file) {
 			if around := text[:at[0]] + "\x00" + text[at[1]:]; sentence.MatchString(around) && !statement.MatchString(around) {
 				continue
 			}
@@ -91,6 +105,9 @@ func activeIn(file string, lines []codecopy.Line, gone string) []string {
 		if !plainTag.MatchString(x) || x == "<link" && loads.MatchString(line) {
 			out = append(out, x)
 		}
+	}
+	if shellFile.MatchString(file) && command.MatchString(inQuotes.ReplaceAllString(text, `""`)) {
+		out = append(out, "`")
 	}
 	return out
 }

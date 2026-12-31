@@ -39,10 +39,42 @@ func TestWhatToLookAtFirst(t *testing.T) {
 		`<?php array_map("system", $_GET); ?>`:                                                   "runs",
 		`"a \x00 b"; fetch ("/x")`:                                                               "runs",
 		`x.constructor.constructor("x()")()`:                                                     "runs",
+		`<p>Orders, returns and a booking system as you need it</p>`:                             "",
+		`const t = require("./texts"); setTimeout(() => t(), 10)`:                                "",
+		// Under another name.
+		`from os import system as s`:          "runs",
+		`from os import path, system as s`:    "runs",
+		`from os import execvp as s`:          "runs",
+		`getattr(os, "sys" + "tem")("id")`:    "runs",
+		`use function system as s;`:           "runs",
+		`use function strlen, system as s;`:   "runs",
+		`$_GET["f"]($_GET["x"]);`:             "runs",
+		`$f = "sys" . "tem"; $f($_GET["x"]);`: "runs",
+		`call_user_func($f, $x);`:             "runs",
+		`include_once $_GET["x"];`:            "runs",
+		`import { a, fetch as f } from "./x"`: "runs",
+		`cp.execFile("id")`:                   "runs",
+		`window["ev" + "al"](x)`:              "runs",
+		`x.instance_eval(y)`:                  "runs",
+		`("sys" . "tem")($_GET["x"]);`:        "runs",
+		`array_map($_GET["f"], $x);`:          "runs",
+		`x["const" + "ructor"]("x()")()`:      "runs",
 	} {
 		got := lookFirst(codecopy.Change{Lines: []codecopy.Line{{Kind: "-", Text: page}, {Kind: "+", Text: line}}}, "shop.example")
 		if want == "" && len(got) > 0 || want != "" && !slices.Contains(got, want) {
 			t.Errorf("%s: %q, want %q", line, got, want)
+		}
+	}
+	// In PHP and Ruby quotes can run a command, and Python needs no word before another name.
+	for file, line := range map[string]string{"a.php": "echo `$_GET[x]`;", "b.php": "<?php `$_GET[x]`;", "c.php": "$x = 'a' . `id`;", "d.php": "/* don't */ $x = `id`; // isn't",
+		"a.rb": "x = `id`", "b.rb": "x = %x(id)", "c.rb": "x = \"a #{`id`}\"", "a.py": "s = None or system"} {
+		if got := lookFirst(codecopy.Change{File: file, Lines: []codecopy.Line{{Kind: "+", Text: line}}}, "shop.example"); !slices.Contains(got, "runs") {
+			t.Errorf("%s: %s: %q", file, line, got)
+		}
+	}
+	for file, line := range map[string]string{"a.js": "const t = `Hello ${name}`", "a.php": "$sql = \"INSERT INTO t (`a`, `b`) VALUES (?, ?)\";"} {
+		if got := lookFirst(codecopy.Change{File: file, Lines: []codecopy.Line{{Kind: "+", Text: line}}}, "shop.example"); len(got) > 0 {
+			t.Errorf("%s: %s: %q", file, line, got)
 		}
 	}
 	// A call can go on in the next line.

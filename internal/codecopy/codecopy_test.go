@@ -107,6 +107,8 @@ func TestPasswordsAreMasked(t *testing.T) {
 		{"mail.js", `pass: process.env.MAIL_PASS || 'PW',`}, {"a.py", `password = os.getenv("APP", "PW")`}, {"a.php", `$mail->Password = "it's PW";`},
 		{"a.php", `// password: PW`}, {"a.html", `<!-- 后台密码：PW -->`}, {"README.md", `- FTP password: PW`}, {"a.php", `if ($_POST['pw'] == 'PW') {`}, {"a.js", `headers: { Authorization: "Basic PW" }`}, {"deploy.sh", `FTP_PASS=PW`}, {"deploy.sh", `mysqldump -u root -pPW shop`},
 		{"a.js", `fetch("https://api.netlify.example/build_hooks/PW-5f0c1e2d3c4b5a697887")`}, {"a.js", `const file = "dl/aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0-PW/a.pdf"`},
+		{"a.js", `firebase.auth().signInWithEmailAndPassword(email, "PW").then(go)`}, {"a.php", `$redis->auth('PW');`}, {"db.go", `sql.Open("postgres", "host=x user=me password=PW dbname=shop")`},
+		{"zh.json", `"passwordHint": "默认密码是 PW，请修改"`}, {"en.json", `"passwordHint": "Enter the password PW"`},
 	} {
 		line := strings.ReplaceAll(c[1], "PW", pw)
 		if out, n := mask(c[0], []byte("a\n"+line+"\nb")); n != 1 || strings.Contains(string(out), pw) {
@@ -117,6 +119,11 @@ func TestPasswordsAreMasked(t *testing.T) {
 	for _, c := range [][2]string{
 		{"mail.php", `$mail->Password = 'PW';`}, {"mail.js", `const password = "PW"`}, {"mail.py", `server.login(me, "PW")`}, {"settings.py", `app.config['MAIL_PASSWORD'] = 'PW'`},
 		{"mail.php", `$transport->setPassword('PW');`}, {"config.php", `define('SMTP_PASSWORD', 'PW');`}, {"_config.yml", `smtp_pass: PW`}, {"app.config", `<password>PW</password>`}, {"a.php", `// Gmail: PW`},
+		{"mail.php", `'PW',`},
+		// Words can be a password too.
+		{"a.py", `password = "correct horse battery staple"`}, {"a.py", `password = "this is my password"`}, {"a.js", `mnemonic: "legal winner thank year wave sausage"`}, {"a.js", `mnemonic: "请 一 是 在 不 了"`},
+		{"a.js", `auth.login("google", "swordfish")`}, {"a.php", `$ftp->login($user, 'admin');`}, {"a.php", `$redis->auth('admin');`},
+		{"a.js", `auth.login("google", { key: "swordfish" })`}, {"zh.json", `"passwordHint": "请用 swordfish 密码登录"`},
 	} {
 		if out, n := mask(c[0], []byte(strings.ReplaceAll(c[1], "PW", "abcd efgh ijkl mnop"))); n != 1 {
 			t.Errorf("%s: %s", c[0], out)
@@ -143,6 +150,12 @@ func TestPasswordsAreMasked(t *testing.T) {
 		{"index.html", `<script src="assets/index-DiwrgTda20231012-aB3dE6gH.js"></script>`}, {"index.html", `<a href="https://blog.example/react-hooks-explained-for-beginners-2023">Hooks</a>`},
 		{"db.php", "$db = new PDO(\n  \"mysql:host=$host;dbname=$name\",\n  $user,\n  $pass\n);"}, {"login.tsx", `await auth.login(email, password)`}, {"a.js", "FB.login(function (r) {\n  show('ok');\n}, {scope: 'email'});"},
 		{"a.js", "const url = `postgres://${user}:${pass}@${host}/shop`"}, {"a.js", `const fields = ['username', 'password', 'email']`}, {"index.html", `<label>密码：<input type="password"></label>`},
+		{"zh.json", `"password": "请输入密码", "passwordHint": "密码长度为 6-20 位"`}, {"en.json", `"forgotPassword": "Forgot your password?", "showPassword": "Show"`},
+		{"a.js", `passwordHint: 'At least 8 characters'`}, {"a.php", `$errors['password'] = 'Please enter a password';`},
+		{"locales/en.json", "\"password\": \"Password\",\n\"username\": \"User name\",\n\"expired\": \"Your password has expired\""}, {"zh.json", `"password": "请输入 MySQL 密码"`},
+		{"login.jsx", `<button onClick={() => auth.login("google", { redirectTo: "/home" })}>`},
+		{"a.vue", `<button @click="$auth.login('github')" class="btn">GitHub</button>`}, {"a.php", `Auth::login($user, 'web');`}, {"a.js", `firebase.auth().signInWithPopup(p).then(() => alert("welcome"))`},
+		{"index.html", `<meta name="keywords" content="desk lamp sofa beds">`}, {"index.html", `<path d="M12.04 0C5.408-.02.005 5.37.005 11.992h4.638c0-4.923 4.882-8.731"/>`},
 	} {
 		if out, n := mask(c[0], []byte(c[1])); n != 0 {
 			t.Errorf("%s lost %q: %s", c[0], c[1], out)

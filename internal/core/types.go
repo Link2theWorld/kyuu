@@ -376,12 +376,18 @@ var (
 	uriWithCredsPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)(@)`)
 
 	// A password as people write it in Chinese, Japanese and Korean. The first group is there when a word joins the two and
-	// not a colon. Only ASCII is a value: what comes after a question or a remark about a password stays.
+	// not a colon. Only ASCII is a value: what comes after a question or a remark about a password stays. The last group is a
+	// word before the value, as in "password: root / x".
 	writtenSecretPattern = regexp.MustCompile(`(?i)(?:(?:` + cjkSecretWords + `)\s*[:=]|(?:` + cjkSecretWords +
 		`|password|passwd|secret|api[_ -]?key|access_token|auth_token|private_key|secret_key|db_pass)\s*(?:[：＝]|` +
-		`((?:就|应该|應該|改|换|換|设|設|设置)?(?:是|为|為|成了?)|は|가|는|은)\s*[:：=＝]?))\s*["'“‘「『` + "`" + `]?((?:Bearer\s+)?[!-~]{4,})`)
-	// Key types, fingerprints, hashes, lengths and paths of files say nothing that is secret.
-	notASecretPattern = regexp.MustCompile(`^(?:SHA256:[A-Za-z0-9+/=]{20,}|ssh-(?:ed25519|rsa)|ed25519|(?i:sha-?(?:256|512)|bcrypt)|\d+[-~]\d+|(?:~|/(?:etc|home|root|var|opt|srv|usr|Users))/[\w./-]+)[,.;)]*$`)
+		`((?:就|应该|應該|改|换|換|设|設|设置)?(?:是|为|為|成了?)|は|가|는|은)\s*[:：=＝]?))\s*["'“‘「『` + "`" + `]?((?:Bearer\s+|([\w.-]+(?:\s*[:=]\s+|\s*[：＝]\s*|\s+/\s+)["'“‘「『` + "`" + `]?))?[!-~]{4,})`)
+	// Key types, fingerprints, hashes, lengths, paths of files and plain addresses say nothing that is secret. An address with
+	// a query or with a part that could be a key can be one that resets a password.
+	notASecretPattern = regexp.MustCompile(`^(?:SHA256:[A-Za-z0-9+/=]{20,}|ssh-(?:ed25519|rsa)|ed25519|(?i:sha-?(?:256|512)|bcrypt)|\d+[-~]\d+|(?:~|\.{1,2}|/(?:etc|home|root|var|opt|srv|usr|Users))/[\w./-]+|` +
+		`(?:https?://|hxxps?\[://\])[\w.[\]-]+(?::\d+)?(?:/(?:[A-Za-z]?[a-z]{0,14}(?:[-_.][A-Za-z]?[a-z]{0,14})*|[\w.-]{1,5}))*)[,.;)"'*` + "`" + `]*$`)
+	// "Reset the password: sudo passwd root" goes on with a command. The names of the second kind are used as passwords too.
+	commandPattern = regexp.MustCompile(`^(?:(?:sudo|passwd|chpasswd|htpasswd|ssh-keygen|ssh-copy-id|ssh-add|mysqladmin|mysqldump|redis-cli|openssl|kubectl|systemctl)[ \t]+[A-Za-z./~$'"-]|` +
+		`(?:mysql|psql|docker|kyuu|curl)[ \t]+-|docker[ \t]+(?:exec|run|compose)\b|kyuu[ \t]+(?:vault|serve|approve|backup|connect)\b)`)
 	// "The key is GitHub's" names an owner.
 	ownerNamePattern = regexp.MustCompile(`^[A-Za-z]+$`)
 	ownsPattern      = regexp.MustCompile(`^\s*(?:\p{Han}{0,4}的|の|의)`)
@@ -462,12 +468,16 @@ func writtenSecrets(s string) (at [][2]int) {
 		return nil
 	}
 	for _, m := range writtenSecretPattern.FindAllStringSubmatchIndex(s, -1) {
-		joined, value := m[2] >= 0, s[m[4]:m[5]]
-		if strings.HasPrefix(value, "[REDACTED") || notASecretPattern.MatchString(value) ||
-			joined && (len(value) < 6 || ownerNamePattern.MatchString(value) && ownsPattern.MatchString(s[m[5]:])) {
+		joined, end := m[2] >= 0, m[5]
+		if m[6] >= 0 && (notASecretPattern.MatchString(s[m[7]:end]) || commandPattern.MatchString(s[m[7]:])) { // "Linux: sudo passwd root"
+			end = m[6] + len(strings.TrimRight(s[m[6]:m[7]], " \t\r\n：＝\"'“‘「『`"))
+		}
+		value := s[m[4]:end]
+		if len(value) < 4 || strings.HasPrefix(value, "[REDACTED") || notASecretPattern.MatchString(value) || commandPattern.MatchString(s[m[4]:]) ||
+			joined && (len(value) < 6 || ownerNamePattern.MatchString(value) && ownsPattern.MatchString(s[end:])) {
 			continue
 		}
-		at = append(at, [2]int{m[4], m[5]})
+		at = append(at, [2]int{m[4], end})
 	}
 	return at
 }
