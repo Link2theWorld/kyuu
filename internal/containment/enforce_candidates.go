@@ -354,7 +354,7 @@ func CandidateFromIntrusion(alert core.IntrusionAlert, cc CandidateContext) (Can
 		target = ""
 	}
 	addr := netip.MustParseAddr(src)
-	edge := cc.EdgeEnabled && isPublicUnicast(addr)
+	edge := cc.EdgeEnabled && IsPublicUnicast(addr)
 	if target == "" && !edge {
 		return Candidate{}, false
 	}
@@ -386,7 +386,7 @@ func BlocksAtEdge(ev core.TrapTriggerEvent) bool {
 // address itself, and no server.
 func CandidateFromEdge(source, ref string) (Candidate, bool) {
 	src, err := CanonicalSource(source)
-	if err != nil || strings.Contains(src, "/") || !isPublicUnicast(netip.MustParseAddr(src)) {
+	if err != nil || strings.Contains(src, "/") || !IsPublicUnicast(netip.MustParseAddr(src)) {
 		return Candidate{}, false
 	}
 	c := Candidate{
@@ -403,7 +403,8 @@ func CandidateFromEdge(source, ref string) (Candidate, bool) {
 	return c, c.Validate() == nil
 }
 
-func isPublicUnicast(a netip.Addr) bool {
+// IsPublicUnicast reports whether a is one address on the internet, and none that KYUU never blocks.
+func IsPublicUnicast(a netip.Addr) bool {
 	a = a.Unmap()
 	if !a.IsGlobalUnicast() || a.IsPrivate() || cgnatPrefix.Contains(a) {
 		return false

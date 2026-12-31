@@ -1,0 +1,154 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/dashboard"
+)
+
+// Somebody places decoys on the page, where one of the servers takes its file only at the second try. What is in the files
+// is nowhere else, and the page takes them back.
+func TestConsolePlacesDecoys(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs sh")
+	}
+	home, bin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("KYUU_PASSPHRASE", "")
+	t.Chdir(t.TempDir())
+	// scp keeps the list for each port. While the file "taken" exists, the script on the second server finds its place taken.
+	lists, taken := filepath.Join(bin, "lists"), filepath.Join(bin, "taken")
+	for name, text := range map[string]string{
+		"ssh": "#!/bin/sh\ncase \"$*\" in *-p\\ 2\\ *--pubkey*) [ ! -e " + taken + " ] || exit 5 ;; esac\n",
+		"scp": "#!/bin/sh\nport=$3\nfor f; do case \"$f\" in *.list) cat \"$f\" >> " + lists + ".$port; echo >> " + lists + ".$port ;; esac; done\n",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(taken, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	g := GlobalOptions{Passphrase: "typed-on-the-page", NoLLM: true, NoColor: true, NonInteractive: true}
+	if _, err := RunInit(context.Background(), g, InitOptions{NonInteractive: true, Hosts: []string{"127.0.0.1:1", "127.0.0.1:2"}}); err != nil {
+		t.Fatal(err)
+	}
+	s := serveConsole(t, g, ServeOptions{DashboardInteractive: true})
+	do := func(req dashboard.DecoyRequest) (steps string) {
+		t.Helper()
+		code, setup := s.post("servers/decoys", req)
+		if code != http.StatusOK || setup == nil || setup.Decoys == nil || strings.Contains(setup.Decoys.Script, "PRIVATE KEY") {
+			t.Fatalf("POST /api/v1/servers/decoys = %d, %+v", code, setup)
+		}
+		_ = exec.Command("sh", "-c", setup.Decoys.Command).Run()
+		s.wait("the end of the command", func() bool {
+			d := s.home().Setup.Decoys
+			if d == nil || !d.Finished {
+				return false
+			}
+			steps = ""
+			for _, step := range d.Servers {
+				steps += step.ID + " " + step.Step + " " + step.Why + "\n"
+			}
+			return true
+		})
+		return steps
+	}
+	if code, _ := s.post("servers/decoys", dashboard.DecoyRequest{IDs: []string{"host-01", "host-09"}}); code != http.StatusBadRequest {
+		t.Errorf("with a server that is not there = %d", code)
+	}
+	if steps := do(dashboard.DecoyRequest{IDs: []string{"host-01", "host-02"}, Lang: "en"}); steps != "host-01 done \nhost-02 failed taken\n" {
+		t.Fatalf("steps:\n%s", steps)
+	}
+	if err := os.Remove(taken); err != nil {
+		t.Fatal(err)
+	}
+	// The first server gets another decoy for its first one.
+	if steps := do(dashboard.DecoyRequest{IDs: []string{"host-01", "host-02"}, Lang: "zh"}); steps != "host-01 done \nhost-02 done \n" {
+		t.Fatalf("steps:\n%s", steps)
+	}
+	full, body := s.fullHome()
+	if len(full.LoginDecoys) != 2 {
+		t.Fatalf("decoys %+v", full.LoginDecoys)
+	}
+	var secrets []string
+	for _, port := range []string{"1", "2"} {
+		list, err := os.ReadFile(lists + "." + port)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := regexp.MustCompile(`[a-z]+-[0-9]{7}|\b[a-zA-Z0-9]{20}\b`).FindAllString(string(list), -1)
+		if len(found) != 4 { // a name and a password in each of two files
+			t.Fatalf("%q in\n%s", found, list)
+		}
+		secrets = append(secrets, found...)
+	}
+	for _, d := range full.LoginDecoys {
+		if d.Server == d.PointsTo || d.Alone || d.State == "on" { // KYUU cannot log in there
+			t.Errorf("decoy %+v", d)
+		}
+	}
+	clean := func(where, text string) {
+		t.Helper()
+		for _, secret := range secrets {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s has %s", where, secret)
+			}
+		}
+	}
+	clean("the home page", body)
+	clean("the terminal", s.out.String())
+	if err := filepath.WalkDir(".", func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		clean(p, string(raw))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if steps := do(dashboard.DecoyRequest{IDs: []string{"host-01", "host-02"}, Off: true, Lang: "en"}); steps != "host-01 done \nhost-02 done \n" {
+		t.Fatalf("steps:\n%s", steps)
+	}
+	if full, _ = s.fullHome(); len(full.LoginDecoys) != 0 {
+		t.Errorf("decoys after their removal %+v", full.LoginDecoys)
+	}
+	for _, port := range []string{"1", "2"} {
+		list, _ := os.ReadFile(lists + "." + port)
+		for _, put := range regexp.MustCompile(`(?m)^put (\S+) `).FindAllStringSubmatch(string(list), -1) {
+			if !strings.Contains(string(list), "\ntake "+put[1]+" ") {
+				t.Errorf("%s stays on the server", put[1])
+			}
+		}
+	}
+}
+
+func TestDecoysNameAnotherServer(t *testing.T) {
+	cfg := &core.Config{Targets: []core.TargetConfig{
+		{ID: "a", Type: core.TargetTypeSSH}, {ID: "b", Type: core.TargetTypeSSH}, {ID: "c", Type: core.TargetTypeSSH}, {ID: "d", Type: core.TargetTypeSSH, Platform: core.PlatformWindows},
+	}}
+	watched := map[string]core.LoginWatch{"c": {Watched: true}, "b": {Watched: true, Error: "old_script"}, "d": {Watched: true}}
+	if got := pointsTo(cfg, cfg.Targets[:1], nil, watched); got["a"].ID != "c" {
+		t.Errorf("a points to %q", got["a"].ID)
+	}
+	if got := pointsTo(cfg, cfg.Targets[:1], nil, nil); got["a"].ID != "a" {
+		t.Errorf("alone, a points to %q", got["a"].ID)
+	}
+}

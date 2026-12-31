@@ -131,6 +131,12 @@ UPDATE traps SET active = EXISTS (SELECT 1 FROM login_decoys WHERE trap_id = ?1 
 	return tx.Commit()
 }
 
+// RepointLoginDecoys says that the decoys for a server name an address that it no longer has.
+func (s *Store) RepointLoginDecoys(ctx context.Context, server, address string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE login_decoys SET points_to = ? WHERE points_to = ? AND state <> 'retired'`, address, server)
+	return err
+}
+
 // LoginWatches returns what is known about the logins of each server, by its ID.
 func (s *Store) LoginWatches(ctx context.Context) (map[string]core.LoginWatch, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT server, login, key_file, watched, read_until, read_at, cut_at, error FROM login_watch`)

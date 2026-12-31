@@ -27,6 +27,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/wording"
@@ -134,6 +135,14 @@ type serverDesk struct {
 	*setupDesk
 	enforcer *containment.Enforcer
 	pending  *pendingServer
+
+	decoys *pendingDecoys
+	placed func()               // tells loginWatch of a server with new scripts
+	tested map[string]time.Time // when TestDecoy logged in to a server
+
+	waysAt   time.Time // of what waysNow keeps
+	wayList  []dashboard.DecoyWay
+	wayHosts map[string]*remediation.Host
 }
 
 // pendingServer waits for its command, also when kyuu serve starts again meanwhile: a file keeps it, without any secret.
@@ -169,17 +178,29 @@ func (d *serverDesk) ServerSetup() dashboard.ServerSetup {
 		if t.Type != core.TargetTypeSSH || isWindowsTarget(t) {
 			continue
 		}
-		address := t.Host
-		if port := cmp.Or(t.SSHPort, 22); port != 22 {
-			address = net.JoinHostPort(t.Host, strconv.Itoa(port))
-		}
-		out.Connected = append(out.Connected, dashboard.ConnectedServer{ID: t.ID, Address: address})
+		out.Connected = append(out.Connected, dashboard.ConnectedServer{ID: t.ID, Address: shownAddress(t.Host, t.SSHPort)})
 	}
 	if d.pending != nil {
 		p := d.pending.PendingServer
 		out.Pending = &p
 	}
+	if ways, _, err := d.waysNow(context.Background()); err == nil {
+		out.Ways = slices.Clone(ways)
+	}
+	if d.decoys != nil && !(d.decoys.Finished && d.g.nowUTC().Sub(d.decoys.Ended) > decoysShown) {
+		p := d.decoys.PendingDecoys
+		p.Servers = slices.Clone(p.Servers)
+		out.Decoys = &p
+	}
 	return out
+}
+
+// shownAddress names the port only when it is not the usual one.
+func shownAddress(host string, port int) string {
+	if port = cmp.Or(port, 22); port != 22 {
+		return net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	return host
 }
 
 func (d *serverDesk) ConnectServer(_ context.Context, req dashboard.ServerRequest) error {
@@ -430,34 +451,58 @@ var connectCopy = map[string][3]string{
 	"ja": {"%s にログインします。yes/no を聞かれたら yes と入力します。サーバーのパスワードは、入力しても画面に表示されません。", "接続しました。KYUU のページに戻ってください。", "接続できませんでした。理由は上に、対処は KYUU のページに出ています。直してから、このコマンドをもう一度実行します。"},
 }
 
-// connectScript returns the script that sets up the server of p for key. All its steps share one login. The first step
-// opens it and reads the host keys, which KYUU trusts because the person trusted this login.
+// connectScript returns the script that sets up the server of p for key.
 func connectScript(p *pendingServer, key sshKey, scripts, lang string) string {
 	say, ok := connectCopy[lang]
 	if !ok {
 		say = connectCopy["en"]
 	}
-	login, copyTo := p.Login+"@"+p.Host, p.Login+"@"+p.Host+":"
-	if strings.Contains(p.Host, ":") {
-		copyTo = p.Login + "@[" + p.Host + "]:"
+	login := p.Login + "@" + p.Host
+	c := setupScript{
+		does: "Adds the account " + collectors.DefaultSSHCollectorUser + " to the server. That account can only run the read-only collector.",
+		host: p.Host, port: p.Port, login: p.Login, keyFile: p.KeyFile, done: p.done,
+		begin: fmt.Sprintf(say[0], login), end: say[1], fail: say[2],
+		files: []string{filepath.Join(scripts, lookScriptName)},
+		run:   "sh " + targetInitScriptName + " --pubkey " + shellArg(key.authorizedKey()),
 	}
-	with := `-o ControlPath="$link/ssh"`
-	if p.KeyFile != "" {
-		with += " -o IdentitiesOnly=yes -i " + shellArg(p.KeyFile)
-	}
-	adds, copies, setup := "", shellArg(filepath.Join(scripts, lookScriptName)), targetInitScriptName+" --pubkey "+shellArg(key.authorizedKey())
 	if p.enforce != "" {
-		adds = "\n# Also adds the account " + core.DefaultEnforceSSHUser + ". That one can only change firewall rules, through one script."
-		copies += " " + shellArg(filepath.Join(scripts, enforceScriptName))
-		setup += " --enforce --enforce-pubkey " + shellArg(p.enforce)
+		c.does += "\n# Also adds the account " + core.DefaultEnforceSSHUser + ". That one can only change firewall rules, through one script."
+		c.files = append(c.files, filepath.Join(scripts, enforceScriptName))
+		c.run += " --enforce --enforce-pubkey " + shellArg(p.enforce)
 	}
-	run := "sh " + setup
 	if p.Login != "root" {
 		// The status 1 is then that of sudo, see connectFailure.
-		run = "sudo sh -c " + shellArg(run+" || exit 3")
+		c.run = "sudo sh -c " + shellArg(c.run+" || exit 3")
+	}
+	return c.text(scripts)
+}
+
+// setupScript runs kyuu-target-init.sh on a server with the rights of the person.
+type setupScript struct {
+	does             string // for whoever reads the script
+	host             string
+	port             int
+	login, keyFile   string
+	done             string // see pendingServer.done
+	begin, end, fail string // what it says
+	files            []string
+	run              string // on the server
+	tidy             string // what else it does after a failure
+}
+
+// text returns the script. All its steps share one login. The first step opens it and reads the host keys, which KYUU
+// trusts because the person trusted this login.
+func (c setupScript) text(scripts string) string {
+	login, copyTo := c.login+"@"+c.host, c.login+"@"+c.host+":"
+	if strings.Contains(c.host, ":") {
+		copyTo = c.login + "@[" + c.host + "]:"
+	}
+	files := ""
+	for _, file := range append([]string{filepath.Join(scripts, targetInitScriptName), filepath.Join(scripts, collectScriptName)}, c.files...) {
+		files += shellArg(file) + " "
 	}
 	return fmt.Sprintf(`#!/bin/sh
-# Made by KYUU. Adds the account %[1]s to the server. That account can only run the read-only collector.%[15]s
+# Made by KYUU. %[1]s
 set -eu
 umask 077
 done=%[2]s
@@ -470,7 +515,7 @@ end() {
         # The page of KYUU says what to do about it.
         { echo "$step $status"; tail -c 2000 "$link/said" || true; } > "$done.why" 2>/dev/null && mv "$done.why" "$done.state" || true
         printf '\n%%s\n' %[4]s
-    fi
+%[13]s    fi
     ssh -o ControlPath="$link/ssh" -O exit %[3]s 2>/dev/null || true
     rm -rf "$link" "$done.new"
 }
@@ -485,18 +530,35 @@ tee "$link/said" < "$link/words" >&2 &
 ssh -p %[6]d %[7]s -o ControlMaster=yes -o ControlPersist=300 -o ConnectTimeout=20 %[3]s 'cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null || true' 2> "$link/words" > "$done.new"
 # 2. Copy the scripts to the server.
 step=copy
-scp -q -P %[6]d %[7]s %[8]s %[9]s %[13]s %[10]s
+scp -q -P %[6]d %[7]s %[8]s%[9]s
 # 3. Run the first of them there. It adds the account. The copies then go.
 step=setup
-ssh -t -p %[6]d %[7]s %[3]s %[11]s
-ssh -p %[6]d %[7]s %[3]s %[14]s || true
+ssh -t -p %[6]d %[7]s %[3]s %[10]s
+ssh -p %[6]d %[7]s %[3]s %[12]s || true
 
 mv "$done.new" "$done"
-printf '\n%%s\n' %[12]s
+printf '\n%%s\n' %[11]s
 `,
-		collectors.DefaultSSHCollectorUser, shellArg(p.done), shellArg(login), shellArg(say[2]), shellArg(fmt.Sprintf(say[0], login)),
-		p.Port, with, shellArg(filepath.Join(scripts, targetInitScriptName)), shellArg(filepath.Join(scripts, collectScriptName)), shellArg(copyTo),
-		shellArg(run), shellArg(say[1]), copies, shellArg("rm -f "+strings.Join([]string{targetInitScriptName, collectScriptName, lookScriptName, enforceScriptName}, " ")), adds)
+		c.does, shellArg(c.done), shellArg(login), shellArg(c.fail), shellArg(c.begin),
+		c.port, c.with(), files, shellArg(copyTo), shellArg(c.run), shellArg(c.end), shellArg(c.removal()), c.tidy)
+}
+
+// with returns the options with which ssh shares the login.
+func (c setupScript) with() string {
+	with := `-o ControlPath="$link/ssh"`
+	if c.keyFile != "" {
+		with += " -o IdentitiesOnly=yes -i " + shellArg(c.keyFile)
+	}
+	return with
+}
+
+// removal returns the command that takes the copies off the server.
+func (c setupScript) removal() string {
+	copies := []string{targetInitScriptName, collectScriptName, lookScriptName, enforceScriptName}
+	for _, file := range c.files {
+		copies = appendUniqueString(copies, filepath.Base(file))
+	}
+	return "rm -f " + strings.Join(copies, " ")
 }
 
 // connectFailure says why the script of connectScript failed: "" while it runs, or a name for which servers.js has copy.
@@ -539,6 +601,9 @@ func (d *serverDesk) watch(ctx context.Context) {
 		if d.pending != nil && ctx.Err() == nil {
 			d.look(ctx)
 		}
+		if d.decoys != nil && ctx.Err() == nil {
+			d.lookDecoys(ctx)
+		}
 		d.mu.Unlock()
 	}
 }
@@ -551,6 +616,7 @@ func (d *serverDesk) look(ctx context.Context) {
 			return // kyuu serve starts again with the passphrase
 		}
 		if err = d.add(ctx, p, hostKeys); err == nil {
+			d.keepWay(ctx, p)
 			d.drop() // before the next start, which would wait for it again
 			err = d.restartWithConfig()
 		} else {
@@ -613,6 +679,19 @@ func (d *serverDesk) add(ctx context.Context, p *pendingServer, hostKeys []byte)
 	return err
 }
 
+// keepWay remembers how the person logged in, for the next time that they have to, and that the server has the script that
+// says who tried to log in.
+func (d *serverDesk) keepWay(ctx context.Context, p *pendingServer) {
+	cfg, err := core.LoadConfig(d.g.configFile())
+	if err != nil {
+		return
+	}
+	if i := slices.IndexFunc(cfg.Targets, p.is); i >= 0 {
+		_ = errors.Join(d.st.SaveLoginWay(ctx, cfg.Targets[i].ID, p.Login, p.KeyFile), d.st.WatchLogins(ctx, cfg.Targets[i].ID))
+		d.waysAt = time.Time{}
+	}
+}
+
 // mayBlock names the key of the write channel in kyuu.yaml.
 func (d *serverDesk) mayBlock(ctx context.Context, p *pendingServer) error {
 	file := d.g.configFile()
@@ -666,7 +745,7 @@ func recordHostKeys(path, addr string, hostKeys []byte) error {
 	return errors.Join(err, f.Close())
 }
 
-func (d *serverDesk) MoveServer(_ context.Context, req dashboard.ServerMove) error {
+func (d *serverDesk) MoveServer(ctx context.Context, req dashboard.ServerMove) error {
 	p, err := readServerRequest(dashboard.ServerRequest{Host: req.Host, Port: req.Port})
 	if err != nil {
 		return err
@@ -693,15 +772,24 @@ func (d *serverDesk) MoveServer(_ context.Context, req dashboard.ServerMove) err
 	if err := carryHostKeys(resolveKnownHostsPath(t.KnownHostsPath), from, to); err != nil {
 		return err
 	}
+	named := shownAddress(decoyAddress(*t), t.SSHPort)
 	if t.PublicIP == t.Host {
 		if t.PublicIP = ""; net.ParseIP(p.Host) != nil {
 			t.PublicIP = p.Host
 		}
 	}
-	d.dropAbout(*t)
+	if err := d.dropAbout(ctx, *t); err != nil {
+		return err
+	}
 	t.Host, t.SSHPort = p.Host, p.Port
 	if err := core.SaveConfig(file, cfg); err != nil {
 		return err
+	}
+	if named != shownAddress(decoyAddress(*t), t.SSHPort) {
+		// The decoys still say the old address, where another server may answer one day.
+		if err := d.st.RepointLoginDecoys(ctx, t.ID, named); err != nil {
+			return err
+		}
 	}
 	return d.restartWithConfig()
 }
@@ -733,10 +821,18 @@ func carryHostKeys(path, from, to string) error {
 }
 
 // dropAbout ends the wait for a command about t, which is about to get another address or to go.
-func (d *serverDesk) dropAbout(t core.TargetConfig) {
+func (d *serverDesk) dropAbout(ctx context.Context, t core.TargetConfig) error {
 	if d.pending != nil && (d.pending.Block == t.ID || d.pending.is(t)) {
 		d.drop()
 	}
+	if d.decoys == nil {
+		return nil
+	}
+	d.lookDecoys(ctx)
+	if d.decoys != nil && !d.decoys.complete() && slices.ContainsFunc(d.decoys.Servers, func(s dashboard.DecoyStep) bool { return s.ID == t.ID }) {
+		return d.dropDecoys(ctx)
+	}
+	return nil
 }
 
 func (d *serverDesk) RemoveServer(ctx context.Context, req dashboard.ServerRemoval) (dashboard.ServerCleanup, error) {
@@ -766,14 +862,24 @@ func (d *serverDesk) RemoveServer(ctx context.Context, req dashboard.ServerRemov
 	if err != nil {
 		return cleanup, err
 	}
-	d.dropAbout(cfg.Targets[at])
+	if err := d.dropAbout(ctx, cfg.Targets[at]); err != nil {
+		return cleanup, err
+	}
+	all, err := d.st.LoginDecoys(ctx)
+	if err != nil {
+		return cleanup, err
+	}
+	decoys := decoysOn(all, req.ID, d.g.nowUTC())
 	if !isWindowsTarget(cfg.Targets[at]) {
-		if cleanup, err = writeCleanup(cfg, cfg.Targets[at], req.Lang); err != nil {
+		if cleanup, err = writeCleanup(cfg, cfg.Targets[at], removeDecoys(decoys), req.Lang); err != nil {
 			return cleanup, err
 		}
 	}
 	cfg.Targets = slices.Delete(cfg.Targets, at, at+1)
 	if err := core.SaveConfig(file, cfg); err != nil {
+		return cleanup, err
+	}
+	if err := d.forgetDecoys(ctx, req.ID, decoys); err != nil {
 		return cleanup, err
 	}
 	if err := d.clearUnusedAuditState(ctx, cfg); err != nil {
@@ -829,9 +935,9 @@ var cleanupCopy = map[string][5]string{
 	"ja": {"%s にログインするアカウント（Enter だけで root）:", "自分の鍵ファイル（パスワードでログインするなら Enter）:", "アカウント名ではありません。", "片付きました。サーバーに KYUU のものは残っていません。", "片付けが終わっていません。理由は上に出ています。直してから、このコマンドをもう一度実行します。"},
 }
 
-// writeCleanup writes the script that takes off a server what KYUU put on it, and returns the command that runs it. The
-// Mac app opens remove.sh in a terminal, which leads there.
-func writeCleanup(cfg *core.Config, t core.TargetConfig, lang string) (dashboard.ServerCleanup, error) {
+// writeCleanup writes the script that takes off a server what KYUU put on it, and returns the command that runs it. first are
+// commands for the server that go before kyuu-target-remove.sh. The Mac app opens remove.sh in a terminal, which leads there.
+func writeCleanup(cfg *core.Config, t core.TargetConfig, first, lang string) (dashboard.ServerCleanup, error) {
 	home, err := filepath.Abs(filepath.Dir(cfg.Storage.VaultPath))
 	if err != nil {
 		return dashboard.ServerCleanup{}, err
@@ -844,15 +950,15 @@ func writeCleanup(cfg *core.Config, t core.TargetConfig, lang string) (dashboard
 	}, t.ID)
 	file := filepath.Join(home, "remove-"+name+".sh")
 	command := "sh " + shellArg(file)
-	if err := os.WriteFile(file, []byte(cleanupScript(t, lang)), 0o700); err != nil {
+	if err := os.WriteFile(file, []byte(cleanupScript(t, first, lang)), 0o700); err != nil {
 		return dashboard.ServerCleanup{}, err
 	}
 	err = os.WriteFile(filepath.Join(home, "remove.sh"), []byte("#!/bin/sh\nexec "+command+"\n"), 0o700)
-	return dashboard.ServerCleanup{Command: command, Script: scripts.TargetRemove}, err
+	return dashboard.ServerCleanup{Command: command, Script: first + scripts.TargetRemove}, err
 }
 
 // cleanupScript logs in to t with the rights of the person, whom KYUU does not know, and runs kyuu-target-remove.sh there.
-func cleanupScript(t core.TargetConfig, lang string) string {
+func cleanupScript(t core.TargetConfig, first, lang string) string {
 	say, ok := cleanupCopy[lang]
 	if !ok {
 		say = cleanupCopy["en"]
@@ -886,7 +992,7 @@ else
     exit 1
 fi
 `, shellArg(fmt.Sprintf(say[0], t.Host)), shellArg(say[1]), shellArg(say[2]), shellArg(say[3]), shellArg(say[4]),
-		cmp.Or(t.SSHPort, 22), shellArg(t.Host), shellArg("sh -c "+shellArg(scripts.TargetRemove)))
+		cmp.Or(t.SSHPort, 22), shellArg(t.Host), shellArg("sh -c "+shellArg(first+scripts.TargetRemove)))
 }
 
 // isSample reports whether cfg is that of kyuu demo. Its servers are files that come with KYUU.

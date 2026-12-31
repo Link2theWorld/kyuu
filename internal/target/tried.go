@@ -3,10 +3,14 @@ package target
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 )
@@ -15,6 +19,7 @@ const (
 	lookTried = "tried"
 	// The script gives up earlier, like that of decoysTimeout.
 	triedTimeout = 40 * time.Second
+	tryTimeout   = 10 * time.Second
 	// triedMaxLines holds the 3000 rows that the script prints at most, and a few lines around them.
 	triedMaxLines = 3100
 )
@@ -45,6 +50,30 @@ func (c *EphemeralSSHCollector) Tried(ctx context.Context, t core.TargetConfig, 
 		return TriedLogins{}, err
 	}
 	return readTried(res)
+}
+
+// TryLogin names an account at the SSH server of t and brings no key and no password. It returns nil when the server heard
+// the name, whatever it said about it.
+func (c *EphemeralSSHCollector) TryLogin(ctx context.Context, t core.TargetConfig, name string) error {
+	host, port, _, err := resolveSSHEndpoint(t)
+	if err != nil {
+		return err
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	callback, known, err := c.resolveHostKeyCallback(t, addr)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, tryTimeout)
+	defer cancel()
+	client, err := c.connectSSH(ctx, addr, tryTimeout, &ssh.ClientConfig{User: name, HostKeyCallback: callback, Timeout: tryTimeout}, known, c.TrustedHostKeyFingerprint != "")
+	if err == nil {
+		return client.Close()
+	}
+	if strings.Contains(err.Error(), "unable to authenticate") {
+		return nil
+	}
+	return err
 }
 
 func readTried(res LookResult) (TriedLogins, error) {

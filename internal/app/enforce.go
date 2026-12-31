@@ -289,7 +289,9 @@ func (r *enforcementRuntime) candidateContext(ctx context.Context) containment.C
 	approved = append(approved, r.cfg.Serve.CanaryCallbackURL, r.cfg.Traps.ProtocolListener.PublicHost)
 	if traps, err := r.store.ListTraps(ctx, "", true); err == nil {
 		for _, t := range traps {
-			approved = append(approved, t.CallbackURL)
+			if t.CallbackURL != "" { // a fake login reports to nobody
+				approved = append(approved, t.CallbackURL)
+			}
 		}
 	}
 	return containment.CandidateContext{

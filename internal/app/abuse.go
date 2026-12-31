@@ -579,7 +579,7 @@ func trapEventToRecord(ev core.TrapTriggerEvent, trap core.IssuedTrap) abuse.Rec
 	switch {
 	case strings.HasPrefix(route, "/"):
 		rec.Method, rec.Target = cmp.Or(method, "-"), route
-	case strings.HasPrefix(route, "postgres:") || strings.HasPrefix(route, "smtp:"):
+	case strings.HasPrefix(route, "postgres:") || strings.HasPrefix(route, "smtp:") || strings.HasPrefix(route, "ssh:"):
 		proto, _, _ := strings.Cut(route, ":")
 		rec.Target = "unauthorized login attempt (" + proto + ")"
 	case method != "" && strings.HasPrefix(sumPath, "/"):
@@ -588,8 +588,10 @@ func trapEventToRecord(ev core.TrapTriggerEvent, trap core.IssuedTrap) abuse.Rec
 	default:
 		rec.Method, rec.Target = cmp.Or(method, "-"), "/<removed>"
 	}
-	switch ev.Kind {
-	case core.TrapEventIntrusion, core.TrapEventExternalValueUsed:
+	switch {
+	case strings.HasPrefix(route, "ssh:"):
+		rec.Attack = core.AttackSSHLogin
+	case ev.Kind == core.TrapEventIntrusion || ev.Kind == core.TrapEventExternalValueUsed:
 		rec.Attack = core.AttackSecrets
 	default:
 		low := strings.ToLower(rec.Target)

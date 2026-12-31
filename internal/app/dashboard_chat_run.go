@@ -410,7 +410,7 @@ func alertHasAccount(rule string) bool {
 	}
 }
 
-var chatDecoys = map[string]string{"dEnv": "settings file with a key", "dDoc": "document", "dWeb": "web address", "dKey": "cloud key"}
+var chatDecoys = map[string]string{"dEnv": "settings file with a key", "dDoc": "document", "dWeb": "web address", "dKey": "cloud key", "dLogin": "fake login"}
 
 // chatTime writes a time the way the person reads it.
 func chatTime(at string) string {
@@ -1299,7 +1299,7 @@ func (r *chatRun) mission(
 		defer func() { _ = r.code.Close(); r.code = nil }()
 	}
 	var lookProv agents.LookProvider
-	if lp := newLookProvider(cfg.Config, cfg.Ledger, V4ProviderOptions{Vault: cfg.Vault, HTTPClient: cfg.Global.HTTPClient}, clock); lp != nil {
+	if lp := newLookProvider(cfg.Config, cfg.Ledger, V4ProviderOptions{Store: cfg.Store, Vault: cfg.Vault, HTTPClient: cfg.Global.HTTPClient}, clock); lp != nil {
 		lookProv = lp
 	}
 	orchestra := agents.OrchestratorConfig{

@@ -470,13 +470,25 @@ func (s *Server) buildHome(ctx context.Context, actor string) (HomeResponse, err
 	if err != nil {
 		return HomeResponse{}, err
 	}
+	logins, err := s.cfg.Store.LoginDecoys(ctx)
+	if err != nil {
+		return HomeResponse{}, err
+	}
+	for i, t := range decoys {
+		if at := slices.IndexFunc(logins, func(l core.LoginDecoy) bool { return l.TrapID == t.ID }); at >= 0 {
+			decoys[i].Location = logins[at].File // only the page says where these are
+		}
+	}
 	used := s.fillDecoyActivity(&out, decoys, events, verified, steps, defense.blockOf, now)
 	if s.cfg.LoginDecoys != nil {
 		placed, err := s.cfg.LoginDecoys(ctx)
 		if err != nil {
 			return HomeResponse{}, err
 		}
-		out.LoginDecoys = append(out.LoginDecoys, placed...)
+		for _, l := range placed {
+			l.Used = used[l.ID]
+			out.LoginDecoys = append(out.LoginDecoys, l)
+		}
 	}
 	var names []string
 	out.Servers, names = homeServers(topo.Graph, out.Alerts)
@@ -1093,6 +1105,9 @@ func (s *Server) fillDecoyActivity(out *HomeResponse, decoys []core.IssuedTrap, 
 					Decoy:   decoyKind(trap.PluginID),
 					File:    escapeUntrustedField(path.Base(strings.ReplaceAll(trap.Location, `\`, "/")), 80),
 					Steps:   steps[id].Steps(ev.TriggeredAt),
+
+					SeenOn:     escapeUntrustedField(ev.Headers[core.LoginSeenOnHeader], 64),
+					FromServer: escapeUntrustedField(ev.Headers[core.LoginFromServerHeader], 64),
 				}
 				x.addBlock(out.Actions, firstNonEmpty(trap.TargetID, host), steps[id].UpdatedAt)
 				if x.Keep = KeepUnknown; blockOf != nil {

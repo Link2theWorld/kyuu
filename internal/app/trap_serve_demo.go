@@ -470,6 +470,11 @@ func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]
 		}
 		targetTraps = active
 	}
+	// Nobody calls KYUU about a fake login of the page.
+	targetTraps = slices.DeleteFunc(targetTraps, func(t core.IssuedTrap) bool { return t.PluginID == traps.PluginIDLogin })
+	if len(targetTraps) == 0 {
+		return nil, errors.New("app: these decoys are tested on the page of " + g.commandLine("serve") + ", with Test")
+	}
 
 	explicitURL := strings.TrimSpace(opts.CallbackURL)
 	var localSrv *httptest.Server
@@ -1094,6 +1099,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 					"plugin_id": alert.Trap.PluginID,
 				},
 			})
+			if !blocksLogin(alert, g.nowUTC()) {
+				return
+			}
 			if enforceRT != nil {
 				enforceWG.Add(1)
 				go func() {
@@ -1110,6 +1118,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 	}
 
+	loginsPlaced := make(chan struct{}, 1)
 	handled := func(core.IntrusionAlert) bool { return false }
 	receiver, err := traps.NewReceiver(traps.ReceiverConfig{
 		Store:         st,
@@ -1355,8 +1364,14 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				upkeeps = keeper
 			}
 			if runtime.GOOS != "windows" { // its ssh cannot share a login
-				desk := &serverDesk{setupDesk: shared, enforcer: checkRT.enforcer}
+				desk := &serverDesk{setupDesk: shared, enforcer: checkRT.enforcer, placed: func() {
+					select {
+					case loginsPlaced <- struct{}{}:
+					default:
+					}
+				}}
 				desk.resume()
+				desk.resumeDecoys(ctx)
 				go desk.watch(ctx)
 				servers = desk
 			}
@@ -1380,6 +1395,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Audits:            consoleAudits,
 			Abuse:             abuseSvc,
 			Servers:           servers,
+			LoginDecoys:       loginDecoys(st, cfg, g.nowUTC),
 			Cloudflare:        cfDesk,
 			Sites:             sites,
 			Trust:             trust,
@@ -1579,6 +1595,15 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	defer stopDecoys()
 	decoys.serve(decoyCtx, &decoyWG, decoyListener, errCh)
 	serveInferenceDecoy(decoyCtx, &decoyWG, inferenceSvc, inferenceLn, errCh)
+	if !isSample(cfg) {
+		logins := &loginWatch{g: g, targets: cfg.Targets, st: st, receiver: receiver, logins: newLoginReader(g, vault), say: writeOut, placed: loginsPlaced, changed: func() {
+			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Decoys changed"})
+		}, renew: func() (loginReader, bool) {
+			vault, err := abuseSvc.key.open(cfg, "", false)
+			return newLoginReader(g, vault), err == nil
+		}}
+		decoyWG.Go(func() { logins.run(decoyCtx) })
+	}
 
 	var dashHTTPSrv *http.Server
 	var activeDashAddr string
