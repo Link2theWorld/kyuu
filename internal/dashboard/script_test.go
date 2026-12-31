@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +70,7 @@ const page = {
 globalThis.CSS = { escape: String };
 globalThis.innerWidth = 800;
 globalThis.matchMedia = () => ({ matches: true });
+globalThis.MutationObserver = class { observe() {} };
 globalThis.document = {
   body: { dataset: { locale: '', open: '', missing: '' } },
   documentElement: { dataset: { theme: 'light' } },
@@ -169,6 +171,19 @@ online = true;
 await refresh();
 assert.ok(!page.top.innerHTML.includes(offline), 'the header still shows the lost connection');
 assert.equal(page.page.innerHTML, 'as the person left it');
+`)
+}
+
+// A reload on the page of the blocks used to leave the whole console empty. A page with broken data still leaves the
+// ways to the other pages.
+func TestConsoleIsNeverEmpty(t *testing.T) {
+	blocks := strings.Replace(blockingPage, "'#protection'", "'#protection/blocked'", 1)
+	runScript(t, "const homes = "+missedHomes(t)+blocks+"home = { ...same, actions: [block('a1')], blocking: blocking({ active: 1 }) };"+openPage+showPage+`
+assert.ok(page.page.innerHTML.includes('198.51.100.7'), page.page.innerHTML);
+for (const error of [console.error, console.warn]) console[error.name] = () => {};
+assert.ok((await show({ ...home, blocking: { ...home.blocking, owners: [null] } }, '#protection/owners')).includes(t('notDrawn')));
+for (const other of ['#overview', '#alerts']) assert.ok(page.side.innerHTML.includes(other), 'no way to ' + other);
+assert.ok(!(await show(same, '#alerts')).includes(t('notDrawn')));
 `)
 }
 

@@ -449,8 +449,8 @@ import { noteCopy } from "./notes.js";
       box.value = "busy";
       box.dispatchEvent(new Event("input", { bubbles: true }));
       get("[data-send]").click();
-      await until(() => !$("tip").hidden, "refusal");
-      check($("tip").textContent === t("chatBusy"), "refusal: " + $("tip").textContent);
+      await until(() => !$("trouble").hidden, "refusal");
+      check(get("#trouble p").textContent === t("chatBusy"), "refusal: " + $("trouble").textContent);
       check(get("#saybox").value === "busy", "the refused message was lost");
 
       // Losing the connection and getting it back changes the header, not the text box.
@@ -493,7 +493,7 @@ import { noteCopy } from "./notes.js";
         check(get("#saybox").value === " and more", "draft after " + name + ": " + get("#saybox").value);
         check(get("#saybox").selectionStart === 4, "caret after " + name + ": " + get("#saybox").selectionStart);
         check(get("#saybox") === typing && document.activeElement === typing, "the text box was replaced after " + name);
-        check($("tip").hidden, "the refusal is still shown after " + name);
+        check($("trouble").hidden, "the refusal is still shown after " + name);
       }
       // A change to the box breaks off an IME, so the sent text leaves when the IME is done.
       const compose = (kind) => typing.dispatchEvent(new CompositionEvent(kind, { bubbles: true }));
@@ -542,10 +542,10 @@ import { noteCopy } from "./notes.js";
         }
         check(lines.size === pending.length, "two codes share a line in " + id);
         check(get("#page").innerText.includes(t("acWaf", { x: "198.51.100.44" })), "rule title in " + id);
-        $("tip").hidden = true;
+        $("trouble").hidden = true;
         get('[data-verb="approve"]').click();
-        await until(() => !$("tip").hidden, "refused approval");
-        check($("tip").textContent === t("xFailed"), "refused approval: " + $("tip").textContent);
+        await until(() => !$("trouble").hidden, "refused approval");
+        check(get("#trouble p").textContent === t("xFailed"), "refused approval: " + $("trouble").textContent);
       }
       sound("pending actions");
     }

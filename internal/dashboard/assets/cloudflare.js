@@ -1,5 +1,5 @@
 // Connecting Cloudflare and drawing zone cards on the Assets page.
-import { fact } from './charts.js';
+import { fact, lead, spoken } from './charts.js';
 import { sameDialog, showDialog } from './dialog.js';
 import { fill } from './i18n.js';
 import { html, put } from './html.js';
@@ -45,11 +45,14 @@ const T = {
   remove: ['移除', 'Remove', '제거', '取り除く'],
   removeAsk: ['移除 Cloudflare', 'Remove Cloudflare', 'Cloudflare 제거', 'Cloudflare を取り除く'],
   removeSub: ['KYUU 不再读取 Cloudflare，并删除保存的令牌。', 'KYUU stops reading Cloudflare and deletes the saved tokens.', 'KYUU가 Cloudflare 읽기를 멈추고 저장된 토큰을 삭제합니다.', 'KYUU は Cloudflare の読み取りをやめ、保存したトークンを削除します。'],
-  stopped24: ['24 小时拦下', 'Stopped in 24h', '24시간 차단', '24 時間の阻止'],
-  stopped7: ['7 天拦下', 'Stopped in 7d', '7일 차단', '7 日間の阻止'],
+  stopped24: ['24 小时拦截和验证', 'Blocked or challenged in 24h', '24시간 차단과 검증', '24 時間のブロックとチャレンジ'],
+  stopped: ['拦截和验证', 'Blocked or challenged', '차단과 검증', 'ブロックとチャレンジ'],
+  hours: ['24 小时', '24 hours', '24시간', '24 時間'],
+  days: ['7 天', '7 days', '7일', '7 日間'],
+  noRecord: ['还没开始记录', 'Not recorded yet', '기록 시작 전', '記録開始前'],
   atLeast: ['至少 {n}', 'At least {n}', '최소 {n}', '{n} 以上'],
-  blocked: ['拦截', 'Blocked', '차단', 'ブロック'],
-  challenged: ['验证', 'Challenged', '검증', 'チャレンジ'],
+  blocked: ['直接拦截', 'Blocked', '차단', 'ブロック'],
+  challenged: ['要求验证', 'Challenged', '검증', 'チャレンジ'],
   logged: ['仅记录', 'Logged only', '기록만', '記録のみ'],
   topCountries: ['主要来源', 'Top countries', '주요 국가', '主な発信元'],
   readAt: ['{time}读取', 'Read {time}', '{time} 읽음', '{time}に取得'],
@@ -63,6 +66,9 @@ const T = {
   tryLeft: ['没撤掉，KYUU 几分钟内会再撤一次', 'Not removed yet. KYUU tries again within minutes', '아직 제거하지 못했습니다. KYUU가 몇 분 안에 다시 시도합니다', 'まだ元に戻せていません。KYUU が数分以内にもう一度試します'],
 };
 const say = (t, key, v) => fill(T[key][t.at], v);
+// The plans of Cloudflare, which it names in English.
+const PLANS = [[/^free\b/i, ['免费版', 'Free', '무료', '無料プラン']], [/^pro\b/i, ['专业版', 'Pro', '프로', 'プロプラン']], [/^business\b/i, ['商业版', 'Business', '비즈니스', 'ビジネスプラン']], [/^enterprise\b/i, ['企业版', 'Enterprise', '엔터프라이즈', 'エンタープライズプラン']]];
+const planName = (t, plan) => PLANS.find(([name]) => name.test(plan))?.[1][t.at] ?? plan;
 
 const PERM_KEY = {
   zone: 'pZone',
@@ -73,27 +79,34 @@ const PERM_KEY = {
   waf: 'pWaf',
 };
 
-const fmtCount = (t, n, capped) => (capped ? say(t, 'atLeast', { n }) : String(n));
+const number = (t, n) => new Intl.NumberFormat(t.lang.tag).format(n);
+const fmtCount = (t, n, capped) => (capped ? say(t, 'atLeast', { n: number(t, n) }) : number(t, n));
 
 export const zoneState = (z) => (z.why ? 'miss' : z.read_at ? 'good' : '');
-const busiest = (z) => ((z.days || []).slice(0, 6).some((n) => n > 0) ? z.days : z.hours || []);
 // A site among the servers.
 export const zoneFacts = (t, z) => (z.why ? html`<span class="muted">${named(t, 'w:', z.why)}</span>` : html`<span class="pips">${icon('protection', 15)}${say(t, 'stopped24')} <b class="num">${fmtCount(t, z.stopped_24h || 0, z.capped_24h)}</b></span>`);
-// One site: what Cloudflare stopped, and from where.
-export function zonePart(t, d, z, { country, when, hourAt, dayAt, head }) {
-  const values = busiest(z);
-  const useDays = values === z.days;
-  const label = useDays ? dayAt : hourAt;
+// One site: what Cloudflare stopped in one span of time, and from where.
+export function zonePart(t, d, z, { ui, country, when, hourAt, dayAt, head }) {
+  const useDays = ui.span === 'days';
+  const [values, label, unit] = useDays ? [z.days || [], dayAt, 864e5] : [z.hours || [], hourAt, 36e5];
+  const sum = useDays ? { n: z.stopped_7d, capped: z.capped_7d, blocked: z.blocked, challenged: z.challenged, logged: z.logged, countries: z.countries } : { n: z.stopped_24h, capped: z.capped_24h, ...z.day };
   const max = Math.max(...values, 1);
+  // A slot that ended before the first record says nothing about attacks.
+  const never = !z.read_at && !z.stopped_7d;
+  const begun = z.since ? Date.parse(z.since) : 0;
+  const unknown = (i) => never || Date.now() - (values.length - 1 - i) * unit < begun;
+  const count = (n) => (never ? '–' : number(t, n || 0));
+  const column = (v, i) => (unknown(i) ? html`<div class="col none" data-tip="${`${label(i)}\n${say(t, 'noRecord')}`}"><i></i></div>` : html`<div class="col" data-tip="${`${label(i)}\n${t('times', { n: number(t, v) })}`}"><i data-h="${(v / max) * 88}"></i></div>`);
+  const span = (id) => html`<button class="seg" data-span="${id}" aria-pressed="${ui.span === id}">${say(t, id)}</button>`;
   const line = z.why ? say(t, 'readFailed', { why: named(t, 'w:', z.why) }) : z.read_at ? say(t, 'readAt', { time: when(z.read_at) }) : t('notChecked');
-  const most = z.countries?.[0]?.n;
-  return html`<div class="facts-grid c12">
-      ${fact({ ic: 'protection', n: fmtCount(t, z.stopped_24h || 0, z.capped_24h), name: say(t, 'stopped24') })}
-      ${fact({ ic: 'block', n: z.blocked || 0, name: say(t, 'blocked') })}${fact({ ic: 'ask', n: z.challenged || 0, name: say(t, 'challenged') })}${fact({ ic: 'list', n: z.logged || 0, name: say(t, 'logged') })}</div>
-    <section class="card ${most ? 'c7' : 'c12'}">${head('intrusions', say(t, useDays ? 'stopped7' : 'stopped24'))}<div class="cols tall">${values.map((v, i) => html`<div class="col" data-tip="${`${label(i)}\n${t('times', { n: v })}`}"><i data-h="${(v / max) * 88}"></i></div>`)}</div>
+  const most = sum.countries?.[0]?.n;
+  return html`${lead('protection', 'Cloudflare', '', html`<div class="segs">${span('hours')}${span('days')}</div>`)}<div class="facts-grid c12">
+      ${fact({ ic: 'protection', n: never ? '–' : fmtCount(t, sum.n || 0, sum.capped), name: say(t, 'stopped') })}
+      ${fact({ ic: 'block', n: count(sum.blocked), name: say(t, 'blocked') })}${fact({ ic: 'ask', n: count(sum.challenged), name: say(t, 'challenged') })}${fact({ ic: 'list', n: count(sum.logged), name: say(t, 'logged') })}</div>
+    <section class="card ${most ? 'c7' : 'c12'}">${head('intrusions', say(t, 'stopped'))}<div class="cols tall" role="img" aria-label="${never ? say(t, 'noRecord') : spoken(t, values, label)}">${values.map(column)}</div>
       ${useDays ? html`<div class="axis days">${values.map((_, i) => html`<span>${dayAt(i)}</span>`)}</div>` : html`<div class="axis"><span>${t('h24')}</span><span>${t('now24')}</span></div>`}</section>
-    ${most ? html`<section class="card c5">${head('globe', say(t, 'topCountries'))}<ul class="rank">${z.countries.map((c) => html`<li><span>${country(c.cc)}</span><b class="num">${c.n}</b><div class="track"><i data-w="${(c.n / most) * 100}"></i></div></li>`)}</ul></section>` : ''}
-    <div class="acts-line c12 zone-foot"><span class="muted">${[z.plan, line].filter(Boolean).join(' · ')}</span>${d.cf_setup ? html`<button class="btn small quiet" data-cloudflare="">${say(t, 'manage')}</button>` : ''}</div>`;
+    ${most ? html`<section class="card c5">${head('globe', say(t, 'topCountries'))}<ul class="rank">${sum.countries.map((c) => html`<li><span>${country(c.cc)}</span><b class="num">${number(t, c.n)}</b><div class="track"><i data-w="${(c.n / most) * 100}"></i></div></li>`)}</ul></section>` : ''}
+    <div class="acts-line c12 zone-foot"><span class="muted">${[planName(t, z.plan), line].filter(Boolean).join(' · ')}</span>${d.cf_setup ? html`<button class="btn small quiet" data-cloudflare="">${say(t, 'manage')}</button>` : ''}</div>`;
 }
 
 // Cloudflare setup dialog in the shared <dialog id="ask">.
@@ -144,14 +157,14 @@ export function createCloudflare(box, { check, send, words }) {
         </section>
         ${trouble()}
         <div><button class="btn">${say(t, 'next')}</button>${quiet('close', t('cancel'))}</div>
-        ${s?.connected ? html`<details open><summary>${say(t, 'connected')} ${s.zones.length}</summary><ul class="rows">${s.zones.map((z) => html`<li class="row"><span class="grow"><b>${z.name}</b><span class="sub">${z.plan || z.id}${s.waf_enabled && s.waf_zone_id === z.id ? ` · ${say(t, 'wafOn')}` : ''}</span></span></li>`)}</ul><div class="cf-rem">${s.waf_enabled ? html`<button type="button" class="btn small quiet" data-act="tryBlock"${trying ? ' disabled' : ''}>${say(t, trying ? 'trying' : 'tryBlock')}</button>` : html`<button type="button" class="btn small quiet" data-act="blockOnly">${say(t, 'setBlock')}</button>`}<button type="button" class="btn small quiet" data-act="askRemove">${say(t, 'remove')}</button></div>${s.waf_enabled ? tryLines() : ''}</details>` : ''}</form>`;
+        ${s?.connected ? html`<details open><summary>${say(t, 'connected')} ${s.zones.length}</summary><ul class="rows">${s.zones.map((z) => html`<li class="row"><span class="grow"><b>${z.name}</b><span class="sub">${planName(t, z.plan) || z.id}${s.waf_enabled && s.waf_zone_id === z.id ? ` · ${say(t, 'wafOn')}` : ''}</span></span></li>`)}</ul><div class="cf-rem">${s.waf_enabled ? html`<button type="button" class="btn small quiet" data-act="tryBlock"${trying ? ' disabled' : ''}>${say(t, trying ? 'trying' : 'tryBlock')}</button>` : html`<button type="button" class="btn small quiet" data-act="blockOnly">${say(t, 'setBlock')}</button>`}<button type="button" class="btn small quiet" data-act="askRemove">${say(t, 'remove')}</button></div>${s.waf_enabled ? tryLines() : ''}</details>` : ''}</form>`;
     },
     zones() {
-      const missText = missing.map((m) => say(t, PERM_KEY[m] || 'pZone')).join(', ');
+      const missText = missing.map((m) => say(t, PERM_KEY[m] || 'pZone')).join(t.at % 3 ? ', ' : '、');
       return html`<form><h2>${say(t, 'zones')}</h2>
         ${missText ? html`<p class="bad" role="status">${say(t, 'missing', { list: missText })}</p>` : ''}
         <section>
-          ${checkedZones.length ? html`<div class="cf-picks">${checkedZones.map((z) => html`<label class="cf-pick"><input type="checkbox" name="zone" value="${z.id}"${selectedIDs.includes(z.id) ? ' checked' : ''}><span><b>${z.name}</b>${z.plan ? html` <small class="muted">${z.plan}</small>` : ''}</span></label>`)}</div>${passFields()}` : html`<p class="muted">${say(t, 'noZones')}</p>`}
+          ${checkedZones.length ? html`<div class="cf-picks">${checkedZones.map((z) => html`<label class="cf-pick"><input type="checkbox" name="zone" value="${z.id}"${selectedIDs.includes(z.id) ? ' checked' : ''}><span><b>${z.name}</b>${z.plan ? html` <small class="muted">${planName(t, z.plan)}</small>` : ''}</span></label>`)}</div>${passFields()}` : html`<p class="muted">${say(t, 'noZones')}</p>`}
         </section>
         ${trouble()}
         <div>${checkedZones.length ? html`<button class="btn">${say(t, 'saveWatch')}</button>${quiet('toBlock', say(t, 'addBlock'))}` : ''}${quiet('backWatch', say(t, 'back'))}${quiet('close', t('cancel'))}</div></form>`;

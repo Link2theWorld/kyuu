@@ -25,7 +25,7 @@ export function createLabels(box, { send, words }) {
   const choice = (id, face, on) => html`<label class="host-pick"><input type="radio" name="provider" value="${id}"${on ? ' checked' : ''}>${face}</label>`;
   const hosts = (x) => html`<fieldset><legend>${say(t, 'provider')}</legend><div class="host-picks">
     ${choice('', html`<i>${icon('assets', 22)}</i><span>${say(t, 'auto')}</span>`, !x.provider_set)}
-    ${PROVIDERS.map((id) => choice(id, html`<i><img src="${logo(id)}" alt=""></i><span>${hostName(t, id)}</span>`, x.provider_set && x.provider === id))}</div></fieldset>`;
+    ${PROVIDERS.map((id) => choice(id, html`<i><img src="${logo(id)}" alt=""></i><span>${hostName(t, id).replace(/([a-z])([A-Z])/g, '$1\u200b$2')}</span>`, x.provider_set && x.provider === id))}</div></fieldset>`;
   function draw(typed, failed) {
     put(box, html`<form><h2>${say(t, 'rename', { id: of.x.id })}</h2>
       <section><label><span>${say(t, 'name')}</span><input name="name" value="${typed}" placeholder="${of.x.id}" maxlength="40" autocomplete="off" spellcheck="false" autofocus></label>${of.kind === 'server' ? hosts(of.x) : ''}</section>

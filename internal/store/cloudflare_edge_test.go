@@ -65,6 +65,16 @@ func TestCloudflareEdgeAggregatesDeduplicateAndPrune(t *testing.T) {
 		t.Fatalf("zones after error = %+v, err=%v", zones, err)
 	}
 
+	// A site without attacks has records as well, from the time that the first reading covers.
+	quiet := CloudflareZoneStatus{ZoneID: "z2", ZoneName: "example.net", Since: now.Add(-23 * time.Hour)}
+	if err := st.RecordCloudflareEdgeBatch(ctx, quiet, nil, false, now); err != nil {
+		t.Fatal(err)
+	}
+	zones, err = st.ListCloudflareZones(ctx)
+	if err != nil || len(zones) != 2 || !zones[0].Since.Equal(quiet.Since.Truncate(time.Hour)) {
+		t.Fatalf("quiet zone = %+v, err=%v", zones, err)
+	}
+
 	// Retention pruning removes aged rows.
 	if _, err := st.PruneRetention(ctx, 90, now.Add(95*24*time.Hour)); err != nil {
 		t.Fatal(err)

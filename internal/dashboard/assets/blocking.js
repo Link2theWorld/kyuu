@@ -1,5 +1,6 @@
 // Blocking: how the rules on the servers compare with the records, what a card says about an action, and the addresses
 // that KYUU does not block by itself.
+import { showDialog } from './dialog.js';
 import { COPY_KEYS, fill, nameOf } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
@@ -256,12 +257,12 @@ export function owners(t, d, head, when) {
 }
 
 /* ---------- Questions ---------- */
-// Asks in the dialog. The answer is the value of the button, or '' when the person leaves.
+// Asks in the dialog. The answer is the value of the button, or '' when the person leaves. A second Enter must not
+// answer a question that the first one asked, so the focus begins at the way out.
 export function ask(box, title, buttons, field = '') {
-  put(box, html`<form method="dialog"><h2>${title}</h2>${field}<div>${buttons.map(([value, label]) => html`<button class="btn${value ? '' : ' quiet'}" value="${value}">${label}</button>`)}</div></form>`);
+  put(box, html`<form method="dialog"><h2>${title}</h2>${field}<div>${buttons.map(([value, label]) => html`<button class="btn${value ? '' : ' quiet'}" value="${value}"${value || field ? '' : ' autofocus'}>${label}</button>`)}</div></form>`);
   box.returnValue = '';
-  box.showModal();
-  return new Promise((done) => { box.onclose = () => done(box.returnValue); });
+  return new Promise((done) => { showDialog(box, () => done(box.returnValue)); });
 }
 // What to send for a change of the list, or nothing.
 export async function askOwner(t, box, address) {

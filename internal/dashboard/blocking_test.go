@@ -421,6 +421,6 @@ assert.deepEqual(sent, [
 globalThis.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: 'no address', code: 'address' }) });
 answer('yes', 'nonsense');
 await press({ owner: '' });
-assert.equal(page.tip.textContent, t('notAddress'));
+assert.ok(page.trouble.innerHTML.includes(t('notAddress')));
 `)
 }
