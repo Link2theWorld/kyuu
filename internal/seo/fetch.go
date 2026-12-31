@@ -19,12 +19,11 @@ import (
 )
 
 const (
-	maxBody     = 2 << 20 // Googlebot reads the first 2 MB of a page
-	maxHops     = 6
-	patience    = 15 * time.Second // for one answer
-	userAgent   = "KYUU-site-check (+https://github.com/Link2theWorld/kyuu)"
-	accept      = "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5"
-	acceptOther = "en;q=0.9,*;q=0.5"
+	maxBody   = 2 << 20 // Googlebot reads the first 2 MB of a page
+	maxHops   = 6
+	patience  = 15 * time.Second // for one answer
+	userAgent = "KYUU-site-check (+https://github.com/Link2theWorld/kyuu)"
+	accept    = "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5"
 )
 
 var (
@@ -199,7 +198,6 @@ func (r *reader) get(ctx context.Context, at *url.URL) (*answer, error) {
 		}
 		req.Header.Set("User-Agent", userAgent)
 		req.Header.Set("Accept", accept)
-		req.Header.Set("Accept-Language", acceptOther)
 		resp, err := r.client.Do(req)
 		if err != nil {
 			return nil, err

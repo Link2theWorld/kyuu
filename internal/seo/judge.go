@@ -164,6 +164,9 @@ func (s *site) judgeAI() {
 // missingPage asks for a page that cannot exist.
 func (s *site) missingPage(ctx context.Context) {
 	a, err := s.r.get(ctx, s.on("/kyuu-check-"+strconv.FormatInt(s.r.now().Unix(), 36)))
+	if late(err) {
+		s.add("missing_page", GroupFind, Unread)
+	}
 	if err != nil || challenged(a) {
 		return
 	}
@@ -173,6 +176,10 @@ func (s *site) missingPage(ctx context.Context) {
 func (s *site) icon(ctx context.Context) {
 	if !s.page.icon {
 		a, err := s.r.get(ctx, s.on("/favicon.ico"))
+		if late(err) {
+			s.add("icon", GroupShare, Unread)
+			return
+		}
 		s.when(err == nil && (a.status == http.StatusNotFound || strings.Contains(a.kind(), "html")), "icon", GroupShare, Later)
 	}
 }
@@ -197,6 +204,9 @@ func (s *site) code(item *Item) string {
 		}
 		return out.String() + "Allow: /"
 	case "canonical", "canonical_away", "canonical_home":
+		if strings.ContainsAny(page, "?…") {
+			return "" // one page can have many such addresses, and the site knows which one counts
+		}
 		return `<link rel="canonical" href="` + attr(page) + `">`
 	case "viewport":
 		return `<meta name="viewport" content="width=device-width, initial-scale=1">`
