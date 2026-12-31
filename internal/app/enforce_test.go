@@ -32,6 +32,7 @@ import (
 type recordingHostChannel struct {
 	mu        sync.Mutex
 	available map[string]bool
+	silent    bool                // no server answers
 	onChange  func(change string) // before a server changes
 	reqs      []string
 	rules     map[string]map[string]containment.EnforceRequest // by server and action
@@ -68,6 +69,9 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 			h.onChange(line)
 		}
 		h.reqs = append(h.reqs, line)
+	}
+	if h.silent {
+		return containment.EnforceReceipt{}, errors.New("ssh: connection timed out")
 	}
 	if h.rules == nil {
 		h.rules = make(map[string]map[string]containment.EnforceRequest)

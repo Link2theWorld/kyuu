@@ -17,8 +17,9 @@ type ServerDesk interface {
 	AllowBlocking(ctx context.Context, req ServerRequest) error
 	// MoveServer gives a server another address. It stays the same server: KYUU expects the identity that it knows.
 	MoveServer(ctx context.Context, req ServerMove) error
-	// RemoveServer forgets a server. What KYUU put on it stays there until the person runs the command of the answer.
-	RemoveServer(ctx context.Context, id, lang string) (ServerCleanup, error)
+	// RemoveServer forgets a server. What KYUU put on it stays there until the person runs the command of the answer. While
+	// KYUU blocks something there it fails with CodeHasBlocks, or with CodeBlocksStay when the server does not answer.
+	RemoveServer(ctx context.Context, req ServerRemoval) (ServerCleanup, error)
 }
 
 // ServerRequest is the form of the page.
@@ -37,6 +38,14 @@ type ServerMove struct {
 	ID   string `json:"id"`
 	Host string `json:"host"`
 	Port int    `json:"port"`
+}
+
+// ServerRemoval names the server that KYUU is to forget.
+type ServerRemoval struct {
+	ID   string `json:"id"`
+	Lang string `json:"lang"`
+	// Anyway removes a server that does not answer. The blocks there stay until they expire.
+	Anyway bool `json:"anyway"`
 }
 
 // ServerCleanup takes off a server what KYUU put on it. The command logs in with the rights of the person.
@@ -111,10 +120,7 @@ func (s *Server) handleAPIServers(w http.ResponseWriter, r *http.Request) {
 		}
 		err = s.cfg.Servers.MoveServer(r.Context(), req)
 	case "/remove":
-		var req struct {
-			ID   string `json:"id"`
-			Lang string `json:"lang"`
-		}
+		var req ServerRemoval
 		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
 			s.writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
@@ -124,7 +130,7 @@ func (s *Server) handleAPIServers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var cleanup ServerCleanup
-		if cleanup, err = s.cfg.Servers.RemoveServer(r.Context(), req.ID, req.Lang); err == nil {
+		if cleanup, err = s.cfg.Servers.RemoveServer(r.Context(), req); err == nil {
 			s.writeJSON(w, http.StatusOK, cleanup)
 			return
 		}

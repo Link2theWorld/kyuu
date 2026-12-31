@@ -490,7 +490,7 @@ type EnforcementUndo struct {
 	// Status is the status of the action once it is gone everywhere: expired, rolled_back or failed.
 	Status EnforcementStatus `json:"status"`
 	Actor  string            `json:"actor"`
-	// Why is expiry, manual, off, failed or one of the reasons above.
+	// Why is expiry, manual, off, removed, failed or one of the reasons above.
 	Why string `json:"why"`
 	// Error stays on the closed record.
 	Error string `json:"error,omitempty"`

@@ -98,6 +98,8 @@ final class Server {
     }
     // The console writes it when somebody connects a server.
     var connect: URL { folder.appendingPathComponent(".kyuu/connect.sh") }
+    // The same for a server that somebody has removed.
+    var cleanup: URL { folder.appendingPathComponent(".kyuu/remove.sh") }
     // The console reads them there, see sites.go.
     var pictures: URL { folder.appendingPathComponent(".kyuu/pictures") }
     var log: URL { folder.appendingPathComponent("kyuu.log") }
@@ -481,9 +483,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         if let shows = Shows(rawValue: text) { return show(shows) }
         let words = text.split(separator: " ").map(String.init)
         if words.first == "pictures", server.shows == .mine { return camera.take(Array(words.dropFirst()), to: server.pictures) }
-        guard text == "terminal", FileManager.default.fileExists(atPath: server.connect.path),
+        guard let script = ["terminal": server.connect, "cleanup": server.cleanup][text], FileManager.default.fileExists(atPath: script.path),
               let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
-        NSWorkspace.shared.open([server.connect], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+        NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
     }
 
     // The source code of a site. The page gets the path in its form, and the person still has to send that.

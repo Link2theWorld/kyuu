@@ -204,6 +204,22 @@ FORCED_OPTS="command=\"${COLLECTOR_DEST}\",no-port-forwarding,no-X11-forwarding,
 AUTH_LINE="${FORCED_OPTS} ${PUBKEY}"
 ENFORCE_AUTH_LINE="command=\"/usr/bin/sudo -n ${ENFORCE_DEST}\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ${ENFORCE_PUBKEY}"
 
+# lock_password USER: no password opens the account, and its SSH key still does. sshd takes a "!" there, which the adduser
+# of Alpine leaves behind, for an account that nobody may use.
+lock_password() {
+    if command -v usermod >/dev/null 2>&1; then
+        usermod -p '*' "$1" >/dev/null 2>&1 || true
+    elif command -v chpasswd >/dev/null 2>&1; then
+        printf '%s:*\n' "$1" | chpasswd -e >/dev/null 2>&1 || true
+    fi
+}
+
+# install_script SRC DEST: Alpine comes without /usr/local/sbin.
+install_script() {
+    [ -d "${2%/*}" ] || install -d -o root -g root -m 0755 "${2%/*}"
+    install -o root -g root -m 0755 "$1" "$2"
+}
+
 # install_package NAME
 install_package() {
     if command -v apt-get >/dev/null 2>&1; then
@@ -217,6 +233,10 @@ install_package() {
     elif command -v zypper >/dev/null 2>&1; then
         zypper --non-interactive install "$1"
     fi
+}
+
+has_firewall() {
+    command -v nft >/dev/null 2>&1 || command -v iptables >/dev/null 2>&1
 }
 
 # install_sudoers TMP DEST: puts a file into /etc/sudoers.d if visudo accepts it.
@@ -264,6 +284,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
         echo "[dry-run] Write root-owned forced-command authorized_keys entry:"
         echo "          ${ENFORCE_AUTH_LINE}"
         command -v flock >/dev/null 2>&1 || echo "[dry-run] Install the package util-linux"
+        has_firewall || echo "[dry-run] Install the package nftables"
         echo "[dry-run] Validate and install ${ENFORCE_SUDOERS_DEST} (0440): ${ENFORCE_DEST} as root, no arguments"
     fi
     exit 0
@@ -286,10 +307,7 @@ if ! id -u "$KYUU_USER" >/dev/null 2>&1; then
     fi
 fi
 
-# Lock password authentication while permitting SSH public-key forced command on Linux
-if command -v usermod >/dev/null 2>&1; then
-    usermod -p '*' "$KYUU_USER" >/dev/null 2>&1 || true
-fi
+lock_password "$KYUU_USER"
 
 KYUU_HOME=$(awk -F: -v u="$KYUU_USER" '$1==u {print $6}' /etc/passwd)
 if [ -z "$KYUU_HOME" ]; then
@@ -299,10 +317,10 @@ fi
 KYUU_GROUP=$(id -gn "$KYUU_USER")
 
 # 2. Install collector script owned by root:root (0755) so kyuu-ro cannot modify it
-install -o root -g root -m 0755 "$COLLECTOR_SRC" "$COLLECTOR_DEST"
+install_script "$COLLECTOR_SRC" "$COLLECTOR_DEST"
 LOOK_RULE=""
 if [ -f "$LOOK_SRC" ]; then
-    install -o root -g root -m 0755 "$LOOK_SRC" "$LOOK_DEST"
+    install_script "$LOOK_SRC" "$LOOK_DEST"
     # The script has a fixed list of looks and checks its argument itself.
     LOOK_RULE="${KYUU_USER} ALL=(root) NOPASSWD: ${LOOK_DEST}"
 else
@@ -408,9 +426,7 @@ if [ "$ENFORCE" -eq 1 ]; then
             exit 1
         fi
     fi
-    if command -v usermod >/dev/null 2>&1; then
-        usermod -p '*' "$ENFORCE_USER" >/dev/null 2>&1 || true
-    fi
+    lock_password "$ENFORCE_USER"
     ENFORCE_HOME=$(awk -F: -v u="$ENFORCE_USER" '$1==u {print $6}' /etc/passwd)
     if [ -z "$ENFORCE_HOME" ]; then
         echo "error: unable to resolve home directory for ${ENFORCE_USER}" >&2
@@ -423,7 +439,13 @@ if [ "$ENFORCE" -eq 1 ]; then
         command -v flock >/dev/null 2>&1 ||
             echo "warning: the command flock is missing. KYUU cannot block anything on this host without it." >&2
     fi
-    install -o root -g root -m 0755 "$ENFORCE_SRC" "$ENFORCE_DEST"
+    if ! has_firewall; then
+        echo "Installing nftables: KYUU blocks with it, and this host has no iptables either."
+        install_package nftables || true
+        has_firewall ||
+            echo "warning: neither nft nor iptables is there. KYUU cannot block anything on this host." >&2
+    fi
+    install_script "$ENFORCE_SRC" "$ENFORCE_DEST"
 
     # Root-owned so the write identity cannot change its own forced command.
     ENFORCE_SSH_DIR="${ENFORCE_HOME}/.ssh"
