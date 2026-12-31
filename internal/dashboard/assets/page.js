@@ -1,6 +1,6 @@
 // What the pages of the console share: language, theme, data and the parts of a fix.
 import { COPY_KEYS, LANGS, nameOf } from './i18n.js';
-import { noteCopy } from './notes.js';
+import { noteParts } from './notes.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
 
@@ -116,12 +116,17 @@ export const command = (t, id, text, heading, notes) =>
   html`<div class="cmd">${heading ? html`<h3>${heading}</h3>` : ''}${notes}<pre class="mono">${text}</pre><button type="button" data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>`;
 // Software of these servers that nobody looked up. The command sends the list of it away.
 export const lookUp = (t, d, servers) => (servers.some((s) => s.sync) ? html`<p class="muted">${t('lookUp')}</p>${command(t, 'sync', d.commands.sync)}` : '');
-// The parts of a fix in the order they are used, up to its undo.
-export function plan(t, a, title = t('fix')) {
-  const lines = (notes) => (notes || []).map((n) => html`<p>${noteCopy(n, t.at)}</p>`);
-  const box = (part, heading, notes) => (a[part]?.length ? command(t, `${a.id} ${part}`, a[part].join('\n'), heading, lines(notes)) : '');
-  const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${lines(a[part])}</div>` : '');
-  return [say('before', t('fixFirst')), box('cmd', title, a.tried), box('confirm', t('confirm')), say('after', t('fixAfter')), box('again', t('checkAgain'))];
+// The parts of a fix in the order they are used, up to its undo. checks is whether the page can have KYUU audit.
+export function plan(t, a, title = t('fix'), checks = false) {
+  const line = (n, id) => {
+    const [text, run, rest] = noteParts(n, t.at, checks);
+    return html`<p>${text}</p>${run ? command(t, id, run) : ''}${rest ? html`<p>${rest}</p>` : ''}`;
+  };
+  const lines = (part) => (a[part] || []).map((n, i) => line(n, `${a.id} ${part} ${i}`));
+  const box = (part, heading, notes) => (a[part]?.length ? command(t, `${a.id} ${part}`, a[part].join('\n'), heading, notes) : '');
+  const say = (part, heading) => (a[part]?.length ? html`<div class="note"><h3>${heading}</h3>${lines(part)}</div>` : '');
+  // Without a command there is nothing to begin, and what comes first is all there is to do.
+  return [say('before', t(a.cmd?.length ? 'fixFirst' : 'toDo')), box('cmd', title, lines('tried')), box('confirm', t('confirm')), say('after', t('fixAfter')), box('again', t('checkAgain'))];
 }
 // Folded: who copies one command after the other must not take the fix back.
 export const undo = (t, a) => (a.undo?.length ? html`<details data-fold="${a.id}"><summary>${t('undo')}</summary>${command(t, `${a.id} undo`, a.undo.join('\n'))}</details>` : '');

@@ -200,6 +200,8 @@ func failureCode(text string) string {
 		return CodeOldScript
 	case strings.Contains(text, "pf does not read the rules of KYUU"):
 		return CodePF
+	case strings.Contains(text, "neither nft nor iptables"):
+		return CodeNoTool
 	case strings.Contains(text, "the journal of sshd"):
 		return "journal"
 	case strings.Contains(text, "ss shows no connections"):

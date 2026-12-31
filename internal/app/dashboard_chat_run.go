@@ -24,6 +24,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/target"
 	"github.com/Link2theWorld/kyuu/internal/toolbridge"
 	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 const (
@@ -65,6 +66,7 @@ type chatRun struct {
 	level    llm.Level         // of the work
 	engine   string            // the key of the picks
 	judged   bool              // the question is whether something is safe
+	undone   bool              // a person undid or refused what KYUU would do, so it does not ask again
 }
 
 /* ---------- Writing to the conversation ---------- */
@@ -262,7 +264,11 @@ func (r *chatRun) start(ctx context.Context, topic string) (err error) {
 		err = r.alert(ctx, home, id)
 	case "":
 	default:
-		r.say(copyText("lHelp"), "")
+		key := "lHelp"
+		if r.ai == nil {
+			key = "lHelpNoAI"
+		}
+		r.say(copyText(key), "")
 	}
 	if answer != "" {
 		r.tell(answer, "")
@@ -357,6 +363,7 @@ var (
 	intrusionWords = regexp.MustCompile(`(?i)入侵|被黑|黑客|攻击|intru|hack|breach|br(?:oke|oken|eak)[ -]?in|attack|compromis|침입|해킹|공격|侵入|ハッキング|攻撃`)
 	fixWords       = regexp.MustCompile(`(?i)修|处理|解决|搞定|\bfix|repair|resolve|handle|고치|고칠|고쳐|수정|처리|해결|直し|直せ|対応|対処`)
 	checkWords     = regexp.MustCompile(`(?i)检查|扫描|体检|巡检|查一下|看一下|看看|check|scan|audit|inspect|점검|검사|스캔|확인|点検|確認|チェック|スキャン|調べ`)
+	safeWords      = regexp.MustCompile(`(?i)安全|有问题吗|有没有问题|\bsafe|secur|\bok\b|안전|문제|大丈夫|問題`)
 	findingIDText  = regexp.MustCompile(`\b[0-9a-f]{8}\b`)
 )
 
@@ -381,6 +388,8 @@ func guessTopic(text string, home dashboard.HomeResponse, about string) string {
 		return dashboard.ChatTopicFix
 	case checkWords.MatchString(text), len(guessRoles(text)) > 0:
 		return dashboard.ChatTopicCheck
+	case safeWords.MatchString(text): // the worst that is known, or that nothing is
+		return dashboard.ChatTopicTop
 	default:
 		return "help"
 	}
@@ -902,6 +911,8 @@ func (r *chatRun) respond(ctx context.Context, home dashboard.HomeResponse, atta
 		r.say(copyText("lActed", "host", strings.Join(hosts, ", ")), "intrusions")
 	case !home.Blocking.Enabled || home.Blocking.Mode == string(containment.ModeObserve):
 		r.say(copyText("lNoAct"), "intrusions")
+	case r.undone:
+		r.say(copyText("lUndone"), "intrusions")
 	default:
 		r.say(copyText("lByHand"), "intrusions")
 	}
@@ -955,7 +966,7 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 		if evidence != nil && evidence.captured.Load() && evidence.sealed.Load() {
 			return copyText("uSealed")
 		}
-		return copyText("uNoSeal")
+		return evidence.none()
 	}
 	report, err := r.mission(ctx, agents.MissionRequest{
 		InitialMode:   agents.ModeEmergencyIR,
@@ -1042,41 +1053,41 @@ func (r *chatRun) fix(ctx context.Context, home dashboard.HomeResponse) error {
 	if err != nil {
 		return err
 	}
-	manual := make([]dashboard.HomeAlert, 0, maxManualFixes)
-	fixes := 0
+	var manual, others []dashboard.HomeAlert // others have no command, and the page says what to do instead
 	for _, a := range home.Alerts {
-		if len(a.Commands) == 0 {
-			continue
-		}
-		fixes++
-		if len(manual) < maxManualFixes {
+		if len(a.Commands) > 0 {
 			manual = append(manual, a)
+		} else {
+			others = append(others, a)
 		}
 	}
-	if len(actions) > 0 {
+	switch fixes := len(manual); {
+	case len(actions) > 0:
 		r.report("response", copyText("uActs", "n", strconv.Itoa(len(actions))))
-	} else {
+	case fixes > 0:
 		r.report("response", copyText("uPlan", "n", strconv.Itoa(fixes)))
+	default:
+		r.agent("response", dashboard.ChatAgentDone, "")
 	}
 	pending, active := countActions(actions)
+	rest := "lManual"
 	switch {
 	case pending > 0:
 		r.say(copyText("lAsk"), "")
 	case active > 0:
 		r.say(copyText("lBlocked"), "protection")
 	default:
-		r.say(copyText("lNothing"), "")
+		rest = "lNothing"
 	}
 	r.showActions(actions)
-	if len(manual) > 0 {
-		r.say(copyText("lManual"), "")
-		for i, a := range manual {
-			link := ""
-			if i == len(manual)-1 {
-				link = "alerts"
-			}
-			r.sayAlert(a, link)
+	r.say(copyText(rest), "")
+	manual = append(manual, others...)
+	for i, a := range manual[:min(len(manual), maxManualFixes)] {
+		link := ""
+		if i == min(len(manual), maxManualFixes)-1 {
+			link = "alerts"
 		}
+		r.sayAlert(a, link)
 	}
 	r.sayMissed(home)
 	r.explain(ctx, r.reload(ctx, home))
@@ -1121,8 +1132,10 @@ func (r *chatRun) alert(ctx context.Context, home dashboard.HomeResponse, id str
 			r.say(copyText("lBlocked"), "protection")
 		}
 		r.showActions(actions)
+	} else if len(a.Commands) > 0 {
+		r.report("response", copyText("uPlan", "n", "1"))
 	} else {
-		r.report("response", copyText("uPlan", "n", strconv.Itoa(min(1, len(a.Commands)))))
+		r.agent("response", dashboard.ChatAgentDone, "")
 	}
 	if len(a.Commands) > 0 {
 		r.post(dashboard.ChatMessage{Kind: dashboard.ChatKindLead, Text: copyText("lFix", "host", a.Host), Alert: a.ID})
@@ -1173,6 +1186,8 @@ func (r *chatRun) enforce(ctx context.Context, cands []containment.Candidate) ([
 		switch rec := recs[0]; {
 		case rec.Status == core.EnforcementPending, rec.Open(), fresh[rec.ID]:
 			out = append(out, rec)
+		case rec.Status == core.EnforcementRolledBack, rec.Status == core.EnforcementRejected:
+			r.undone = true
 		}
 	}
 	return out, nil
@@ -1394,13 +1409,24 @@ type chatForensics struct {
 	*V4ForensicsProvider
 	captured, sealed, partly atomic.Bool
 	found                    atomic.Int32
+	why                      atomic.Value // why nothing was read, as a name of wording.MissReason
+}
+
+// none says that there is no evidence, and why.
+func (p *chatForensics) none() *dashboard.ChatText {
+	if p != nil {
+		if why, ok := p.why.Load().(string); ok && why != "other" {
+			return copyText("uNoSealWhy", "code", why)
+		}
+	}
+	return copyText("uNoSeal")
 }
 
 // traces says what the evidence shows when nobody had reported an intrusion.
 func (p *chatForensics) traces() *dashboard.ChatText {
 	switch {
 	case p == nil || !p.captured.Load():
-		return copyText("uNoSeal")
+		return p.none()
 	case p.found.Load() > 0:
 		return copyText("uTraces", "n", strconv.Itoa(int(p.found.Load())))
 	case p.partly.Load():
@@ -1420,11 +1446,13 @@ func (p *chatForensics) AnalyzeSnapshot(ctx context.Context, snap agents.Forensi
 
 func (p *chatForensics) CaptureSnapshot(ctx context.Context, spec agents.TargetSpec) (agents.ForensicSnapshotSummary, error) {
 	snap, err := p.V4ForensicsProvider.CaptureSnapshot(ctx, spec)
-	if err == nil {
-		p.captured.Store(true)
-		p.partly.Store(len(snap.Unread) > 0)
+	if err != nil {
+		p.why.Store(wording.MissReason(err.Error()))
+		return snap, err
 	}
-	return snap, err
+	p.captured.Store(true)
+	p.partly.Store(len(snap.Unread) > 0)
+	return snap, nil
 }
 
 func (p *chatForensics) SealEvidenceBundle(ctx context.Context, req agents.SealBundleRequest) (agents.ForensicBundleSummary, error) {

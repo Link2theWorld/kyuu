@@ -615,6 +615,8 @@ summary { width: fit-content; padding: 8px 0; font-size: 13px; font-weight: 600;
 .note { padding: 14px 16px; border-radius: var(--r-block); background: var(--block); }
 .note h3 { margin-bottom: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .note p { white-space: pre-line; overflow-wrap: anywhere; }
+.note .cmd { margin: 8px 0; background: var(--card); }
+.note .cmd:last-child { margin-bottom: 0; }
 .facts a, .more-link { font-weight: 600; color: var(--accent); }
 .more-link { display: inline-flex; align-items: center; gap: 4px; min-height: 32px; margin-top: 10px; }
 .more-link[href="/levels"] { display: none; }

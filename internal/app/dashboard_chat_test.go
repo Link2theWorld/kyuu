@@ -321,7 +321,7 @@ func TestDashboardChatSaysWhatItCannotKnow(t *testing.T) {
 		},
 		"check stopped with an alert": {
 			home: dashboard.HomeResponse{Audit: dashboard.AuditFailed, Alerts: []dashboard.HomeAlert{alert}},
-			top:  words{"lTop", "lFailed"}, intrusion: words{"lFailed"}, plan: words{"lNothing", "lFailed"},
+			top:  words{"lTop", "lFailed"}, intrusion: words{"lFailed"}, plan: words{"lNothing", "lTop", "lFailed"},
 		},
 		"nothing read": {
 			home: dashboard.HomeResponse{Servers: []dashboard.HomeServer{missed}},
@@ -333,7 +333,7 @@ func TestDashboardChatSaysWhatItCannotKnow(t *testing.T) {
 		},
 		"one server missed, one alert": {
 			home: dashboard.HomeResponse{Checked: 1, Servers: []dashboard.HomeServer{read, missed}, Alerts: []dashboard.HomeAlert{alert}},
-			top:  words{"lTop", "uMissed"}, intrusion: words{"lNoIntr", "uMissed"}, check: words{"lFound", "uMissed"}, plan: words{"lNothing", "uMissed"},
+			top:  words{"lTop", "uMissed"}, intrusion: words{"lNoIntr", "uMissed"}, check: words{"lFound", "uMissed"}, plan: words{"lNothing", "lTop", "uMissed"},
 		},
 		"another source missed": {
 			home: dashboard.HomeResponse{Checked: 1, Servers: []dashboard.HomeServer{read}, Missed: []dashboard.HomeMiss{source}},
@@ -393,6 +393,10 @@ func TestDashboardChatIntrusionWaitsForApproval(t *testing.T) {
 		t.Errorf("approval sent %v, want one block", e.host.reqs)
 	}
 	wantSaid(t, e.ask(t, "现在呢", topic), "lActed")
+	if _, err := e.enf.enforcer.Rollback(context.Background(), ch.Actions[0], "tester", "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	wantSaid(t, e.ask(t, "再处理一下", topic), "lUndone")
 }
 
 func TestDashboardChatReportsUnavailableBlocking(t *testing.T) {
@@ -410,7 +414,7 @@ func TestDashboardChatFixTopAndAlert(t *testing.T) {
 	short := e.alert.ShortID()
 
 	ch := e.ask(t, "能修的先修", dashboard.ChatTopicFix)
-	wantSaid(t, ch, "uPlan", "lNothing", "lManual")
+	wantSaid(t, ch, "uPlan", "lNothing", "lTop")
 	if last := ch.Messages[len(ch.Messages)-1]; last.Alert != short || last.Link != "alerts" {
 		t.Errorf("last message = %+v, want the alert with its commands", last)
 	}

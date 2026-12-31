@@ -243,7 +243,7 @@ func (c *dashboardConsoleController) ApproveEnforcement(ctx context.Context, id,
 	rec, err := c.cfg.EnforceRT.enforcer.Approve(ctx, id, actor, "web")
 	if errors.Is(err, containment.ErrEnforcementNoChannel) {
 		windows := func() map[string]bool { return c.cfg.EnforceRT.windowsTargets(ctx) }
-		return rec, &dashboard.CodedError{Code: c.missingChannel(rec, windows), Err: err}
+		return rec, &dashboard.CodedError{Code: c.missingChannel(ctx, rec, windows), Err: err}
 	}
 	return rec, codedEnforcementError(err)
 }
@@ -303,7 +303,7 @@ func (c *dashboardConsoleController) approvalBlocker(ctx context.Context, mode c
 		if c.cfg.EnforceRT == nil || c.cfg.EnforceRT.enforcer == nil {
 			return dashboard.CodeNoRuntime
 		}
-		if code := c.missingChannel(rec, windows); code != "" {
+		if code := c.missingChannel(ctx, rec, windows); code != "" {
 			return code
 		}
 		if mode != containment.ModeAuto && mode != containment.ModeApproveOnly {
@@ -323,7 +323,7 @@ func (c *dashboardConsoleController) approvalBlocker(ctx context.Context, mode c
 }
 
 // missingChannel names the channel that rec needs and that is not set up, or returns "".
-func (c *dashboardConsoleController) missingChannel(rec core.EnforcementRecord, windows func() map[string]bool) string {
+func (c *dashboardConsoleController) missingChannel(ctx context.Context, rec core.EnforcementRecord, windows func() map[string]bool) string {
 	rt := c.cfg.EnforceRT
 	if rec.Kind == string(containment.ActionWAFRule) {
 		local := containment.LocalWAFRule(rec)
@@ -339,10 +339,13 @@ func (c *dashboardConsoleController) missingChannel(rec core.EnforcementRecord, 
 	if err != nil {
 		return ""
 	}
-	return missingChannelOf(rt, cand, windows)
+	return missingChannelOf(ctx, rt, cand, windows)
 }
 
-func missingChannelOf(rt *enforcementRuntime, cand containment.Candidate, windows func() map[string]bool) string {
+func missingChannelOf(ctx context.Context, rt *enforcementRuntime, cand containment.Candidate, windows func() map[string]bool) string {
+	if rt.enforcer.HostOnly(cand) && rt.enforcer.NoFirewall(ctx, cand.TargetID) {
+		return dashboard.CodeNoTool
+	}
 	if rt.enforcer.HasChannel(cand) {
 		return ""
 	}
@@ -373,6 +376,7 @@ func codedEnforcementError(err error) error {
 		{containment.ErrEnforcementRefused, dashboard.CodeRefused},
 		{containment.ErrEnforceScriptOld, dashboard.CodeOldScript},
 		{containment.ErrPFNotInUse, dashboard.CodePF},
+		{containment.ErrNoFirewall, dashboard.CodeNoTool},
 		{containment.ErrWAFRuleRefused, dashboard.CodeRefused},
 		{containment.ErrWAFRuleRequeued, dashboard.CodeRuleChanged},
 		{containment.ErrWAFRuleUnconfirmed, dashboard.CodeUnconfirmed},

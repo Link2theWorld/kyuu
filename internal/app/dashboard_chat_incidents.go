@@ -100,11 +100,14 @@ func (c *dashboardChat) incidentChatsLocked(incidents []dashboard.HomeIncident) 
 	return of
 }
 
-// attackText says what x is. The address of another server of the owner got into nothing: from there somebody tried the fake
-// login that lay on x.Host.
+// attackText says what x is. Who tries the fake login that lay on x.Host got into nothing with it, whether that comes from
+// outside or from another server of the owner.
 func attackText(key string, x dashboard.HomeIntrusion, more ...string) *dashboard.ChatText {
 	if x.FromServer != "" {
 		return copyText(key+"Own", append(more, "host", x.Host, "on", x.SeenOn, "from", x.FromServer)...)
+	}
+	if x.SeenOn != "" {
+		return copyText(key+"Login", append(more, "ip", x.IP, "host", x.Host, "on", x.SeenOn)...)
 	}
 	return copyText(key, append(more, "ip", x.IP, "host", x.Host)...)
 }

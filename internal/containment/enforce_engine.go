@@ -361,6 +361,9 @@ func (e *Enforcer) edgeEnabled() bool { return e.cfg.Edge != nil && e.cfg.Edge.E
 // HasChannel reports whether a channel can carry out c now.
 func (e *Enforcer) HasChannel(c Candidate) bool { return len(e.legs(c)) > 0 }
 
+// HostOnly reports whether nothing but the firewall of its server can carry out c.
+func (e *Enforcer) HostOnly(c Candidate) bool { return slices.Equal(e.legs(c), []string{LegHost}) }
+
 func plannedStatus(mode Mode, d Decision, hasLegs bool) core.EnforcementStatus {
 	if d.Verdict == VerdictDeny {
 		return core.EnforcementRefused

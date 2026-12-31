@@ -388,7 +388,7 @@ import { plain } from "./stage.js";
 // Runs inside app.js, so it can see the module's own state.
 const browserChecks = `
 import { LANGS } from "./i18n.js";
-import { noteCopy } from "./notes.js";
+import { noteParts } from "./notes.js";
 (async () => {` + browserTools + `
   const sound = (where) => {
     drawn(where);
@@ -445,12 +445,15 @@ import { noteCopy } from "./notes.js";
       get('[data-urgency="soon"]').click();
       for (const a of d.alerts) {
         await open("alerts/" + a.id);
-        const parts = [a.cmd, a.confirm, a.undo].filter((x) => x?.length).map((x) => x.join("\n"));
-        check(all("#page .more .cmd pre").map((x) => x.textContent).join() === parts.join(), "commands of " + a.id);
+        const parts = (notes) => (notes || []).map((n) => noteParts(n, t.at, d.interactive && !!d.audits));
+        const [before, after] = [parts(a.before), parts(a.after)];
+        const run = (list) => list.map((x) => x[1]).filter(Boolean);
+        const commands = [...run(before), a.cmd?.join("\n"), a.confirm?.join("\n"), ...run(after), a.again?.join("\n"), a.undo?.join("\n")].filter(Boolean);
+        check(all("#page .more .cmd pre").map((x) => x.textContent).join() === commands.join(), "commands of " + a.id);
         const said = all("#page .more .note p").map((x) => x.textContent);
-        const notes = [...(a.before || []), ...(a.after || [])];
-        check(said.length === notes.length + (a.ai ? 1 : 0), "sentences of " + a.id);
-        for (const n of notes) check(said.includes(noteCopy(n, t.at)), "sentence " + n.code);
+        const sentences = [...before, ...after].flatMap((x) => [x[0], x[2]]).filter(Boolean);
+        check(said.length === sentences.length + (a.ai ? 1 : 0), "sentences of " + a.id);
+        for (const x of sentences) check(said.includes(x), "sentence " + x);
         check(!all("#page .more .note p").some((x) => x.children.length), "a sentence is markup");
         check(!a.rule.startsWith("live.") || copy(a).title !== a.raw, "no copy for " + a.rule);
       }

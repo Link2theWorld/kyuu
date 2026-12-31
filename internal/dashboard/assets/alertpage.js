@@ -5,7 +5,7 @@ import { fill, nameOf } from './i18n.js';
 import { icon } from './icons.js';
 import { ignoreButton } from './ignore.js';
 import { asksWhose, claims, whose } from './keys.js';
-import { MANY, findBox, groups, matches, nameList, plan, undo } from './page.js';
+import { MANY, auditButton, canAudit, findBox, groups, matches, nameList, plan, undo } from './page.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
@@ -38,10 +38,10 @@ export function alertRow({ t, copy }, { u, alerts }) {
 }
 
 /* ---------- One ---------- */
-const ladder = (t, a) => html`<ol class="ladder">${plan(t, a).filter(Boolean).map((x) => html`<li>${x}</li>`)}</ol>${undo(t, a)}`;
+const ladder = (t, d, a) => html`<ol class="ladder">${plan(t, a, d.servers.some((s) => s.id === a.host) ? t('fixOn', { host: a.host }) : t('fix'), canAudit(d)).filter(Boolean).map((x) => html`<li>${x}</li>`)}</ol>${undo(t, a)}`;
 const about = (t, a) => html`${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}<div class="facts"><span>${t('rawName')} <b>${a.raw}</b></span><span>${t('number')} <b class="mono">${a.id}</b></span>${a.ticket ? html`<a href="${a.ticket}" target="_blank" rel="noreferrer">${t('ticket')}</a>` : ''}</div>`;
-// KYUU does it when asked. The person can do it by hand, and that is all there is on a page that may change nothing.
-const byHand = ({ t, d }, x) => html`<details class="more" data-fold="by hand ${x.id}"${d.interactive ? '' : ' open'}><summary>${t('byHand')}</summary>${ladder(t, x)}${about(t, x)}</details>`;
+// An AI does it when asked. Without one, or on a page that may change nothing, the person does it by hand.
+const byHand = ({ t, d, withAI }, x, again = '') => html`<details class="more" data-fold="by hand ${x.id}"${d.interactive && withAI() ? '' : ' open'}><summary>${t('byHand')}</summary>${ladder(t, d, x)}${again}${about(t, x)}</details>`;
 function one(k, { u, alerts }) {
   const { t, d, ui, copy } = k;
   const [a] = alerts;
@@ -49,8 +49,9 @@ function one(k, { u, alerts }) {
   const place = (x) => (d.servers.some((s) => s.id === x.host) ? html`<a class="chip" href="#assets/${encodeURIComponent(x.host)}">${icon('assets', 15)}${nameOf(x.host)}</a>` : html`<span class="chip">${icon('assets', 15)}${nameOf(x.host)}</span>`);
   const each = (x) => html`<div class="acts-line at">${place(x)}<span class="go-end acts-line">${k.handOff(x.id)}${ignoreButton(t, d, [x.id])}${claims(t, x)}</span></div>${byHand(k, x)}`;
   const ids = alerts.map((x) => x.id);
+  const again = canAudit(d) ? html`<div class="acts-line">${auditButton(t, d, 'btn small quiet')}</div>` : ''; // after the fix
   return html`<div class="grid"><section class="card c12 case ${u}">${badge(sign(a), u, 40)}<div><span class="pill ${u}">${t(u)}</span><h2>${copy(a).action}</h2>${alerts.length === 1 ? html`<div class="chips">${place(a)}</div>` : ''}</div>${alerts.length === 1 ? html`<div class="acts-line at">${k.handOff(a.id, t('askAI'), '')}${ignoreButton(t, d, ids)}${claims(t, a)}</div>` : html`<div class="acts-line at">${ignoreButton(t, d, ids, true)}</div>`}</section>
-    ${alerts.length === 1 ? html`<section class="card c12">${byHand(k, a)}</section>`
+    ${alerts.length === 1 ? html`<section class="card c12">${byHand(k, a, again)}</section>`
     : alerts.length > FEW ? html`<section class="card c12"><ul class="rows many">${alerts.map((x) => html`<li>${each(x)}</li>`)}</ul></section>`
       : alerts.map((x) => html`<section class="card c12">${each(x)}</section>`)}</div>`;
 }

@@ -78,6 +78,7 @@ type EnforcementActionView struct {
 	Ended  string `json:"ended,omitempty"` // why it is over, as in core.EnforcementRecord
 	// HeldUntil is set on a request whose source is blocked until then, while it waits for a person.
 	HeldUntil string `json:"held_until,omitempty"`
+	Hours     int    `json:"hours,omitempty"` // for how long a request blocks once it is approved
 	Hold      bool   `json:"hold,omitempty"`  // the action is that short block
 	Decoy     bool   `json:"decoy,omitempty"` // the source sees the decoy site in place of the website
 	// PageRule is what a rule about one page does to its visitors.
@@ -456,6 +457,10 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 	if rec.Status == core.EnforcementPending && rec.HeldUntil != nil && s.now().Before(*rec.HeldUntil) {
 		held = timeOrNone(*rec.HeldUntil)
 	}
+	hours := 0
+	if rec.Status == core.EnforcementPending {
+		hours = int(rec.RuleTTL / time.Hour)
+	}
 	listed, count, sources := rec.Listed(), 0, []string(nil)
 	if rec.Kind == "block_sources" {
 		count, sources = len(listed), listed[:min(len(listed), maxShownSources)]
@@ -490,6 +495,7 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		Auto:          rec.Auto,
 		Ended:         cleanSafeProse(rec.Ended),
 		HeldUntil:     held,
+		Hours:         hours,
 		Hold:          rec.Hold != "",
 		Decoy:         rec.ToDecoy(),
 		PageRule:      page,

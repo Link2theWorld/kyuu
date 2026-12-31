@@ -721,6 +721,12 @@ func CannotUndo(ck core.ServerCheck) (noAnswer, noFirewall bool) {
 	return noAnswer, !noAnswer && strings.HasSuffix(ck.Error, ErrNoFirewall.Error())
 }
 
+// NoFirewall reports whether the server answered the last look at its firewall and has no tool to change it with.
+func (e *Enforcer) NoFirewall(ctx context.Context, server string) bool {
+	_, bare := CannotUndo(e.lastCheck(ctx, server))
+	return bare
+}
+
 // Leave ends the open actions on a server that KYUU is about to forget. A server that answers is cleared first. On one that
 // does not, or has no firewall tool, the rules stay until they expire, and the records say so. The error names what KYUU
 // can still reach and could not undo: the server is not to be forgotten then.

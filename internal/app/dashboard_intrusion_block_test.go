@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 )
@@ -32,6 +33,15 @@ func TestBlockingAnIntrusionWaitsForAYes(t *testing.T) {
 	}
 	if x = e.home(t).Intrusions[0]; !x.Steps[1] {
 		t.Errorf("the block is in effect, and the step is open: %+v", x)
+	}
+
+	// Where the server has no firewall tool, the page says so before anybody presses the button.
+	bare := newChatTestEnv(t, core.EnforcementModeApproveOnly, nil)
+	if err := bare.st.SetEnforcementState(ctx, "check:"+chatTestHost, `{"tried": "2026-07-01T00:00:00Z", "error": "kyuu-enforce refused list: `+containment.ErrNoFirewall.Error()+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	if x := bare.home(t).Intrusions[0]; x.NoBlock != dashboard.CodeNoTool {
+		t.Errorf("no firewall tool: no_block = %q", x.NoBlock)
 	}
 
 	mine := newChatTestEnv(t, core.EnforcementModeAuto, nil)

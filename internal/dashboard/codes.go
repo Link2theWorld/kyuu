@@ -23,6 +23,7 @@ const (
 	CodeUnconfirmed     = "unconfirmed" // the outcome of a write is not known yet
 	CodeOldScript       = "old_script"  // the server has the kyuu-enforce.sh of an earlier KYUU
 	CodePF              = "pf"          // pf on this Mac does not read the rules of KYUU
+	CodeNoTool          = "no_tool"     // the server has neither nft nor iptables
 	CodeNotAddress      = "address"     // what was entered is no address
 	CodeBusy            = "busy"        // the chat is still running
 	CodeNotServer       = "server"      // what was entered is not the address of a server

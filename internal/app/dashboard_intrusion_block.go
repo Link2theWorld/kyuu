@@ -35,7 +35,7 @@ func (c *dashboardConsoleController) addressBlocker(ctx context.Context, mode co
 		case rt == nil || rt.enforcer == nil:
 			out.Code = dashboard.CodeNoRuntime
 		default:
-			out.Code = missingChannelOf(rt, cand, func() map[string]bool { return facts().NoHostFirewall })
+			out.Code = missingChannelOf(ctx, rt, cand, func() map[string]bool { return facts().NoHostFirewall })
 			if out.Code == "" && mode != containment.ModeAuto && mode != containment.ModeApproveOnly {
 				out.Code = dashboard.CodePaused
 			}
@@ -90,6 +90,12 @@ func (c *dashboardChat) BlockIntrusion(ctx context.Context, id, actor string) er
 	if len(alerts) == 0 {
 		return fmt.Errorf("%w: unknown intrusion", dashboard.ErrChatNotFound)
 	}
+	verified, err := c.cfg.Store.VerifiedTrapEvents(ctx)
+	if err != nil {
+		return err
+	}
+	// The store leaves this out, and the request would call the address unverified.
+	alerts[0].Event.SourceVerified = verified[alerts[0].Event.ID]
 	cand, ok := containment.CandidateFromIntrusion(alerts[0], rt.candidateContext(ctx)) // the latest use
 	if !ok {
 		return &dashboard.CodedError{Code: dashboard.CodeNoChannel, Err: errors.New("nothing can block this address")}

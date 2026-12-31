@@ -452,5 +452,19 @@ const NOTES = {
 
 export const NOTE_CODES = Object.keys(NOTES);
 
-// Returns the sentence for a note of an alert. i is the language column.
-export const noteCopy = (n, i) => (NOTES[n.code] ? NOTES[n.code][i].replace(/\{(\w+)\}/g, (_, k) => n.args?.[k] ?? '') : n.text);
+// Where the page has a button for a check, the sentences name that in place of the command. By language, in this order.
+const CHECK = [
+  [[/再?运行(一次)? kyuu audit/g, '再体检一次'], [/kyuu audit ?/g, '体检']],
+  [[/\bRun kyuu audit( again)?/g, 'Check again'], [/\brun kyuu audit( again)?|\bkyuu audit again/g, 'check again'], [/(\. )?kyuu audit/g, (_, begins) => (begins ? '. The check' : 'the check')]],
+  [[/kyuu audit[을를] (다시 )?실행/g, '다시 점검'], [/kyuu audit에/g, '점검 결과에'], [/kyuu audit/g, '점검']],
+  [[/ ?(もう一度 )?kyuu audit を(もう一度|再)?実行/g, 'もう一度点検'], [/ ?kyuu audit に/g, '点検結果に'], [/ ?kyuu audit /g, '点検']],
+];
+const filled = (text, n) => text.replace(/\{(\w+)\}/g, (_, k) => n.args?.[k] ?? '');
+// Returns what a note of an alert says: a sentence, and a command with what comes after it where it names one. i is the
+// language column, and checks is whether the page can have KYUU audit.
+export function noteParts(n, i, checks = false) {
+  if (!NOTES[n.code]) return [n.text];
+  const text = checks ? CHECK[i].reduce((all, [from, to]) => all.replace(from, to), NOTES[n.code][i]) : NOTES[n.code][i];
+  const [, before, name, after] = /^(.*?)\s*\{(command|login)\}[.。]?\s*(.*)$/s.exec(text) || [];
+  return n.args?.[name] ? [filled(before, n), n.args[name], filled(after, n)] : [filled(text, n)];
+}

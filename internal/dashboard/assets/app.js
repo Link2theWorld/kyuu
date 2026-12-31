@@ -275,7 +275,9 @@ const head = (ic, title, to, extra = '') =>
 
 const menu = (id, ...rest) => choices(ui.menu === id, id, ...rest);
 
-const handOff = (what, label = t('askAI'), cls = ' small') =>
+// Without an AI, KYUU still does what its own rules can.
+const withAI = () => d.engine !== 'rules';
+const handOff = (what, label = t(withAI() ? 'askAI' : 'askKYUU'), cls = ' small') =>
   (d.interactive ? html`<button class="btn${cls}" data-hand="${what}">${icon('chat', cls ? 18 : 20)}${label}</button>` : '');
 const more = (n, page) => (n > 0 ? html`<a class="more-link" href="#${page}">${t('more', { n })}${icon('chev', 16)}</a>` : '');
 
@@ -284,7 +286,7 @@ const chat = createChat({
   offers: () => offers(t, d, engineName),
   menus: () => html`${modeMenu()}${engineMenu()}${modelMenu()}`,
   dialog: () => $('ask'),
-  plan: (a, title) => html`${plan(t, a, title)}${undo(t, a)}`,
+  plan: (a) => html`${plan(t, a, d.servers.some((s) => s.id === a.host) ? t('fixOn', { host: a.host }) : a.host, canAudit(d))}${undo(t, a)}`,
   again: () => auditButton(t, d, 'btn small') || command(t, 'audit', d.commands.audit),
   onChange: () => {
     morph(() => {
@@ -392,7 +394,8 @@ function hero() {
   if (ui.offline) return html`<section class="card hero c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('noConnection')}</h2></div><p>${t('dataFrom', { time: new Intl.DateTimeFormat(t.lang.tag, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(d.generated_at)) })}</p></div></section>`;
   if (urgent) {
     const c = countBy(rows);
-    const go = d.interactive ? handOff('fix', t('askAI'), '') : html`<a class="btn" href="#alerts">${t('seeAlerts')}</a>`;
+    // The rules of KYUU can fix few alerts. Without an AI the way is to what the person has to do.
+    const go = d.interactive && withAI() ? handOff('fix', t('askAI'), '') : html`<a class="btn" href="#alerts${rows.length === 1 ? `/${rows[0].alerts[0].id}` : ''}">${t('seeAlerts')}</a>`;
     return html`<section class="card hero risk c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('heroRisk', { n: urgent })}</h2></div>${facts()}</div>
       <div>${split(c)}</div><div class="hero-foot">${splitLegend(c)}${go}</div></section>`;
   }
@@ -462,7 +465,7 @@ function gapLine(names) {
 // What the pages share. They are drawn from it, each in its own file.
 const kit = {
   get t() { return t; }, get d() { return d; }, ui, urgencies: URGENCY, reason,
-  country, when, hourAt, dayAt, copy, alertById, service, num, countBy, rowsNow, weaknesses, head, more, handOff, noAlerts, gapLine,
+  country, when, hourAt, dayAt, copy, alertById, service, num, countBy, rowsNow, weaknesses, head, more, handOff, withAI, noAlerts, gapLine,
   verdict, areasRead, many, hours, days, probeLegend, sources, route, decoy, blind, calm, serverState, sortedServers, missName,
   alertRow: (r) => alertRow(kit, r),
   engineName: (id) => engineName(id),

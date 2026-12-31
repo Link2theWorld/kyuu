@@ -11,7 +11,7 @@ const ICON = { surface: 'globe', identity: 'person', deception: 'file', forensic
 const STATUS = { idle: ['sIdle', ''], work: ['sWork', 'work'], done: ['sDone', 'good'], ask: ['sAsk', 'soon'], fail: ['sFail', 'soon'], todo: ['waits', 'intr'] };
 const GROUPS = ['incident', 'fix', 'check', 'talk'];
 // What the server adds to the conversation of an incident by itself.
-const NEWS = ['iFirst', 'iFirstOwn', 'iJoined', 'iJoinedOwn', 'iJoinedMany', 'iAgain', 'iAgainOwn'];
+const NEWS = ['iFirst', 'iFirstOwn', 'iFirstLogin', 'iJoined', 'iJoinedOwn', 'iJoinedLogin', 'iJoinedMany', 'iAgain', 'iAgainOwn', 'iAgainLogin'];
 const QUESTIONS = { q1: 'check', q2: 'top', q3: 'intrusion', q4: 'fix' };
 const LINK = { alerts: 'seeAlerts', assets: 'seeFix', intrusions: 'steps', protection: 'protection' };
 const ACT = {
@@ -216,7 +216,8 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const x = a.kind === 'restrict_service_port' || a.kind === 'rate_limit_port' ? port || a.subject : a.subject;
     if (a.decoy) return t('acDecoy', { x });
     if (a.kind === 'waf_rule' && !x) return t('acWafAny');
-    return key ? t(key, { host: a.target_id, x, n: a.count }) : a.subject || a.kind;
+    const on = [a.target_id !== 'edge' && nameOf(a.target_id), (a.target_id === 'edge' || a.channel?.includes('edge')) && 'Cloudflare'].filter(Boolean).join(' + ');
+    return key ? t(key, { host: a.target_id, x, on, n: a.count }) : a.subject || a.kind;
   }
   const verb = (a, v, label, cls) => html`<button class="${cls}" data-verb="${v}" data-id="${a.id}">${t(label)}</button>`;
   // One enforcement action, always in its latest state.
@@ -225,7 +226,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
     const title = actionTitle(a);
     if (a.status === 'pending') {
       const why = because(t, a);
-      const undo = a.approve_blocked ? reason(a.approve_blocked, a) : a.reason !== 'irreversible' && !a.page_rule && t('canUndo'); // a page rule says it above
+      const undo = a.approve_blocked ? reason(a.approve_blocked, a) : a.reason !== 'irreversible' && !a.page_rule && (a.hours ? t('forHours', { n: a.hours }) : t('canUndo')); // a page rule says it above
       return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${title}</b>${why ? html`<span>${why}</span>` : ''}${a.held_until ? html`<p>${held(t, a, when)}</p>` : ''}${cost(t, a).map((x) => html`<p>${x}</p>`)}${addresses(t, a)}${undo ? html`<p>${undo}</p>` : ''}${a.can_deny ? html`<div>${a.can_approve ? verb(a, 'approve', 'approve', 'btn') : ''}${verb(a, 'deny', 'reject', 'btn quiet')}</div>` : ''}</div>`;
     }
     if (a.status === 'active' || a.status === 'applying') {
@@ -241,7 +242,7 @@ export function createChat({ api, icon, mark, copy, alertById, plan, again, when
   const dot = { work: 'work', ask: 'soon', fail: 'soon', done: 'good', todo: 'intr' };
   const fix = (id) => {
     const a = alertById(id);
-    return a ? plan(a, a.host) : '';
+    return a ? plan(a) : '';
   };
 
   // A tool the team wants to run, or the one quiet line it leaves after the answer.
