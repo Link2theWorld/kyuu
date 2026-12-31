@@ -1191,11 +1191,12 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 	}
 	hasSources := hasAuditSources(cfg)
+	var keeper *upkeeper
 	audits := &serveAudits{ctx: auditCtx, now: g.nowUTC, done: make(chan error, 1), run: func(ctx context.Context) error {
 		if !hasSources {
 			return nil
 		}
-		report, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, Quiet: true})
+		report, err := RunAuditWithConfig(ctx, g, keeper.config(cfg), AuditOptions{OnlyNew: true, Quiet: true})
 		if err != nil && report == nil && ctx.Err() == nil {
 			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
 			err = errors.Join(err, recordStoppedAudit(ctx, st, disp, g.nowUTC(), err))
@@ -1205,7 +1206,6 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		return err
 	}}
 	var locked atomic.Bool // the terminal asks for the passphrase of a vault
-	var keeper *upkeeper
 	if !opts.Once && !isSample(cfg) {
 		keeper = &upkeeper{g: g, cfg: cfg, st: st, audits: audits, choice: cfg.Upkeep, wake: make(chan struct{}, 1), say: writeOut, tell: func(ctx context.Context, n core.UpkeepNotice) error {
 			if len(reg.Notifiers()) == 0 {

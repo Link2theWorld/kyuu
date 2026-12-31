@@ -27,7 +27,19 @@ const T = {
   look: ['现在查', 'Look now', '지금 확인', '今すぐ確認'],
 
   flaws: ['每天比对一次已知漏洞', 'Compare with known flaws every day', '매일 알려진 취약점과 비교', '毎日、既知の脆弱性と照合'],
-  flawsCost: ['服务器的系统版本、软件名和版本，还有你自己代码里用到的软件包名，会发给 osv.dev。查到的漏洞编号会发给 first.org。', 'The system version, and the names and versions of the software on your servers go to osv.dev, with the names of the packages that your own code uses. The numbers of the flaws found go to first.org.', '서버의 시스템 버전, 소프트웨어 이름과 버전, 내 코드가 쓰는 패키지 이름이 osv.dev로 전송됩니다. 찾은 취약점 번호는 first.org로 전송됩니다.', 'サーバーのシステムのバージョン、ソフトウェアの名前とバージョン、自分のコードが使うパッケージの名前が osv.dev に送られます。見つかった脆弱性の番号は first.org に送られます。'],
+  flawsCost: ['服务器的系统版本、软件名和版本，还有你自己代码里用到的软件包名，会发给 osv.dev。查到的漏洞编号会发给 osv.dev 和 first.org。', 'The system version, and the names and versions of the software on your servers go to osv.dev, with the names of the packages that your own code uses. The numbers of the flaws found go to osv.dev and first.org.', '서버의 시스템 버전, 소프트웨어 이름과 버전, 내 코드가 쓰는 패키지 이름이 osv.dev로 전송됩니다. 찾은 취약점 번호는 osv.dev와 first.org로 전송됩니다.', 'サーバーのシステムのバージョン、ソフトウェアの名前とバージョン、自分のコードが使うパッケージの名前が osv.dev に送られます。見つかった脆弱性の番号は osv.dev と first.org に送られます。'],
+  flawsOn: ['比对已知漏洞', 'Compare with known flaws', '알려진 취약점과 비교', '既知の脆弱性と照合'],
+  everyTime: ['每比对一次就发一遍。', 'This happens with every comparison.', '비교할 때마다 전송됩니다.', '照合のたびに送られます。'],
+  exposed: ['外面连得到的软件', 'Software that strangers reach', '외부에서 접속할 수 있는 소프트웨어', '外部から届くソフトウェア'],
+  exposedSub: ['开着的端口、网站，还有系统内核。', 'Behind open ports and websites, and the kernel.', '열린 포트와 웹사이트 뒤의 소프트웨어, 그리고 커널입니다.', '開いているポートやサイトの裏側と、カーネルです。'],
+  rest: ['其余软件', 'Other software', '나머지 소프트웨어', 'その他のソフトウェア'],
+  restSub: ['只在服务器里面用，外面连不到。', 'Only used inside the server.', '서버 안에서만 쓰입니다.', 'サーバーの中だけで使われます。'],
+  unfixed: ['没补丁的大漏洞也提醒', 'Big flaws without an update, too', '업데이트가 없는 큰 취약점도 알림', '修正版のない重大な脆弱性も通知'],
+  unfixedSub: ['评分 9 以上、外面打得到的才提醒。补丁出来前只能先挡着，出来后会再提醒一次。', 'Only flaws rated 9 or more that others can reach. Until the update is out, you can only shield the server. You hear again when it is.', '평점 9 이상이고 외부에서 닿을 수 있는 것만 알립니다. 업데이트가 나오기 전에는 막아 두는 방법뿐이며, 나오면 다시 알립니다.', '評価 9 以上で外部から届くものだけを通知します。修正版が出るまでは防ぐことしかできません。出たらもう一度通知します。'],
+  lastTime: ['上次比对：{time}', 'Last compared {time}', '마지막 비교: {time}', '前回の照合: {time}'],
+  e60: ['每小时', 'Hourly', '매시간', '1 時間ごと'],
+  e360: ['每 6 小时', 'Every 6 hours', '6시간마다', '6 時間ごと'],
+  e1440: ['每天', 'Daily', '매일', '毎日'],
   comparing: ['正在比对', 'Comparing', '비교 중', '照合中'],
   compared: ['比对过了', 'Compared', '비교 완료', '照合済み'],
   compareFailed: ['上次没连上 osv.dev', 'osv.dev did not answer the last time', '지난번에 osv.dev에 연결하지 못했습니다', '前回は osv.dev に接続できませんでした'],
@@ -114,7 +126,7 @@ const STATE = {
     : u.compare === null ? ['', say(t, 'unset')]
       : !u.compare ? ['', say(t, 'off')]
         : u.compare_failed ? ['soon', say(t, 'compareFailed')]
-          : u.compared_at ? ['good', say(t, 'compared'), when(u.compared_at)] : ['', say(t, 'on')]),
+          : u.exposed_at ? ['good', say(t, 'compared'), when(u.exposed_at)] : ['', say(t, 'on')]),
   backup: ({ t, when }, u) => (u.backup_at ? ['good', say(t, 'lastBackup'), when(u.backup_at)] : ['', say(t, 'noBackup')]),
   alive: ({ t }, u) => (u.pause?.why === 'crashed' ? ['soon', say(t, 'p:crashed', { long: long(t, u.pause) })]
     : u.ping_failed ? ['soon', say(t, 'pingFailed')]
@@ -126,8 +138,10 @@ const spot = (k, part) => {
   const [tone, text, at] = STATE[part](k, k.d.upkeep);
   return html`<a class="spot" href="#settings/${part}"><span class="spot-top">${badge(SIGNS[part], tone)}${icon('chev', 18, 2, 'chev')}</span><b>${say(k.t, part)}</b><span class="muted">${[text, at].filter(Boolean).join(' · ')}</span></a>`;
 };
-// On and off. what is the data-upkeep of the button, up to its value.
-const toggle = (k, what, on) => html`<div class="segs">${[['1', true, 'on'], ['0', false, 'off']].map(([v, is, name]) => html`<button class="seg" data-upkeep="${what}:${v}" aria-pressed="${on === is}"${k.d.upkeep.here ? '' : ' disabled'}>${say(k.t, name)}</button>`)}</div>`;
+// One of several values. what is the data-upkeep of the buttons, up to their value.
+const pick = (k, what, now, values) => html`<div class="segs">${values.map(([v, is, name]) => html`<button class="seg" data-upkeep="${what}:${v}" aria-pressed="${now === is}"${k.d.upkeep.here ? '' : ' disabled'}>${say(k.t, name)}</button>`)}</div>`;
+const toggle = (k, what, on) => pick(k, what, on, [['1', true, 'on'], ['0', false, 'off']]);
+const pace = (k, what, now) => pick(k, what, now, [60, 360, 1440].map((n) => [n, n, `e${n}`]));
 const shellToggle = (k, what) => html`<div class="segs">${['on', 'off'].map((v) => html`<button class="seg" data-shell="${what}-${v}" aria-pressed="${shell()[what] === v}">${say(k.t, v)}</button>`)}</div>`;
 const line = (ic, title, sub, right, tone = '') => html`<section class="card c12 setting">${badge(ic, tone)}<div><h2>${title}</h2>${sub}</div>${right}</section>`;
 const muted = (text) => (text ? html`<p class="muted">${text}</p>` : '');
@@ -144,9 +158,13 @@ const DRAW = {
   },
   compare(k) {
     const { t, d: { upkeep: u } } = k;
-    const [tone, text, at] = STATE.compare(k, u);
-    const now = u.compare ? line('box', text, muted(at), u.comparing ? icon('again', 24, 2, 'turn') : act(k, 'compare', say(t, 'compareNow'), 'btn small quiet'), tone) : '';
-    return html`${now}${line('again', say(t, 'flaws'), muted(say(t, 'flawsCost')), toggle(k, 'compared', u.compare))}`;
+    const last = (at) => muted(at && say(t, 'lastTime', { time: k.when(at) }));
+    const [tone, text] = STATE.compare(k, u);
+    const now = u.compare ? line('box', text, '', u.comparing ? icon('again', 24, 2, 'turn') : act(k, 'compare', say(t, 'compareNow'), 'btn small quiet'), tone) : '';
+    const paces = u.compare ? html`${line('globe', say(t, 'exposed'), html`${muted(say(t, 'exposedSub'))}${last(u.exposed_at)}`, pace(k, 'exposed_every', u.exposed_every))}
+      ${line('lock', say(t, 'rest'), html`${muted(say(t, 'restSub'))}${last(u.compared_at)}`, pace(k, 'compare_every', u.compare_every))}
+      ${line('alerts', say(t, 'unfixed'), muted(say(t, 'unfixedSub')), toggle(k, 'unfixed', u.unfixed))}` : '';
+    return html`${now}${paces}${line('again', say(t, 'flawsOn'), html`${muted(say(t, 'flawsCost'))}${muted(say(t, 'everyTime'))}`, toggle(k, 'compared', u.compare))}`;
   },
   backup(k) {
     const { t, d: { upkeep: u } } = k;
@@ -317,6 +335,9 @@ export function createSettings(box, { send, words }) {
   const NOW = {
     releases: (v) => post('choose', { releases: v === '1' }),
     compared: (v) => post('choose', { compare: v === '1' }),
+    exposed_every: (v) => post('choose', { exposed_every: Number(v) }),
+    compare_every: (v) => post('choose', { compare_every: Number(v) }),
+    unfixed: (v) => post('choose', { unfixed: v === '1' }),
     look: () => post('release', {}),
     compare: () => post('compare', {}),
     unping: () => post('ping', { url: '' }),

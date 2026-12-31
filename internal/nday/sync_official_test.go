@@ -17,7 +17,7 @@ import (
 const testOSVRecord = `{
   "id": "GHSA-test-0001",
   "aliases": ["CVE-2099-0001"],
-  "modified": "2026-11-01T00:00:00Z",
+  "modified": "2026-11-01T00:00:00.123456789Z",
   "summary": "Gateway key disclosure",
   "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
   "affected": [{
@@ -54,7 +54,7 @@ func newFeedServer(t *testing.T) (*httptest.Server, *int32) {
 		for _, q := range body.Queries {
 			switch {
 			case q.Package.Name == "litellm" && q.PageToken == "":
-				out.Results = append(out.Results, res{Vulns: []map[string]string{{"id": "GHSA-test-0001"}}, NextPageToken: "p2"})
+				out.Results = append(out.Results, res{Vulns: []map[string]string{{"id": "GHSA-test-0001", "modified": "2026-11-01T00:00:00.123456Z"}}, NextPageToken: "p2"})
 			case q.Package.Name == "litellm" && q.PageToken == "p2":
 				out.Results = append(out.Results, res{Vulns: []map[string]string{{"id": "GHSA-test-0002"}}})
 			case q.Package.Name == "openssh":
@@ -164,6 +164,9 @@ func TestSyncOfficialWritesOverlaysIntoSyncDir(t *testing.T) {
 	rep2, err := db.SyncOfficial(context.Background(), opts)
 	if err != nil || !rep2.KEVNotModified || atomic.LoadInt32(kev304) != 1 {
 		t.Fatalf("second sync err=%v report=%+v 304s=%d", err, rep2, atomic.LoadInt32(kev304))
+	}
+	if rep.OSVNew != 1 || rep2.OSVNew != 0 || rep2.OSVRecords != 1 {
+		t.Fatalf("a record that did not change was fetched again: %+v, then %+v", rep, rep2)
 	}
 	if !db.IsKEV("CVE-2099-0001") {
 		t.Fatal("KEV entry lost after a 304 revalidation")

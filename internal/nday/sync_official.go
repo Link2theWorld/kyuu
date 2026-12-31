@@ -52,8 +52,37 @@ type PackageRef struct {
 
 // Inventory returns the packages that facts describe, in the names under which their advisories are published.
 func Inventory(facts []core.Fact) []PackageRef {
+	return inventory(facts, func(*program) bool { return true }, func(core.Fact) bool { return true })
+}
+
+// Exposed returns those of the Inventory that strangers reach: the programs behind an open port or a tunnel, the libraries
+// that these have loaded, the kernels below them, and web shops.
+func Exposed(facts []core.Fact) []PackageRef {
+	eval := core.NewEvalContext(facts, nil, time.Time{})
+	reached := func(at core.Reachability) bool {
+		return at.IsPublic() || slices.Contains(at.Sources, "cloudflare_tunnel")
+	}
+	open := map[string]bool{}
+	for _, f := range eval.FactsOfKind(collectors.FactHostSocket) {
+		open[f.TargetID] = open[f.TargetID] || reached(ClassifySocketReachability(f.TargetID, f, eval))
+	}
+	return inventory(facts, func(p *program) bool {
+		if p.kernel != nil {
+			return open[p.targetID]
+		}
+		_, at, _ := p.mostExposed(p.packages, eval)
+		return reached(at)
+	}, func(f core.Fact) bool {
+		return strVal(f.Data["program"]) != "" && reached(ClassifyDependencyReachability(f.TargetID, f, eval))
+	})
+}
+
+func inventory(facts []core.Fact, wanted func(*program) bool, wantedDependency func(core.Fact) bool) []PackageRef {
 	var out []PackageRef
 	for _, p := range installedPrograms(core.NewEvalContext(facts, nil, time.Time{})) {
+		if !wanted(p) {
+			continue
+		}
 		for _, pkg := range p.packages {
 			source := PackageRef{Ecosystem: pkg.Ecosystem, Name: pkg.Source, Version: cmp.Or(pkg.SourceVersion, pkg.Version), Kernel: p.kernel != nil}
 			if source.Name != "" {
@@ -65,7 +94,7 @@ func Inventory(facts []core.Fact) []PackageRef {
 		}
 	}
 	for _, f := range facts {
-		if version := strVal(f.Data["version"]); f.Kind == collectors.FactRepoDependency && version != "" {
+		if version := strVal(f.Data["version"]); f.Kind == collectors.FactRepoDependency && version != "" && wantedDependency(f) {
 			name := strVal(f.Data["package"])
 			out = append(out, PackageRef{Ecosystem: strVal(f.Data["ecosystem"]), Name: cmp.Or(composerPrograms[name], name), Version: version})
 		}
@@ -94,7 +123,11 @@ type OfficialSyncOptions struct {
 	EPSSAPI    string
 	// Packages are queried against OSV. Callers add inventory packages only on explicit user opt-in.
 	Packages []PackageRef
-	Now      func() time.Time
+	// Part says that Packages are some of those of an earlier sync. The other ones keep what that sync found.
+	Part bool
+	// Unfixed also follows the worst holes that have no update yet, see core.UpkeepConfig.ReportUnfixed.
+	Unfixed bool
+	Now     func() time.Time
 }
 
 // SyncReport summarizes one SyncOfficial run.
@@ -103,12 +136,14 @@ type SyncReport struct {
 	OSVPackages     int
 	OSVUnknown      []string // systems that OSV has no advisories for
 	OSVRecords      int
+	OSVNew          int // of OSVRecords, those that are new or changed
 	OSVWithdrawn    int
 	KEVEntries      int
 	KEVNotModified  bool
 	KEVReleased     string
 	EPSSScores      int
 	EPSSScoreDate   string
+	KernelScores    int // holes, most of them in kernels, that got a score, or another one
 	FeedErrors      map[string]string
 	TotalVulns      int
 	TotalKEV        int
@@ -143,6 +178,14 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 		errs = append(errs, fmt.Errorf("%s: %w", feed, err))
 	}
 
+	// A part leaves the rest of what KYUU has.
+	counted := func(feed string, n int) int {
+		if opts.Part {
+			return max(n, meta.Entries[feed].Count)
+		}
+		return n
+	}
+
 	// 1. CISA KEV (conditional GET against the stored validators).
 	kevURL := firstNonBlank(opts.KEVURL, DefaultKEVURL)
 	if n, released, notModified, etag, lastMod, err := syncKEV(ctx, client, kevURL, meta.Entries["kev"], outDir); err != nil {
@@ -161,18 +204,25 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 	// 2. OSV advisories for the requested packages.
 	pkgs := dedupePackages(opts.Packages)
 	rep.OSVPackages = len(pkgs)
+	osvAPI := strings.TrimRight(firstNonBlank(opts.OSVAPI, DefaultOSVAPI), "/")
+	osvPath, atHand := filepath.Join(outDir, "osv_sync.json"), map[string]string{}
+	var got osvAnswer
+	var changed []osvVulnerability
 	if len(pkgs) > 0 {
-		osvAPI := strings.TrimRight(firstNonBlank(opts.OSVAPI, DefaultOSVAPI), "/")
-		osvPath := filepath.Join(outDir, "osv_sync.json")
-		got, err := fetchOSV(ctx, client, osvAPI, pkgs, syncedOSV(osvPath))
+		atHand = syncedOSV(osvPath)
+		var err error
+		got, err = fetchOSV(ctx, client, osvAPI, pkgs, atHand)
 		if err != nil {
 			fail("osv", err)
+		} else {
+			more, _ := fetchRecords(ctx, client, osvAPI, db.outOfDate(pkgs, got.named))
+			got.add(more, atHand)
 		}
 		rep.OSVUnknown = got.unknown
 		entry := syncFeedMeta{SyncedAt: now().UTC().Format(time.RFC3339), Source: osvAPI, Systems: map[string]bool{}}
 		maps.Copy(entry.Systems, meta.Entries["osv"].Systems)
 		for _, p := range pkgs {
-			if err == nil && p.Version != "" { // KYUU asks for those without a version on its own account
+			if err == nil && p.Version != "" && !opts.Part { // KYUU asks for those without a version on its own account
 				entry.Systems[p.Ecosystem] = !slices.Contains(got.unknown, p.Ecosystem)
 			}
 		}
@@ -180,8 +230,9 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 			if mErr := mergeOSVSync(osvPath, got.records, got.withdrawn, now()); mErr != nil {
 				fail("osv", mErr)
 			} else {
-				rep.OSVRecords, rep.OSVWithdrawn, entry.Count = n, len(got.withdrawn), n
+				rep.OSVRecords, rep.OSVNew, rep.OSVWithdrawn, entry.Count = n, len(got.records)+got.gone, len(got.withdrawn), counted("osv", n)
 				meta.Entries["osv"] = entry
+				changed = got.records
 			}
 		} else if err == nil {
 			meta.Entries["osv"] = entry
@@ -189,16 +240,58 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 	}
 
 	// Reload so EPSS covers every CVE now known (seed + synced OSV).
-	db.mu.Lock()
-	reloadErr := db.reloadFromDiskLocked()
-	db.mu.Unlock()
-	if reloadErr != nil {
-		return rep, reloadErr
+	reload := func() error {
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		return db.reloadFromDiskLocked()
+	}
+	if err := reload(); err != nil {
+		return rep, err
 	}
 
-	// 3. FIRST EPSS for known CVEs only (public CVE IDs, nothing from the local inventory).
+	// 3. How bad the holes in kernels are.
+	var follow []string
+	if opts.Unfixed {
+		for id := range got.tracked {
+			follow = append(follow, followed(id, now()))
+		}
+	}
+	if n, total, err := syncScores(ctx, client, osvAPI, filepath.Join(outDir, "cve_sync.json"), db.unscored(now(), follow, opts.Unfixed), now()); total > 0 || err != nil {
+		if err != nil {
+			fail("cve", err)
+		}
+		if rep.KernelScores = n; total > 0 {
+			meta.Entries["cve"] = syncFeedMeta{SyncedAt: now().UTC().Format(time.RFC3339), Source: osvAPI, Count: total}
+		}
+	}
+
+	// 4. The worst of the holes that no kernel has an update for. A kernel has hundreds, and most need no record.
+	if opts.Unfixed && len(got.tracked) > 0 {
+		if err := reload(); err != nil {
+			return rep, err
+		}
+		ids := slices.DeleteFunc(db.worstInKernels(got.tracked, now()), func(id string) bool { return toMicro(got.tracked[id]) == toMicro(atHand[id]) })
+		records, fetchErrs := fetchRecords(ctx, client, osvAPI, ids)
+		if err := errors.Join(fetchErrs...); err != nil {
+			fail("osv", err)
+		}
+		var worst osvAnswer
+		if worst.add(records, atHand); len(worst.records)+len(worst.withdrawn) > 0 {
+			if err := mergeOSVSync(osvPath, worst.records, worst.withdrawn, now()); err != nil {
+				fail("osv", err)
+			}
+			rep.OSVNew += len(worst.records) + worst.gone
+			changed = append(changed, worst.records...)
+		}
+	}
+
+	// 5. FIRST EPSS for known CVEs only (public CVE IDs, nothing from the local inventory). It changes once a day.
 	epssAPI := firstNonBlank(opts.EPSSAPI, DefaultEPSSAPI)
-	if cves := db.knownCVEs(); len(cves) > 0 {
+	cves := db.knownCVEs()
+	if opts.Part {
+		cves = cvesOf(changed)
+	}
+	if len(cves) > 0 {
 		scores, scoreDate, err := fetchEPSS(ctx, client, epssAPI, cves)
 		if err != nil {
 			fail("epss", err)
@@ -208,7 +301,7 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 				fail("epss", mErr)
 			} else {
 				rep.EPSSScores, rep.EPSSScoreDate = len(scores), scoreDate
-				meta.Entries["epss"] = syncFeedMeta{SyncedAt: now().UTC().Format(time.RFC3339), Source: epssAPI, Count: len(scores)}
+				meta.Entries["epss"] = syncFeedMeta{SyncedAt: now().UTC().Format(time.RFC3339), Source: epssAPI, Count: counted("epss", len(scores))}
 			}
 		}
 	}
@@ -219,10 +312,10 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 		}
 	}
 
-	db.mu.Lock()
-	reloadErr = db.reloadFromDiskLocked()
+	reloadErr := reload()
+	db.mu.RLock()
 	rep.TotalVulns, rep.TotalKEV, rep.TotalEPSSScores = len(db.vulns), len(db.kev), len(db.epss)
-	db.mu.Unlock()
+	db.mu.RUnlock()
 	if reloadErr != nil {
 		errs = append(errs, reloadErr)
 	}
@@ -350,8 +443,12 @@ func readFeedStatus(dirs []string) []FeedStatus {
 func (db *IntelDB) knownCVEs() []string {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
+	return cvesOf(db.vulns)
+}
+
+func cvesOf(vulns []osvVulnerability) []string {
 	set := make(map[string]bool)
-	for _, v := range db.vulns {
+	for _, v := range vulns {
 		for _, id := range v.holes() {
 			if strings.HasPrefix(id, "CVE-") {
 				set[id] = true
@@ -456,13 +553,35 @@ type osvAnswer struct {
 	records   []osvVulnerability // new or changed since the last sync
 	unchanged int
 	withdrawn []string
-	unknown   []string // ecosystems that OSV does not have
+	gone      int               // of withdrawn, those that are at hand
+	unknown   []string          // ecosystems that OSV does not have
+	named     map[string]bool   // all that OSV answered with
+	tracked   map[string]string // when the records changed in which Debian and Ubuntu follow holes in the kernels
+}
+
+// add takes over records that were fetched. modified holds the state of those that are at hand.
+func (got *osvAnswer) add(records []osvVulnerability, modified map[string]string) (failed int) {
+	for _, v := range records {
+		switch {
+		case v.ID == "":
+			failed++
+		case v.Withdrawn != "":
+			got.withdrawn = append(got.withdrawn, v.ID)
+			if modified[v.ID] != "" {
+				got.gone++
+			}
+		case v.Modified == "" || v.Modified != modified[v.ID]:
+			v.Published = cmp.Or(v.Published, v.Modified)
+			got.records = append(got.records, v)
+		}
+	}
+	return failed
 }
 
 // fetchOSV asks for the advisories of pkgs. modified holds the state of the records that are at hand, by ID.
 func fetchOSV(ctx context.Context, client *http.Client, api string, pkgs []PackageRef, modified map[string]string) (osvAnswer, error) {
-	var got osvAnswer
 	idSet := make(map[string]bool)
+	got := osvAnswer{named: map[string]bool{}, tracked: map[string]string{}}
 	var ids []string
 	var errs []error
 
@@ -500,12 +619,18 @@ func fetchOSV(ctx context.Context, client *http.Client, api string, pkgs []Packa
 			for i, res := range out.Results {
 				for _, v := range res.Vulns {
 					id := strings.TrimSpace(v.ID)
-					if id == "" || idSet[id] || i < len(batch) && batch[i].kernel && !kernelAdvisory.MatchString(id) {
+					if got.named[id] = true; id == "" || idSet[id] {
+						continue
+					}
+					if i < len(batch) && batch[i].kernel && !kernelAdvisory.MatchString(id) {
+						if tracker.MatchString(id) {
+							got.tracked[id] = v.Modified
+						}
 						continue
 					}
 					idSet[id] = true
 					switch {
-					case v.Modified != "" && v.Modified == modified[id]:
+					case v.Modified != "" && toMicro(v.Modified) == toMicro(modified[id]):
 						got.unchanged++
 					case len(ids) == maxOSVVulnsPerSync:
 						leftOut++
@@ -527,6 +652,16 @@ func fetchOSV(ctx context.Context, client *http.Client, api string, pkgs []Packa
 	}
 	sort.Strings(ids)
 
+	records, _ := fetchRecords(ctx, client, api, ids)
+	if failed := got.add(records, modified); failed > 0 {
+		errs = append(errs, fmt.Errorf("%d of %d advisories could not be fetched", failed, len(ids)))
+	}
+	return got, errors.Join(errs...)
+}
+
+// fetchRecords returns the records with ids, and why one could not be fetched. A record without an ID was not asked for,
+// because ctx ended.
+func fetchRecords(ctx context.Context, client *http.Client, api string, ids []string) ([]osvVulnerability, []error) {
 	records := make([]osvVulnerability, len(ids))
 	fetchErrs := make([]error, len(ids))
 	jobs := make(chan int)
@@ -557,23 +692,7 @@ func fetchOSV(ctx context.Context, client *http.Client, api string, pkgs []Packa
 	}
 	close(jobs)
 	wg.Wait()
-
-	failed := 0
-	for i, v := range records {
-		if fetchErrs[i] != nil || v.ID == "" {
-			failed++
-			continue
-		}
-		if v.Withdrawn != "" {
-			got.withdrawn = append(got.withdrawn, v.ID)
-			continue
-		}
-		got.records = append(got.records, v)
-	}
-	if failed > 0 {
-		errs = append(errs, fmt.Errorf("%d of %d advisories could not be fetched", failed, len(ids)))
-	}
-	return got, errors.Join(errs...)
+	return records, fetchErrs
 }
 
 // kernelAdvisory matches the advisories of Debian and Ubuntu that announce an update.
@@ -581,6 +700,15 @@ var kernelAdvisory = regexp.MustCompile(`^(DSA|DLA|USN)-`)
 
 // syncSchema changes when a sync keeps more of a record than before. The records of an older one are fetched again.
 const syncSchema = "osv-sync-3"
+
+// toMicro cuts a time to microseconds. OSV's list of matches gives those, and its records give nanoseconds.
+func toMicro(at string) string {
+	t, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		return at
+	}
+	return t.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+}
 
 // syncedOSV returns the state of the records in the overlay at path, by ID.
 func syncedOSV(path string) map[string]string {
@@ -591,8 +719,9 @@ func syncedOSV(path string) map[string]string {
 	var bundle struct {
 		SchemaVersion   string `json:"schema_version"`
 		Vulnerabilities []struct {
-			ID       string `json:"id"`
-			Modified string `json:"modified"`
+			ID        string `json:"id"`
+			Modified  string `json:"modified"`
+			Published string `json:"published"`
 		} `json:"vulnerabilities"`
 	}
 	if json.Unmarshal(raw, &bundle) != nil || bundle.SchemaVersion != syncSchema {
@@ -600,7 +729,9 @@ func syncedOSV(path string) map[string]string {
 	}
 	modified := make(map[string]string, len(bundle.Vulnerabilities))
 	for _, v := range bundle.Vulnerabilities {
-		modified[v.ID] = v.Modified
+		if v.Published != "" { // versions before 0.14 did not keep it
+			modified[v.ID] = v.Modified
+		}
 	}
 	return modified
 }
@@ -755,6 +886,8 @@ func dedupePackages(in []PackageRef) []PackageRef {
 // errUnknownSystem is the answer of OSV to questions about a system that it has no advisories for.
 var errUnknownSystem = errors.New("unknown ecosystem")
 
+var errNotFound = errors.New("HTTP 404")
+
 func postJSON(ctx context.Context, client *http.Client, endpoint string, body any, out any) error {
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -787,6 +920,9 @@ func doJSON(client *http.Client, req *http.Request, limit int64, out any) error 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if why, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10)); bytes.Contains(why, []byte("invalid ecosystem")) {
 			return errUnknownSystem
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			return fmt.Errorf("%s %s: %w", req.Method, req.URL.Path, errNotFound)
 		}
 		return fmt.Errorf("%s %s: HTTP %d", req.Method, req.URL.Path, resp.StatusCode)
 	}
