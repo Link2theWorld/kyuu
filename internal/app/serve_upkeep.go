@@ -18,6 +18,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/nday"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -47,6 +48,11 @@ type upkeeper struct {
 	desk    *setupDesk       // nil on a page that changes nothing
 	feeds   IntelSyncOptions // other places to ask, for the tests
 
+	auditEvery time.Duration
+	channels   func() []core.Notifier // that messages go to now
+	digestOf   func(ctx context.Context, since, until time.Time, open []string) (dashboard.DigestFacts, []string, error)
+	digestAI   func() (llm.Client, core.LLMConfig, error) // nil without a console that has a chat
+
 	alive *upkeep.Alive
 	woke  wakeUps
 	wake  chan struct{}
@@ -70,6 +76,14 @@ type upkeeper struct {
 	filesAt      time.Time
 	space        dashboard.SpaceUse
 	spaceAt      time.Time
+	digesting    bool
+	newest       *store.Digest
+	trying       bool
+	tried        *dashboard.DigestTry
+
+	// Only the one who digests looks at these.
+	digestDone  time.Time // a slot
+	digestAsked time.Time // for an audit
 }
 
 type madeBackup struct {
@@ -86,7 +100,9 @@ type upkeepNotes struct {
 	ComparedAt    time.Time               `json:"compared_at,omitzero"` // all programs
 	ExposedAt     time.Time               `json:"exposed_at,omitzero"`  // at least those that strangers reach
 	CompareFailed bool                    `json:"compare_failed,omitempty"`
-	Pause         *upkeep.Pause           `json:"pause,omitempty"`
+	Pause         *upkeep.Pause           `json:"pause,omitempty"`    // the last one
+	Pauses        []upkeep.Pause          `json:"pauses,omitempty"`   // of the last days, for the summaries
+	DigestOn      time.Time               `json:"digest_on,omitzero"` // when the summaries were turned on
 	BackupAt      time.Time               `json:"backup_at,omitzero"`
 	Restored      *dashboard.HomeRestored `json:"restored,omitempty"`
 }
@@ -138,6 +154,7 @@ func (u *upkeeper) start(ctx context.Context, vault *security.Vault) {
 	}
 	u.alive = alive
 	u.wg.Go(func() {
+		u.digestsBegin(ctx)
 		u.paused(ctx, pause)
 		minute := time.NewTicker(time.Minute)
 		defer minute.Stop()
@@ -155,6 +172,7 @@ func (u *upkeeper) start(ctx context.Context, vault *security.Vault) {
 			u.checkRelease(ctx, false)
 			u.compare(ctx)
 			u.dropOldBackup()
+			u.digest(ctx)
 			u.watchDisk()
 			select {
 			case <-ctx.Done():
@@ -289,7 +307,7 @@ func (u *upkeeper) paused(ctx context.Context, p *upkeep.Pause) {
 	if p == nil || !hasAuditSources(u.cfg) {
 		return
 	}
-	u.note(func(n *upkeepNotes) { n.Pause = p })
+	u.note(func(n *upkeepNotes) { n.addPause(*p) })
 	if p.Why != upkeep.Crashed {
 		return
 	}
@@ -486,6 +504,8 @@ func (u *upkeeper) UpkeepState() dashboard.HomeUpkeep {
 		BackupAt: timeText(n.BackupAt),
 
 		RetentionDays: u.days, DiskLow: u.diskLow,
+
+		Digest: u.digestState(now),
 	}
 	if u.desk != nil {
 		out.Passphrase = u.desk.key.asks(u.cfg.Storage.VaultPath)

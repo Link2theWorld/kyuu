@@ -1251,7 +1251,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			return disp.Dispatch(ctx, core.NotificationEvent{Kind: core.NotifyUpkeep, MinimalDetail: cfg.Notifiers.MinimalDetail, Upkeep: &n})
 		}, changed: func() {
 			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "KYUU itself changed"})
-		}}
+		}, auditEvery: intervalDur, channels: func() []core.Notifier { return own.with(reg.Notifiers()) }}
 		defer keeper.keep(cfg)
 	}
 	var consoleAudits dashboard.Audits // stays nil without sources: the console then offers no audit
@@ -1313,6 +1313,16 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 					return nil
 				}
 				return NewAbuseWriter(ai.Client)
+			}
+			if keeper != nil {
+				keeper.digestAI = func() (llm.Client, core.LLMConfig, error) {
+					ai, limits, err := dashChat.lead("")
+					dashChat.dropSession("")
+					if err != nil || ai == nil {
+						return nil, limits, err
+					}
+					return ai.Client, limits, nil
+				}
 			}
 		}
 		var (
@@ -1399,6 +1409,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		})
 		if dErr != nil {
 			return dErr
+		}
+		if keeper != nil {
+			keeper.digestOf = builtDash.Digest
 		}
 		dashMu.Lock()
 		dashSrv = builtDash

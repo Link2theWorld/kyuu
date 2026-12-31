@@ -39,7 +39,20 @@ func (d *spaceDesk) Retain(context.Context, int, bool) (dashboard.OldRecords, er
 	return dashboard.OldRecords{}, nil
 }
 
-// Who signs in from another computer sees no sizes and deletes nothing.
+func (d *spaceDesk) SetDigest(context.Context, dashboard.DigestRequest) error {
+	d.asked++
+	return nil
+}
+func (d *spaceDesk) Digests(context.Context) (dashboard.DigestView, error) {
+	d.asked++
+	return dashboard.DigestView{}, nil
+}
+func (d *spaceDesk) TryDigest(context.Context) error {
+	d.asked++
+	return nil
+}
+
+// Who signs in from another computer sees no sizes and no summaries, deletes nothing and has nothing sent.
 func TestSpaceIsForThisComputer(t *testing.T) {
 	const token = "a-long-access-token-for-this-test"
 	ledger, err := security.OpenLedger(filepath.Join(t.TempDir(), "audit_ledger.jsonl"))
@@ -57,6 +70,7 @@ func TestSpaceIsForThisComputer(t *testing.T) {
 	for _, ask := range []struct{ method, what, body string }{
 		{http.MethodGet, "space", ""}, {http.MethodPost, "clean", "{}"}, {http.MethodPost, "clean", `{"before":"20261220-101500"}`},
 		{http.MethodPost, "retention", `{"days":30}`}, {http.MethodPost, "retention", `{"days":30,"sure":true}`}, {http.MethodPost, "retention", `{"days":365}`},
+		{http.MethodGet, "digests", ""}, {http.MethodPost, "digest", `{"morning":8,"send":true,"ai":true}`}, {http.MethodPost, "digest/try", "{}"},
 	} {
 		send := func(from string) int {
 			r := httptest.NewRequest(ask.method, "http://127.0.0.1:8787/api/v1/upkeep/"+ask.what, strings.NewReader(ask.body))

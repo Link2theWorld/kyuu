@@ -63,6 +63,7 @@ const (
 	CodePingFailed      = "ping_failed"      // the monitoring service did not answer
 	CodeNotifyBad       = "notify_bad"       // what was entered is no notification channel
 	CodeNotifyFailed    = "notify_failed"    // the test message did not arrive
+	CodeNotifyNone      = "notify_none"      // no notification channel would take the message
 	CodeNoRelease       = "no_release"       // GitHub did not answer
 	CodeBadLabel        = "bad_label"        // a name for a server or a site that KYUU does not take
 	CodeNameTaken       = "name_taken"       // another server or site has this name

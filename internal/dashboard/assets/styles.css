@@ -287,6 +287,14 @@ svg { display: block; flex: none; }
 .space i.temp { background: color-mix(in srgb, var(--accent) 28%, var(--card)); }
 .space i.keys { background: var(--later); }
 .space i.before { background: color-mix(in srgb, var(--later) 55%, var(--card)); }
+.digest .head { flex-wrap: wrap; }
+.digest h2 { font-size: 18px; line-height: 1.35; font-weight: 600; color: var(--ink); }
+.digest .note { display: grid; gap: 6px; }
+.digest .note .wrote { padding-bottom: 6px; }
+.digest .note + p { margin-top: 10px; }
+.digest li details { padding-bottom: 12px; }
+.digest li details:not([open]) { padding: 0; }
+.aside { padding: 0 6px; font-size: 14px; }
 .stackrow { display: grid; grid-template-columns: minmax(74px, 130px) minmax(0, 1fr) 24px; align-items: center; gap: 12px; width: calc(100% + 20px); margin-inline: -10px; padding: 7px 10px; border-radius: 12px; text-align: left; }
 .stackrow:hover { background: var(--hover); }
 .stackrow[aria-pressed="true"] { background: var(--accent-soft); color: var(--on-accent-soft); }
@@ -337,6 +345,12 @@ summary.row::-webkit-details-marker { display: none; }
 .setting p { font-size: 15px; }
 .setting pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .setting > :is(.segs, .btn, .pill) { flex: none; flex-wrap: nowrap; }
+.setting .pick > button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 12px; border-radius: 99px; background: var(--block); font-size: 15px; font-weight: 600; }
+.setting .pick > button:hover { background: var(--inset); }
+.setting .menu { right: auto; left: 0; top: 40px; }
+.setting details { width: 100%; }
+.setting details pre { max-height: 40vh; overflow: auto; padding: 14px 16px; border-radius: var(--r-block); background: var(--block); font-size: 12px; line-height: 1.6; }
+.down { transform: rotate(90deg); }
 .ask-once { display: grid; gap: 16px; }
 .ask-once h2 { font-size: 20px; font-weight: 700; }
 .ask-once .acts-line { margin-top: 10px; }

@@ -48,6 +48,12 @@ type UpkeepDesk interface {
 	// Retain keeps records for this many days. The older ones go now when sure is true, and it fails without that when
 	// the time gets shorter.
 	Retain(ctx context.Context, days int, sure bool) (OldRecords, error)
+	// SetDigest decides about the daily summary. Nothing goes out for a time that is over.
+	SetDigest(ctx context.Context, req DigestRequest) error
+	// Digests returns the summaries of the last days, and what one would say now.
+	Digests(ctx context.Context) (DigestView, error)
+	// TryDigest has the AI write once about what is new now, for Digests.
+	TryDigest(ctx context.Context) error
 }
 
 // UpkeepChoice is what the person allows KYUU to ask, and how often.
@@ -117,6 +123,8 @@ type HomeUpkeep struct {
 
 	RetentionDays int  `json:"retention_days"`
 	DiskLow       bool `json:"disk_low"`
+
+	Digest HomeDigest `json:"digest"`
 }
 
 // HomeNotify is where the messages of KYUU go. The page never gets the secret of a channel.
@@ -171,18 +179,21 @@ type HomeRestored struct {
 
 const maxBackupUpload = 8 << 30
 
-// handleAPIUpkeep serves GET /api/v1/upkeep/backup/<id>, GET /api/v1/upkeep/space and POST /api/v1/upkeep/<what>.
+// handleAPIUpkeep serves GET /api/v1/upkeep/backup/<id>, GET /api/v1/upkeep/space, GET /api/v1/upkeep/digests and
+// POST /api/v1/upkeep/<what>.
 func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
 	what := strings.TrimPrefix(r.URL.Path, "/api/v1/upkeep/")
 	desk := s.cfg.Upkeep
 	allowed := desk != nil && s.chatEnabled() && OnThisComputer(r)
 	id, isBackup := strings.CutPrefix(what, "backup/")
-	if (isBackup || what == "space") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+	if (isBackup || what == "space" || what == "digests") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		switch {
 		case !allowed:
 			s.writeJSONError(w, http.StatusNotFound, "Not found")
 		case isBackup:
 			s.sendBackup(w, r, id)
+		case what == "digests":
+			s.writeDigests(w, r)
 		default:
 			s.writeSpace(w, r)
 		}
@@ -241,6 +252,17 @@ func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
 				err = desk.ChooseNotify(req)
 			}
 		}
+	case "digest":
+		var req DigestRequest
+		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
+			if err = note(map[string]string{"morning": hourText(req.Morning), "evening": hourText(req.Evening), "send": choiceText(&req.Send), "ai": choiceText(&req.AI)}); err == nil {
+				err = desk.SetDigest(r.Context(), req)
+			}
+		}
+	case "digest/try":
+		if err = note(nil); err == nil {
+			err = desk.TryDigest(r.Context())
+		}
 	case "backup":
 		var req BackupRequest
 		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
@@ -298,6 +320,13 @@ func minutesText(n *int) string {
 		return "unchanged"
 	}
 	return strconv.Itoa(*n)
+}
+
+func hourText(h *int) string {
+	if h == nil {
+		return "off"
+	}
+	return strconv.Itoa(*h) + ":00"
 }
 
 func choiceText(b *bool) string {

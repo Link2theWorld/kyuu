@@ -1,5 +1,6 @@
-// The pages about KYUU itself: messages, news about versions, known flaws, backups, staying on, and the disk.
+// The pages about KYUU itself: messages, the daily summary, news about versions, known flaws, backups, staying on, and the disk.
 import { badge } from './charts.js';
+import { digestButtons, digestPart, digestState } from './digest.js';
 import { sameDialog, showDialog } from './dialog.js';
 import { html, put } from './html.js';
 import { fill } from './i18n.js';
@@ -10,6 +11,7 @@ import { diskLow, spaceButtons, spacePart, spaceState } from './space.js';
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
   notify: ['通知', 'Notifications', '알림', '通知'],
+  digest: ['每日小结', 'Daily summary', '매일 요약', '毎日のまとめ'],
   release: ['新版本', 'New versions', '새 버전', '新しいバージョン'],
   compare: ['已知漏洞', 'Known flaws', '알려진 취약점', '既知の脆弱性'],
   backup: ['备份', 'Backup', '백업', 'バックアップ'],
@@ -185,6 +187,7 @@ const STATE = {
     : !n.kind && !n.others.length ? ['', say(t, 'noNotify')]
       : n.kind && !KINDS.some((x) => n[x]) ? ['', say(t, 'nothing')]
         : ['good', say(t, 'to', { where: [n.kind, ...n.others].filter(Boolean).map((x) => channel(t, x)).join(', ') }), n.at && when(n.at)]),
+  digest: digestState,
   release: ({ t, when }, u) => (u.release ? ['soon', say(t, 'newer', { v: u.release.version })]
     : u.releases === null ? ['', say(t, 'unset')]
       : !u.releases ? ['', say(t, 'off')]
@@ -202,7 +205,7 @@ const STATE = {
   space: spaceState,
 };
 const waits = (u) => u.backup && !u.backup.taken;
-const SIGNS = { notify: 'alerts', release: 'up', compare: 'box', backup: 'archive', alive: 'power', space: 'db' };
+const SIGNS = { notify: 'alerts', digest: 'mail', release: 'up', compare: 'box', backup: 'archive', alive: 'power', space: 'db' };
 const spot = (k, part) => {
   const [tone, text, at] = STATE[part](k, k.d.upkeep);
   return html`<a class="spot" href="#settings/${part}"><span class="spot-top">${badge(SIGNS[part], tone)}${icon('chev', 18, 2, 'chev')}</span><b>${say(k.t, part)}</b><span class="muted">${[text, at].filter(Boolean).join(' · ')}</span></a>`;
@@ -229,6 +232,7 @@ const DRAW = {
     const mac = inApp() && line('web', say(t, 'onMac'), muted(say(t, 'onMacSub')), shellToggle(k, 'notices'));
     return html`${now || ''}${others || ''}${about || ''}${ways || ''}${mac || ''}`;
   },
+  digest: digestPart,
   release(k) {
     const { t, d: { upkeep: u } } = k;
     const news = u.release;
@@ -431,7 +435,7 @@ export function createSettings(box, { send, show: redraw, words }) {
   });
 
   const post = (path, body) => send(`upkeep/${path}`, body);
-  const space = spaceButtons(box, { send, show: redraw });
+  const more = { ...spaceButtons(box, { send, show: redraw }), ...digestButtons({ send, show: redraw }) };
   const NOW = {
     releases: (v) => post('choose', { releases: v === '1' }),
     compared: (v) => post('choose', { compare: v === '1' }),
@@ -453,7 +457,7 @@ export function createSettings(box, { send, show: redraw, words }) {
     async click(what) {
       const [name, value] = what.split(':');
       if (NOW[name]) await NOW[name](value);
-      else if (space[name]) await space[name](value, t, d);
+      else if (more[name]) await more[name](value, t, d);
       else {
         if (name === 'notify') kind = value;
         show(name);

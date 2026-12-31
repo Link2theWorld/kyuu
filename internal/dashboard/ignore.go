@@ -9,7 +9,6 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/store"
-	"github.com/Link2theWorld/kyuu/internal/zerotrust"
 )
 
 const (
@@ -50,12 +49,7 @@ func (s *Server) ignoredAlerts(findings []core.Finding) []HomePast {
 
 // repairedAlerts returns what the audits found last and then no longer, the newest first.
 func (s *Server) repairedAlerts(findings []core.Finding) []HomePast {
-	var gone []core.Finding
-	for _, f := range findings {
-		if f.Status == core.StatusFixed && !f.Live() && f.RuleID != zerotrust.RuleUnconfirmedChange && isAlert(f) {
-			gone = append(gone, f)
-		}
-	}
+	gone := repairedFindings(findings)
 	slices.SortStableFunc(gone, func(a, b core.Finding) int { return b.LastSeenAt.Compare(a.LastSeenAt) })
 	out := []HomePast{}
 	for _, f := range gone[:min(len(gone), maxRepaired)] {

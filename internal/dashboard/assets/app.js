@@ -9,6 +9,7 @@ import { badge, serverBadge, spoken } from './charts.js';
 import { createChat } from './chat.js';
 import { createCloudflare, stopped } from './cloudflare.js';
 import { watchDialog } from './dialog.js';
+import { digestCard } from './digest.js';
 import { createGuard, guardNote } from './guard.js';
 import { honeypotsName } from './honeypots.js';
 import { html, put, renew } from './html.js';
@@ -452,6 +453,7 @@ const kit = {
   country, when, hourAt, dayAt, copy, alertById, service, num, countBy, rowsNow, weaknesses, head, more, handOff, noAlerts, gapLine,
   verdict, areasRead, many, hours, days, probeLegend, sources, route, decoy, blind, calm, serverState, sortedServers, missName,
   alertRow: (r) => alertRow(kit, r),
+  engineName: (id) => engineName(id),
   action: (a) => chat.action(a),
   modes: () => modes(), modeSub: () => MODE_SUB[d.blocking.mode] || 'mAskSub', modeHint: () => modeHint(),
 };
@@ -467,7 +469,7 @@ const VIEWS = {
     shownAge = age();
     return html`<div class="grid${ui.offline ? ' old' : ''}">${hero()}
       <a class="card c4" href="#protection"><div class="score">${gauge()}<b>${t('score')}</b>${scorePill()}</div></a>
-      ${gapLine(d.intrusion || d.alerts.some((a) => a.u !== 'later'))}${guardNote(kit)}${upkeepNews(kit)}${upkeepAsks(kit)}
+      ${gapLine(d.intrusion || d.alerts.some((a) => a.u !== 'later'))}${guardNote(kit)}${upkeepNews(kit)}${digestCard(kit)}${upkeepAsks(kit)}
       <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', blind() ? '' : probeLegend())}<p class="big">${blind() && !recent ? '–' : num(d.intrusions.length)}<small>${recent ? `${when(recent.at)}${d.intrusion ? '' : ` · ${t('settled')}`}` : t(blind() && !d.servers.length ? 'notChecked' : calm())}</small></p>${blind() ? '' : html`<br>${hours()}`}</section>
       <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${num(count(rows.length))}</p><br>${rows.length ? html`${split(c)}<br>${splitLegend(c)}` : unsure(d) ? html`<span class="pill">${t(unsure(d))}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
       <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${num(serverCount())}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
