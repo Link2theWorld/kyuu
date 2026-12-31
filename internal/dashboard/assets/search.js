@@ -27,11 +27,13 @@ const T = {
   open: ['放行', 'Allowed', '허용', '許可'],
   shut: ['挡住', 'Kept out', '차단', '拒否'],
   trainStop: ['不让它们拿去训练', 'Keep it out of training', '학습에 쓰지 못하게 하기', '学習に使わせない'],
-  trainNote: ['加进 robots.txt。不影响搜索。', 'For robots.txt. It does not affect search.', 'robots.txt에 추가합니다. 검색에는 영향이 없습니다.', 'robots.txt に加えます。検索には影響しません。'],
+  trainNote: ['加在 robots.txt 最前面。不影响搜索。', 'Put it at the top of robots.txt. It does not affect search.', 'robots.txt 맨 앞에 추가합니다. 검색에는 영향이 없습니다.', 'robots.txt の先頭に加えます。検索には影響しません。'],
   morePages: ['还有 {n} 页', '{n} more', '{n}페이지 더', 'ほか {n} ページ'],
   away: ['在服务器或 Cloudflare 上改', 'Changed on the server or at Cloudflare', '서버나 Cloudflare에서 고칩니다', 'サーバーか Cloudflare で変更します'],
 
   unreachable: ['打不开网站', 'The site does not open', '사이트가 열리지 않습니다', 'サイトを開けません'],
+  unfinished: ['没查完', 'The check did not finish', '점검을 마치지 못했습니다', '点検が終わりませんでした'],
+  notRead: ['没看到页面', 'No page seen', '페이지를 보지 못했습니다', 'ページを見られませんでした'],
   challenge: ['网站要求先验证是不是真人，KYUU 没看到页面', 'The site asks for proof of a human, so KYUU saw no page', '사이트가 사람인지 확인하고 있어 KYUU가 페이지를 보지 못했습니다', 'サイトが人間かどうかの確認を求めるため、KYUU はページを見られませんでした'],
   status: ['网站回了 {n}，KYUU 没看到页面', 'The site answered {n}, so KYUU saw no page', '사이트가 {n}으로 응답해 KYUU가 페이지를 보지 못했습니다', 'サイトの応答は {n} で、KYUU はページを見られませんでした'],
   elsewhere: ['这个域名转到了别的网站：{at}', 'This domain leads to another site: {at}', '이 도메인은 다른 사이트로 이동합니다: {at}', 'このドメインは別のサイトに転送されます：{at}'],
@@ -59,6 +61,7 @@ const T = {
   's:list': ['看了文件清单', 'Read the list of files', '파일 목록 확인', 'ファイル一覧を確認'],
   stop: ['停', 'Stop', '중지', '停止'],
   ready: ['改好了 {n} 个文件，等你看', '{n} changed file{s} to look at', '바뀐 파일 {n}개를 확인하세요', '変更したファイル {n} 個を確認してください'],
+  partly: ['没有做完，只改了一部分：{n} 个文件', 'Not finished, only a part is changed: {n} file{s}', '끝내지 못하고 일부만 바꿨습니다: 파일 {n}개', '完了できず、一部だけ変更しました：{n} ファイル'],
   look: ['看改动', 'See the changes', '변경 보기', '変更を見る'],
   drop: ['不要了', 'Discard', '버리기', '破棄'],
   nothing: ['没有改任何东西', 'Nothing was changed', '바뀐 것이 없습니다', '変更はありません'],
@@ -66,14 +69,18 @@ const T = {
   'y:stopped': ['你停下了它', 'You stopped it', '직접 중지했습니다', '自分で停止しました'],
   'y:restart': ['KYUU 重新启动了，没有改完', 'KYUU restarted before it was done', '끝나기 전에 KYUU가 다시 시작됐습니다', '終わる前に KYUU が再起動しました'],
   'y:late': ['时间用完了，一个文件都没改', 'Time ran out before a file was changed', '파일을 바꾸기 전에 시간이 다 됐습니다', 'ファイルを変更する前に時間切れになりました'],
-  'y:ai': ['{ai} 没有做完。在终端里打开它一次，看看是不是要重新登录，或者额度用完了。', '{ai} did not finish. Open it in a terminal once: it may need a new login, or your plan is used up.', '{ai}가 끝내지 못했습니다. 터미널에서 한 번 열어 다시 로그인해야 하는지, 사용량이 다 됐는지 확인하세요.', '{ai} が完了できませんでした。ターミナルで一度開き、再ログインが必要か、利用枠を使い切っていないか確認してください。'],
+  'y:short': ['时间用完了', 'Time ran out', '시간이 다 됐습니다', '時間切れになりました'],
+  'y:ai': ['在终端里打开 {ai} 一次，看看是不是要重新登录，或者额度用完了。', 'Open {ai} in a terminal once: it may need a new login, or your plan is used up.', '터미널에서 {ai}를 한 번 열어 다시 로그인해야 하는지, 사용량이 다 됐는지 확인하세요.', 'ターミナルで {ai} を一度開き、再ログインが必要か、利用枠を使い切っていないか確認してください。'],
   failed: ['没改成', 'Not done', '완료하지 못했습니다', '完了できませんでした'],
+  gaveUp: ['AI 没改成', 'The AI did not finish', 'AI가 완료하지 못했습니다', 'AI は完了できませんでした'],
   applied: ['已写进文件夹，{n} 个文件', '{n} file{s} written to the folder', '폴더에 파일 {n}개를 반영했습니다', 'フォルダーに {n} ファイルを書き込みました'],
   publish: ['网站要你自己发布。发布后再检查一次。', 'Publish the site yourself, then check again.', '사이트는 직접 배포하세요. 배포한 뒤 다시 점검합니다.', 'サイトの公開は自分で行い、そのあともう一度点検します。'],
   undo: ['撤回', 'Undo', '되돌리기', '元に戻す'],
   keep: ['好了', 'Done', '완료', '完了'],
   left: ['这些文件后来又改过，没有撤回', 'These files changed since and were left as they are', '이후에 바뀐 파일은 그대로 두었습니다', '次のファイルはその後変更されたため、そのままです'],
   apply: ['写进文件夹', 'Write to the folder', '폴더에 반영', 'フォルダーに書き込む'],
+  pickFiles: ['先勾选要写入的文件', 'Choose the files to write first', '먼저 반영할 파일을 선택하세요', '先に書き込むファイルを選んでください'],
+  pickItems: ['先勾选要改的项', 'Choose what to change first', '먼저 고칠 항목을 선택하세요', '先に直す項目を選んでください'],
   fresh: ['新文件', 'New', '새 파일', '新規'],
   'l:outside': ['提到了别的网站', 'Names another site', '다른 사이트가 언급됨', '別のサイトの記述あり'],
   'l:runs': ['加了会运行的代码', 'Adds code that runs', '실행되는 코드 추가', '実行されるコードを追加'],
@@ -88,6 +95,10 @@ const T = {
   addTitle: ['添加网站', 'Add a website', '웹사이트 추가', 'ウェブサイトを追加'],
   address: ['网址', 'Address', '주소', 'アドレス'],
   forget: ['移除', 'Remove', '제거', '取り除く'],
+  forgetAsk: ['移除 {site}', 'Remove {site}', '{site} 제거', '{site} を取り除く'],
+  lostCheck: ['检查结果会一起删掉。', 'What the check found is deleted too.', '점검 결과도 함께 삭제됩니다.', '点検の結果も削除されます。'],
+  lostWork: ['等你看的改动会一起删掉。', 'The changes that wait for you are deleted too.', '확인을 기다리는 변경도 함께 삭제됩니다.', '確認待ちの変更も削除されます。'],
+  lostUndo: ['撤回用的原文件会一起删掉，写进文件夹的改动不能再撤回。', 'The original files are deleted too, so what was written to the folder can no longer be undone.', '되돌리기용 원본 파일도 함께 삭제되어, 폴더에 반영한 변경은 더 이상 되돌릴 수 없습니다.', '元に戻すための元ファイルも削除され、フォルダーに書き込んだ変更は元に戻せなくなります。'],
 };
 const say = (t, key, v) => fill(T[key][t.at], v);
 
@@ -100,6 +111,15 @@ const wording = (t, item, part) => fill(ITEMS[item.id][part][t.at], item.vars);
 const known = (item) => ITEMS[item.id];
 const act = (x, what, label, cls = 'btn small quiet', off = false) => html`<button class="${cls}" data-find="${what}" data-site="${x.id}"${off ? ' disabled' : ''}>${label}</button>`;
 const busy = (text) => html`<span class="pill work">${icon('again', 14, 2.2, 'turn')}${text}</span>`;
+
+// An address as people write it. What cannot be seen in a text stays a number.
+const readable = (at) => {
+  try {
+    return decodeURI(at).replace(/[\p{C}\p{Z}]/gu, (c) => encodeURIComponent(c));
+  } catch {
+    return at;
+  }
+};
 
 /* ---------- What the crawlers may do ---------- */
 // The companies by the names that people know.
@@ -120,7 +140,7 @@ function crawlers(t, r) {
 function item(t, r, x) {
   const more = (x.count || 0) - (x.pages?.length || 0);
   return html`<li><details data-fold="${r.site} ${x.id}"><summary class="row">${badge(x.away ? 'assets' : 'code', x.state, 20)}<span class="grow"><b>${wording(t, x, 0)}</b>${x.away ? html`<span class="sub">${say(t, 'away')}</span>` : ''}</span>${x.count ? html`<span class="pill">${icon('doc', 14)}${x.count}</span>` : ''}${icon('chev', 18, 2, 'chev')}</summary>
-    <div class="part"><p>${wording(t, x, 1)}</p>${x.pages ? html`<div class="chips">${x.pages.map((p) => html`<span class="chip mono">${p}</span>`)}${more > 0 ? html`<span class="chip">${say(t, 'morePages', { n: more })}</span>` : ''}</div>` : ''}${x.code ? command(t, `${r.site} ${x.id}`, x.code) : ''}</div></details></li>`;
+    <div class="part"><p>${wording(t, x, 1)}</p>${x.pages ? html`<div class="chips">${x.pages.map((p) => html`<span class="chip mono path" data-tip="${readable(p)}">${readable(p)}</span>`)}${more > 0 ? html`<span class="chip">${say(t, 'morePages', { n: more })}</span>` : ''}</div>` : ''}${x.code ? command(t, `${r.site} ${x.id}`, x.code) : ''}</div></details></li>`;
 }
 const list = (t, r) => URGENT.map((u) => {
   const of = r.items.filter((x) => x.state === u && known(x));
@@ -129,12 +149,14 @@ const list = (t, r) => URGENT.map((u) => {
 
 /* ---------- The work of the AI ---------- */
 const lines = (f) => html`<span class="num plus">+${f.added}</span> <span class="num minus">−${f.removed}</span>`;
+const came = (t, f) => say(t, f.why ? 'partly' : 'ready', { n: f.files });
+const cause = (t, f) => say(t, f.why === 'late' && f.files ? 'y:short' : `y:${f.why || 'ai'}`, { ai: AI[f.engine] });
 const WORK = {
   running: (t, x, f) => html`<div><h3>${say(t, 'working', { ai: AI[f.engine] })} ${icon('again', 17, 2.2, 'turn')}</h3><ul class="steps">${(f.steps || []).map((s) => html`<li>${icon(s.what === 'write' ? 'pen' : 'eye', 15)}${say(t, s.what === 'read' && !s.file ? 's:list' : `s:${s.what}`, { file: s.file })}</li>`)}</ul></div>${act(x, 'stop', say(t, 'stop'))}`,
-  ready: (t, x, f) => html`<div><h3>${say(t, 'ready', { n: f.files })} ${lines(f)}</h3>${f.said ? html`<p>${f.said}</p>` : ''}</div><div class="acts-line">${act(x, 'look', say(t, 'look'), 'btn small')}${act(x, 'drop', say(t, 'drop'))}</div>`,
+  ready: (t, x, f) => html`<div><h3>${came(t, f)} ${lines(f)}</h3>${f.why ? html`<p>${cause(t, f)}</p>` : ''}${f.said ? html`<p>${f.said}</p>` : ''}</div><div class="acts-line">${act(x, 'look', say(t, 'look'), 'btn small')}${act(x, 'drop', say(t, 'drop'))}</div>`,
   nothing: (t, x, f) => html`<div><h3>${say(t, 'nothing')}</h3>${f.said ? html`<p>${f.said}</p>` : ''}</div>${act(x, 'drop', say(t, 'keep'))}`,
-  failed: (t, x, f) => html`<div><h3>${say(t, 'failed')}</h3><p>${f.said || say(t, `y:${f.why || 'ai'}`, { ai: AI[f.engine] })}</p></div><div class="acts-line">${act(x, 'fix', say(t, 'retry'), 'btn small')}${act(x, 'drop', say(t, 'keep'))}</div>`,
-  applied: (t, x, f) => html`<div><h3>${say(t, 'applied', { n: f.files })} ${lines(f)}</h3><p>${say(t, 'publish')}</p></div><div class="acts-line">${act(x, 'check', say(t, 'again'), 'btn small')}${act(x, 'undo', say(t, 'undo'))}${act(x, 'drop', say(t, 'keep'))}</div>`,
+  failed: (t, x, f) => html`<div><h3>${say(t, 'failed')}</h3><p>${f.said || cause(t, f)}</p></div><div class="acts-line">${x.search.report?.failed ? '' : act(x, 'fix', say(t, 'retry'), 'btn small')}${act(x, 'drop', say(t, 'keep'))}</div>`,
+  applied: (t, x, f) => html`<div><h3>${say(t, 'applied', { n: f.files })} ${lines(f)}</h3><p>${say(t, 'publish')}</p></div><div class="acts-line">${x.search.checking ? busy(say(t, 'checking')) : act(x, 'check', say(t, 'again'), 'btn small')}${act(x, 'undo', say(t, 'undo'))}${act(x, 'drop', say(t, 'keep'))}</div>`,
   undone: (t, x, f) => html`<div><h3>${say(t, 'left')}</h3><div class="chips">${(f.left || []).map((p) => html`<span class="chip mono">${p}</span>`)}</div></div>${act(x, 'drop', say(t, 'keep'))}`,
 };
 const work = (t, x) => {
@@ -143,11 +165,20 @@ const work = (t, x) => {
 };
 
 /* ---------- On the pages ---------- */
-// One line on the card of a site.
+// What was found is old news once an AI has changed the code.
+const written = ({ fix: f, report: r }) => f?.state === 'applied' && !(Date.parse(f.at) <= Date.parse(r?.at));
+// One line on the card of a site: the work of the AI before what was found.
 export function searchLine(t, x) {
   const r = x.search?.report;
-  if (x.search?.checking) return html`<span class="pips">${icon('again', 15, 2, 'turn')}${say(t, 'checking')}</span>`;
-  if (!r || r.failed) return '';
+  const f = x.search?.fix;
+  const line = (sign, text, cls = '') => html`<span class="pips">${icon(sign, 15, 2, cls)}${text}</span>`;
+  if (f?.state === 'running') return line('again', say(t, 'working', { ai: AI[f.engine] }), 'turn');
+  if (x.search?.checking) return line('again', say(t, 'checking'), 'turn');
+  if (f?.state === 'ready') return line('eye', came(t, f));
+  if (f?.state === 'failed') return line('spark', say(t, 'gaveUp'));
+  if (f && written(x.search)) return line('check', say(t, 'applied', { n: f.files }));
+  if (!r) return '';
+  if (r.failed) return line('globe', say(t, ['unreachable', 'unfinished'].includes(r.failed) ? r.failed : 'notRead'));
   const n = wrong(r).length;
   return html`<span class="pips">${icon('globe', 15)}${n ? say(t, 'toDo', { n }) : say(t, 'fine')}</span>`;
 }
@@ -160,13 +191,12 @@ export function searchPart(k, x) {
   const checkButton = (label, cls) => (s?.checking ? busy(say(t, 'checking')) : may ? act(x, 'check', label, cls) : '');
   if (!r) return html`<section class="card c12 setting">${badge('globe')}<div><h2>${say(t, 'title')}</h2></div>${checkButton(say(t, 'check'), 'btn')}</section>`;
   if (r.failed) {
-    return html`<section class="card c12 setting">${badge('globe', 'miss')}<div><h2>${say(t, r.failed, { n: r.status, at: r.address })}</h2><p class="muted">${when(r.at)}</p></div>${checkButton(say(t, 'again'), 'btn small')}</section>`;
+    return html`${work(t, x)}<section class="card c12 setting">${badge('globe', 'miss')}<div><h2>${say(t, r.failed, { n: r.status, at: readable(r.address || '') })}</h2><p class="muted">${when(r.at)}</p></div>${s.fix?.state === 'applied' ? '' : checkButton(say(t, 'again'), 'btn small')}</section>`;
   }
   const bad = wrong(r).filter(known);
   const good = r.items.filter((i) => i.state === 'good').length;
   const unread = r.items.filter((i) => i.state === 'unread').length;
-  // What was found is old news once an AI has changed the code.
-  const done = s.fix?.state === 'applied' && Date.parse(s.fix.at) > Date.parse(r.at);
+  const done = written(s);
   const free = !done && !['running', 'ready'].includes(s.fix?.state);
   const code = bad.some((i) => !i.away);
   return html`${work(t, x)}<section class="card c12">${head('globe', say(t, 'title'), '', html`<span class="muted when">${[say(t, 'read', { n: r.pages }), when(r.at)].join(' · ')}</span>`)}
@@ -208,11 +238,16 @@ export function createSearch(box, { send, words, redraw }) {
         ${why(failed)}<div><button class="btn"${ai.length ? '' : ' disabled'}>${say(t, sure ? 'sure' : 'start')}</button>${cancel()}</div></form>`;
     },
     look(failed = '') {
-      return html`<form class="wide changes"><h2>${say(t, 'look')}</h2><ul class="rows">${found.changes.map((c, i) => html`<li><div class="row"><input type="checkbox" name="file" value="${c.file}" aria-label="${c.file}"${(typed.files ? typed.files.includes(c.file) : !c.look?.some((l) => l !== 'secret')) ? ' checked' : ''}><details data-fold="diff ${c.file}"${i < 2 ? ' open' : ''}><summary><b class="mono">${c.file}</b> ${lines(c)}${c.new ? html` <span class="pill">${say(t, 'fresh')}</span>` : ''}${(c.look || []).map((l) => html` <span class="pill soon">${say(t, `l:${l}`)}</span>`)}</summary>${diff(c)}</details></div></li>`)}</ul>
+      return html`<form class="wide changes"><h2>${say(t, 'look')}</h2>${x.search.fix?.why ? html`<p class="bad">${came(t, x.search.fix)}</p><p class="muted">${cause(t, x.search.fix)}</p>` : ''}<ul class="rows">${found.changes.map((c, i) => html`<li><div class="row"><input type="checkbox" name="file" value="${c.file}" aria-label="${c.file}"${(typed.files ? typed.files.includes(c.file) : !c.look?.some((l) => l !== 'secret')) ? ' checked' : ''}><details data-fold="diff ${c.file}"${i < 2 ? ' open' : ''}><summary><b class="mono">${c.file}</b> ${lines(c)}${c.new ? html` <span class="pill">${say(t, 'fresh')}</span>` : ''}${(c.look || []).map((l) => html` <span class="pill soon">${say(t, `l:${l}`)}</span>`)}</summary>${diff(c)}</details></div></li>`)}</ul>
         ${why(failed)}<div><button class="btn">${say(t, 'apply')}</button><button type="button" class="btn quiet" data-act="drop">${say(t, 'drop')}</button>${cancel()}</div></form>`;
     },
     brief: () => html`<form class="wide"><h2>${say(t, 'brief')}</h2><p class="muted">${say(t, 'briefSub')}</p><section class="brief">${command(t, 'brief', found.brief)}</section><div><button type="button" class="btn" data-act="close">${say(t, 'keep')}</button></div></form>`,
     add: (failed = '') => html`<form><h2>${say(t, 'addTitle')}</h2><section><label><span>${say(t, 'address')}</span><input name="site" value="${typed.site || ''}" placeholder="example.com" required autocomplete="off" autocapitalize="off" spellcheck="false" autofocus></label></section>${why(failed)}<div><button class="btn">${say(t, 'check')}</button>${cancel()}</div></form>`,
+    forget(failed = '') {
+      const s = x.search || {};
+      const lost = [s.fix?.state === 'ready' && 'lostWork', s.undo && 'lostUndo'].filter(Boolean);
+      return html`<form><h2>${say(t, 'forgetAsk', { site: x.name || x.id })}</h2>${(lost.length ? lost : ['lostCheck']).map((l) => html`<p>${say(t, l)}</p>`)}${why(failed)}<div><button class="btn">${say(t, 'forget')}</button>${cancel()}</div></form>`;
+    },
   };
   function show(next, failed) {
     view = next;
@@ -236,6 +271,7 @@ export function createSearch(box, { send, words, redraw }) {
     try {
       if (was === 'fix') await send({ do: 'fix', site: x.id, folder: typed.folder, engine: typed.engine, items: typed.items, lang: t.lang.id, sure });
       else if (was === 'look') await send({ do: 'apply', site: x.id, files: typed.files, seal: found.seal });
+      else if (was === 'forget') await send({ do: 'forget', site: x.id });
       else if (was === 'add') {
         const before = new Set(d.sites.map((y) => y.id));
         const { sites } = await send({ do: 'check', site: typed.site });
@@ -244,26 +280,35 @@ export function createSearch(box, { send, words, redraw }) {
     } catch (e) {
       console.warn(e);
       if (!same()) return;
-      sure = was === 'fix' && e.code === 'other_site';
+      sure = was === 'fix' && ['other_site', 'part_only'].includes(e.code);
       if (e.code === 'work_changed') {
         found = await api(`sites/${encodeURIComponent(x.id)}`);
         typed = {};
         if (!same()) return;
       }
-      show(was, sure ? say(t, 'other', { site: x.id }) : words(e.code));
+      show(was, e.code === 'other_site' ? say(t, 'other', { site: x.id }) : words(e.code));
       return;
     }
     if (same()) box.close();
     if (added) location.hash = `assets/.sites/${encodeURIComponent(added)}`;
+    if (was === 'forget') location.hash = 'assets/.sites';
   }
+  const tell = (text) => {
+    const line = box.querySelector('[data-why]');
+    line.textContent = text;
+    line.hidden = !text;
+  };
   box.addEventListener('submit', (e) => {
     if (!view) return;
     e.preventDefault();
-    if (view === 'look' && !box.querySelector('[name="file"]:checked')) return;
-    if (view === 'fix' && !box.querySelector('[name="item"]:checked')) return;
-    submit();
+    if (view === 'look' && !box.querySelector('[name="file"]:checked')) tell(say(t, 'pickFiles'));
+    else if (view === 'fix' && !box.querySelector('[name="item"]:checked')) {
+      box.querySelector('[data-fold="what"]').open = true;
+      tell(say(t, 'pickItems'));
+    } else submit();
   });
   box.addEventListener('change', (e) => {
+    if (view && e.target.type === 'checkbox' && !sure) tell('');
     if (view !== 'fix') return;
     if (e.target.name === 'engine') { read(); show('fix'); }
     if (e.target.name === 'folder') sure = false;
@@ -275,8 +320,15 @@ export function createSearch(box, { send, words, redraw }) {
     else if (b.dataset.act === 'choose') toShell('folder');
     else if (b.dataset.act === 'drop') {
       const same = sameDialog(box);
-      await send({ do: 'drop', site: x.id }).catch((err) => console.warn(err));
-      if (same()) box.close();
+      try {
+        await send({ do: 'drop', site: x.id });
+        if (same()) box.close();
+      } catch (err) {
+        console.warn(err);
+        if (!same()) return;
+        read();
+        show('look', words(err.code));
+      }
     } else if ('copy' in b.dataset) {
       await navigator.clipboard.writeText(b.parentElement.querySelector('pre').textContent).then(() => put(b, icon('check', 19)), () => {});
     }
@@ -310,13 +362,12 @@ export function createSearch(box, { send, words, redraw }) {
       x = d.sites.find((y) => y.id === site);
       typed = {};
       sure = false;
-      if (find === 'add' || find === 'fix') return show(find);
+      if (['add', 'fix', 'forget'].includes(find)) return show(find);
       if (find === 'look' || find === 'brief') {
         found = await api(`sites/${encodeURIComponent(site)}`);
         return show(find);
       }
       await send({ do: find, site });
-      if (find === 'forget') location.hash = 'assets/.sites';
       return undefined;
     },
   };

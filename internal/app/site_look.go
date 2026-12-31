@@ -23,6 +23,13 @@ var (
 	// The link of a page to its own address, to other languages and to its icon loads nothing that runs.
 	plainTag = regexp.MustCompile(`(?i)^<script.*application/ld\+json|^<link$`)
 	loads    = regexp.MustCompile(`(?i)rel\s*=\s*\{?["']?[^"'>]*(stylesheet|preload|modulepreload|import)`)
+
+	// Words of active that people write too. In a sentence, where a zero byte stands for the word, they run nothing. Ruby
+	// calls without a sign, so there is no telling.
+	plainWord = regexp.MustCompile(`(?i)^(fetch|spawn|system|constructor)$`)
+	sentence  = regexp.MustCompile(`(["'>“「（]|[:,]\s+)\x00(\s*|-)[\p{L}\p{N}]|[\p{L}\p{N}](\s*|-)\x00([.,!?:]?(\s+[\p{L}\p{N}&|–—·•+-]|\s*$|["'<’)”」）])|[\p{L}“”、。，-])`)
+	statement = regexp.MustCompile(`(?i)(^|[^\p{L}\p{N}])(return|default|await|yield|typeof|void|case|else|do|then|echo|print|php)\s+\x00`)
+	rubyFile  = regexp.MustCompile(`(?i)\.(rb|erb|haml|slim)$`)
 )
 
 // plainText undoes what hides an address from the eye: the escapes of HTML, of JavaScript and of addresses.
@@ -60,10 +67,28 @@ func hostsIn(line string) []string {
 	return out
 }
 
-func activeIn(line string) []string {
+// activeIn looks at the first of lines. Those after it say whether a call goes on there; the ones of the kind gone are not
+// in the same version of the file.
+func activeIn(file string, lines []codecopy.Line, gone string) []string {
+	line := lines[0].Text
+	text := strings.ReplaceAll(plainText(line), "\x00", " ")
+	for _, l := range lines[1:] {
+		if next := strings.TrimSpace(l.Text); l.Kind != gone && next != "" {
+			if strings.ContainsAny(next[:1], "([`.?/") {
+				text += "\n" + next[:1]
+			}
+			break
+		}
+	}
 	var out []string
-	for _, x := range active.FindAllString(plainText(line), -1) {
-		if x = strings.ToLower(strings.TrimSpace(x)); !plainTag.MatchString(x) || x == "<link" && loads.MatchString(line) {
+	for _, at := range active.FindAllStringIndex(text, -1) {
+		x := strings.ToLower(strings.TrimSpace(text[at[0]:at[1]]))
+		if plainWord.MatchString(x) && !rubyFile.MatchString(file) {
+			if around := text[:at[0]] + "\x00" + text[at[1]:]; sentence.MatchString(around) && !statement.MatchString(around) {
+				continue
+			}
+		}
+		if !plainTag.MatchString(x) || x == "<link" && loads.MatchString(line) {
 			out = append(out, x)
 		}
 	}
@@ -74,7 +99,7 @@ func activeIn(line string) []string {
 func lookFirst(c codecopy.Change, site string) []string {
 	site = strings.TrimPrefix(site, "www.")
 	had, ran := map[string]bool{}, map[string]int{}
-	for _, l := range c.Lines {
+	for i, l := range c.Lines {
 		if l.Kind == "+" {
 			continue
 		}
@@ -82,20 +107,20 @@ func lookFirst(c codecopy.Change, site string) []string {
 			had[h] = true
 		}
 		if l.Kind == "-" {
-			for _, x := range activeIn(l.Text) {
+			for _, x := range activeIn(c.File, c.Lines[i:], "+") {
 				ran[x]++
 			}
 		}
 	}
 	var outside, runs bool
-	for _, l := range c.Lines {
+	for i, l := range c.Lines {
 		if l.Kind != "+" {
 			continue
 		}
 		for _, h := range hostsIn(l.Text) {
 			outside = outside || h != site && !strings.HasSuffix(h, "."+site) && !had[h] && !slices.Contains(plainHosts, h)
 		}
-		for _, x := range activeIn(l.Text) {
+		for _, x := range activeIn(c.File, c.Lines[i:], "-") {
 			ran[x]--
 			runs = runs || ran[x] < 0
 		}

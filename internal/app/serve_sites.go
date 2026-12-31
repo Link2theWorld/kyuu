@@ -10,11 +10,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Link2theWorld/kyuu/internal/codecopy"
 	"github.com/Link2theWorld/kyuu/internal/collectors"
@@ -33,6 +36,8 @@ const (
 	siteFixTime  = 20 * time.Minute
 	siteSteps    = 6  // shown while the AI works
 	siteMuchGone = 30 // lines
+
+	siteUnfinished = "unfinished" // Failed of a first check that ended without a report
 )
 
 // siteDesk looks at how the sites of the person are found, and has a coding CLI change a copy of their source code.
@@ -190,6 +195,7 @@ func (d *siteDesk) dropDraft(site string, s *siteState) {
 
 func (s *siteState) copy() dashboard.SiteSearch {
 	out := s.SiteSearch
+	out.Undo = s.applied != nil
 	if s.Fix != nil {
 		fix := *s.Fix
 		fix.Steps = slices.Clone(s.Fix.Steps)
@@ -261,19 +267,25 @@ func (d *siteDesk) CheckSite(site string) error {
 	s.Checking = true
 	d.wg.Go(func() {
 		report, err := d.check(d.ctx, site)
-		if err == nil {
-			err = d.save(site, func(c *store.SiteCheck) {
+		ended := err != nil && d.ctx.Err() != nil // with KYUU
+		if report != nil && !ended {
+			if err := d.save(site, func(c *store.SiteCheck) {
 				raw, _ := json.Marshal(report)
 				c.Report, c.CheckedAt = string(raw), report.At
-			})
+			}); err != nil {
+				log.Printf("[sites] what the check of %s found is gone after a restart: %v", site, err)
+			}
+		} else if !ended {
+			log.Printf("[sites] the check of %s did not finish: %v", site, err)
 		}
 		d.mu.Lock()
 		s.Checking = false
 		switch {
-		case err == nil:
+		case ended:
+		case report != nil:
 			s.Report = report
-		case d.ctx.Err() == nil:
-			s.Report = &seo.Report{Site: site, At: d.now().UTC(), Failed: seo.WhyUnreachable, Items: []seo.Item{}}
+		case s.Report == nil:
+			s.Report = &seo.Report{Site: site, At: d.now().UTC(), Failed: siteUnfinished, Items: []seo.Item{}}
 		}
 		d.mu.Unlock()
 		d.changed()
@@ -365,6 +377,9 @@ func (d *siteDesk) begin(ctx context.Context, req dashboard.SiteFixRequest, repo
 		_ = draft.Close()
 		return nil, nil, err
 	}
+	if !req.Sure && draft.Cut {
+		return fail(&dashboard.CodedError{Code: dashboard.CodePartOnly, Err: errors.New("the folder has more files than KYUU copies")})
+	}
 	if !req.Sure && !draft.Mentions(siteWords(report)...) {
 		return fail(&dashboard.CodedError{Code: dashboard.CodeOtherSite, Err: errors.New("nothing in the folder names the site")})
 	}
@@ -379,6 +394,20 @@ func (d *siteDesk) begin(ctx context.Context, req dashboard.SiteFixRequest, repo
 	return draft, client, nil
 }
 
+// What stands in the titles of many sites names none of them.
+var plainTitle = regexp.MustCompile(`(?i)^(welcome|(my )?(home ?page|website|blog)|official (web)?site|(网站|官网)首页|官网|官方网站|欢迎(光临|访问|您)?|(我的|个人)(网站|博客|主页)|ホーム(ページ)?|トップ(ページ)?|公式(サイト|ホームページ)|ウェブサイト|ブログ|홈페이지|공식 ?(사이트|홈페이지)|웹사이트|블로그)$`)
+
+// tellsApart reports whether a part of a title is long enough to be a name. A word of Chinese, Japanese or Korean is short.
+func tellsApart(part string) bool {
+	least := 6
+	if strings.ContainsFunc(part, func(c rune) bool {
+		return unicode.In(c, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+	}) {
+		least = 3
+	}
+	return utf8.RuneCountInString(part) >= least && !plainTitle.MatchString(part) && !seo.LeftTitle(part)
+}
+
 // siteWords returns what the source code of a site has in it: its domain, or its name in the title of the home page.
 func siteWords(r *seo.Report) []string {
 	out := []string{strings.TrimPrefix(r.Site, "www.")}
@@ -386,7 +415,7 @@ func siteWords(r *seo.Report) []string {
 		out = append(out, strings.TrimPrefix(at.Hostname(), "www."))
 	}
 	for _, part := range strings.FieldsFunc(r.Title, func(c rune) bool { return strings.ContainsRune("|–—·•-_:：", c) }) {
-		if part = strings.TrimSpace(part); len(part) > 5 {
+		if part = strings.TrimSpace(part); tellsApart(part) {
 			out = append(out, part)
 		}
 	}
@@ -449,12 +478,8 @@ func (d *siteDesk) finish(site string, s *siteState, said string, runErr error) 
 		s.Fix.Added += c.Added
 		s.Fix.Removed += c.Removed
 	}
-	// What was done before the AI ran out of time can still be of use.
-	switch s.Fix.Files = len(changes); {
-	case len(changes) > 0:
-		s.Fix.State = dashboard.FixReady
-	case runErr != nil || err != nil:
-		s.Fix.State, s.Fix.Why = dashboard.FixFailed, "ai"
+	if err := errors.Join(runErr, err); err != nil {
+		s.Fix.Why = "ai"
 		if d.ctx.Err() != nil || d.closing {
 			s.Fix.Why = "restart"
 		} else if errors.Is(runErr, context.Canceled) {
@@ -462,9 +487,13 @@ func (d *siteDesk) finish(site string, s *siteState, said string, runErr error) 
 		} else if errors.Is(runErr, context.DeadlineExceeded) {
 			s.Fix.Why = "late"
 		}
-		if runErr != nil {
-			log.Printf("[sites] the AI did not finish: %v", core.SanitizeUntrustedText(runErr.Error(), 300))
-		}
+		log.Printf("[sites] the AI did not finish: %v", core.SanitizeUntrustedText(err.Error(), 300))
+	}
+	switch s.Fix.Files = len(changes); {
+	case len(changes) > 0: // also when the AI did not finish: what it did can still be of use
+		s.Fix.State = dashboard.FixReady
+	case s.Fix.Why != "":
+		s.Fix.State = dashboard.FixFailed
 	default:
 		s.Fix.State = dashboard.FixNothing
 	}
