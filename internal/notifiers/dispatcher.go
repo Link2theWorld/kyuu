@@ -98,6 +98,26 @@ func postJSON(ctx context.Context, client *http.Client, channel, targetURL strin
 	return postRaw(ctx, client, channel, targetURL, hdrs, body)
 }
 
+// statusError is an answer that does not say that the message was taken.
+type statusError struct {
+	channel, body string
+	code          int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("notifiers(%s): upstream status %d: %s", e.channel, e.code, e.body)
+}
+
+// unlessTaken drops the error of an address that only says where its answer is: a script that has taken the message, such as
+// one of Google, does that. Nobody needs the answer.
+func unlessTaken(err error) error {
+	var other *statusError
+	if errors.As(err, &other) && (other.code == http.StatusFound || other.code == http.StatusSeeOther) {
+		return nil
+	}
+	return err
+}
+
 func postRaw(ctx context.Context, client *http.Client, channel, targetURL string, headers map[string]string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
@@ -119,8 +139,7 @@ func postRaw(ctx context.Context, client *http.Client, channel, targetURL string
 	defer resp.Body.Close()
 	respSnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := core.SanitizeUntrustedText(strings.TrimSpace(string(respSnippet)), 160)
-		return fmt.Errorf("notifiers(%s): upstream status %d: %s", channel, resp.StatusCode, msg)
+		return &statusError{channel, core.SanitizeUntrustedText(strings.TrimSpace(string(respSnippet)), 160), resp.StatusCode}
 	}
 	return nil
 }

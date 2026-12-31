@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -32,6 +33,8 @@ var (
 type Store struct {
 	db   *sql.DB
 	path string
+
+	alertsRefused atomic.Bool // see AlertsGetThrough
 }
 
 // Open opens (or creates) a pure-Go SQLite database at dbPath and applies all schema migrations.

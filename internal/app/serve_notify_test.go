@@ -17,6 +17,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
 // Nothing leaves before the owner has set a channel. It works without a restart,
@@ -91,11 +92,57 @@ func TestMessagesGoOnlyWhereTheOwnerWants(t *testing.T) {
 		t.Error("kyuu.yaml does not name the channel")
 	}
 
+	st, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	used := time.Now().Add(-time.Hour)
+	waits := func() int {
+		if err := st.HoldAlert(t.Context(), "decoy", "203.0.113.7", core.IntrusionAlert{Event: core.TrapTriggerEvent{TriggeredAt: used}}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, why := s.upkeep("notify/kinds", "application/json", strings.NewReader(`{"intrusions":true}`)); code != http.StatusOK {
+			t.Fatalf("kinds = %d %s", code, why)
+		}
+		return unsent(t, st, 24*time.Hour)
+	}
+	if waits() != 1 {
+		t.Error("an alert is lost while a channel is on")
+	}
 	if code, up, why := s.upkeep("notify", "application/json", strings.NewReader(`{}`)); code != http.StatusOK || up.Notify.Kind != "" || up.Notify.Ask {
 		t.Fatalf("end = %d %s, %+v", code, why, up.Notify)
 	}
 	if raw, _ := os.ReadFile(cfgPath); bytes.Contains(raw, []byte(ownChannelRef)) {
 		t.Error("kyuu.yaml still has the channel")
+	}
+	if unsent(t, st, 72*time.Hour) != 0 {
+		t.Error("the next channel would get the old alerts")
+	}
+}
+
+func unsent(t *testing.T, st *store.Store, later time.Duration) int {
+	alerts, err := st.UnsentAlerts(t.Context(), time.Now().Add(later), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(alerts)
+}
+
+// An intrusion is dealt with until its decoy is used again.
+func TestDealtWithUntilTheNextUse(t *testing.T) {
+	at := time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC)
+	c := &dashboardChat{}
+	c.state.Steps = map[string]dashboard.IntrusionProgress{dashboard.IntrusionID("web-1", "203.0.113.7"): {Done: [4]bool{true, true, true, true}, UpdatedAt: at}}
+	for _, tc := range []struct {
+		ip   string
+		used time.Time
+		want bool
+	}{{"203.0.113.7", at.Add(-time.Hour), true}, {"203.0.113.7", at.Add(time.Hour), false}, {"203.0.113.8", at.Add(-time.Hour), false}} {
+		alert := core.IntrusionAlert{Trap: core.IssuedTrap{Host: "web-1"}, Event: core.TrapTriggerEvent{Kind: core.TrapEventIntrusion, Tier: core.TrapTierInternal, SourceIP: tc.ip, TriggeredAt: tc.used}}
+		if got := c.handled(alert); got != tc.want {
+			t.Errorf("%s at %s: dealt with %t", tc.ip, tc.used.Format(time.TimeOnly), got)
+		}
 	}
 }
 

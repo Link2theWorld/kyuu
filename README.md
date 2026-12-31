@@ -713,7 +713,7 @@ If KYUU runs on another machine, run this on your computer first, with the accou
 ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 ```
 
-Without a token, the console opens only on the computer of KYUU, at `127.0.0.1` or `localhost`, and through such a tunnel. Before you put anything in front of it that passes on requests, such as nginx, Caddy, frp or a forwarded port, set a token. Otherwise strangers can get in:
+Without a token, the console opens only on the computer of KYUU, at `127.0.0.1` or `localhost`, and through such a tunnel. The account of the tunnel has to be one that can log in to the system, not one with `nologin` as its shell. Before you put anything in front of it that passes on requests, such as nginx, Caddy, frp or a forwarded port, set a token of 16 characters or more. Otherwise strangers can get in:
 
 ```sh
 ./kyuu vault set console_token

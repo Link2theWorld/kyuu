@@ -202,6 +202,9 @@ func (s *Server) writeUnauthorized(w http.ResponseWriter, r *http.Request) {
 	form := "token"
 	if strings.TrimSpace(s.cfg.AuthTokenVaultRef) == "" && s.resolveExpectedToken() == "" {
 		form = "none"
+		if withoutShell(r) {
+			form = "shell"
+		}
 	}
 	s.writePage(w, r, signInTemplate, http.StatusUnauthorized, shellData{SignIn: form})
 }

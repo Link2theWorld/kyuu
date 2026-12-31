@@ -784,6 +784,7 @@ func TestMinimalDetailZeroLeakageAcrossAllChannels(t *testing.T) {
 		{Kind: core.NotifyAuditSummary, Report: report},
 		{Kind: core.NotifyIntrusionAlert, Intrusion: sampleIntrusionAlert()},
 		{Kind: core.NotifyReconDigest, Recon: sampleReconDigest()},
+		{Kind: core.NotifyIntrusionAlert, Intrusion: sampleIntrusionAlert(), Late: true},
 	}
 
 	for _, ev := range events {
@@ -792,9 +793,10 @@ func TestMinimalDetailZeroLeakageAcrossAllChannels(t *testing.T) {
 		}
 	}
 
-	if len(capturedPayloads) != 15 {
-		t.Fatalf("captured payloads = %d, want 15 (5 channels x 3 events)", len(capturedPayloads))
+	if len(capturedPayloads) != 20 {
+		t.Fatalf("captured payloads = %d, want 20 (5 channels x 4 events)", len(capturedPayloads))
 	}
+	used := sampleIntrusionAlert().Event.TriggeredAt.UTC().Format(time.RFC3339)
 
 	forbiddenLeaks := []string{
 		"host-01",
@@ -828,6 +830,9 @@ func TestMinimalDetailZeroLeakageAcrossAllChannels(t *testing.T) {
 		}
 		if !strings.Contains(p, "View details locally: kyuu show ") {
 			t.Fatalf("MinimalDetail payload #%d missing 'View details locally: kyuu show <id>':\n%s", i, p)
+		}
+		if late := i >= 15; strings.Contains(p, used) != late {
+			t.Errorf("MinimalDetail payload #%d: late %t, the time of use has to be there only then:\n%s", i, late, p)
 		}
 		if i < 5 {
 			auditPayloadsChecked++

@@ -284,12 +284,17 @@ func (u *upkeeper) SetNotify(ctx context.Context, req dashboard.NotifyRequest) e
 		return err
 	}
 	all.MinimalDetail = u.cfg.Notifiers.MinimalDetail // as for the other channels, until serve starts again
-	return u.own.set(ch, secret, all)
+	if err := u.own.set(ch, secret, all); err != nil {
+		return err
+	}
+	u.st.AlertsGetThrough(true) // as the trial did: the alerts that wait for a channel go to this one soon
+	return nil
 }
 
 // endNotify stops the messages at once, whatever happens to the file.
 func (u *upkeeper) endNotify() error {
 	u.own.clear()
+	u.dropUnsent()
 	return u.change(func(cfg *core.Config) error {
 		cfg.Notifiers.Channels = slices.DeleteFunc(cfg.Notifiers.Channels, isOwnChannel)
 		cfg.Upkeep.NoMessages = true
@@ -316,7 +321,23 @@ func (u *upkeeper) ChooseNotify(only core.NotifyOnly) error {
 		return err
 	}
 	u.own.choose(only)
+	if !only.Intrusions {
+		u.dropUnsent()
+	}
 	return nil
+}
+
+// dropUnsent forgets the alerts that wait for another try, unless a channel from kyuu.yaml is about intrusions. The next
+// channel would get all of them, days later.
+func (u *upkeeper) dropUnsent() {
+	if slices.ContainsFunc(u.cfg.Notifiers.Channels, func(ch core.NotifierChannelConfig) bool {
+		return ch.Enabled && !isOwnChannel(ch) && ownKinds(ch).Intrusions
+	}) {
+		return
+	}
+	if err := u.st.DropAlerts(context.Background()); err != nil {
+		u.say(" KYUU serve · " + core.SanitizeUntrustedText(err.Error(), 240))
+	}
 }
 
 // notifyState returns what the page says about notifications. The caller holds mu.

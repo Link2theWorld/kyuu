@@ -137,6 +137,7 @@ type NotificationEvent struct {
 	Language      string             `json:"language,omitempty"`
 	Report        *AuditReport       `json:"report,omitempty"`
 	Intrusion     *IntrusionAlert    `json:"intrusion,omitempty"`
+	Late          bool               `json:"late,omitempty"` // Intrusion is not from the last hour
 	Recon         *ReconDigest       `json:"recon,omitempty"`
 	Enforcement   *EnforcementNotice `json:"enforcement,omitempty"`
 	Finding       *Finding           `json:"finding,omitempty"`

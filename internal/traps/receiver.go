@@ -294,6 +294,8 @@ type ReceiverConfig struct {
 	Explain func(context.Context, core.IntrusionAlert) core.IntrusionAlert
 	// OnNotSent hears of the first error of each Notifier about an alert.
 	OnNotSent func(error)
+	// Handled reports whether the owner has dealt with an intrusion since. SendUnsent then leaves it out.
+	Handled func(core.IntrusionAlert) bool
 	// InferenceBaseURL replaces the callback URL as the base URL of per-source LLM keys (without /v1).
 	InferenceBaseURL string
 }

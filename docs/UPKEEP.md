@@ -7,7 +7,7 @@ None of the four below happens until you turn it on.
 
 | | What leaves this computer · 会发出什么 | Off by default · 默认 |
 |---|---|---|
-| Notifications · 通知 | To the channel that you set: the name of the server, the address of the attacker, what happened and what to do. With `minimal_detail: true` only the kind and the number · 发到你设的地方：服务器名、攻击者地址、出了什么事、该做什么；设了 `minimal_detail: true` 就只有类型和件数 | not chosen · 等你选 |
+| Notifications · 通知 | To the channel that you set: the name of the server, the address of the attacker, what happened and what to do. With `minimal_detail: true` only the kind and the number, and the time if the message comes more than an hour late · 发到你设的地方：服务器名、攻击者地址、出了什么事、该做什么；设了 `minimal_detail: true` 就只有类型和件数，晚了一小时以上的再加上时间 | not chosen · 等你选 |
 | New versions · 新版本 | One request a day to `api.github.com`, which sees your network address · 每天问一次，对方看得到你的网络地址 | not chosen · 等你选 |
 | Known flaws · 已知漏洞 | Once a day, or as often as you choose, to `api.osv.dev`: the system version and the names and versions of the packages on your servers, and the package names of your repositories. To `api.osv.dev` and `api.first.org`: the numbers of the flaws found. `www.cisa.gov` only sends a list · 每天一次，或按你选的频率：服务器的系统版本、软件名和版本，以及你代码里用到的软件包名；查到的漏洞编号发给 `api.osv.dev` 和 `api.first.org`；从 `www.cisa.gov` 只下载一份名单 | not chosen · 等你选 |
 | Calls to a monitoring service · 向监测服务报到 | One request every 5 minutes to the address you enter, with nothing in it · 每 5 分钟访问一次你填的网址，不带内容 | off · 关 |
