@@ -152,7 +152,8 @@ func (x *HomeIntrusion) addBlock(actions []EnforcementActionView, marked time.Ti
 		case core.EnforcementActive:
 			p.kept = true
 		case core.EnforcementApplying, core.EnforcementPending:
-			p.kept, done = true, done && ticked
+			// A request that KYUU cannot carry out there keeps nobody out.
+			p.kept, done = p.able || a.Status != string(core.EnforcementPending), done && ticked
 		case core.EnforcementExpired:
 			// An intrusion that was handled stays so when its block ends as planned.
 			done = done && (ticked || a.CreatedAt >= x.At && x.Steps[0] && x.Steps[2] && x.Steps[3])
@@ -162,7 +163,7 @@ func (x *HomeIntrusion) addBlock(actions []EnforcementActionView, marked time.Ti
 			done = done && ticked
 		}
 		// One that waits for an answer comes first.
-		if p.kept && (found == nil || a.Status == string(core.EnforcementPending) && found.Status != a.Status) {
+		if waits := a.Status == string(core.EnforcementPending); p.kept && found == nil || waits && (found == nil || found.Status != a.Status) {
 			found = a
 		}
 	}
