@@ -210,6 +210,10 @@ const settings = createSettings($('ask'), {
     repaint();
     return d;
   },
+  show: (home) => {
+    if (home) setHome(home);
+    if (ui.page === 'settings') repaint();
+  },
   words: (code) => reason(code),
 });
 
@@ -474,7 +478,7 @@ const VIEWS = {
   alerts: () => alertsPage(kit, ui.path),
   assets: () => assetsPage(kit, ui.path),
   protection: () => protectionPage(kit, ui.path),
-  settings: () => settingsPage(kit, ui.path),
+  settings: () => settingsPage(kit, ui.path, reason),
   chat: () => (d.interactive ? chat.view() : html`<section class="card"><div class="start"><i class="face">${mark(48, 'beat')}</i><h3>${t('chatOff')}</h3>${command(t, 'serve', d.commands.serve)}</div></section>`),
 };
 
