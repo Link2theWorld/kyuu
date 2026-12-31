@@ -534,6 +534,8 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			Notifiers:     registeredNotifiers,
 		}
 		news := *report
+		chosen := core.Coverage{FailedSources: report.FailedSources, Unread: report.Unread}.Chosen(effCfg.Upkeep)
+		news.FailedSources, news.Unread = chosen.FailedSources, chosen.Unread
 		if opts.OnlyNew && !opts.Notify {
 			news.ActiveIntrusions = nil
 		}

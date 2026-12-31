@@ -1425,7 +1425,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Upkeep:            upkeeps,
 			Sample:            isSample(cfg),
 			Locked:            locked.Load,
-			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),
+			Coverage:          autoDefSvc.coverage(keeper.coverage(resultStore{st, cfg})),
 			OnUse:             noteConsoleUse(ctx, st, g.nowUTC),
 			Command:           g.commandLine,
 			Reverse:           net.DefaultResolver.LookupAddr,

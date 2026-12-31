@@ -101,6 +101,22 @@ type Coverage struct {
 	Stale         []string // targets whose stored results the last audit did not renew, or that gave no answer
 }
 
+// Chosen leaves out what KYUU did not compare with advisories when the owner has not turned the comparison on: what nobody
+// asked for is not missing. That a system gets no more updates is worth saying anyway.
+func (c Coverage) Chosen(u UpkeepConfig) Coverage {
+	on := u.CompareAdvisories
+	if on != nil && *on {
+		return c
+	}
+	c.Unread = slices.DeleteFunc(slices.Clone(c.Unread), func(p UnreadPart) bool {
+		return strings.HasPrefix(p.Part, AdvisoriesPart+": ") && !strings.Contains(p.Part, " since ")
+	})
+	c.FailedSources = slices.DeleteFunc(slices.Clone(c.FailedSources), func(f SourceFailure) bool {
+		return on != nil && f.Kind == SourceKindIntel // of the last time, before the owner turned it off
+	})
+	return c
+}
+
 // Read returns the facts and findings of the targets that are not stale.
 func (c Coverage) Read(facts []Fact, findings []Finding) ([]Fact, []Finding) {
 	if len(c.Stale) == 0 {

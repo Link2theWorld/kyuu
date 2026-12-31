@@ -494,6 +494,20 @@ func timeText(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
+// coverage is that of results, by what the owner chose on the page since KYUU began.
+func (u *upkeeper) coverage(results resultStore) func(context.Context) (core.Coverage, error) {
+	if u == nil {
+		return results.Coverage
+	}
+	return func(ctx context.Context) (core.Coverage, error) {
+		cfg := *results.cfg
+		u.mu.Lock()
+		cfg.Upkeep = u.choice
+		u.mu.Unlock()
+		return resultStore{results.Store, &cfg}.Coverage(ctx)
+	}
+}
+
 // UpkeepState implements dashboard.UpkeepDesk.
 func (u *upkeeper) UpkeepState() dashboard.HomeUpkeep {
 	now := u.g.nowUTC()

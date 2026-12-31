@@ -310,12 +310,11 @@ export function compareHere(t, d) {
   const u = d.upkeep;
   if (!u?.here) return '';
   if (u.comparing) return html`<p>${pill('', say(t, 'comparing'), true)}</p>`;
-  if (u.compare) return html`${u.compare_failed ? muted(say(t, 'compareFailed')) : ''}<button class="btn small" data-upkeep="compare">${say(t, 'compareNow')}</button>`;
-  return html`${muted(say(t, 'flawsCost'))}<button class="btn small" data-upkeep="compared:1">${say(t, 'flaws')}</button>`;
+  return html`${u.compare_failed ? muted(say(t, 'compareFailed')) : ''}<button class="btn small" data-upkeep="compare">${say(t, 'compareNow')}</button>`;
 }
 
-// What the two buttons of compareHere ask the server for: a path and a body.
-export const comparing = (what) => (what === 'compare' ? ['upkeep/compare', {}] : ['upkeep/choose', { compare: true }]);
+// What the button of compareHere asks the server for: a path and a body.
+export const comparing = () => ['upkeep/compare', {}];
 
 /* ---------- What the buttons do ---------- */
 // send posts a change and shows the new data on the page. show draws the page, with new data when there is some. words says
