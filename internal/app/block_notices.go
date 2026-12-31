@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -47,7 +48,7 @@ type blockGroup struct {
 	event  string
 	attack string // one answer does for all of a request
 	news   []core.EnforcementNotice
-	asked  map[string]bool // the actions of a request, without an attack
+	asked  map[string]bool // the questions of a request, without an attack
 	since  time.Time       // of the last news
 
 	sent  core.EnforcementNotice
@@ -118,7 +119,7 @@ func (b *blockBoard) close() {
 func (b *blockBoard) sort(n core.EnforcementNotice, now time.Time) {
 	attack := n.Attack
 	if n.Event == core.NoticeExecuted && n.Auto {
-		attack = core.AttackID(n.TargetID, n.Deed)
+		attack = core.AttackID(n.AttackOn, n.Deed)
 	}
 	key := n.Event + " " + attack
 	switch {
@@ -130,7 +131,7 @@ func (b *blockBoard) sort(n core.EnforcementNotice, now time.Time) {
 		b.decided++
 		key = fmt.Sprint("decided ", b.decided)
 	case attack == "":
-		key += strings.Join([]string{n.TargetID, n.Kind, string(n.Deed), n.Reason}, " ")
+		key += strings.Join([]string{cmp.Or(n.Question, n.TargetID), n.Kind, string(n.Deed), n.Reason}, " ")
 	}
 	g := b.at(key, n.Event)
 	g.attack, g.since = attack, now
@@ -138,7 +139,7 @@ func (b *blockBoard) sort(n core.EnforcementNotice, now time.Time) {
 		g.news = append(g.news, n)
 	}
 	if n.Event == core.NoticePending && len(g.asked) < maxBlocksToTell {
-		g.asked[n.ActionID] = true
+		g.asked[cmp.Or(n.Question, n.ActionID)] = true
 	}
 }
 
@@ -204,13 +205,14 @@ func (b *blockBoard) round(ctx context.Context, last bool) {
 // about a block that is over.
 func (b *blockBoard) current(ctx context.Context, g *blockGroup) (core.EnforcementNotice, bool, error) {
 	if g.event == core.NoticeUndone || g.event == core.NoticeUnable || g.event == core.NoticeExecuted && len(g.news) == 1 {
-		return core.JoinNotices(g.news), true, nil
+		n, err := b.withUnable(ctx, core.JoinNotices(g.news))
+		return n, err == nil, err
 	}
 	states, about := []core.EnforcementStatus{core.EnforcementPending}, g.asked
 	if g.event == core.NoticeExecuted {
 		states, about = []core.EnforcementStatus{core.EnforcementApplying, core.EnforcementActive}, make(map[string]bool)
 		for _, n := range g.news {
-			about[n.ActionID] = true
+			about[cmp.Or(n.Question, n.ActionID)] = true
 		}
 	} else if g.attack != "" {
 		// Whoever said no hears nothing more about the attack, unless somebody got what they came for.
@@ -227,12 +229,27 @@ func (b *blockBoard) current(ctx context.Context, g *blockGroup) (core.Enforceme
 		if g.event == core.NoticePending && g.attack != "" {
 			return !r.WaitsWithAttack() || r.Attack() != g.attack
 		}
-		return !about[r.ID]
+		return !about[r.Question()]
 	})
 	if err != nil || len(recs) == 0 {
 		return core.EnforcementNotice{}, false, err
 	}
-	return containment.NoticeOf(g.event, recs...), true, nil
+	n, err := b.withUnable(ctx, containment.NoticeOf(g.event, recs...))
+	return n, err == nil, err
+}
+
+// withUnable adds the servers where KYUU could not do what a notice about one address says.
+func (b *blockBoard) withUnable(ctx context.Context, n core.EnforcementNotice) (core.EnforcementNotice, error) {
+	if n.Question == "" || n.Event != core.NoticePending && n.Event != core.NoticeExecuted {
+		return n, nil
+	}
+	recs, err := b.list(ctx, core.EnforcementFilter{Subject: n.Subject, Statuses: []core.EnforcementStatus{core.EnforcementDrafted, core.EnforcementFailed}})
+	for _, r := range recs {
+		if r.Question() == n.Question && (r.Status == core.EnforcementFailed || r.Error == core.NoEnforcementChannel) && !slices.Contains(n.Servers, r.TargetID) && r.TargetID != n.TargetID && !slices.Contains(n.Unable, r.TargetID) {
+			n.Unable = append(slices.Clip(n.Unable), r.TargetID)
+		}
+	}
+	return n, err
 }
 
 // send tells the channels, and notes those that it did not reach.

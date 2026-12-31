@@ -34,9 +34,13 @@ func noticeMark(event string) string {
 var portNumber = regexp.MustCompile(`[:/](\d+)`)
 
 func enforcementTitle(l wording.Lang, n *core.EnforcementNotice) string {
-	v := wording.Vars{"kind": n.Kind, "host": n.TargetID, "where": ""}
-	if n.TargetID != "" {
-		v["where"] = " on " + n.TargetID
+	on := n.TargetID
+	if len(n.Servers) > 1 {
+		on = l.List(n.Servers)
+	}
+	v := wording.Vars{"kind": n.Kind, "host": on, "where": ""}
+	if on != "" {
+		v["where"] = " on " + on
 	} else {
 		v["host"] = "Cloudflare" // where there is no server to name
 	}
@@ -211,6 +215,9 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 	}
 	if n.Count > 1 && (n.Kind == "block_source" || n.Kind == "block_sources") {
 		field("addresses", firstOf(l, n))
+	}
+	if len(n.Unable) > 0 {
+		field("notOn", l.List(n.Unable))
 	}
 	if why := core.AskReason(n.Reason).String(); why != "" && n.Event == core.NoticePending {
 		joint := ": "

@@ -123,6 +123,7 @@ var messages = sync.OnceValue(func() map[string][4]string {
 
 		// Fields of a notice about an action
 		"addresses":     {"地址", "Addresses", "주소", "アドレス"},
+		"notOn":         {"没封的服务器", "Not blocked on", "차단하지 않은 서버", "ブロックしていないサーバー"},
 		"whyAsk":        {"为什么先问你", "Why KYUU asks", "먼저 확인하는 이유", "先に確認する理由"},
 		"takeCare":      {"注意", "Take care", "주의", "注意"},
 		"why":           {"原因：{reason}", "Why: {reason}", "이유: {reason}", "理由: {reason}"},
