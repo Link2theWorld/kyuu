@@ -15,6 +15,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 // Use the same HTTP handlers as kyuu serve, with an in-memory store.
@@ -53,6 +54,27 @@ func TestDashboardBrowser(t *testing.T) {
 			return dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }, Audits: audits}
 		}
 	}
+	decoys := func(interactive bool) func(*testing.T) dashboard.Config {
+		return func(t *testing.T) dashboard.Config {
+			cfg := consoleConfig(openEmptyStore(t), "tokyo", "paris", "win1")
+			for _, id := range []string{"tokyo", "paris", "win1"} {
+				if _, err := cfg.Store.UpsertFacts(context.Background(), hostFacts(id, nil)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			desk := decoyServers()
+			cfg.LoginDecoys = desk.LoginDecoys
+			if interactive {
+				ledger, err := security.OpenLedger(filepath.Join(t.TempDir(), "ledger.jsonl"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Ledger = ledger
+				cfg.EnableInteractive, cfg.Console, cfg.Chat, cfg.Servers = true, &stubConsoleController{}, &stubChat{}, desk
+			}
+			return cfg
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		page   string
@@ -84,6 +106,9 @@ func TestDashboardBrowser(t *testing.T) {
 			logFindings(t, st)
 			return consoleConfig(st, "web-1")
 		}},
+		{name: "decoys", query: "lang=zh", width: 1360, config: decoys(true)},
+		{name: "decoys-phone", query: "lang=en&theme=dark", width: 500, config: decoys(true)},
+		{name: "decoys-read-only", query: "lang=ko", width: 1360, config: decoys(false)},
 		{name: "chat", query: "lang=zh", width: 1360, chat: true},
 		{name: "chat-phone", query: "lang=ja&theme=dark", width: 500, chat: true},
 		{name: "levels", page: "levels", query: "lang=zh", width: 1360, config: empty(nil)},
@@ -436,9 +461,55 @@ import { noteCopy } from "./notes.js";
     for (const m of misses) check(get("#page").innerText.includes(m.id), m.id + " is not among the servers");
     for (const link of all('#page a.spot').map((x) => x.hash.slice(1))) await open(link);
 
+    if (d.login_decoys.length) {
+      await visit("intrusions");
+      check(!get(".lead.good") && get(".lead h2").textContent === t("decoysSome", { n: 1, m: 1 }), "a decoy that KYUU cannot see: " + get(".lead h2").textContent);
+      check(all("#page .rows .mono").map((x) => x.textContent).join() === "/etc/default/nightly-copy,/etc/default/restic-mirror", "the decoy that KYUU cannot see is not first");
+      check(!!get("[data-decoys]") === d.interactive, "who can change the decoys");
+    }
+
     await visit("chat");
     if (!d.interactive) check(!get("#saybox") && !get("[data-hand]"), "read-only page offers controls");
-    else {
+    else if (d.setup?.ways.length) {
+      // Nothing is asked of a server before the person says so, and only what the person changed is sent.
+      const network = window.fetch;
+      const sent = [];
+      window.fetch = (path, request) => {
+        if (request) sent.push([path, request.body]);
+        return network(path, request);
+      };
+      const ask = $("ask");
+      const button = (name) => ask.querySelector(name);
+      const shows = async (name, where) => {
+        await until(() => ask.open && button(name), where);
+        drawn(where);
+        check(ask.scrollWidth <= ask.clientWidth, "overflow in the dialog on " + where);
+      };
+      await visit("intrusions");
+      get('[data-decoys=""]:not([data-act])').click();
+      await shows("[data-copy]", "the command");
+      check(ask.querySelectorAll(".pill.good").length === 1 && ask.querySelectorAll(".pill.soon").length === 1, "how far the command is");
+      button('[data-act="back"]').click();
+      await shows("[name=id]", "the servers");
+      get('[name="login paris"]').value = "admin";
+      check(!sent.length, "sent before the person said so: " + sent);
+      button(".btn:not([type])").click();
+      await shows("[data-copy]", "the next command");
+      check(sent.length === 1 && sent[0][1] === JSON.stringify({ ids: ["tokyo", "paris"], off: false, ways: { paris: { login: "admin", key_file: "/home/me/.ssh/paris" } }, passphrase: "", lang: ui.lang }), "sent: " + sent);
+      button('[data-act="close"]').click();
+      get('[data-act="off"][data-decoys="paris"]').click();
+      await shows("[name=id]", "one server to clean");
+      button(".btn:not([type])").click();
+      await until(() => sent.length === 2, "the removal");
+      check(sent[1][1] === JSON.stringify({ ids: ["paris"], off: true, ways: {}, passphrase: "", lang: ui.lang }), "sent: " + sent[1]);
+      await shows("[data-copy]", "the command that removes");
+      button('[data-act="close"]').click();
+      get('[data-act="test"][data-decoys="tokyo"]').click();
+      await until(() => ask.querySelector(".stop.good"), "the test");
+      check(sent[2].join() === '/api/v1/servers/decoys/test,{"id":"decoy-1"}', "sent: " + sent[2]);
+      drawn("the test");
+      window.fetch = network;
+    } else {
       get('[data-ask="q1"]').click();
       await until(() => all("#log .me").length === 1, "message");
       sound("conversation");

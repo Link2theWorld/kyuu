@@ -292,6 +292,7 @@ svg { display: block; flex: none; }
 .row .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .row b { display: block; font-weight: 600; }
 .row .sub { font-size: 13px; color: var(--muted); }
+.row .grow > .sub + .sub { display: block; }
 .row > .chev { color: var(--muted); }
 .row[aria-expanded="true"] > .chev { transform: rotate(90deg); }
 .more { padding: 2px 0 18px 23px; display: grid; gap: 12px; }
@@ -470,6 +471,7 @@ a.door:hover { filter: brightness(.97); }
 .room .badge > b { width: 24px; height: 24px; }
 .room h2 { font-size: 24px; line-height: 1.25; font-weight: 700; }
 .room > :is(.pill, .acts-line) { margin-left: auto; }
+.room > .pill ~ .acts-line { margin-left: 0; }
 .house.intr .room { background: var(--intr-soft); color: var(--on-intr-soft); --behind: var(--intr-soft); }
 .house.intr .muted { color: inherit; }
 
@@ -647,6 +649,36 @@ dialog .host-pick { position: relative; justify-items: center; gap: 6px; padding
 dialog .host-pick input { position: absolute; inset: 0; width: auto; min-height: 0; margin: 0; padding: 0; opacity: 0; cursor: pointer; }
 .host-pick:has(:checked) { box-shadow: 0 0 0 2.5px var(--accent); }
 .host-pick:has(:focus-visible) { outline: 2px solid var(--ink); outline-offset: 3px; }
+/* Decoys: how one works, and the servers that get one */
+.lure .stop.work i { background: var(--accent-soft); color: var(--on-accent-soft); }
+.lure .stop.now i { background: var(--warn-soft); color: var(--on-warn-soft); }
+.lure .stop.good i { background: var(--good-soft); color: var(--on-good-soft); }
+.lure .wire::before { background: linear-gradient(90deg, transparent 4px, var(--later) 4px 13px, transparent 13px) 0 / 17px round; animation: none; }
+.lure.live .wire::before { background: repeating-linear-gradient(90deg, var(--accent) 0 9px, transparent 9px 17px); animation: flow .9s linear infinite; }
+.lure .wire { margin-inline: 6px; }
+dialog .lure { gap: 0; }
+.offer { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); align-items: center; gap: 18px 34px; }
+.offer > div:last-child { display: grid; justify-items: start; gap: 16px; }
+.offer p { font-size: 17px; text-wrap: balance; }
+[data-piece]:empty { display: none; }
+dialog h2.ok { display: flex; align-items: center; gap: 10px; }
+dialog h2.ok svg { color: var(--good); }
+dialog:has(.decoys) { width: min(500px, calc(100vw - 32px)); }
+.decoys > p { text-wrap: balance; }
+.baits { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; max-height: 38vh; overflow-y: auto; }
+.bait { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 8px 6px 14px; border-radius: var(--r-block); background: var(--block); }
+dialog .bait > label { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-height: 40px; font-weight: 400; cursor: pointer; }
+dialog .every { display: flex; align-items: center; gap: 10px; margin: 0 0 -6px 14px; cursor: pointer; }
+dialog :is(.bait, .every) [type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; flex: none; accent-color: var(--accent); }
+.bait b { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.bait small { min-width: 0; margin-left: auto; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.bait .btn { background: var(--inset); }
+.bait > div { flex-basis: 100%; display: grid; gap: 12px; padding: 4px 6px 8px 0; }
+dialog .bait.off > label { color: var(--muted); cursor: default; }
+dialog ul.chips { margin-top: 16px; }
+.row > .acts-line { flex: none; }
+.row b > .pill { margin-left: 6px; vertical-align: 1px; }
+.acts-line.foot { margin-top: 10px; }
 /* The page to sign in */
 .signin { display: grid; grid-template-rows: auto 1fr; }
 .signin .top { position: relative; z-index: 1; justify-content: flex-end; padding: 26px 24px 20px; }
@@ -791,7 +823,7 @@ dialog .abuse-letter { max-height: 32vh; overflow: auto; padding: 14px 16px; bor
 
 @media (max-width: 1080px) {
   .c8, .c7, .c6, .c5, .c4 { grid-column: span 12; }
-  .pots { grid-template-columns: minmax(0, 1fr); }
+  .pots, .offer { grid-template-columns: minmax(0, 1fr); }
   .chat { position: relative; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .chat > .crew { order: -1; padding: 8px 10px; }
   .crew .head, .tree small, .tree .pill, .tools { display: none; }
@@ -862,6 +894,10 @@ dialog .abuse-letter { max-height: 32vh; overflow: auto; padding: 14px 16px; bor
   .case .badge { width: 64px; height: 64px; border-radius: 20px; }
   .case .acts-line, .case .btn { width: 100%; }
   .row:has(> [data-guard]) { flex-wrap: wrap; }
+  .row:has(> .acts-line) { flex-wrap: wrap; align-items: flex-start; row-gap: 10px; }
+  .bait.off small { flex-basis: 100%; margin-left: 0; padding-left: 28px; }
+  .row > .acts-line { flex-basis: 100%; gap: 6px; padding-left: 54px; }
+  .row > .acts-line .btn { padding-inline: 15px; }
   .row > [data-guard] { width: 100%; }
   .top { flex-wrap: wrap; }
   .top:has(.back) { flex-wrap: nowrap; }

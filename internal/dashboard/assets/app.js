@@ -8,6 +8,7 @@ import { ask, askOwner, askUndo } from './blocking.js';
 import { badge, serverBadge, spoken } from './charts.js';
 import { createChat } from './chat.js';
 import { createCloudflare, stopped } from './cloudflare.js';
+import { createDecoys, quiet, seeing, seeingAll } from './decoys.js';
 import { watchDialog } from './dialog.js';
 import { createGuard, guardNote } from './guard.js';
 import { honeypotsName } from './honeypots.js';
@@ -128,6 +129,7 @@ async function look() {
   if (changed) {
     servers.update(t, d);
     guard.update(t, d);
+    decoys.update(t, d);
     updateAbuse(t, d);
   }
 }
@@ -161,6 +163,16 @@ const guard = createGuard($('ask'), {
     return d;
   },
   look: () => refresh(),
+  words: (code) => reason(code),
+});
+
+const decoys = createDecoys($('ask'), {
+  post: api,
+  send: async (path, body) => {
+    setHome(await api(path, body));
+    repaint();
+    return d;
+  },
   words: (code) => reason(code),
 });
 
@@ -229,7 +241,7 @@ bindAbuse($('ask'), {
   words: (code) => reason(code),
 });
 
-const DECOY_ICON = { dEnv: 'file', dDoc: 'doc', dWeb: 'web', dKey: 'key' };
+const DECOY_ICON = { dEnv: 'file', dDoc: 'doc', dWeb: 'web', dKey: 'key', dLogin: 'key' };
 
 /* ---------- Formatting ---------- */
 const country = (cc) => (cc ? new Intl.DisplayNames([t.lang.tag], { type: 'region' }).of(cc) : t('unknownPlace'));
@@ -324,9 +336,9 @@ const gauge = () => (d.score === null
 /* ---------- Shared pieces ---------- */
 function route(x) {
   return html`<div class="route">
-    <div class="stop bad"><i>${icon('person', 26)}</i><b>${t('attacker')}</b><span>${country(x.cc)}</span></div><div class="wire"></div>
+    <div class="stop bad"><i>${icon('person', 26)}</i><b>${t('attacker')}</b><span>${x.from_server ? nameOf(x.from_server) : country(x.cc)}</span></div><div class="wire"></div>
     <div class="stop hit"><i>${icon('assets', 26)}</i><b>${nameOf(x.host)}</b><span>${t('server')}</span></div><div class="wire"></div>
-    <div class="stop hit"><i>${icon(DECOY_ICON[x.decoy], 26)}</i><b>${t(x.decoy)}</b><span>${t('touched')}</span></div></div>`;
+    <div class="stop hit"><i>${icon(DECOY_ICON[x.decoy], 26)}</i><b>${t(x.decoy)}</b><span>${t(x.decoy === 'dLogin' ? 'dUsed' : 'touched')}</span></div></div>`;
 }
 function serverState(s) {
   const c = countBy(weaknesses().filter((a) => a.host === s.id));
@@ -351,12 +363,12 @@ const levelsLink = (cls = '') => (d.intrusion ? '' : html`<a class="${cls}" href
 // Intrusions of which every step is done.
 const handled = () => html`<a href="#intrusions">${t('handledN', { n: d.intrusions.length })} · ${when(d.intrusions[0].at)}</a>`;
 // What to say without an intrusion. Only a decoy that is used shows one.
-const blind = () => !d.decoys.length;
-const calm = () => (!blind() ? 'decoysUnused' : d.servers.length ? 'notWatching' : d.locked ? 'locked' : { running: 'firstCheck', failed: 'firstCheckFailed' }[d.audit] || 'noServers');
+const blind = () => !seeing(d);
+const calm = () => quiet(t, d) || t(d.servers.length ? 'notWatching' : d.locked ? 'locked' : { running: 'firstCheck', failed: 'firstCheckFailed' }[d.audit] || 'noServers');
 // When the last check was, which every number of the page is from.
 const age = () => (!d.audits?.last ? '' : minutes(d.audits.last) < 1 ? t('auditedNow') : t('auditedAt', { time: when(d.audits.last) }));
 let shownAge; // as the page has it
-const facts = () => html`<p>${d.intrusions.length ? handled() : t(calm())}${age() && ` · ${age()}`}</p>`;
+const facts = () => html`<p>${d.intrusions.length ? handled() : calm()}${age() && ` · ${age()}`}</p>`;
 const count = (n) => n || (unsure(d) ? '–' : 0);
 // A number that runs up as the page arrives.
 const many = ({ n, capped }) => `${new Intl.NumberFormat(t.lang.tag).format(n)}${capped ? '+' : ''}`;
@@ -390,7 +402,7 @@ function hero() {
       <div><h3>${icon('assets', 22)}${t('connect')}</h3><p>${t('connectSub')}</p>${addButton(t, d, 'btn') || command(t, 'init', d.commands.init)}</div>
       <div><h3>${icon('flag', 22)}${t('levels')}</h3><p>${t('levelsSub')}</p><a class="btn quiet" href="/levels">${t('play')}</a></div></div>${toSample(t, d)}` : command(t, 'audit', d.commands.audit)}</section>`;
   }
-  return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('okRing', 40, 2)}<h2>${t(d.alerts.length ? 'heroCalm' : areas() < 6 || blind() || d.servers.some((s) => s.unread.length) ? 'noAlerts' : 'heroSafe')}</h2></div>${facts()}</div>
+  return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('okRing', 40, 2)}<h2>${t(d.alerts.length ? 'heroCalm' : areas() < 6 || !seeingAll(d) || d.servers.some((s) => s.unread.length) ? 'noAlerts' : 'heroSafe')}</h2></div>${facts()}</div>
     <div class="tiles">${serverTiles()}</div></section>`;
 }
 // Servers with the worst problem first.
@@ -410,13 +422,13 @@ const scorePill = () => {
 function tries() {
   const pots = d.honeypots?.servers.some((s) => !s.refused) && d.honeypots;
   const all = [
-    d.decoys.length && { cls: 'probe', n: d.probes, name: t('touched'), href: '#intrusions' },
+    !blind() && { cls: 'probe', n: d.probes, name: t('touched'), href: '#intrusions' },
     pots && { cls: 'work', n: pots.records, name: honeypotsName(t), href: '#intrusions/honeypots' },
     stopped(t, d) && { cls: 'good', ...stopped(t, d), href: `#assets/${SITES}` },
   ].filter(Boolean);
   const total = { n: all.reduce((n, x) => n + x.n, 0), capped: all.some((x) => x.capped) };
   return html`<p class="big">${all.length ? many(total) : '–'}</p>${total.n ? html`<br><div class="split">${all.filter((x) => x.n).map((x) => html`<i class="${x.cls}" data-grow="${x.n}" data-tip="${`${x.name} ${many(x)}`}"></i>`)}</div>` : ''}
-    <ul class="rows">${all.map((x) => html`<li><a class="row" href="${x.href}"><i class="dot ${x.cls}"></i><span class="grow">${x.name}</span><b class="num">${many(x)}</b></a></li>`)}${d.decoys.length ? '' : html`<li class="row"><i class="dot miss"></i><span class="grow muted">${t('uNoTrap')}</span></li>`}</ul>${d.sources.length ? sources() : ''}`;
+    <ul class="rows">${all.map((x) => html`<li><a class="row" href="${x.href}"><i class="dot ${x.cls}"></i><span class="grow">${x.name}</span><b class="num">${many(x)}</b></a></li>`)}${blind() ? html`<li class="row"><i class="dot miss"></i><span class="grow muted">${quiet(t, d) || t('uNoTrap')}</span></li>` : ''}</ul>${d.sources.length ? sources() : ''}`;
 }
 
 /* ---------- What the last check did not read ---------- */
@@ -464,7 +476,7 @@ const VIEWS = {
     return html`<div class="grid${ui.offline ? ' old' : ''}">${hero()}
       <a class="card c4" href="#protection"><div class="score">${gauge()}<b>${t('score')}</b>${scorePill()}</div></a>
       ${gapLine(d.intrusion || d.alerts.some((a) => a.u !== 'later'))}${guardNote(kit)}${upkeepNews(kit)}${upkeepAsks(kit)}
-      <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', blind() ? '' : probeLegend())}<p class="big">${blind() && !recent ? '–' : num(d.intrusions.length)}<small>${recent ? `${when(recent.at)}${d.intrusion ? '' : ` · ${t('settled')}`}` : t(blind() && !d.servers.length ? 'notChecked' : calm())}</small></p>${blind() ? '' : html`<br>${hours()}`}</section>
+      <section class="card c4">${head('intrusions', t('intrusions'), 'intrusions', blind() ? '' : probeLegend())}<p class="big">${blind() && !recent ? '–' : num(d.intrusions.length)}<small>${recent ? `${when(recent.at)}${d.intrusion ? '' : ` · ${t('settled')}`}` : blind() && !d.servers.length ? t('notChecked') : calm()}</small></p>${blind() ? '' : html`<br>${hours()}`}</section>
       <section class="card c4">${head('alerts', t('alerts'), 'alerts')}<p class="big">${num(count(rows.length))}</p><br>${rows.length ? html`${split(c)}<br>${splitLegend(c)}` : unsure(d) ? html`<span class="pill">${t(unsure(d))}</span>` : html`<span class="pill good">${t('noAlerts')}</span>`}</section>
       <section class="card c4">${head('assets', t('assets'), 'assets')}<p class="big">${num(serverCount())}<small>${t('servers')}</small></p><br><div class="tiles">${serverTiles()}</div>${more(d.servers.length - MAX_TILES, 'assets')}</section>
       <section class="card c7">${head('list', t('todo'), 'alerts')}${rows.length ? html`<ul class="rows">${rows.slice(0, 4).map(kit.alertRow)}</ul>${more(rows.length - 4, 'alerts')}` : noAlerts()}</section>
@@ -735,6 +747,10 @@ document.addEventListener('click', async (e) => {
   } else if ('guard' in k) {
     if (wasOpen) repaint();
     guard.open(t, d, k.guard);
+    return;
+  } else if ('decoys' in k) {
+    if (wasOpen) repaint();
+    decoys.open(t, d, k.decoys, k.act);
     return;
   } else if (k.label) {
     if (wasOpen) repaint(from);

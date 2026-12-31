@@ -110,7 +110,7 @@ export function menu(open, id, face, title, items) {
 export const languages = (t, open) =>
   menu(open, 'lang', html`${icon('globe', 19)}<span>${t.lang.name}</span>`, t('language'), LANGS.map((l) => ({ attr: html`data-lang="${l.id}" lang="${l.tag}"`, label: l.name, on: l === t.lang })));
 export const themes = (t, theme) => html`<button class="round" data-theme-toggle aria-label="${t('theme')}">${icon(theme === 'dark' ? 'sun' : 'moon', 20)}</button>`;
-export const story = (x, t) => t(x.decoy === 'dEnv' ? 'heroIntrusionSub' : 'heroDecoySub', { host: x.host });
+export const story = (x, t) => t({ dEnv: 'heroIntrusionSub', dLogin: x.seen_on && 'heroLoginSub' }[x.decoy] || 'heroDecoySub', { host: x.host, on: nameOf(x.seen_on) });
 // Commands with a copy button. id tells the buttons of a page apart.
 export const command = (t, id, text, heading, notes) =>
   html`<div class="cmd">${heading ? html`<h3>${heading}</h3>` : ''}${notes}<pre class="mono">${text}</pre><button type="button" data-copy="${id}" aria-label="${t('copy')}" data-tip="${t('copy')}">${icon('copy', 19)}</button></div>`;

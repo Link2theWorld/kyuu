@@ -92,6 +92,8 @@ const T = {
   handledN: ['{n} 次入侵已处理', '{n} intrusion{s} handled', '침입 {n}건 처리됨', '侵入 {n} 件に対応済み'],
   decoysUnused: ['诱饵没人用过', 'No decoy was used', '사용된 미끼 없음', 'おとりは使われていません'],
   notWatching: ['还没放诱饵，看不到入侵', 'No decoys yet, so a break-in would not show', '아직 미끼가 없어 침입을 알 수 없음', 'おとりがまだないため、侵入に気づけません'],
+  decoysBlind: ['看不到诱饵有没有人用', 'KYUU cannot see whether the decoys are used', '미끼 사용 여부를 알 수 없음', 'おとりが使われたか確認できません'],
+  decoysSome: ['看得到的 {n} 个没人用过，{m} 个看不到', '{n} decoy{s} unused, {m} KYUU cannot see', '확인 가능한 {n}개는 사용 없음, {m}개는 확인 불가', '確認できる {n} 個は未使用、{m} 個は確認できません'],
   evUsed: ['用了假密码', 'Used the fake password', '가짜 비밀번호 사용', '偽パスワードを使用'],
   evTried: ['试探 {p}', 'Tried {p}', '{p} 탐색', '{p} を探索'],
 
@@ -107,6 +109,7 @@ const T = {
   dEnv: ['假密码文件', 'Fake password file', '가짜 비밀번호 파일', '偽パスワードファイル'],
   dDoc: ['假运维文档', 'Fake admin notes', '가짜 운영 문서', '偽の運用メモ'],
   dWeb: ['假网页入口', 'Fake web page', '가짜 웹 페이지', '偽の Web ページ'],
+  dLogin: ['假登录信息', 'Fake login', '가짜 로그인 정보', '偽のログイン情報'],
   dUsed: ['被使用', 'Used', '사용됨', '使用された'],
   dQuiet: ['没人碰', 'Quiet', '조용함', '反応なし'],
 
@@ -251,6 +254,7 @@ const T = {
   ticket: ['工单', 'Ticket', '티켓', 'チケット'],
   dKey: ['假云密钥', 'Fake cloud key', '가짜 클라우드 키', '偽のクラウドキー'],
   evDecoy: ['用了诱饵', 'Used a decoy', '미끼 사용', 'おとりを使用'],
+  heroLoginSub: ['有人用了 {host} 上的假登录信息，在 {on} 试着登录', 'Someone tried the fake login from {host} on {on}', '누군가 {host}의 가짜 로그인 정보로 {on}에 로그인을 시도했습니다', '{host} の偽ログイン情報で {on} へのログインが試みられました'],
   heroDecoySub: ['有人动了 {host} 上的诱饵', 'Someone used a decoy planted on {host}', '누군가 {host}에 심어 둔 미끼를 사용했습니다', '{host} に置いたおとりが使われました'],
 
   // Port names sent by the server
