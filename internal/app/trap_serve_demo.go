@@ -1555,7 +1555,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			_ = ln.Close()
 			return listenError("listen dashboard on", dashboardAddr, "--dashboard-addr", err)
 		}
-	} else if enableDashboard && strangersCall(cfg, chatRuntime != nil) && strings.TrimSpace(cfg.Dashboard.AuthTokenVaultRef) == "" {
+	} else if enableDashboard && strangersCall(cfg, chatRuntime != nil, webhookOptIn) && strings.TrimSpace(cfg.Dashboard.AuthTokenVaultRef) == "" {
 		if dLn, err = listenBeside(ln.Addr()); err != nil {
 			_ = ln.Close()
 			return fmt.Errorf("app: the console needs a port that nobody calls from the internet, set dashboard.listen_addr: %w", err)
@@ -1563,13 +1563,14 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		separateDashboard = true
 	}
 	primaryHandler := buildServeHTTPHandler(receiver, dashSrv, !separateDashboard, chatRuntime, autoDefSvc)
-	if separateDashboard && strangersCall(cfg, chatRuntime != nil) && isLoopbackRemoteAddr(dLn.Addr().String()) {
+	if separateDashboard && strangersCall(cfg, chatRuntime != nil, webhookOptIn) && isLoopbackRemoteAddr(dLn.Addr().String()) {
 		primaryHandler = leadToConsole(dLn.Addr().String(), primaryHandler)
 	}
 
 	httpSrv := &http.Server{
 		Handler:           primaryHandler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ConnContext:       dashboard.ConnContext,
 	}
 	errCh := make(chan error, 4)
 	go func() {
@@ -1596,6 +1597,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			dashHTTPSrv = &http.Server{
 				Handler:           dashSrv.Handler(),
 				ReadHeaderTimeout: 10 * time.Second,
+				ConnContext:       dashboard.ConnContext,
 			}
 			go func() {
 				if dServeErr := dashHTTPSrv.Serve(dLn); dServeErr != nil && !errors.Is(dServeErr, http.ErrServerClosed) {
@@ -1845,12 +1847,12 @@ func serveSourceFailedLine(f core.SourceFailure) string {
 	return " KYUU serve · source failed · " + ui.SanitizeCopy(f.Label()) + " · " + ui.SanitizeCopy(core.SourceErrorText(f.Error))
 }
 
-// strangersCall reports whether decoys on servers, or the buttons of Slack and Discord, call kyuu serve itself. A proxy or
-// a forwarded port then leads from the internet to its address, and it can make every visitor look like somebody on this
-// computer.
-func strangersCall(cfg *core.Config, chat bool) bool {
+// strangersCall reports whether decoys on servers, the buttons of Slack and Discord, or programs that report anomalies call
+// kyuu serve itself. A proxy or a forwarded port then leads from the internet to its address, and it can make every visitor
+// look like somebody on this computer.
+func strangersCall(cfg *core.Config, chat, anomalies bool) bool {
 	d := cfg.ChatOps.Discord
-	if chat && cmp.Or(cfg.ChatOps.Slack.SigningSecretVaultRef, d.PublicKeyHex, d.PublicKeyVaultRef) != "" {
+	if anomalies || chat && cmp.Or(cfg.ChatOps.Slack.SigningSecretVaultRef, d.PublicKeyHex, d.PublicKeyVaultRef) != "" {
 		return true
 	}
 	u, err := url.Parse(strings.TrimSpace(cfg.Serve.CanaryCallbackURL))

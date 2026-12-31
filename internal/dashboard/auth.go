@@ -85,9 +85,10 @@ func constantTimeTokenEqual(candidate, expected string) bool {
 
 // OnThisComputer reports whether r comes from a browser or a program on the computer of KYUU, or through a tunnel to it.
 // Behind a reverse proxy every visitor has a loopback address, and a web page can give its own name that address: neither
-// is the owner.
+// is the owner. A proxy that runs as a person or as root and adds no header still passes for the owner, so any proxy needs
+// a token.
 func OnThisComputer(r *http.Request) bool {
-	return directAddr(r).IsLoopback() && isLoopbackHostHeader(r.Host)
+	return directAddr(r).IsLoopback() && isLoopbackHostHeader(r.Host) && !fromService(r)
 }
 
 // directAddr returns the address that r came from, or none behind a proxy. What a proxy says about the client is not
@@ -111,8 +112,9 @@ func connAddr(r *http.Request) netip.Addr {
 	return addr.Unmap().WithZone("")
 }
 
-// viaProxy reports whether a reverse proxy passed r on. nginx, as long as nobody tells it otherwise, names itself in no
-// header and speaks HTTP/1.0, which no browser does.
+// viaProxy reports whether r itself shows that a reverse proxy passed it on. nginx names itself in no header, unless
+// somebody tells it to. Up to version 1.29.6 it then speaks HTTP/1.0, which no browser does. A newer one, or one with
+// proxy_http_version 1.1, shows nothing here.
 func viaProxy(r *http.Request) bool {
 	if !r.ProtoAtLeast(1, 1) {
 		return true

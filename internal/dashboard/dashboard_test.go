@@ -595,7 +595,7 @@ func TestConsoleTellsWhereItIsUsed(t *testing.T) {
 	}
 }
 
-// Strangers who try tokens have to wait. That keeps neither the owner at the computer of KYUU out, nor an open session.
+// Strangers who try tokens have to wait. That neither keeps the owner out, nor ends a session.
 func TestSigningIn(t *testing.T) {
 	st, _, _ := seedTestStore(t)
 	const token = "kyuu-dash-token-9f8e7d6c5b4a"
@@ -612,6 +612,7 @@ func TestSigningIn(t *testing.T) {
 	signIn := func(token, client string) *http.Response {
 		req := postConsole("/api/v1/session", `{"token":"`+token+`"}`)
 		if client != "" { // through a proxy
+			req.RemoteAddr = "[::1]:40000"
 			req.Host = "kyuu.example.com"
 			req.Header.Set("Origin", "https://kyuu.example.com")
 			req.Header.Set("X-Forwarded-For", client)
@@ -642,21 +643,49 @@ func TestSigningIn(t *testing.T) {
 		t.Error("a session has to open the console, the token in a cookie not")
 	}
 
-	for i := range 200 { // each from another address, as far as the proxy knows
-		signIn(fmt.Sprint("guess", i), fmt.Sprintf("198.51.100.%d", i))
+	// Strangers who go on for hours, as many as there are, and one with a whole IPv6 network.
+	for i := range 3000 {
+		signIn(fmt.Sprint("guess", i), fmt.Sprintf("198.51.100.%d", i%20))
+		signIn(fmt.Sprint("guess", i), fmt.Sprintf("2001:db8:7:%x::1", i))
+		now = now.Add(5 * time.Second)
 	}
-	if res := signIn(token, "203.0.113.9"); res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") == "" {
-		t.Errorf("a stranger after 200 guesses: %d", res.StatusCode)
+	for _, client := range []string{"203.0.113.9", "2001:db8:8::9", ""} {
+		if res := signIn(token, client); res.StatusCode != http.StatusOK {
+			t.Errorf("the guesses of strangers keep the owner at %q out: %d", client, res.StatusCode)
+		}
 	}
+	if opens(session.Value) != http.StatusOK {
+		t.Error("the guesses of strangers end a session")
+	}
+	// Whoever guesses waits, also with the token: otherwise the wait would tell which guess was right.
 	header := newLoopbackRequest(http.MethodGet, "/api/v1/home")
-	header.RemoteAddr = "203.0.113.9:5000"
+	header.RemoteAddr = "[2001:db8:7:ffff::1]:5000"
+	header.Header.Set("X-Forwarded-For", "2001:db8:7:ffff::2")
 	header.Header.Set("Authorization", "Bearer "+token)
+	for i, res := range []*http.Response{signIn(token, "198.51.100.19"), signIn(token, "2001:db8:7:ffff::1")} {
+		if res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") == "" {
+			t.Errorf("guesser %d has no wait: %d", i, res.StatusCode)
+		}
+	}
+	// A header makes nobody somebody else: not from the internet, and not behind a proxy that passes on what it gets.
+	for i := range 20 {
+		header.Header.Set("Authorization", fmt.Sprint("Bearer guess", i))
+		header.Header.Set("X-Forwarded-For", fmt.Sprintf("192.0.2.%d", i))
+		send(header)
+	}
 	if res := send(header); res.StatusCode != http.StatusTooManyRequests {
-		t.Errorf("the same with a header: %d", res.StatusCode)
+		t.Errorf("made-up addresses from the internet: %d", res.StatusCode)
 	}
-	if signIn(token, "").StatusCode != http.StatusOK || opens(session.Value) != http.StatusOK {
-		t.Error("the guesses of strangers keep the owner out")
+	tried := 0
+	for i := range 5000 {
+		if signIn(fmt.Sprint("guess", i), fmt.Sprintf("192.0.%d.%d", i/250, i%250)).StatusCode != http.StatusTooManyRequests {
+			tried++
+		}
 	}
+	if tried > 1100 {
+		t.Errorf("made-up addresses behind a proxy: %d guesses", tried)
+	}
+	now = now.Add(16 * time.Minute)
 	for i := range 50 {
 		signIn(fmt.Sprint("slip", i), "")
 	}

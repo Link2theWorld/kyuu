@@ -206,9 +206,9 @@ func TestTheConsoleLeavesTheAddressOfTheDecoys(t *testing.T) {
 		t.Errorf("healthz: %d", resp.StatusCode)
 	}
 
-	// The buttons of a chat reach the same address.
+	// The buttons of a chat, and programs that report anomalies, reach the same address.
 	cfg.Serve.CanaryCallbackURL, cfg.ChatOps.Discord.PublicKeyVaultRef = "", "discord_public_key"
-	if !strangersCall(&cfg, true) || strangersCall(&cfg, false) {
-		t.Error("the console shares its address with the buttons of a chat")
+	if !strangersCall(&cfg, true, false) || strangersCall(&cfg, false, false) || !strangersCall(&cfg, false, true) {
+		t.Error("the console shares its address with strangers")
 	}
 }
