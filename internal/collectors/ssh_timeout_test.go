@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,42 @@ func TestSSHCollectorGivesUpOnASilentServer(t *testing.T) {
 	t.Run("before the handshake", func(t *testing.T) {
 		if err := collect(context.Background(), t, serveTCP(t, func(net.Conn) {})); err == nil {
 			t.Fatal("no error")
+		}
+	})
+	// answers is about whether the server is there. The script says nothing either way.
+	silentScript := func(t *testing.T, answers bool) *net.TCPAddr {
+		return serveTCP(t, func(conn net.Conn) {
+			_, chans, reqs, err := ssh.NewServerConn(conn, server)
+			if err != nil {
+				return
+			}
+			if answers {
+				go ssh.DiscardRequests(reqs)
+			}
+			for ch := range chans {
+				ch, reqs, err := ch.Accept()
+				if err != nil {
+					return
+				}
+				for req := range reqs {
+					_ = req.Reply(true, nil)
+					if answers {
+						time.Sleep(500 * time.Millisecond)
+						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{7}))
+						_ = ch.Close()
+					}
+				}
+			}
+		})
+	}
+	t.Run("after the start of the script", func(t *testing.T) {
+		if err := collect(t.Context(), t, silentScript(t, false)); err == nil || !strings.Contains(err.Error(), "connection lost") {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a slow script", func(t *testing.T) {
+		if err := collect(t.Context(), t, silentScript(t, true)); err == nil || !strings.Contains(err.Error(), "status 7") {
+			t.Fatalf("KYUU did not wait for the script: %v", err)
 		}
 	})
 	t.Run("while the script runs", func(t *testing.T) {

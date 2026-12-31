@@ -176,6 +176,7 @@ func (c *cliClient) list(ctx context.Context) ([]Model, error) {
 func agyModels(ctx context.Context, path string) ([]Model, error) {
 	cmd := exec.CommandContext(ctx, path, "models")
 	cmd.Env = cliEnvironment()
+	cmd.WaitDelay = cliWaitDelay
 	raw, err := cmd.Output()
 	if err != nil {
 		return nil, err

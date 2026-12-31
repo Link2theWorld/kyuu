@@ -77,6 +77,7 @@ func (execLocalWAFRunner) Run(ctx context.Context, binary string, args ...string
 		}
 	}
 	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.WaitDelay = time.Second
 	return cmd.CombinedOutput()
 }
 

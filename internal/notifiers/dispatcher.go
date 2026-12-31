@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -254,8 +255,10 @@ func Narrow(only *core.NotifyOnly, ev core.NotificationEvent) (core.Notification
 		}
 		// Each audit names all intrusions again, which had a message of their own.
 		report := *ev.Report
-		report.PushFindings = slices.DeleteFunc(slices.Clone(report.PushFindings), func(f core.Finding) bool { return !wanted(f) })
-		report.Findings, report.ActiveIntrusions, report.RemainingCount = report.PushFindings, nil, 0
+		other := func(f core.Finding) bool { return !wanted(f) }
+		report.PushFindings = slices.DeleteFunc(slices.Clone(report.PushFindings), other)
+		ev.Rest = slices.DeleteFunc(slices.Clone(ev.Rest), other)
+		report.Findings, report.ActiveIntrusions, report.RemainingCount = report.PushFindings, nil, len(ev.Rest)
 		ev.Report = &report
 		return ev, len(report.PushFindings) > 0
 	case core.NotifyDigest: // which has a switch of its own
@@ -346,8 +349,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, ev core.NotificationEvent) er
 	return err
 }
 
+// deliverWithin limits how long one that does not answer holds up whoever tells them.
+var deliverWithin = 30 * time.Second
+
 // Deliver is Dispatch, and returns what got through, one event for each Notifier that said something. An error is about
-// the others.
+// the others. None waits for another one.
 func (d *Dispatcher) Deliver(ctx context.Context, ev core.NotificationEvent) (sent []core.NotificationEvent, _ error) {
 	if d == nil {
 		return nil, nil
@@ -355,17 +361,28 @@ func (d *Dispatcher) Deliver(ctx context.Context, ev core.NotificationEvent) (se
 	if d.MinimalDetail {
 		ev.MinimalDetail = true
 	}
-	var errs []error
-	for _, n := range d.Notifiers {
-		said, wanted := core.Says(n, ev)
+	ctx, cancel := context.WithTimeout(ctx, deliverWithin)
+	defer cancel()
+	said, errs := make([]*core.NotificationEvent, len(d.Notifiers)), make([]error, len(d.Notifiers))
+	var wg sync.WaitGroup
+	for i, n := range d.Notifiers {
+		some, wanted := core.Says(n, ev)
 		if !wanted {
 			continue
 		}
-		if err := n.Notify(ctx, ev); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", n.ID(), err))
-			continue
+		wg.Go(func() {
+			if err := n.Notify(ctx, ev); err != nil {
+				errs[i] = fmt.Errorf("%s: %w", n.ID(), err)
+				return
+			}
+			said[i] = &some
+		})
+	}
+	wg.Wait()
+	for _, some := range said {
+		if some != nil {
+			sent = append(sent, *some)
 		}
-		sent = append(sent, said)
 	}
 	return sent, errors.Join(errs...)
 }

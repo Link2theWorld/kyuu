@@ -49,6 +49,7 @@ func codexLimits(ctx context.Context, path string) ([]string, error) {
 	}
 	cmd := exec.CommandContext(ctx, path, "features", "list")
 	cmd.Env = cliEnvironment()
+	cmd.WaitDelay = cliWaitDelay
 	raw, err := cmd.Output()
 	if err != nil {
 		if ctx.Err() != nil {

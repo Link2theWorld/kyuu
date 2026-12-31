@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/ad"
@@ -312,9 +313,25 @@ func (s *v3Sources) collectRound(ctx context.Context, round *auditRound) ([]core
 	if s == nil {
 		return nil, nil
 	}
+	// As with the targets, one that does not answer holds up only its own place.
+	type reading struct {
+		facts []core.Fact
+		err   error
+	}
+	readings := make([]reading, len(s.global))
+	busy := make(chan struct{}, targetsAtOnce)
+	var wg sync.WaitGroup
+	for i, sc := range s.global {
+		busy <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-busy }()
+			readings[i].facts, readings[i].err = sc.collector.Collect(ctx, sc.target)
+		})
+	}
+	wg.Wait()
 	var out []core.Fact
-	for _, sc := range s.global {
-		facts, err := sc.collector.Collect(ctx, sc.target)
+	for i, sc := range s.global {
+		facts, err := readings[i].facts, readings[i].err
 		if err != nil {
 			src := sourceRef{kind: sc.kind, id: firstNonEmpty(sc.name, sc.target.ID), collector: sc.collector.ID(), key: sc.target.ID}
 			if err := round.fail(ctx, src, err); err != nil {

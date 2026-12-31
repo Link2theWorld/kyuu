@@ -180,17 +180,17 @@ func (d *cloudflareDesk) SaveCloudflare(ctx context.Context, req dashboard.Cloud
 	}
 
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	cfg, _, err := initConfig(d.g.configFile())
+	baseURL := d.apiBaseURL(&cfg)
+	d.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	baseURL := d.apiBaseURL(&cfg)
-	existingReadRef := strings.TrimSpace(cfg.Cloudflare.ReadOnlyTokenVaultRef)
-	if readToken == "" && (!cfg.Cloudflare.Enabled || existingReadRef == "") {
+	if readToken == "" && (!cfg.Cloudflare.Enabled || strings.TrimSpace(cfg.Cloudflare.ReadOnlyTokenVaultRef) == "") {
 		return &dashboard.CodedError{Code: dashboard.CodeCFToken, Err: cloudflare.ErrTokenInvalid}
 	}
 
+	// Without the lock: Cloudflare may take a while to answer, and the page needs the lock.
 	checkCtx, cancel := context.WithTimeout(ctx, cloudflareRefreshTimeout)
 	defer cancel()
 	if readToken != "" {
@@ -208,6 +208,12 @@ func (d *cloudflareDesk) SaveCloudflare(ctx context.Context, req dashboard.Cloud
 		}
 	}
 
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if cfg, _, err = initConfig(d.g.configFile()); err != nil { // somebody can have changed it meanwhile
+		return err
+	}
+	existingReadRef := strings.TrimSpace(cfg.Cloudflare.ReadOnlyTokenVaultRef)
 	vault, err := d.key.open(&cfg, req.Passphrase, true)
 	if err != nil {
 		return err

@@ -71,6 +71,7 @@ type dashboardChatConfig struct {
 	// Enforcer keeps the working mode. kyuu serve has it without EnforceRT too. The default is that of EnforceRT.
 	Enforcer *containment.Enforcer
 	Publish  func(dashboard.StreamEvent)
+	Explain  func()        // has the AI explain what an audit found
 	Abuse    *abuseService // nil without reports
 	// Home returns the data the console pages draw, so answers match what the person sees.
 	Home       func(context.Context) (dashboard.HomeResponse, error)
