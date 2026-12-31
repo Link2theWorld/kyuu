@@ -342,7 +342,7 @@ func TestScriptsWriteMarkupInOnePlace(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
 	for _, name := range []string{
 		"app.js", "chat.js", "i18n.js", "alerts.js", "notes.js", "html.js", "icons.js", "motion.js", "page.js",
-		"levels/main.js", "levels/play.js", "levels/own.js", "levels/stage.js", "levels/levels.js", "levels/copy.js", "levels/record.js",
+		"levels/main.js", "levels/play.js", "levels/own.js", "levels/stage.js", "levels/sound.js", "levels/nights.js", "levels/copy.js", "levels/record.js",
 	} {
 		if strings.TrimSpace(scripts[name]) == "" {
 			t.Fatalf("%s is missing", name)
@@ -604,6 +604,7 @@ func TestStrictCSPAndOfflineEmbeddedAssets(t *testing.T) {
 		"/assets/app.js",
 		"/assets/levels/levels.css",
 		"/assets/levels/main.js",
+		"/assets/levels/art/bird.webp",
 		"/api/v1/overview",
 	}
 

@@ -218,10 +218,11 @@ func (s *Server) registerRoutes() {
 }
 
 var assetTypes = map[string]string{
-	".css": "text/css; charset=utf-8",
-	".js":  "application/javascript; charset=utf-8",
-	".png": "image/png",
-	".svg": "image/svg+xml",
+	".css":  "text/css; charset=utf-8",
+	".js":   "application/javascript; charset=utf-8",
+	".png":  "image/png",
+	".svg":  "image/svg+xml",
+	".webp": "image/webp",
 }
 
 func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {

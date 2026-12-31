@@ -231,16 +231,18 @@ const browserTools = `
   const drawn = (where) => {
     check(root.scrollWidth <= root.clientWidth + 1, "overflow on " + where + " " + root.scrollWidth + ">" + root.clientWidth);
     check(!/undefined|NaN|\[object|\{\w+\}/.test(document.body.innerText), "broken text on " + where + ": " + document.body.innerText.match(/.{0,30}(undefined|NaN|\[object|\{\w+\}).{0,30}/)?.[0]);
-    check(!all("#page button, #top button").some((b) => !b.innerText.trim() && !b.ariaLabel), "unnamed button on " + where);
+    check(!all("#page button, #top button").some((b) => !b.hidden && !b.innerText.trim() && !b.ariaLabel), "unnamed button on " + where);
   };
   window.addEventListener("error", (e) => { root.dataset.review = "error: " + e.message; });
 `
 
-// Runs inside levels/main.js: every level with the right moves, then the own server.
+// Runs inside levels/main.js: all five nights, the patrol, a hat, then the own server.
 const levelsChecks = `
 import { LANGS } from "../i18n.js";
-import { CROWD, DOORS, KEYS, PROBLEMS, ROOMS } from "./levels.js";
+import { VISITORS } from "./nights.js";
+import { plain } from "./stage.js";
 (async () => {` + browserTools + `
+  window.addEventListener("error", (e) => { if (e.target.src) root.dataset.review = "no picture " + e.target.src; }, true);
   const press = (sel) => {
     check(get(sel) && !get(sel).disabled, "no " + sel);
     get(sel).click();
@@ -251,88 +253,100 @@ import { CROWD, DOORS, KEYS, PROBLEMS, ROOMS } from "./levels.js";
     await until(() => document.body.dataset.screen === to, hash + " to open " + to);
     drawn(hash + " in " + ui.lang);
   };
-  const enter = async (n) => {
-    press((get("#clear").open ? "#clear" : "#page") + ' a[href="#level-' + n + '"]');
-    await until(() => !get("#clear").open && get(".lv-head h1")?.textContent.includes(n), "level " + n);
-    drawn("level " + n);
-  };
-  const ends = async (n, left) => {
-    await until(() => get("#clear").open, "the end of level " + n);
-    drawn("the end of level " + n);
-    check(get("#clear .use").scrollWidth <= get("#clear .use").clientWidth, "the advice of level " + n + " does not fit");
-    check(save.best[n] === left, "hearts of level " + n + ": " + save.best[n]);
+  // A round with the given number of wrong answers at its start. Returns how often the raccoon got in.
+  const plays = async (id, wrong = 0) => {
+    await until(() => location.hash === "#go-" + id && get("#answers button"), "round " + id);
+    if (get("[data-tool]")) {
+      drawn("the choice of a tool");
+      press('[data-tool="torch"]');
+      press("#torch");
+      check(all("#answers button:disabled").length === 1, "the torch takes one wrong answer away");
+    }
+    let broke = 0;
+    for (let n = 0; !get(".won"); n++) {
+      const asked = id + ": " + get("#bubble").innerText;
+      check(n < 20, "no end of " + asked);
+      drawn(asked);
+      const wide = all("#answers button, #bubble").find((el) => el.scrollWidth > el.clientWidth + 1);
+      check(!wide, "too wide in " + asked + ": " + wide?.innerText + " " + wide?.scrollWidth + ">" + wide?.clientWidth);
+      press(n < wrong ? '[data-a="1"]' : '[data-a="0"]');
+      drawn("the answer to " + asked);
+      press("#sheet [data-next]");
+      if (!get("#answers.lost")) continue;
+      broke += 1;
+      press("#answers [data-next]");
+    }
+    drawn("the end of " + id);
+    return broke;
   };
   try {
     await until(() => document.body.dataset.screen, "first screen");
     const query = new URLSearchParams(location.search);
     check(root.lang.startsWith(query.get("lang")) && root.dataset.theme === (query.get("theme") || "light"), "language or theme");
     if (d.intrusions.length) {
-      for (const hash of ["", "#map", "#level-1", "#level-6"]) {
+      for (const hash of ["", "#town", "#go-1-1", "#mine", "#nest", "#record"]) {
         await goes(hash, "stop");
         check(get('#page a[href="/#intrusions"]') && get("#page").innerText.includes(d.intrusions[0].host), "the way to the intrusion");
-        check(!get(".town, .bird, .hearts, .scene, .path, dialog[open]"), "a piece of the game next to an intrusion");
+        check(!get(".town, .bird, .coon, .game, .poster, .tabs, .purse, dialog[open]"), "a piece of the game next to an intrusion");
       }
       root.dataset.review ||= "passed";
       return;
     }
 
     drawn("the start");
-    await enter(1);
-    press('[data-act="scan"]');
-    await until(() => get('[data-act="out"]'), "the audit");
-    press('[data-p="' + PROBLEMS.find((p) => p.out && !p.used).id + '"]');
-    press('[data-act="fix"]');
-    check(all("#hearts .on").length === 2, "a wrong answer costs one heart");
-    press('[data-act="out"]');
-    press('[data-act="used"]');
-    check(all(".win.lit:not(.dim)").length === 1, "one problem is left");
-    press(".win.lit:not(.dim)");
-    press('[data-act="fix"]');
-    await ends(1, 2);
-
-    await enter(2);
-    for (const door of DOORS) {
-      press('[data-door="' + door.id + '"]');
-      await until(() => get('[data-door="' + door.id + '"]').classList.contains("open"), door.id);
+    press('.poster a[href="#go-1-1"]');
+    for (const stop of STOPS) {
+      if (stop.kind === "c") {
+        await until(() => get("#box"), "chest " + stop.id);
+        press("#box");
+        await until(() => get("#on a"), "what is in the chest");
+        drawn("chest " + stop.id);
+        press("#on a");
+        continue;
+      }
+      const wrong = { "1-1": 1, "1-2": 3 }[stop.id] || 0;
+      check(await plays(stop.id, wrong) === (wrong === 3 ? 1 : 0), "how often he got in at " + stop.id);
+      check(save.stars[stop.id] === [3, 2, 1, 1][wrong], "stars of " + stop.id + ": " + save.stars[stop.id]);
+      press(".choices a");
+      if (stop.kind !== "b") continue;
+      check(save.cards.includes(stop.night.card), "the card of night " + stop.night.n);
+      await until(() => document.body.dataset.screen === "town", "the town");
+      drawn("the town after night " + stop.night.n);
+      check(all(".light").length === stop.night.n, "the lights of the town");
+      if (nextStop()) press(".node.ripe");
     }
-    press('[data-act="day"]');
-    for (const door of DOORS.slice(1)) press('[data-door="' + door.id + '"]');
-    press('[data-act="check"]');
-    await ends(2, 3);
+    check(save.cards.length === NIGHTS.length * 2, "a chest without a new card");
 
-    await enter(3);
-    for (const k of KEYS) {
-      await until(() => get(".key-card .mono")?.textContent === k.id, k.id);
-      press('[data-act="' + (k.keep ? "pass" : "take") + '"]');
+    await goes("#go-1-c", "town"); // a chest opens once
+    await goes("#patrol", "play");
+    for (let n = 0; n < 5; n++) {
+      const who = VISITORS.find((v) => plain(v.t) === get("#bubble h1").textContent);
+      press('[data-call="' + (who.ok ? "pass" : "stop") + '"]');
+      check(get("#score").textContent === String(n + 1), "a right call counts");
+      await until(() => !get(".verdict.show"), "the next visitor");
     }
-    await ends(3, 3);
 
-    await enter(4);
-    await until(() => get('[data-act="night"]'), "the question");
-    for (const room of ROOMS.filter((r) => r.lure)) press('[data-room="' + room.id + '"]');
-    press('[data-act="night"]');
-    await ends(4, 3);
+    save.feathers = 30;
+    await goes("#nest", "nest");
+    press('[data-hat="crown"]');
+    check(!save.hat, "a hat that costs too much");
+    press('[data-hat="nightcap"]');
+    check(save.hat === "nightcap" && save.feathers === 0 && get("#perch .hat"), "the first hat");
+    await goes("#cards", "cards");
+    press("[data-card]");
+    check(get(".trick.turned"), "the back of a card");
 
-    await enter(5);
-    press('[data-act="isolate"]');
-    await until(() => get("[data-ip]"), "the crowd");
-    press('[data-ip="' + CROWD.find((c) => c.bad).ip + '"]');
-    await until(() => get('[data-act="change"]'), "the last question");
-    press('[data-act="change"]');
-    await ends(5, 3);
-
-    press('#clear a[href="#level-6"]');
-    await until(() => document.body.dataset.screen === "own", "the own server");
+    await goes("#mine", "mine");
     check(get("#page .cmd pre").textContent === d.commands.init, "the command that connects a server");
     for (const { id } of LANGS) {
       press('[data-menu="lang"]');
       press('[data-lang="' + id + '"]');
       check(ui.lang === id, "switch to " + id);
-      await goes("#map", "map");
-      check(all(".path .done").length === 5, "the map forgot a level");
-      await goes("#level-6", "own");
+      await goes("#town", "town");
+      check(get(".town.safe") && all(".node.done").length === STOPS.length, "the town forgot a night");
+      await goes("#mine", "mine");
     }
-    if (query.get("storage") !== "blocked") check(JSON.parse(localStorage.kyuuLevels).best[1] === 2 && localStorage.kyuuLang === ui.lang, "the progress is not kept");
+    if (query.get("storage") !== "blocked") check(JSON.parse(localStorage.kyuuLevels).stars["1-1"] === 2 && localStorage.kyuuLang === ui.lang, "the progress is not kept");
     root.dataset.review ||= "passed";
   } catch (error) {
     root.dataset.review = String(error);
