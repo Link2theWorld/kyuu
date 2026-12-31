@@ -65,6 +65,10 @@ func TestDigestOfWhatWasNotReadIsNotGoodNews(t *testing.T) {
 			t.Errorf("%s: %d of %d texts say that nothing is new, tone %q: %q", name, n, 2*len(wording.Langs), f.Tone(), f.Lines(wording.English, time.UTC, true))
 		}
 	}
+	f, _ := digestOf(t, read, fixedNow.Add(-24*time.Hour), nil)
+	if f.Off = 8 * time.Hour; f.Tone() == "good" {
+		t.Error("a night in which KYUU was off gets the sign of a good one")
+	}
 }
 
 // An intrusion comes first and stays until somebody deals with it. A block that waited in the last summary began since.

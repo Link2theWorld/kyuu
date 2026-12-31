@@ -359,7 +359,7 @@ func (f DigestFacts) Tone() string {
 		return "miss"
 	case f.News():
 		return "soon"
-	case f.Unread > 0:
+	case f.Unread > 0 || f.Off >= time.Hour: // nobody saw who came in that time
 		return "miss"
 	}
 	return "good"
