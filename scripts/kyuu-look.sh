@@ -12,6 +12,8 @@
 #     Logs come out as patterns with a count. "decoys" shows what attackers asked a honeypot for: names of events
 #     and the beginning of paths, never a body. It also counts fake keys given away and sums up their uses by
 #     address, count, times, ports and service names, never the value of a key, a tag or a token.
+#     "tried" shows which accounts that do not exist somebody named to log in, and from where. It prints only names
+#     of one shape: whatever else a stranger typed there, like a password, stays on the host.
 #   - It may run as root through sudo, so it checks its arguments itself and trusts nobody who calls it.
 #
 # Output: "===KYUU_LOOK:<look>===", then "name|value" or "row|a|b|c" lines, then "===KYUU_LOOK_END===".
@@ -59,6 +61,8 @@ Usage: kyuu-look.sh LOOK [ARGUMENT]
                          on each line are named in /etc/kyuu/decoy-logs: an absolute path or a glob on each
                          line (# for comments), or "keys PATH" for fake keys given away and "uses PATH" for
                          their uses elsewhere. Never prints a body or the value of a key, a tag or a token
+  tried SECONDS          who tried to log in with SSH since then as an account that does not exist and whose name
+                         ends in seven digits. SECONDS count from 1970, at most 14 days back
 EOF
 }
 
@@ -93,6 +97,13 @@ case "$LOOK" in
         esac
         case "$ARG/" in */../*|*/./*|*//*/) refuse "the path must not contain . or .." ;; esac
         case "$ARG/" in /proc/*|/sys/*|/dev/*) refuse "$LOOK does not read /proc, /sys and /dev" ;; esac
+        ;;
+    tried)
+        # The second number is the port of this very login. sudo drops SSH_CONNECTION, so it goes along.
+        case "$ARG" in ''|:*|*[!0-9:]*|*:*:*) refuse "tried needs a time in seconds" ;; esac
+        [ "${#ARG}" -le 17 ] || refuse "tried needs a time in seconds"
+        set -- ${SSH_CONNECTION:-}
+        [ -z "${2:-}" ] || ARG="${ARG%%:*}:$2"
         ;;
     service|log|package|container)
         case "$ARG" in ''|*/*|.*) refuse "$LOOK needs a name" ;; esac
@@ -730,6 +741,66 @@ logins)
             END { if (n > max) print "more|" n - max }'
     fi
     [ -n "$known" ] || unread logins missing_tool
+    ;;
+
+tried)
+    since="${ARG%%:*}"; port="${ARG#"$since"}"; port="${port#:}"
+    now=$(date +%s)
+    # The journal keeps what it has. A clock that jumped asks for the last minutes.
+    [ "$since" -le "$now" ] || since=$((now - 600))
+    [ "$since" -ge $((now - 1209600)) ] || since=$((now - 1209600))
+    who="${SUDO_USER:-$(id -un)}"
+    if ! command -v journalctl >/dev/null 2>&1; then
+        put now "$now"; unread tried log
+    else
+        again=2
+        while [ "$again" -gt 0 ]; do
+            again=$((again - 1)); status=0
+            out=$(
+                {
+                    # _UID and _COMM come from the system and not from the sender of a line.
+                    timeout 25 nice -n 19 journalctl -q -r --no-pager -o short-unix --since "@$since" _UID=0 _COMM=sshd _COMM=sshd-session 2>/dev/null </dev/null || status=$?
+                    echo "status $status"
+                    # What the journal dropped because sshd wrote too much, and how far back it goes.
+                    timeout 5 journalctl -q --no-pager -o short-unix --since "@$since" MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e 2>/dev/null </dev/null | grep 'from ssh' | sed 's/.*/dropped 1/;q' || true
+                    timeout 5 journalctl -q --no-pager -o short-unix 2>/dev/null </dev/null | head -n 1 | awk '{ print "oldest", $1 }'
+                } | awk -v since="$since" -v account="$who" -v port="$port" -v per=64 -v most=3000 '
+                    $1 == "status" && NF == 2 { if ($2 == 124) cut = 1; else if ($2) failed = 1; next }
+                    $1 == "dropped" { cut = 1; next }
+                    $1 == "oldest" && NF == 2 { if ($2 + 0 > since + 0) cut = 1; next }
+                    # The login that asks shows that this is the journal of sshd.
+                    $4 == "Accepted" && $6 == "for" && $7 == account && $8 == "from" && $10 == "port" { if (port == "" || $11 == port) own = 1; next }
+                    # "Invalid user NAME from ADDRESS port NUMBER". Whoever logs in chooses NAME. One with a space in it
+                    # makes more words than this. A link-local ADDRESS ends in %eth0.
+                    $4 != "Invalid" || $5 != "user" || $7 != "from" || !(NF == 8 || NF == 10 && $9 == "port") { next }
+                    {
+                        name = $6; from = $8
+                        if (length(name) < 8 || length(name) > 32 || name !~ /^[a-z][a-z0-9_-]*$/ || name !~ /[0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/ || from !~ /^[0-9a-f.:]+(%[A-Za-z0-9_.-]+)?$/) next
+                        key = name "|" from
+                        if (!(key in times)) {
+                            if (++names[from] > per || kept >= 40000) { cut = 1; next }
+                            order[++kept] = key; source[kept] = from; last[key] = int($1)
+                        }
+                        times[key]++; first[key] = int($1)
+                    }
+                    END {
+                        if (failed || !own) { print "unread|tried|log"; exit }
+                        if (kept > most) cut = 1
+                        print "cut|" cut + 0
+                        print "columns|name|address|times|first|last"
+                        # Who tries many names comes last, so that nobody can push out the one name of somebody else.
+                        for (n = 1; n <= 128 && rows < most; n *= 2)
+                            for (i = 1; i <= kept && rows < most; i++) {
+                                m = names[source[i]]
+                                if (m > n || m * 2 <= n) continue
+                                k = order[i]; rows++; print "row|" k "|" times[k] "|" first[k] "|" last[k]
+                            }
+                    }'
+            )
+            case "$out" in unread*) [ "$again" -eq 0 ] || sleep 1 ;; *) again=0 ;; esac
+        done
+        put now "$now"; printf '%s\n' "$out"
+    fi
     ;;
 
 decoys)

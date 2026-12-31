@@ -200,6 +200,13 @@ if [ "$ENFORCE" -eq 1 ]; then
     fi
 fi
 
+# Files that the person wants on this server come in a list next to this script. It is read once, and then it is gone.
+FILE_LIST=""
+if [ -f "${SCRIPT_DIR}/kyuu-target-init.list" ] && [ "$DRY_RUN" -eq 0 ]; then
+    FILE_LIST=$(cat "${SCRIPT_DIR}/kyuu-target-init.list"; echo .)
+    rm -f "${SCRIPT_DIR}/kyuu-target-init.list"
+fi
+
 FORCED_OPTS="command=\"${COLLECTOR_DEST}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty"
 AUTH_LINE="${FORCED_OPTS} ${PUBKEY}"
 ENFORCE_AUTH_LINE="command=\"/usr/bin/sudo -n ${ENFORCE_DEST}\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ${ENFORCE_PUBKEY}"
@@ -466,6 +473,49 @@ ${ENFORCE_USER} ALL=(root) NOPASSWD: ${ENFORCE_DEST} ""
 EOF
     install_sudoers "$TMP_ESUDO" "$ENFORCE_SUDOERS_DEST"
     echo "KYUU write channel installed for user '${ENFORCE_USER}'."
+fi
+
+# place_files: reads the list: "KYUU-FILES/1", then "take PATH SHA256" lines, then at most one "put PATH TIME", after which
+# everything is the content. No program gets a path or a word of a file as its argument: every account can read those.
+place_files() {
+    read -r pf_head && [ "$pf_head" = "KYUU-FILES/1" ] || return 4
+    while read -r pf_do pf_path pf_rest; do
+        [ "$pf_do" != . ] || break
+        case "$pf_path" in
+            /etc/default/*/* | /etc/conf.d/*/*) return 4 ;;
+            /etc/default/* | /etc/conf.d/*) ;;
+            *) return 4 ;;
+        esac
+        case "${pf_path##*/}" in '' | *[!a-z0-9-]*) return 4 ;; esac
+        case "$pf_do" in
+            take)
+                # A file that somebody changed since is no longer ours.
+                if [ -f "$pf_path" ] && [ ! -L "$pf_path" ] && [ "$(sha256sum < "$pf_path" | cut -c1-64)" = "$pf_rest" ]; then
+                    rm -f "$pf_path" || return 3
+                fi
+                ;;
+            put)
+                case "$pf_rest" in '' | *[!0-9]*) return 4 ;; esac
+                [ -d "${pf_path%/*}" ] && [ ! -L "${pf_path%/*}" ] || return 5
+                if [ -e "$pf_path" ] || [ -L "$pf_path" ]; then
+                    # The run before this one may have put it there and lost the connection before it could say so.
+                    [ -f "$pf_path" ] && [ ! -L "$pf_path" ] && [ "$(sed '$d' | sha256sum)" = "$(sha256sum < "$pf_path")" ] || return 5
+                    return 0
+                fi
+                (umask 022; set -C; sed '$d' > "$pf_path") || return 5
+                touch -d "@$pf_rest" /dev/fd/3 3>> "$pf_path" || true
+                return 0
+                ;;
+            *) return 4 ;;
+        esac
+    done
+}
+if [ -n "$FILE_LIST" ]; then
+    pf_status=0
+    place_files <<EOF || pf_status=$?
+$FILE_LIST
+EOF
+    [ "$pf_status" -eq 0 ] || { echo "error: the file could not be put in place (${pf_status})" >&2; exit "$pf_status"; }
 fi
 
 echo "KYUU target onboarding complete for user '${KYUU_USER}'."
