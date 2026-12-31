@@ -102,7 +102,7 @@ const T = {
   mailUser: ['用户名（与邮箱相同就留空）', 'Username (empty if same as e-mail)', '사용자 이름 (이메일과 같으면 비워 둠)', 'ユーザー名（メールと同じなら空欄）'],
   helo: ['这台电脑的域名', 'Hostname of this computer', '이 컴퓨터의 도메인 이름', 'このコンピューターのホスト名'],
   selector: ['DKIM 选择器', 'DKIM selector', 'DKIM 선택자', 'DKIM セレクター'],
-  newPass: ['给 KYUU 设一个口令', 'Choose a passphrase for KYUU', 'KYUU 암호 정하기', 'KYUU のパスフレーズを決める'],
+  newPass: ['给 KYUU 设一个口令（至少 10 个字符）', 'Choose a passphrase for KYUU (at least 10 characters)', 'KYUU 암호 정하기 (10자 이상)', 'KYUU のパスフレーズを決める（10 文字以上）'],
   samePass: ['再输一遍', 'The same passphrase again', '암호 다시 입력', 'もう一度入力'],
   oldPass: ['KYUU 的口令', 'Passphrase of KYUU', 'KYUU 암호', 'KYUU のパスフレーズ'],
   differ: ['两次输入的口令不一样', 'The two passphrases differ', '두 암호가 서로 다릅니다', '2 つのパスフレーズが一致しません'],

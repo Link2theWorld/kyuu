@@ -35,7 +35,7 @@ const T = {
   saving: ['正在保存', 'Saving', '저장 중', '保存中'],
   skip: ['跳过，只保存查看', 'Skip, watch only', '건너뛰고 관찰만 저장', 'スキップして監視のみ保存'],
   back: ['上一步', 'Back', '이전', '戻る'],
-  newPass: ['给 KYUU 设一个口令', 'Choose a passphrase for KYUU', 'KYUU 암호 정하기', 'KYUU のパスフレーズを決める'],
+  newPass: ['给 KYUU 设一个口令（至少 10 个字符）', 'Choose a passphrase for KYUU (at least 10 characters)', 'KYUU 암호 정하기 (10자 이상)', 'KYUU のパスフレーズを決める（10 文字以上）'],
   samePass: ['再输一遍', 'The same passphrase again', '암호 다시 입력', 'もう一度入力'],
   passNote: ['它锁住 KYUU 的密钥，每次启动 KYUU 都要输入。忘了没法找回。', 'It locks the secrets of KYUU, which asks for it at every start. Nobody can recover it.', 'KYUU의 비밀을 잠그며, KYUU를 시작할 때마다 입력합니다. 잊으면 복구할 수 없습니다.', 'KYUU の秘密を守るもので、KYUU を起動するたびに入力します。忘れると復元できません。'],
   oldPass: ['KYUU 的口令', 'Passphrase of KYUU', 'KYUU 암호', 'KYUU のパスフレーズ'],

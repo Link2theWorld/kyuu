@@ -64,11 +64,13 @@ function door(k, s) {
 const PIPS = 16;
 // Each open door of a server is one square.
 const pips = (k, s) => (s.open.length ? html`<span class="pips" data-tip="${`${k.t('openDoors')} ${s.open.length}`}">${icon('globe', 15)}${s.open.slice(0, PIPS).map((o) => html`<i class="${k.alertById(o.a)?.u || ''}"></i>`)}${s.open.length > PIPS ? html`<small class="num">+${s.open.length - PIPS}</small>` : ''}</span>` : '');
+// What stands under the name of a server: its ID below a name of the person, and its address.
+const where = (s, more) => [s.name && s.id, s.address !== s.id && s.address, more].filter(Boolean).join(' · ');
 function tile(k, [s, st]) {
   const { t, d } = k;
   const calm = st.cls === 'good' || st.cls === 'miss' && s.why;
   return html`<a class="spot ${st.cls}" href="#assets/${enc(s.id)}"><span class="spot-top">${serverBadge(t, s, st.cls)}<span class="pills">${honeypotPill(t, s)}${calm ? '' : html`<span class="pill ${st.cls}">${st.label}</span>`}</span></span>
-    <b>${nameOf(s.id)}</b>${s.name ? html`<span class="muted">${s.id}</span>` : ''}${s.why ? html`<span class="muted">${k.missName(s)} · ${whyMissed(t, d, s)}</span>` : ''}${pips(k, s)}${s.unread.length ? html`<span class="pips">${icon('ask', 15)}${t('unread')} ${s.unread.length}</span>` : ''}${baitUse(t, d, s)}${honeypotHours(t, d, s)}</a>`;
+    <b>${nameOf(s.id)}</b>${where(s) ? html`<span class="muted">${where(s)}</span>` : ''}${s.why ? html`<span class="muted">${[...new Set([k.missName(s), whyMissed(t, d, s)])].join(' · ')}</span>` : ''}${pips(k, s)}${s.unread.length ? html`<span class="pips">${icon('ask', 15)}${t('unread')} ${s.unread.length}</span>` : ''}${baitUse(t, d, s)}${honeypotHours(t, d, s)}</a>`;
 }
 const gaps = (k) => (k.d.missed.length
   ? html`<section class="card c12">${k.head('warn', k.t('missed'))}<ul class="rows">${k.d.missed.map((m) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${nameOf(m.id)}</b><span class="sub">${whyMissed(k.t, k.d, m)}</span></span></li>`)}</ul></section>` : '');
@@ -77,7 +79,7 @@ const STATES = {
   care: (s, st) => ['intr', 'now', 'soon'].includes(st.cls), miss: (s) => !!s.why, pot: (s) => s.honeypot, good: (s, st) => ['good', 'later'].includes(st.cls),
 };
 // One server as a line, where there are too many for tiles.
-const line = (k, [s, st]) => html`<li><a class="row" href="#assets/${enc(s.id)}">${serverBadge(k.t, s, st.cls, 22)}<span class="grow"><b>${nameOf(s.id)}</b><span class="sub">${[s.name && s.id, s.address !== s.id && s.address, s.why && whyMissed(k.t, k.d, s)].filter(Boolean).join(' · ')}</span></span>${honeypotPill(k.t, s)}${st.cls === 'good' ? '' : html`<span class="pill ${st.cls}">${st.label}</span>`}${icon('chev', 18, 1.8, 'chev')}</a></li>`;
+const line = (k, [s, st]) => html`<li><a class="row" href="#assets/${enc(s.id)}">${serverBadge(k.t, s, st.cls, 22)}<span class="grow"><b>${nameOf(s.id)}</b><span class="sub">${where(s, s.why && whyMissed(k.t, k.d, s))}</span></span>${honeypotPill(k.t, s)}${st.cls === 'good' ? '' : html`<span class="pill ${st.cls}">${st.label}</span>`}${icon('chev', 18, 1.8, 'chev')}</a></li>`;
 function longList(k, list) {
   const { t, ui } = k;
   const found = list.filter(([s, st]) => matches(ui.find, [s.id, s.name, s.address, s.os, s.provider && hostName(t, s.provider), st.name, ...s.apps]));

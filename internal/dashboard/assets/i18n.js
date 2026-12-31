@@ -176,6 +176,7 @@ const T = {
 
   // What the last check did not read
   heroMissed: ['有 {n} 台服务器没查到', 'Servers not checked: {n}', '점검하지 못한 서버 {n}대', '確認できなかったサーバー {n} 台'],
+  heroPartly: ['有 {n} 台服务器没查全', 'Servers not fully checked: {n}', '일부만 점검된 서버 {n}대', '一部のみ確認できたサーバー {n} 台'],
   heroMissedAny: ['有 {n} 项没查到', 'Not checked: {n}', '점검하지 못한 항목 {n}개', '確認できなかった項目 {n} 件'],
   missed: ['没查到', 'Not checked', '점검하지 못함', '確認できず'],
   partly: ['没查全', 'Not fully checked', '일부만 점검됨', '一部のみ確認'],

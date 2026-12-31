@@ -7,7 +7,7 @@ import { fill, nameOf } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
 import { command } from './page.js';
-import { say as says, stopped, toShell } from './servers.js';
+import { say as says, stopped, toField, toShell } from './servers.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
 const T = {
@@ -53,7 +53,7 @@ const trouble = (d, id) => {
 const open = (d) => (d.interactive && d.setup?.connected || []).filter((s) => !works(d, s.id) || trouble(d, s.id));
 // The way to one more server, or to the one with this ID.
 export const guardButton = (t, d, id = '') => (id ? open(d).some((s) => s.id === id) : open(d).length)
-  ? html`<button class="btn small" data-guard="${id}">${icon('protection', 18)}${say(t, 'open')}</button>` : '';
+  ? html`<button class="btn small" data-guard="${id}">${icon('protection', 18)}${say(t, (id ? [id] : open(d).map((s) => s.id)).every((x) => d.blocking.servers.includes(x)) ? 'again' : 'open')}</button>` : '';
 export const guardHint = (t, d) => (d.interactive && !d.setup && !d.sample && !d.servers.every((s) => works(d, s.id)) ? html`<p class="muted hint">${say(t, 'elsewhere')}</p>` : '');
 
 // Each server, by whether KYUU can block there.
@@ -97,17 +97,23 @@ export function createGuard(box, { send, look, words }) {
 
   const shell = () => globalThis.webkit?.messageHandlers?.kyuu;
   const waits = () => (d.setup?.pending?.block ? d.setup.pending : null);
+  // How the person logs in there, where KYUU knows it.
+  const wayTo = (id) => {
+    const w = d.setup.ways?.find((x) => x.id === id && x.sure);
+    return w ? { login: w.login, key_file: w.key_file } : {};
+  };
   const quiet = (what, label) => html`<button type="button" class="btn quiet" data-act="${what}">${label}</button>`;
   const input = (name, label, rest) => html`<label><span>${says(t, label)}</span><input name="${name}" value="${typed[name] || ''}" autocomplete="off" autocapitalize="off" spellcheck="false" ${rest}></label>`;
-  const secret = (name, label) => html`<label><span>${says(t, label)}</span><input name="${name}" type="password" autocomplete="off" required></label>`;
+  const secret = (name, label, rest = '') => html`<label><span>${says(t, label)}</span><input name="${name}" type="password" autocomplete="off" required ${rest}></label>`;
 
   const DRAW = {
     form() {
       const { passphrase } = d.setup;
+      const focus = (here) => (here === !!typed.login ? html`autofocus` : '');
       return html`<form><h2>${say(t, 'open')}</h2><p class="muted">${say(t, 'account')}</p>
         <section><label><span>${t('server')}</span><select name="id">${open(d).map((s) => html`<option value="${s.id}"${s.id === of ? ' selected' : ''}>${nameOf(s.id)}</option>`)}</select></label>
-        ${input('login', 'login', html`placeholder="root" autofocus`)}${input('key_file', 'key', html`placeholder="~/.ssh/id_ed25519"`)}
-        ${passphrase === 'new' ? html`${secret('passphrase', 'newPass')}${secret('same', 'samePass')}<p class="muted">${says(t, 'passNote')}</p>` : passphrase === 'old' ? secret('passphrase', 'oldPass') : ''}
+        ${input('login', 'login', html`placeholder="root" ${focus(false)}`)}${input('key_file', 'key', html`placeholder="~/.ssh/id_ed25519"`)}
+        ${passphrase === 'new' ? html`${secret('passphrase', 'newPass', focus(true))}${secret('same', 'samePass')}<p class="muted">${says(t, 'passNote')}</p>` : passphrase === 'old' ? secret('passphrase', 'oldPass', focus(true)) : ''}
         <p>${say(t, `in:${d.blocking.mode}`)}</p></section>
         ${failed ? html`<p class="bad" role="alert">${failed}</p>` : ''}<div><button class="btn">${says(t, 'next')}</button>${quiet('close', t('cancel'))}</div></form>`;
     },
@@ -128,13 +134,13 @@ export function createGuard(box, { send, look, words }) {
         <div>${title === 'fails' ? html`<button type="button" class="btn" data-act="back">${say(t, 'again')}</button>` : ''}${quiet('close', title === 'works' ? t('sDone') : say(t, 'close'))}</div></form>`;
     },
   };
-  function show(next, why = '') {
+  function show(next, why = '', code = '') {
     view = next;
     shown = waits()?.why;
     failed = why;
     put(box, DRAW[view]());
     if (!box.open) showDialog(box, () => { view = ''; });
-    box.querySelector('[autofocus]')?.focus();
+    toField(box, code);
   }
 
   // The result of the first look at the firewall comes without a notice.
@@ -154,7 +160,7 @@ export function createGuard(box, { send, look, words }) {
     typed = rest;
     of = rest.id;
     if (same !== undefined && same !== passphrase) {
-      show('form', says(t, 'differ'));
+      show('form', says(t, 'differ'), 'differ');
       return;
     }
     box.querySelector('.btn').disabled = true;
@@ -163,10 +169,16 @@ export function createGuard(box, { send, look, words }) {
       d = await send('servers/blocking', { ...rest, passphrase, lang: t.lang.id });
     } catch (err) {
       console.warn(err);
-      if (here() && view === 'form') show('form', words(err.code));
+      if (here() && view === 'form') show('form', words(err.code), err.code);
       return;
     }
     if (here() && view === 'form') show('command');
+  });
+  box.addEventListener('change', (e) => {
+    if (view !== 'form' || e.target.name !== 'id') return;
+    of = e.target.value;
+    typed = wayTo(of);
+    show('form');
   });
   box.addEventListener('click', async (e) => {
     const b = e.target.closest('button');
@@ -191,7 +203,8 @@ export function createGuard(box, { send, look, words }) {
     open(nextT, nextD, id) {
       [t, d] = [nextT, nextD];
       const p = waits();
-      of = id || p?.block || '';
+      of = id || p?.block || open(d)[0]?.id || '';
+      if (typed.id !== of) typed = wayTo(of);
       show(p && p.block === of ? 'command' : 'form');
     },
     // New data for the page: the command may be done, or KYUU has looked at the firewall.

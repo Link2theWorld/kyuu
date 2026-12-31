@@ -42,6 +42,8 @@ type Host struct {
 	OldCollector bool
 	// SudoersDir is true when a file zz-kyuu-<user> in /etc/sudoers.d overrules every other rule of sudo.
 	SudoersDir bool
+	// Owner is the account that the person logs in with, or "" when KYUU does not know it.
+	Owner string
 	// UnknownKeys holds the fingerprints of the SSH keys that nobody registered. They are no way in for an administrator.
 	UnknownKeys []string
 	// Started tells when programs started, by process number, in ticks since the start of the server. Numbers are used again.

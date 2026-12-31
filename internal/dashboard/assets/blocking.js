@@ -14,11 +14,11 @@ const T = {
   codeUse: ['用这个文件夹', 'Use this folder', '이 폴더 사용', 'このフォルダーを使う'],
   codeDrop: ['不再读', 'Stop reading it', '그만 읽기', '読むのをやめる'],
   // Records and rules
-  same: ['账本 {ledger} 条，真实 {rules} 条，相差 {differ}', '{ledger} in the records, {rules} on the servers, difference {differ}', '기록 {ledger}건, 서버 {rules}건, 차이 {differ}', '記録 {ledger} 件、サーバー {rules} 件、差 {differ}'],
+  same: ['读到的规则和 KYUU 的记录一致', 'The rules that were read match the records of KYUU', '읽은 규칙이 KYUU의 기록과 일치함', '読み取ったルールは KYUU の記録と一致'],
   comparedAt: ['{time}核对', 'Compared {time}', '{time} 대조', '{time}に照合'],
   readLast: ['上次读到是{time}', 'Last read {time}', '마지막으로 읽은 때: {time}', '最後に読み取り: {time}'],
   neverRead: ['还没读到过', 'Not read yet', '아직 읽지 못함', 'まだ読み取れていません'],
-  apart: ['相差 {n}', 'Difference {n}', '차이 {n}', '差 {n}'],
+  apart: ['{n} 条规则和 KYUU 的记录不一致', '{n} rule{s} not as in the records of KYUU', '규칙 {n}건이 KYUU의 기록과 다름', '{n} 件のルールが KYUU の記録と不一致'],
   auto: ['近 30 天自动拦截 {n} 次，错了 {m} 次', '{n} automatic blocks in 30 days, {m} wrong', '최근 30일 자동 차단 {n}회, 잘못된 차단 {m}회', '過去 30 日の自動ブロック {n} 回、誤り {m} 回'],
 
   // Why something could not be done on a server. Other reasons use the copy under "w:".
@@ -162,14 +162,14 @@ const join = (list) => list.filter(Boolean).join(' · ').replace(/[。.] · /g, 
 // The numbers are those of the servers that were read. The others are named: nobody knows what is on them.
 export function comparison(t, { rules }, when) {
   const read = rules.filter((r) => r.read);
-  const sum = (k) => read.reduce((n, r) => n + r[k], 0);
+  const differ = read.reduce((n, r) => n + r.differ, 0);
   const rows = rules.filter((r) => !r.read || r.why || r.logins === 'old_script').map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${nameOf(r.id)}</b><span class="sub">${join([
     r.read && r.differ && say(t, 'apart', { n: r.differ }),
     (r.why || r.logins === 'old_script') && failure(t, r.why || r.logins, r.id),
     !r.read && (r.at ? say(t, 'readLast', { time: when(r.at) }) : say(t, 'neverRead')),
   ])}</span></span></li>`);
   const oldest = read.map((r) => r.at).sort()[0];
-  return html`${oldest ? html`<p class="hint">${say(t, 'same', { ledger: sum('ledger'), rules: sum('rules'), differ: sum('differ') })} <span class="muted">· ${say(t, 'comparedAt', { time: when(oldest) })}</span></p>` : ''}${rows.length ? html`<ul class="rows">${rows}</ul>` : ''}`;
+  return html`${oldest ? html`<p class="hint">${differ ? say(t, 'apart', { n: differ }) : say(t, 'same')} <span class="muted">· ${say(t, 'comparedAt', { time: when(oldest) })}</span></p>` : ''}${rows.length ? html`<ul class="rows">${rows}</ul>` : ''}`;
 }
 // The commands for a Mac whose firewall does not read the rules, until something works there.
 export function firewall(t, d, command, undo) {

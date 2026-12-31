@@ -276,11 +276,25 @@ func (h *Host) keyAdmins(without ...string) []HostAccount {
 			out = append(out, a)
 		}
 	}
-	return out
+	return h.ownerFirst(out)
+}
+
+// ownerFirst puts the account of the person first. Commands name the first, and the person may not know another.
+func (h *Host) ownerFirst(accounts []HostAccount) []HostAccount {
+	slices.SortStableFunc(accounts, func(a, b HostAccount) int {
+		switch h.Owner {
+		case a.Name:
+			return -1
+		case b.Name:
+			return 1
+		}
+		return 0
+	})
+	return accounts
 }
 
 // passwordAdmins returns the administrators who can log in with a password.
 func (h *Host) passwordAdmins() []HostAccount {
 	accounts, _ := h.PasswordLogins()
-	return slices.DeleteFunc(accounts, func(a HostAccount) bool { return !a.Admin })
+	return h.ownerFirst(slices.DeleteFunc(accounts, func(a HostAccount) bool { return !a.Admin }))
 }

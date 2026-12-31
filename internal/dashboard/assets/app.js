@@ -20,7 +20,7 @@ import { QUESTION } from './keys.js';
 import { createLabels, renameButton } from './labels.js';
 import { askIgnore } from './ignore.js';
 import { morph, still, turnTheme, watchFocus, zoom } from './motion.js';
-import { api, auditButton, canAudit, command, copyNear, firstLang, firstTheme, hideTrouble, inOrder, isNew, keepFocus, languages, menu as choices, menuButton, missed, missedTitle, nameList, onNews, openIntrusion, pick, placeTrouble, plan, saved, showTips, showTrouble, story, themes, undo, unsure, whyMissed } from './page.js';
+import { api, auditButton, canAudit, command, copyNear, firstLang, firstLook, firstTheme, hideTrouble, inOrder, isNew, keepFocus, languages, menu as choices, menuButton, missed, missedTitle, nameList, onNews, openIntrusion, pick, placeTrouble, plan, saved, showTips, showTrouble, story, themes, undo, unsure, whyMissed } from './page.js';
 import { protectionPage, protectionTrail, ring } from './protection.js';
 import { addSite, createSearch, forgetSite } from './search.js';
 import { createSettings, settingsPage, settingsTrail, upkeepAsks, upkeepNews } from './settings.js';
@@ -441,17 +441,18 @@ function tries() {
 
 /* ---------- What the last check did not read ---------- */
 // Without its open ports, the rest of a server was read.
-const missName = (s) => t(s.why === 'ports' ? 'partly' : 'missed');
+const missName = (s) => t(firstLook(d, s) ? 'firstCheck' : s.why === 'ports' ? 'partly' : 'missed');
 const serverCount = () => (d.servers.some((s) => s.why) ? `${d.checked}/${d.servers.length}` : count(d.servers.length));
 function missedHero() {
   const list = missed(d);
+  if (list.every((m) => firstLook(d, m))) return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('assets', 40, 2, 'beat')}<h2>${missedTitle(t, d)}</h2></div>${facts()}</div><div class="tiles">${serverTiles()}</div></section>`;
   return html`<section class="card hero risk c8"><div class="hero-line">${icon('warn', 40, 2)}<h2>${missedTitle(t, d)}</h2></div>
     <div><div class="tiles">${list.slice(0, MAX_TILES).map((m) => html`<a class="tile" href="#assets${m.kind ? '' : `/${encodeURIComponent(m.id)}`}"><span class="tile-top">${icon(m.kind ? 'globe' : 'assets', 24)}<i class="dot miss"></i></span><b>${nameOf(m.id)}</b><span class="sub muted">${whyMissed(t, d, m)}</span></a>`)}</div>${more(list.length - MAX_TILES, 'assets')}</div>
     ${nextCheck(d.audit ? '' : t('seeWhy'))}</section>`;
 }
 // One line with what the numbers above it leave out. The status card names the misses unless it has something urgent.
 function gapLine(names) {
-  const hosts = nameList(t, missed(d));
+  const hosts = nameList(t, missed(d).filter((m) => !firstLook(d, m)));
   const partly = d.servers.filter((s) => s.unread.length);
   const text = [
     names && (d.audit === 'failed' ? [t('firstCheckFailed'), auditWhy()].filter(Boolean).join(' · ') : hosts && t('uMissed', { hosts })),

@@ -1,7 +1,7 @@
 // Connecting a server: a form, then the one command that a person runs in a terminal. The same for taking KYUU off a
 // server, a new address, and what the window of the Mac app can do about them.
 import { sameDialog, showDialog } from './dialog.js';
-import { COPY_KEYS, fill, nameOf } from './i18n.js';
+import { fill, nameOf } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
 import { auditButton, command } from './page.js';
@@ -15,7 +15,7 @@ const T = {
   login: ['你的登录账号', 'You log in as', '로그인 계정', 'ログインするアカウント'],
   port: ['端口', 'Port', '포트', 'ポート'],
   key: ['你的密钥文件（用密码登录就留空）', 'Your key file (empty if you use a password)', '내 키 파일 (비밀번호로 로그인하면 비워 두세요)', '自分の鍵ファイル（パスワードでログインするなら空欄）'],
-  newPass: ['给 KYUU 设一个口令', 'Choose a passphrase for KYUU', 'KYUU 암호 정하기', 'KYUU のパスフレーズを決める'],
+  newPass: ['给 KYUU 设一个口令（至少 10 个字符）', 'Choose a passphrase for KYUU (at least 10 characters)', 'KYUU 암호 정하기 (10자 이상)', 'KYUU のパスフレーズを決める（10 文字以上）'],
   samePass: ['再输一遍', 'The same passphrase again', '암호 다시 입력', 'もう一度入力'],
   passNote: ['它锁住 KYUU 的登录钥匙，每次启动 KYUU 都要输入。忘了没法找回。', 'It locks the login key of KYUU, which asks for it at every start. Nobody can recover it.', 'KYUU의 로그인 키를 잠그며, KYUU를 시작할 때마다 입력합니다. 잊으면 복구할 수 없습니다.', 'KYUU のログイン用の鍵を守るもので、KYUU を起動するたびに入力します。忘れると復元できません。'],
   oldPass: ['KYUU 的口令', 'Passphrase of KYUU', 'KYUU 암호', 'KYUU のパスフレーズ'],
@@ -34,12 +34,13 @@ const T = {
   lastRead: ['上次查到：{time}', 'Last checked: {time}', '마지막 점검: {time}', '最後の点検：{time}'],
 
   run: ['在终端里运行一条命令', 'Run one command in a terminal', '터미널에서 명령 하나 실행', 'ターミナルでコマンドを 1 つ実行'],
-  runSub: ['在运行 KYUU 的电脑上打开终端，粘贴后按回车。它会登录 {login}，要密码时在终端里输入。', 'On the computer that runs KYUU, open a terminal, paste it and press Enter. It logs in as {login}. Type the password there if it asks.', 'KYUU를 실행 중인 컴퓨터에서 터미널을 열고 붙여 넣은 뒤 Enter를 누르세요. {login}(으)로 로그인하며, 비밀번호는 터미널에 입력합니다.', 'KYUU を実行しているコンピューターでターミナルを開き、貼り付けて Enter を押します。{login} としてログインします。パスワードを聞かれたら、ターミナルに入力します。'],
+  runSub: ['在运行 KYUU 的电脑上新开一个终端窗口，粘贴后按回车。它会登录 {login}，要密码时在终端里输入。', 'On the computer that runs KYUU, open a new terminal window, paste it and press Enter. It logs in as {login}. Type the password there if it asks.', 'KYUU를 실행 중인 컴퓨터에서 새 터미널 창을 열고 붙여 넣은 뒤 Enter를 누르세요. {login}(으)로 로그인하며, 비밀번호는 터미널에 입력합니다.', 'KYUU を実行しているコンピューターで新しいターミナルを開き、貼り付けて Enter を押します。{login} としてログインします。パスワードを聞かれたら、ターミナルに入力します。'],
   inTerminal: ['打开终端运行', 'Run in Terminal', '터미널에서 실행', 'ターミナルで実行'],
   inShellSub: ['它会登录 {login}，要密码时在终端里输入。', 'It logs in as {login}. Type the password there if it asks.', '{login}(으)로 로그인하며, 비밀번호는 터미널에 입력합니다.', '{login} としてログインします。パスワードを聞かれたら、ターミナルに入力します。'],
   orPaste: ['或者自己粘贴运行', 'Or paste it yourself', '또는 직접 붙여 넣기', 'または自分で貼り付けて実行'],
   waiting: ['运行完，体检会自动开始', 'The check starts when the command is done', '명령이 끝나면 점검이 시작됩니다', 'コマンドが終わると、点検が始まります'],
   notSaved: ['服务器接好了，但 KYUU 没能把它记下来。再运行一次这条命令。', 'The server is ready, but KYUU could not save it. Run the command again.', '서버는 준비됐지만 KYUU가 저장하지 못했습니다. 이 명령을 다시 실행하세요.', 'サーバーの準備はできましたが、KYUU が保存できませんでした。このコマンドをもう一度実行します。'],
+  'e:login': ['账号、密码或钥匙不对', 'Wrong account, password or key', '계정, 비밀번호 또는 키가 맞지 않음', 'アカウント、パスワード、鍵のどれかが違います'],
   'e:copy': ['文件没有传过去', 'The files did not arrive', '파일을 보내지 못했습니다', 'ファイルを送れませんでした'],
   'e:sudo': ['没有拿到管理员权限', 'No administrator rights', '관리자 권한을 얻지 못했습니다', '管理者権限を得られませんでした'],
   'e:setup': ['服务器上的设置没做完', 'The setup on the server did not finish', '서버 설정을 마치지 못했습니다', 'サーバーでの設定が終わりませんでした'],
@@ -58,8 +59,9 @@ const T = {
   'do:sudo': ['看看 sudo 密码，或者换成 root 登录。', 'Check the sudo password, or log in as root.', 'sudo 비밀번호를 확인하거나 root로 로그인하세요.', 'sudo のパスワードを確認するか、root でログインします。'],
   'do:setup': ['原因在终端里。改好后再运行一次。', 'The reason is in the terminal. Run it again after the fix.', '원인은 터미널에 있습니다. 고친 뒤 다시 실행하세요.', '理由はターミナルに出ています。直してから、もう一度実行します。'],
   'do:stopped': ['再运行一次就行。', 'Run it again.', '다시 실행하세요.', 'もう一度実行します。'],
+  'do:ports': ['服务器上要有 ss 这个命令。装上 iproute2（Rocky、CentOS 上叫 iproute），再体检一次。', 'The server needs the command ss. Install iproute2 (iproute on Rocky and CentOS), then check again.', '서버에 ss 명령이 있어야 합니다. iproute2(Rocky, CentOS에서는 iproute)를 설치한 뒤 다시 점검하세요.', 'サーバーに ss コマンドが必要です。iproute2（Rocky、CentOS では iproute）を入れてから、もう一度点検します。'],
   'do:other': ['原因在终端里。改好后再运行一次。', 'The reason is in the terminal. Run it again after the fix.', '원인은 터미널에 있습니다. 고친 뒤 다시 실행하세요.', '理由はターミナルに出ています。直してから、もう一度実行します。'],
-  script: ['这条命令做了什么', 'What the command does', '이 명령이 하는 일', 'このコマンドの内容'],
+  script: ['看这条命令的脚本', 'See the script of this command', '이 명령의 스크립트 보기', 'このコマンドのスクリプトを見る'],
   change: ['上一步', 'Back', '이전', '戻る'],
 
   sample: ['示例数据', 'Sample data', '예시 데이터', 'サンプルデータ'],
@@ -84,8 +86,12 @@ export const againButton = (t, d, id) => (known(d, id) ? html`<button class="btn
 const known = (d, id) => d.setup?.connected.some((s) => s.id === id);
 export const removeButton = (t, d, id) => (known(d, id) ? html`<button class="round" data-server="${id}" data-act="ask" aria-label="${say(t, 'remove')}">${icon('bin', 19)}<span>${say(t, 'remove')}</span></button>` : '');
 const moveButton = (t, d, id) => (known(d, id) ? html`<button class="btn small quiet" data-server="${id}" data-act="move">${say(t, 'move')}</button>` : '');
-export const reachButtons = (t, d, s) => (s.why === 'unreachable' ? html`<div class="acts-line">${auditButton(t, d, 'btn small')}${moveButton(t, d, s.id)}</div>` : '');
-export const howToReach = (t, s, when) => (s.how ? html`<p class="muted">${say(t, `do:${s.how}`)}</p>${s.read ? html`<p class="muted">${say(t, 'lastRead', { time: when(s.read) })}</p>` : ''}` : '');
+export const reachButtons = (t, d, s) => (['unreachable', 'ports'].includes(s.why) ? html`<div class="acts-line">${auditButton(t, d, 'btn small')}${s.why === 'ports' ? '' : moveButton(t, d, s.id)}</div>` : '');
+export const howToReach = (t, s, when) => (s.why === 'ports' ? html`<p class="muted">${say(t, 'do:ports')}</p>` : s.how ? html`<p class="muted">${say(t, `do:${s.how}`)}</p>${s.read ? html`<p class="muted">${say(t, 'lastRead', { time: when(s.read) })}</p>` : ''}` : '');
+
+// The field of a form that an error is about.
+const FIELDS = { server: 'host', same_host: 'host', other_host: 'host', no_key_file: 'key_file', passphrase: 'passphrase', too_short: 'passphrase', differ: 'same' };
+export const toField = (box, code) => (box.querySelector(`[name="${FIELDS[code]}"]`) || box.querySelector('[autofocus]'))?.focus();
 
 // Host and port of an address that has both.
 const hostPort = (address) => /^\[?(.+?)\]?:(\d+)$/.exec(address.includes('[') || address.split(':').length === 2 ? address : '')?.slice(1) || [];
@@ -94,7 +100,7 @@ export function whyStopped(t, name, { login, address }) {
   const why = `do:${name}` in T ? name : 'other';
   const [host, port] = hostPort(address);
   return {
-    title: COPY_KEYS.includes(`w:${why}`) && why !== 'other' ? t(`w:${why}`) : say(t, `e:${why}`),
+    title: `e:${why}` in T ? say(t, `e:${why}`) : t(`w:${why}`),
     todo: say(t, `do:${why}`, { login, forget: `ssh-keygen -R '${port ? `[${host}]:${port}` : address}'` }),
   };
 }
@@ -156,13 +162,13 @@ export function createServers(box, { send, post, words }) {
       <section>${input('host', 'host', html`required autofocus`)}${input('port', 'port', html`placeholder="22" inputmode="numeric"`)}</section>
       ${trouble()}<div><button class="btn">${say(t, 'save')}</button>${quiet('close', t('cancel'))}</div></form>`,
   };
-  function show(next, why = '') {
+  function show(next, why = '', code = '') {
     view = next;
     shown = d.setup?.pending?.why;
     failed = why;
     put(box, DRAW[view]());
     if (!box.open) showDialog(box, () => { view = ''; });
-    box.querySelector('[autofocus]')?.focus();
+    toField(box, code);
   }
 
   box.addEventListener('submit', async (e) => {
@@ -174,7 +180,7 @@ export function createServers(box, { send, post, words }) {
     if (was !== 'remove') typed = rest;
     if (was === 'form') {
       if (same !== undefined && same !== passphrase) {
-        show('form', say(t, 'differ'));
+        show('form', say(t, 'differ'), 'differ');
         return;
       }
     }
@@ -188,7 +194,7 @@ export function createServers(box, { send, post, words }) {
       console.warn(err);
       if (here() && view === was) {
         anyway = ['blocks_stay', 'no_firewall'].includes(err.code);
-        show(was, words(err.code));
+        show(was, words(err.code), err.code);
       }
       return;
     }

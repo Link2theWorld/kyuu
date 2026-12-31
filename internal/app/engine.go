@@ -324,7 +324,15 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		rawFindings[i].SetEvidence(rawFindings[i].Evidence)
 		rawFindings[i].EnsureFingerprint("")
 	}
-	rawFindings = remediation.AttachRemediations(reg, rawFindings, allFacts)
+	ways, err := st.LoginWatches(ctx)
+	if err != nil {
+		return nil, err
+	}
+	owners := map[string]string{}
+	for id, w := range ways {
+		owners[id] = w.Login
+	}
+	rawFindings = remediation.AttachFor(owners, reg, rawFindings, allFacts)
 	ranked := core.RankFindings(rawFindings)
 
 	// 5. Optional LLM prose (strictly after deterministic ranking; never alters order/severity/commands). What an AI said about

@@ -916,7 +916,15 @@ func (d *serverDesk) RemoveServer(ctx context.Context, req dashboard.ServerRemov
 	}
 	decoys := decoysOn(all, req.ID, d.g.nowUTC())
 	if !isWindowsTarget(cfg.Targets[at]) {
-		if cleanup, err = writeCleanup(cfg, cfg.Targets[at], removeDecoys(decoys), req.Lang); err != nil {
+		ways, _, err := d.waysNow(ctx)
+		if err != nil {
+			return cleanup, err
+		}
+		way := dashboard.DecoyLogin{Login: "root"}
+		if i := slices.IndexFunc(ways, func(w dashboard.DecoyWay) bool { return w.ID == req.ID && w.Sure }); i >= 0 {
+			way = ways[i].DecoyLogin
+		}
+		if cleanup, err = writeCleanup(cfg, cfg.Targets[at], way, removeDecoys(decoys), req.Lang); err != nil {
 			return cleanup, err
 		}
 	}
@@ -972,19 +980,19 @@ func (d *serverDesk) leave(ctx context.Context, req dashboard.ServerRemoval) err
 	return &dashboard.CodedError{Code: code, Err: fmt.Errorf("app: KYUU still blocks something on %s", req.ID)}
 }
 
-// What the script of a removal asks and says: the account, the key file, a wrong account, its end, a failure, and the end
-// when something stays, see cleanupOnServer.
-var cleanupCopy = map[string][6]string{
-	"zh": {"用哪个账号登录 %s？直接回车就是 root：", "你的密钥文件（用密码登录就直接回车）：", "账号名不对。", "清干净了，服务器上不再有 KYUU 的东西。", "没有清完，原因在上面。改好后再运行一次这条命令。", "KYUU 的账号和脚本删掉了。上面以 Kept 开头的还留在服务器上。"},
-	"en": {"Log in to %s as (Enter for root):", "Your key file (Enter if you use a password):", "This is not the name of an account.", "Done. Nothing of KYUU is left on the server.", "Not finished. The reason is above. Run the command again after the fix.", "The account and the scripts of KYUU are gone. What the lines with Kept name is still on the server."},
-	"ko": {"%s에 로그인할 계정 (Enter를 누르면 root):", "내 키 파일 (비밀번호로 로그인하면 Enter):", "계정 이름이 아닙니다.", "정리했습니다. 서버에 KYUU가 남긴 것이 없습니다.", "정리를 마치지 못했습니다. 원인은 위에 있습니다. 고친 뒤 이 명령을 다시 실행하세요.", "KYUU의 계정과 스크립트를 지웠습니다. 위에서 Kept로 시작하는 줄에 나온 것은 서버에 남아 있습니다."},
-	"ja": {"%s にログインするアカウント（Enter だけで root）:", "自分の鍵ファイル（パスワードでログインするなら Enter）:", "アカウント名ではありません。", "片付きました。サーバーに KYUU のものは残っていません。", "片付けが終わっていません。理由は上に出ています。直してから、このコマンドをもう一度実行します。", "KYUU のアカウントとスクリプトは消えました。上の Kept で始まる行のものは、サーバーに残っています。"},
+// What the script of a removal asks and says: the account, the key file, a wrong account, its end, a failure, the end when
+// something stays, see cleanupOnServer, and the question for the key file where KYUU knows it.
+var cleanupCopy = map[string][7]string{
+	"zh": {"用哪个账号登录 %s？直接回车就是 %s：", "你的密钥文件（用密码登录就直接回车）：", "账号名不对。", "清干净了，服务器上不再有 KYUU 的东西。", "没有清完，原因在上面。改好后再运行一次这条命令。", "KYUU 的账号和脚本删掉了。上面以 Kept 开头的还留在服务器上。", "你的密钥文件（直接回车就是 %s）："},
+	"en": {"Log in to %s as (Enter for %s):", "Your key file (Enter if you use a password):", "This is not the name of an account.", "Done. Nothing of KYUU is left on the server.", "Not finished. The reason is above. Run the command again after the fix.", "The account and the scripts of KYUU are gone. What the lines with Kept name is still on the server.", "Your key file (Enter for %s):"},
+	"ko": {"%s에 로그인할 계정 (Enter를 누르면 %s):", "내 키 파일 (비밀번호로 로그인하면 Enter):", "계정 이름이 아닙니다.", "정리했습니다. 서버에 KYUU가 남긴 것이 없습니다.", "정리를 마치지 못했습니다. 원인은 위에 있습니다. 고친 뒤 이 명령을 다시 실행하세요.", "KYUU의 계정과 스크립트를 지웠습니다. 위에서 Kept로 시작하는 줄에 나온 것은 서버에 남아 있습니다.", "내 키 파일 (Enter를 누르면 %s):"},
+	"ja": {"%s にログインするアカウント（Enter だけで %s）:", "自分の鍵ファイル（パスワードでログインするなら Enter）:", "アカウント名ではありません。", "片付きました。サーバーに KYUU のものは残っていません。", "片付けが終わっていません。理由は上に出ています。直してから、このコマンドをもう一度実行します。", "KYUU のアカウントとスクリプトは消えました。上の Kept で始まる行のものは、サーバーに残っています。", "自分の鍵ファイル（Enter だけで %s）:"},
 }
 
 // writeCleanup writes the script that takes off a server what KYUU put on it, and returns the command that runs it. first are
 // commands for the server that go before kyuu-target-remove.sh, see removeDecoys. The Mac app opens remove.sh in a terminal,
 // which leads there.
-func writeCleanup(cfg *core.Config, t core.TargetConfig, first, lang string) (dashboard.ServerCleanup, error) {
+func writeCleanup(cfg *core.Config, t core.TargetConfig, way dashboard.DecoyLogin, first, lang string) (dashboard.ServerCleanup, error) {
 	home, err := filepath.Abs(filepath.Dir(cfg.Storage.VaultPath))
 	if err != nil {
 		return dashboard.ServerCleanup{}, err
@@ -997,7 +1005,7 @@ func writeCleanup(cfg *core.Config, t core.TargetConfig, first, lang string) (da
 	}, t.ID)
 	file := filepath.Join(home, "remove-"+name+".sh")
 	command := "sh " + shellArg(file)
-	if err := os.WriteFile(file, []byte(cleanupScript(t, first, lang)), 0o700); err != nil {
+	if err := os.WriteFile(file, []byte(cleanupScript(t, way, first, lang)), 0o700); err != nil {
 		return dashboard.ServerCleanup{}, err
 	}
 	err = os.WriteFile(filepath.Join(home, "remove.sh"), []byte("#!/bin/sh\nexec "+command+"\n"), 0o700)
@@ -1009,18 +1017,23 @@ func cleanupOnServer(first string) string {
 	return first + scripts.TargetRemove + `[ -z "${kept:-}" ] || exit 6` + "\n"
 }
 
-// cleanupScript logs in to t with the rights of the person, whom KYUU does not know, and runs kyuu-target-remove.sh there.
-func cleanupScript(t core.TargetConfig, first, lang string) string {
+// cleanupScript logs in to t with the rights of the person, and runs kyuu-target-remove.sh there. It offers the account and
+// the key file in way.
+func cleanupScript(t core.TargetConfig, way dashboard.DecoyLogin, first, lang string) string {
 	say, ok := cleanupCopy[lang]
 	if !ok {
 		say = cleanupCopy["en"]
+	}
+	key := say[1]
+	if way.KeyFile != "" {
+		key = fmt.Sprintf(say[6], way.KeyFile)
 	}
 	return fmt.Sprintf(`#!/bin/sh
 # Made by KYUU. Logs in to the server with your own account, and takes off what KYUU put on it.
 set -eu
 printf '%%s ' %[1]s
 read -r login || true
-login=${login:-root}
+login=${login:-%[10]s}
 case "$login" in
     -* | *[!A-Za-z0-9_.-]*)
         printf '%%s\n' %[3]s >&2
@@ -1029,6 +1042,7 @@ case "$login" in
 esac
 printf '%%s ' %[2]s
 read key || true # a file that is dragged into the terminal comes with backslashes
+[ -n "$key" ] || key=%[11]s
 set -- -t -p %[6]d
 case "$key" in
     '') ;;
@@ -1047,8 +1061,8 @@ case "$status" in
         exit 1
         ;;
 esac
-`, shellArg(fmt.Sprintf(say[0], t.Host)), shellArg(say[1]), shellArg(say[2]), shellArg(say[3]), shellArg(say[4]),
-		cmp.Or(t.SSHPort, 22), shellArg(t.Host), shellArg("sh -c "+shellArg(cleanupOnServer(first))), shellArg(say[5]))
+`, shellArg(fmt.Sprintf(say[0], t.Host, way.Login)), shellArg(key), shellArg(say[2]), shellArg(say[3]), shellArg(say[4]),
+		cmp.Or(t.SSHPort, 22), shellArg(t.Host), shellArg("sh -c "+shellArg(cleanupOnServer(first))), shellArg(say[5]), way.Login, shellArg(way.KeyFile))
 }
 
 // isSample reports whether cfg is that of kyuu demo. Its servers are files that come with KYUU.

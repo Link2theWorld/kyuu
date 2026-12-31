@@ -561,12 +561,20 @@ func hostOrTarget(f core.Finding) string {
 // facts describe the hosts: a template that depends on the host renders its plan from them, replacing one
 // that a rule rendered without. A finding on a host that facts do not describe gets a plan without commands.
 func AttachRemediations(reg *core.Registry, findings []core.Finding, facts []core.Fact) []core.Finding {
+	return AttachFor(nil, reg, findings, facts)
+}
+
+// AttachFor is AttachRemediations for a person who logs in to the hosts with the accounts in owners, by the ID of the host.
+func AttachFor(owners map[string]string, reg *core.Registry, findings []core.Finding, facts []core.Fact) []core.Finding {
 	if len(findings) == 0 {
 		return findings
 	}
 	fallback := core.NewRegistry()
 	_ = RegisterAll(fallback)
 	hosts := Hosts(facts)
+	for id, h := range hosts {
+		h.Owner = owners[id]
+	}
 	for _, f := range findings {
 		if h := hosts[f.Asset.Host]; h != nil {
 			h.UnknownKeys = append(h.UnknownKeys, sliceFromEvidence(f.Evidence, "unknown_fingerprints")...)

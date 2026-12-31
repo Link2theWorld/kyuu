@@ -74,6 +74,8 @@ export function isNew({ generated_at: _, ...home }) {
 /* ---------- What the last check did not read ---------- */
 // Servers first, then the other sources.
 export const missed = (d) => [...d.servers.filter((s) => s.why), ...d.missed];
+// A server that was just connected is read for the first time. Nothing is wrong with it.
+export const firstLook = (d, m) => m.why === 'no_results' && !!d.audits?.running;
 // d.audit says why there are no results.
 const NO_RESULTS = { none: 'notChecked', running: 'firstCheck', failed: 'firstCheckFailed' };
 // The copy that says why a zero or "nothing to fix" would be a claim.
@@ -82,9 +84,13 @@ export const unsure = (d) => NO_RESULTS[d.audit] || (missed(d).length ? 'partly'
 export const named = (t, prefix, name) => t(COPY_KEYS.includes(prefix + name) ? prefix + name : `${prefix}other`);
 // Whether the page can have KYUU audit again: it may change something, and this KYUU has servers.
 export const canAudit = (d) => d.interactive && d.audits;
-const why = (t, d, m) => (m.why === 'other' && canAudit(d) ? t('inTerminal') : named(t, 'w:', m.why));
+const why = (t, d, m) => (firstLook(d, m) ? t('firstCheck') : m.why === 'other' && canAudit(d) ? t('inTerminal') : named(t, 'w:', m.why));
 export const whyMissed = (t, d, m) => [m.kind && named(t, 'k:', m.kind), why(t, d, m), m.how && named(t, 'w:', m.how)].filter(Boolean).join(' · ');
-export const missedTitle = (t, d) => t(d.missed.length ? 'heroMissedAny' : 'heroMissed', { n: missed(d).length });
+export function missedTitle(t, d) {
+  const list = missed(d);
+  if (list.every((m) => firstLook(d, m))) return t('firstCheck');
+  return t(list.every((m) => m.why === 'ports') ? 'heroPartly' : d.missed.length ? 'heroMissedAny' : 'heroMissed', { n: list.length });
+}
 // The groups of list by a key, in the order in which they begin.
 export const groups = (list, key) => [...list.reduce((all, x) => all.set(key(x), [...(all.get(key(x)) || []), x]), new Map())];
 const MAX_NAMES = 4;
