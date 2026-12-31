@@ -189,7 +189,8 @@ func ownerSign(l wording.Lang, o *core.Owner, whose bool) string {
 	return wording.Join(of, l.Blocking("h:"+o.How, wording.Vars{"server": o.Server}), o.Account, seen)
 }
 
-func noticeTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
+// noticeTime is by the clock of the computer that runs KYUU.
+func noticeTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04 MST") }
 
 func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, minimal bool, labelFn RiskLabelFunc) {
 	if minimal || n == nil {
@@ -247,6 +248,9 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 		command("list", "kyuu enforce list --pending")
 	default:
 		until = "waitsUntil"
+		if n.OnPage {
+			out.SummaryLines = append(out.SummaryLines, l.Say("onPage", nil))
+		}
 		command("approve", "kyuu enforce approve "+id)
 		command("deny", "kyuu enforce deny "+id)
 		if n.Attack != "" && n.Attack != id {

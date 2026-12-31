@@ -391,7 +391,7 @@ function hero() {
     return html`<section class="card hero intr c8"><div><div class="hero-line">${icon('heart', 40, 2, 'beat')}<h2>${t('heroIntrusion')}</h2></div><p>${story(x, t)}</p></div>
       ${route(x)}<div class="hero-foot"><span class="muted">${when(x.at)} · ${x.ip}</span>${go}</div></section>`;
   }
-  if (ui.offline) return html`<section class="card hero c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('noConnection')}</h2></div><p>${t('dataFrom', { time: new Intl.DateTimeFormat(t.lang.tag, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(d.generated_at)) })}</p></div></section>`;
+  if (ui.offline) return html`<section class="card hero c8"><div><div class="hero-line">${icon('warn', 40, 2)}<h2>${t('noConnection')}</h2></div><p>${t('dataFrom', { time: new Intl.DateTimeFormat(t.lang.tag, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(d.generated_at)) })}</p><p>${t('startAgain')}</p></div></section>`;
   if (urgent) {
     const c = countBy(rows);
     // The rules of KYUU can fix few alerts. Without an AI the way is to what the person has to do.
@@ -434,6 +434,9 @@ function tries() {
     pots && { cls: 'work', n: pots.records, name: honeypotsName(t), href: '#intrusions/honeypots' },
     stopped(t, d) && { cls: 'good', ...stopped(t, d), href: `#assets/${SITES}` },
   ].filter(Boolean);
+  // Whoever tried a fake login is not among the probes.
+  const used = d.intrusions.filter((x) => minutes(x.at) < 24 * 60).length;
+  if (used) all.unshift({ cls: 'intr', n: used, name: t('usedDecoy'), href: '#intrusions' });
   const total = { n: all.reduce((n, x) => n + x.n, 0), capped: all.some((x) => x.capped) };
   return html`<p class="big">${all.length ? many(total) : '–'}</p>${total.n ? html`<br><div class="split">${all.filter((x) => x.n).map((x) => html`<i class="${x.cls}" data-grow="${x.n}" data-tip="${`${x.name} ${many(x)}`}"></i>`)}</div>` : ''}
     <ul class="rows">${all.map((x) => html`<li><a class="row" href="${x.href}"><i class="dot ${x.cls}"></i><span class="grow">${x.name}</span><b class="num">${many(x)}</b></a></li>`)}${blind() ? html`<li class="row"><i class="dot miss"></i><span class="grow muted">${quiet(t, d) || t('uNoTrap')}</span></li>` : ''}</ul>${d.sources.length ? sources() : ''}`;
@@ -920,7 +923,7 @@ async function start() {
   } catch (e) {
     console.warn(e);
     waiting = false;
-    frame(stuck(e.code === 'offline' ? t('noAnswerYet') : reason(e.code), t('retrySoon')));
+    frame(e.code === 'offline' ? stuck(t('noAnswerYet'), t('startAgain')) : stuck(reason(e.code), t('retrySoon')));
     again = setTimeout(start, 5000);
     return;
   } finally {

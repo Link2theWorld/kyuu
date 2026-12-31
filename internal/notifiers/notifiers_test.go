@@ -829,7 +829,7 @@ func TestMinimalDetailZeroLeakageAcrossAllChannels(t *testing.T) {
 	if len(capturedPayloads) != 20 {
 		t.Fatalf("captured payloads = %d, want 20 (5 channels x 4 events)", len(capturedPayloads))
 	}
-	used := sampleIntrusionAlert().Event.TriggeredAt.UTC().Format(time.RFC3339)
+	used := sampleIntrusionAlert().Event.TriggeredAt.UTC().Format("2006-01-02 15:04 MST")
 
 	forbiddenLeaks := []string{
 		"host-01",

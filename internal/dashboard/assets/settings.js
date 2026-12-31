@@ -52,7 +52,7 @@ const T = {
   compareNow: ['现在比对', 'Compare now', '지금 비교', '今すぐ照合'],
   turnOn: ['开启', 'Turn on', '켜기', 'オンにする'],
   notNow: ['不开', 'Leave off', '켜지 않기', 'オフのまま'],
-  choose: ['要不要 KYUU 多做一步', 'What else may KYUU do', 'KYUU가 더 할 일 선택', 'KYUU に追加でまかせること'],
+  choose: ['要不要让 KYUU 多做这些', 'What else may KYUU do', 'KYUU가 더 할 일 선택', 'KYUU に追加でまかせること'],
 
   tell: ['出事时通知你', 'Tell you when something happens', '일이 생기면 알리기', '何か起きたら知らせる'],
   tellSub: ['入侵、要立即处理的告警和等你点头的动作，发到手机、聊天软件或邮箱。', 'Intrusions, alerts to fix now and actions that wait for your OK go to your phone, a chat app or your mailbox.', '침입, 즉시 처리할 경고, 동의를 기다리는 작업을 휴대폰, 채팅 앱, 메일로 보냅니다.', '侵入、今すぐ対応するアラート、承認待ちの操作を、スマホ、チャットアプリ、メールに送ります。'],
@@ -107,7 +107,7 @@ const T = {
   makeSub: ['一个加密文件，装着设置、记录和服务器的登录钥匙。', 'One encrypted file with the settings, the records and the login keys of your servers.', '설정, 기록, 서버 로그인 키를 담은 암호화 파일 하나입니다.', '設定、記録、サーバーのログイン用の鍵が入った、暗号化されたファイル 1 つです。'],
   filePass: ['给备份设一个口令，至少 10 个字符', 'Choose a password for the backup, 10 characters or more', '백업 암호 정하기 (10자 이상)', 'バックアップのパスワードを決める（10 文字以上）'],
   again: ['再输一遍', 'The same again', '다시 입력', 'もう一度入力'],
-  filePassNote: ['忘了没法找回。拿到文件和口令的人，能用 KYUU 的只读账号登录你的服务器。', 'Nobody can recover it. With the file and the password, somebody can log in to your servers with the read-only account of KYUU.', '잊으면 복구할 수 없습니다. 파일과 암호를 가진 사람은 KYUU의 읽기 전용 계정으로 서버에 로그인할 수 있습니다.', '忘れると復元できません。ファイルとパスワードを手に入れた人は、KYUU の読み取り専用アカウントでサーバーにログインできます。'],
+  filePassNote: ['忘了没法找回。拿到文件和口令的人，能用 KYUU 的账号登录你的服务器。开了拦截的，还能改防火墙。', 'Nobody can recover it. With the file and the password, somebody can log in to your servers with the accounts of KYUU, and change the firewall where blocking is on.', '잊으면 복구할 수 없습니다. 파일과 암호를 가진 사람은 KYUU의 계정으로 서버에 로그인할 수 있고, 차단을 켠 서버에서는 방화벽도 바꿀 수 있습니다.', '忘れると復元できません。ファイルとパスワードを手に入れた人は、KYUU のアカウントでサーバーにログインでき、ブロックを有効にしたサーバーではファイアウォールも変更できます。'],
   vaultPass: ['KYUU 的口令', 'Passphrase of KYUU', 'KYUU 암호', 'KYUU のパスフレーズ'],
   newVaultPass: ['给这台电脑上的 KYUU 设一个口令', 'Choose a passphrase for KYUU on this computer', '이 컴퓨터의 KYUU 암호 정하기', 'このコンピューターの KYUU のパスフレーズを決める'],
   differ: ['两次输入的不一样', 'The two entries differ', '두 입력이 서로 다릅니다', '2 回の入力が一致しません'],

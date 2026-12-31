@@ -251,6 +251,9 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
+	if path.Ext(r.URL.Path) == ".png" { // the page draws the logo again while KYUU does not answer
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	}
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
 

@@ -134,6 +134,7 @@ var messages = sync.OnceValue(func() map[string][4]string {
 		"list":          {"查看列表", "List", "목록 보기", "一覧を見る"},
 		"undo":          page("undo", "Undo"),
 		"stop":          {"不再封锁新地址", "Stop that", "새 주소 차단 중지", "新しいアドレスのブロックを停止"},
+		"onPage":        {"在 KYUU 页面的“防护”里批准或拒绝，也可以运行命令。", "Approve or reject it under Protection in the console, or with a command.", "KYUU 화면의 ‘보호’에서 승인하거나 거절하세요. 명령으로도 할 수 있습니다.", "KYUU の画面の「防御」で承認か拒否をします。コマンドでもできます。"},
 		"approve":       page("approve", "Approve"),
 		"deny":          page("reject", "Deny"),
 		"approveAlike":  {"批准所有做同样事情的地址", "Approve for all that do the same", "같은 행동을 하는 주소 모두 승인", "同じことをするアドレスをすべて承認"},

@@ -17,6 +17,8 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
+func init() { time.Local = time.UTC } // the messages have the time of the computer
+
 // eventsOfAllKinds returns one event for every message that KYUU sends.
 func eventsOfAllKinds() map[string]core.NotificationEvent {
 	at := time.Date(2026, 12, 9, 9, 30, 0, 0, time.UTC)

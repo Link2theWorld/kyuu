@@ -851,6 +851,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	blocks := newBlockBoard(g.nowUTC, append(slices.Clip(reg.Notifiers()), own), cfg.Notifiers.MinimalDetail, func(err error) {
 		writeOut(" KYUU enforce · notification not sent · " + core.SanitizeUntrustedText(err.Error(), 240))
 	})
+	blocks.onPage = (opts.Dashboard || firstNonEmpty(opts.DashboardAddr, cfg.Dashboard.ListenAddr) != "") && (opts.DashboardInteractive || cfg.Dashboard.Interactive)
 	enforceOpts := enforcementOptions{Vault: vault, Ledger: ledger, Notify: blocks.add, Host: opts.EnforcementChannel}
 	checkRT, err := newEnforcementRuntime(g, cfg, enforceOpts)
 	if err != nil {
@@ -1660,7 +1661,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		} else {
 			writeOut(fmt.Sprintf(" KYUU dashboard · http://%s", activeDashAddr))
 		}
-		if !hasSources {
+		if !hasSources && blocks.onPage {
+			writeOut(" KYUU serve · no servers yet · open the page to connect one")
+		} else if !hasSources {
 			writeOut(" KYUU serve · no servers yet · " + g.commandLine("init") + " connects one")
 		}
 	}

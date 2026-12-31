@@ -25,6 +25,7 @@ type blockBoard struct {
 	now      func() time.Time
 	channels []core.Notifier
 	minimal  bool
+	onPage   bool // the console takes the answers
 	list     func(context.Context, core.EnforcementFilter) ([]core.EnforcementRecord, error)
 	answer   func(context.Context, string) (*core.AttackAnswer, error)
 	failed   func(error)
@@ -240,6 +241,7 @@ func (b *blockBoard) send(ctx context.Context, g *blockGroup, to []core.Notifier
 		return
 	}
 	n := g.sent
+	n.OnPage = b.onPage && n.Event == core.NoticePending
 	ev := core.NotificationEvent{Kind: core.NotifyEnforcement, MinimalDetail: b.minimal, Enforcement: &n}
 	sendCtx, cancel := context.WithTimeout(ctx, sendBlocksWithin)
 	defer cancel()

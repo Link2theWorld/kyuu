@@ -45,7 +45,7 @@ const byHand = ({ t, d, withAI }, x, again = '') => html`<details class="more" d
 function one(k, { u, alerts }) {
   const { t, d, ui, copy } = k;
   const [a] = alerts;
-  if (alerts.every(asksWhose)) return html`<div class="grid"><section class="card c12 more">${whose(t, alerts, ui.foreign)}</section></div>`;
+  if (alerts.every(asksWhose)) return html`<div class="grid"><section class="card c12">${whose(t, alerts, ui.foreign)}</section></div>`;
   const place = (x) => (d.servers.some((s) => s.id === x.host) ? html`<a class="chip" href="#assets/${encodeURIComponent(x.host)}">${icon('assets', 15)}${nameOf(x.host)}</a>` : html`<span class="chip">${icon('assets', 15)}${nameOf(x.host)}</span>`);
   const each = (x) => html`<div class="acts-line at">${place(x)}<span class="go-end acts-line">${k.handOff(x.id)}${ignoreButton(t, d, [x.id])}${claims(t, x)}</span></div>${byHand(k, x)}`;
   const ids = alerts.map((x) => x.id);

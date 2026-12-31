@@ -17,6 +17,7 @@ const T = {
   runDirect: ['用公网地址或服务商的网页终端登录 {host} 后运行', 'Log in to {host} at its public address or in the web console of its provider, then run', '공인 주소나 호스팅 업체의 웹 터미널로 {host}에 로그인한 뒤 실행', '公開アドレスか事業者の Web ターミナルで {host} にログインして実行'],
   keep: ['确认能重新登录后运行，保留隔离。5 分钟内不确认就自动恢复', 'Run after you can log in again, to keep it isolated. Otherwise it is undone in 5 minutes', '다시 로그인되는지 확인한 뒤 실행하면 격리가 유지됩니다. 5분 안에 확인하지 않으면 원래대로 돌아갑니다', '再ログインできることを確認してから実行すると、隔離が続きます。5 分以内に確認しないと元へ戻ります'],
   triedFrom: ['从 {host} 上试的', 'Tried from {host}', '{host}에서 시도함', '{host} から試行'],
+  cut: ['隔离时只有你连得上，网站也会停', 'Only you can reach it then, and its websites stop', '격리 중에는 나만 연결할 수 있고 웹사이트도 멈춥니다', '隔離中は自分だけが接続でき、サイトも止まります'],
   // Why nothing is offered against the address
   owner: ['这是你自己的地址', 'This is your own address', '내 주소입니다', '自分のアドレスです'],
   shared: ['很多人共用这个地址', 'Many people share this address', '여러 사람이 함께 쓰는 주소입니다', '多くの人が共用するアドレスです'],
@@ -61,7 +62,7 @@ function step(k, x, name, i) {
   const why = i === BLOCK && !keep && x.no_block && x.no_block !== 'no_channel' ? html`<p class="muted">${k.reason(x.no_block, { target_id: x.host })}</p>` : '';
   return html`<li><div class="do">${d.interactive
     ? html`<button class="tick" data-step="${i}" data-of="${x.id}" aria-pressed="${x.steps[i]}" aria-label="${say(t, 'done', { step: name })}"${action && x.steps[i] ? ' disabled' : ''}>${icon('check', 17, 2.4)}</button>`
-    : html`<i class="tick at">${i + 1}</i>`}<span class="grow"><b>${name}</b>${keep ? html`<span class="sub">${keep}</span>` : ''}</span>${does}</div>
+    : html`<i class="tick at">${i + 1}</i>`}<span class="grow"><b>${name}</b>${keep ? html`<span class="sub">${keep}</span>` : i === 0 && hand && !x.steps[i] ? html`<span class="sub">${say(t, 'cut')}</span>` : ''}</span>${does}</div>
     ${action ? k.action(action) : ''}${hand && isOpen && does ? html`<div class="by-hand">${command(t, id, hand.cmd.join('\n'), say(t, hand.confirm ? 'runDirect' : 'run', { host: x.host }))}${hand.confirm ? command(t, `${id} keep`, hand.confirm.join('\n'), say(t, 'keep')) : ''}${undo(t, { id, undo: hand.undo })}${why}</div>` : ''}</li>`;
 }
 

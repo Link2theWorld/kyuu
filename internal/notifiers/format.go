@@ -526,7 +526,20 @@ func usedAt(l wording.Lang, alert *core.IntrusionAlert) string {
 	if ts.IsZero() {
 		return l.Say("unknown", nil)
 	}
-	return ts.UTC().Format(time.RFC3339)
+	return noticeTime(ts)
+}
+
+// known returns the parts that KYUU could find out.
+func known(parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" || p == "Unknown" }), " · ")
+}
+
+// restOfBrief leaves out of the stored brief what the fields of the message say, see internal/traps/intel.go.
+func restOfBrief(brief string) string {
+	lines := slices.DeleteFunc(strings.Split(brief, "\n"), func(line string) bool {
+		return line == "Networks using token: 1" || slices.ContainsFunc([]string{"Time: ", "Decoy: ", "Used by: ", "Credential: "}, func(label string) bool { return strings.HasPrefix(line, label) })
+	})
+	return strings.Join(lines, "\n")
 }
 
 func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, minimal, late bool, labelFn RiskLabelFunc) {
@@ -572,10 +585,7 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 	}
 
 	srcIP := CleanCopy(firstNonEmpty(alert.Event.SourceIP, unknown))
-	asnVal := CleanCopy(firstNonEmpty(alert.Event.ASN, unknown))
-	if alert.Event.Country != "" {
-		asnVal += " · " + CleanCopy(alert.Event.Country)
-	}
+	asnVal := known(CleanCopy(alert.Event.ASN), CleanCopy(alert.Event.Country))
 
 	uaVal := unknown
 	if strings.TrimSpace(alert.Event.UserAgent) != "" {
@@ -604,18 +614,19 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 		{Name: l.Say("host", nil), Value: host, Inline: true},
 		{Name: l.Say("decoy", nil), Value: decoyVal},
 		{Name: l.Say("sourceIP", nil), Value: source, Inline: true},
-		{Name: "ASN", Value: asnVal, Inline: true},
-		{Name: l.Say("credential", nil), Value: credVal, Inline: true},
-		{Name: "User-Agent", Value: uaVal},
 	}
-	if on != "" {
-		out.Fields = out.Fields[:5]
-	} else if strings.TrimSpace(alert.Event.RequestSummary) != "" {
-		reqVal := "`" + core.SanitizeUntrustedText(DefangURLsInText(alert.Event.RequestSummary), 200) + "`"
-		out.Fields = append(out.Fields, RenderedField{Name: l.Say("request", nil), Value: reqVal})
+	if asnVal != "" {
+		out.Fields = append(out.Fields, RenderedField{Name: "ASN", Value: asnVal, Inline: true})
+	}
+	if on == "" {
+		out.Fields = append(out.Fields, RenderedField{Name: l.Say("credential", nil), Value: credVal, Inline: true}, RenderedField{Name: "User-Agent", Value: uaVal})
+		if strings.TrimSpace(alert.Event.RequestSummary) != "" {
+			reqVal := "`" + core.SanitizeUntrustedText(DefangURLsInText(alert.Event.RequestSummary), 200) + "`"
+			out.Fields = append(out.Fields, RenderedField{Name: l.Say("request", nil), Value: reqVal})
+		}
 	}
 
-	brief := l.Brief(CleanCopy(DefangURLsInText(alert.IntelBrief)))
+	brief := l.Brief(CleanCopy(DefangURLsInText(restOfBrief(alert.IntelBrief))))
 	if brief != "" {
 		out.SummaryLines = append(out.SummaryLines, brief)
 	}

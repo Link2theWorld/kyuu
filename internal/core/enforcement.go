@@ -568,6 +568,7 @@ type EnforcementNotice struct {
 	Decoy bool      `json:"decoy,omitempty"` // the source sees the decoy site in place of the website
 	// HeldUntil is until when KYUU blocks the source, or all of the sources, while it waits for the answer.
 	HeldUntil *time.Time `json:"held_until,omitempty"`
+	OnPage    bool       `json:"on_page,omitempty"` // a person can answer in the console too
 }
 
 // MaxNoticeSubjects is how many a notice names.

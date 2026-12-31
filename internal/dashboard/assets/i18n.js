@@ -43,6 +43,7 @@ const T = {
   attacker: ['攻击者', 'Attacker', '공격자', '攻撃者'],
   server: ['服务器', 'Server', '서버', 'サーバー'],
   touched: ['碰到诱饵', 'Hit a decoy', '미끼를 건드림', 'おとりに接触'],
+  usedDecoy: ['用了诱饵', 'Used a decoy', '미끼를 사용함', 'おとりを使用'],
 
   // Score
   score: ['安全分', 'Security score', '보안 점수', '安全スコア'],
@@ -144,6 +145,7 @@ const T = {
   offline: ['连接断开', 'Disconnected', '연결 끊김', '接続が切れました'],
   reading: ['正在读取', 'Loading', '불러오는 중', '読み込み中'],
   noAnswerYet: ['连不上 KYUU', 'Cannot reach KYUU', 'KYUU에 연결할 수 없습니다', 'KYUU に接続できません'],
+  startAgain: ['重新启动 KYUU，这个页面就会恢复', 'Start KYUU again, and this page comes back', 'KYUU를 다시 시작하면 이 페이지가 돌아옵니다', 'KYUU を起動し直すと、このページは元に戻ります'],
   retrySoon: ['5 秒后再试', 'Trying again in 5 seconds', '5초 뒤 다시 시도', '5 秒後に再試行'],
   retryNow: ['现在重试', 'Try now', '지금 다시 시도', '今すぐ再試行'],
   notDrawn: ['这一页没能显示', 'This page could not be shown', '이 페이지를 표시하지 못했습니다', 'このページを表示できませんでした'],
@@ -258,7 +260,7 @@ const T = {
   dKey: ['假云密钥', 'Fake cloud key', '가짜 클라우드 키', '偽のクラウドキー'],
   evDecoy: ['用了诱饵', 'Used a decoy', '미끼 사용', 'おとりを使用'],
   heroLoginSub: ['有人用了 {host} 上的假登录信息，在 {on} 试着登录', 'Someone tried the fake login from {host} on {on}', '누군가 {host}의 가짜 로그인 정보로 {on}에 로그인을 시도했습니다', '{host} の偽ログイン情報で {on} へのログインが試みられました'],
-  heroDecoySub: ['有人动了 {host} 上的诱饵', 'Someone used a decoy planted on {host}', '누군가 {host}에 심어 둔 미끼를 사용했습니다', '{host} に置いたおとりが使われました'],
+  heroDecoySub: ['有人用了 {host} 上的诱饵', 'Someone used a decoy planted on {host}', '누군가 {host}에 심어 둔 미끼를 사용했습니다', '{host} に置いたおとりが使われました'],
 
   // Port names sent by the server
   'p:ssh': ['远程登录', 'Remote login', '원격 로그인', 'リモートログイン'],
