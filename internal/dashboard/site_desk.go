@@ -166,16 +166,17 @@ func (s *Server) writeSiteWork(w http.ResponseWriter, r *http.Request) {
 		s.writeCodedError(w, http.StatusBadRequest, err)
 		return
 	}
-	work.Fix = cleanFix(work.Fix)
+	work.Fix = cleanFix(site, work.Fix)
 	s.writeJSON(w, http.StatusOK, work)
 }
 
-func cleanFix(f *SiteFix) *SiteFix {
+// cleanFix takes the danger out of what the AI said. An address on the site itself has none, and stays readable.
+func cleanFix(site string, f *SiteFix) *SiteFix {
 	if f == nil {
 		return nil
 	}
-	out := *f
-	out.Said = cleanSafeProse(f.Said)
+	out, dead := *f, strings.ReplaceAll(site, ".", "[.]")
+	out.Said = strings.NewReplacer("hxxps[://]"+dead, "https://"+site, "hxxp[://]"+dead, "http://"+site).Replace(cleanSafeProse(f.Said))
 	return &out
 }
 
@@ -187,13 +188,13 @@ func (s *Server) addSearch(sites []HomeSite) []HomeSite {
 	known := s.cfg.Sites.Sites()
 	for i := range sites {
 		if found, ok := known[sites[i].ID]; ok {
-			found.Fix = cleanFix(found.Fix)
+			found.Fix = cleanFix(sites[i].ID, found.Fix)
 			sites[i].Search = &found
 			delete(known, sites[i].ID)
 		}
 	}
 	for id, found := range known {
-		found.Fix = cleanFix(found.Fix)
+		found.Fix = cleanFix(id, found.Fix)
 		sites = append(sites, HomeSite{ID: id, Below: []string{}, Added: true, Search: &found})
 	}
 	return sites
