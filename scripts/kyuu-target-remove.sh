@@ -1,6 +1,6 @@
 #!/bin/sh
 # KYUU — takes off this server what kyuu-target-init.sh put on it
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-MINTNC-1.0
 #
 # Run it as root. The blocks of KYUU end first, then its accounts and files go. It changes no other rule of the firewall,
 # no other account and no setting of SSH. A fail2ban that KYUU stopped starts again. What you changed with the commands of

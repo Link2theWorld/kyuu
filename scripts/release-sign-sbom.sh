@@ -1,6 +1,6 @@
 #!/bin/sh
 # KYUU Release SBOM, Checksums & Sigstore Cosign Signing Script
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-MINTNC-1.0
 #
 # Generates a deterministic CycloneDX 1.5 JSON SBOM from go.mod, writes SHA256SUMS,
 # and signs release blobs using `cosign sign-blob` (keyless OIDC by default, or
@@ -8,7 +8,7 @@
 
 set -eu
 
-VERSION="v1.0.0"
+VERSION="v1.0.1"
 DIST_DIR="dist"
 GOMOD_PATH="go.mod"
 COSIGN_BIN="${COSIGN_BIN:-cosign}"
@@ -20,7 +20,7 @@ usage() {
 Usage: release-sign-sbom.sh [options]
 
 Options:
-  --version <ver>     Release version tag (default: v1.0.0)
+  --version <ver>     Release version tag (default: v1.0.1)
   --dist-dir <dir>    Directory containing compiled release artifacts (default: dist)
   --gomod <path>      Path to go.mod for CycloneDX 1.5 SBOM generation (default: go.mod)
   --key <ref>         Optional cosign key reference (e.g. cosign.key or env://COSIGN_PRIVATE_KEY)
@@ -77,11 +77,33 @@ go run ./internal/ci/cmd/kyuu-ci sbom \
   --gomod "${GOMOD_PATH}" \
   --version "${VERSION}" \
   --tool-version "${VERSION}" \
-  --license Apache-2.0 \
+  --license LicenseRef-MINTNC-1.0 \
   --out "${SBOM_FILE}"
 
-# 2. Include the license and attribution in the signed checksum manifest.
-cp LICENSE NOTICE "${DIST_DIR}/"
+# 2. Include the licenses and attribution in the signed checksum manifest.
+cp LICENSE NOTICE LICENSES/Apache-2.0.txt "${DIST_DIR}/"
+built_from() {
+  CGO_ENABLED=0 GOOS="$1" go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/kyuu
+}
+LINUX_MODULES="$(built_from linux)"
+MACOS_MODULES="$(built_from darwin)"
+{
+  echo "The libraries that KYUU is built from, and their licenses. Source code: https:// and the name of the library."
+  # Homebrew keeps the license of Go one directory up.
+  for f in "$(go env GOROOT)/LICENSE" "$(go env GOROOT)/../LICENSE"; do
+    [ ! -f "$f" ] || { printf '\n==== Go standard library\n\n'; cat "$f"; break; }
+  done
+  printf '%s\n%s\n' "${LINUX_MODULES}" "${MACOS_MODULES}" | LC_ALL=C sort -u | while read -r name version dir; do
+    found=0
+    for f in "$dir"/LICENSE* "$dir"/LICENCE* "$dir"/COPYING* "$dir"/NOTICE*; do
+      [ -f "$f" ] || continue
+      found=1
+      printf '\n==== %s %s\n\n' "$name" "$version"
+      cat "$f"
+    done
+    [ "$found" -eq 1 ] || { echo "release-sign-sbom: no license found for $name" >&2; exit 1; }
+  done
+} > "${DIST_DIR}/THIRD-PARTY-LICENSES.txt"
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | awk '{print $1}'

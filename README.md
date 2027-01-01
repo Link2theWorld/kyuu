@@ -10,11 +10,11 @@
 
 **Where can an attacker get in, what do you fix first, and how? KYUU tells you.**
 
-Self-hosted server security (CTEM), free and open source, on your own computer.
+Self-hosted server security (CTEM), free, with public source code, on your own computer.
 
 [![Latest Release](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/releases/latest)
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License: MINTNC-1.0](https://img.shields.io/badge/License-MINTNC--1.0-10b981.svg)](LICENSE)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -54,7 +54,7 @@ You need a Mac or Linux computer and a server of your own. On Windows, [start he
 Open a terminal, paste this line, and press Enter. It picks the right version by itself, about 60 MB.
 
 ```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v1.0.0/kyuu_v1.0.0_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -o kyuu && chmod +x kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v1.0.1/kyuu_v1.0.1_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -o kyuu && chmod +x kyuu
 ```
 
 ### 2. Open
@@ -155,16 +155,16 @@ Every fix was [tried](docs/FIXES.md) on Ubuntu 22.04, 24.04 and 26.04, Debian 12
 `SHA256SUMS` is signed by KYUU's release workflow. Check the signature, then check the binary against it:
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v1.0.0"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v1.0.1"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v1.0.0" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v1.0.1" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # Use the same platform name as the download; on macOS use `shasum -a 256 -c -`
-grep ' kyuu_v1.0.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v1.0.1_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 Both commands must print `Verified OK` and `kyuu: OK`.
@@ -186,6 +186,13 @@ You run the fixes yourself. Blocking is off until you turn it on, and then asks 
 <summary><b>What does it cost?</b></summary>
 
 KYUU is free. If you connect an AI, it runs on your own account, and that company charges you.
+
+</details>
+
+<details>
+<summary><b>Who can use it?</b></summary>
+
+Every person, also to earn money. For a company it depends on where it is registered and run: those in mainland China, Hong Kong, Singapore, India and other listed places cannot use it, and neither can people who work for them as part of that work. [The full list](https://link2theworld.github.io/mintnc/guide/who-can-use-mintnc/)
 
 </details>
 
@@ -383,7 +390,7 @@ CGO_ENABLED=0 go build -trimpath -o ./bin/kyuu ./cmd/kyuu
 CGO_ENABLED=0 go install github.com/Link2theWorld/kyuu/cmd/kyuu@latest
 
 # Or build the non-root distroless container image
-docker build -t kyuu:v1.0.0 .
+docker build -t kyuu:v1.0.1 .
 
 # Or launch the intentionally misconfigured Docker Compose target lab inside an isolated VM
 ./kyuu demo --docker
@@ -1172,6 +1179,8 @@ If KYUU helps you, give it a **star** so that others find it.
 
 ## License
 
-Starting with [v0.5.2](docs/releases/v0.5.2.md), KYUU is licensed under the [Apache License, Version 2.0](LICENSE) (Apache-2.0). See [NOTICE](NOTICE) for attribution. Releases v0.3.0 through v0.5.1 remain available under [AGPL-3.0-only](https://github.com/Link2theWorld/kyuu/blob/v0.5.1/LICENSE).
+Starting with [v1.0.1](docs/releases/v1.0.1.md), KYUU is licensed under [MINTNC-1.0](LICENSE). The source is public, but this is not an open source license: people and eligible companies may use, change and sell KYUU, and the state bodies and companies listed in the license may not. [Who can use it](https://link2theworld.github.io/mintnc/guide/who-can-use-mintnc/)
 
-Contributors retain copyright and license their contributions under Apache-2.0. No contributor license agreement is required.
+Releases v0.5.2 through v1.0.0 remain available under [Apache-2.0](https://github.com/Link2theWorld/kyuu/blob/v1.0.0/LICENSE), and v0.3.0 through v0.5.1 under [AGPL-3.0-only](https://github.com/Link2theWorld/kyuu/blob/v0.5.1/LICENSE). The parts KYUU is built from keep their own licenses. See [NOTICE](NOTICE).
+
+Contributors retain copyright and license their contributions under MINTNC-1.0. No contributor license agreement is required.

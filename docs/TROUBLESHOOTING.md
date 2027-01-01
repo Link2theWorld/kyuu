@@ -1,6 +1,6 @@
 # Operator Troubleshooting Guide
 
-Quick diagnostic solutions for common onboarding, audit, enforcement, MCP, and tarpit issues in KYUU (`v1.0.0`).
+Quick diagnostic solutions for common onboarding, audit, enforcement, MCP, and tarpit issues in KYUU (`v1.0.1`).
 
 ---
 

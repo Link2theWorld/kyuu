@@ -1,5 +1,5 @@
 # KYUU v0.3 — Hardened Isolated AI Tarpit Honeypot Deployment
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-MINTNC-1.0
 #
 # Security posture:
 # - Non-root distroless execution (65532:65532)
@@ -11,7 +11,7 @@
 
 services:
   kyuu-tarpit:
-    image: kyuu:v1.0.0
+    image: kyuu:v1.0.1
     build:
       context: ../..
       dockerfile: Dockerfile

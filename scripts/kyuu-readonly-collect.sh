@@ -1,6 +1,6 @@
 #!/bin/sh
 # KYUU v0.1 — Read-Only Host Fact Collector
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-MINTNC-1.0
 #
 # Security contract:
 #   - Strictly read-only: performs zero filesystem writes, zero service mutations,

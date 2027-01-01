@@ -1,6 +1,6 @@
 #!/bin/sh
 # KYUU — One read-only look at a host
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-MINTNC-1.0
 #
 # The collector reads everything it knows about, at fixed times. This script answers one question in between:
 # what is this process, who owns this file, what does this service log.

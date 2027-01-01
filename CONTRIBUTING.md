@@ -1,6 +1,6 @@
 # Contributing to KYUU
 
-KYUU is an open-source, self-hosted CTEM (continuous threat exposure management) platform built for solo defenders and lean engineering teams. We welcome community contributions across collectors, deterministic detection rules, notification channels, remediation templates, and canary trap plugins.
+KYUU is a source-available, self-hosted CTEM (continuous threat exposure management) platform built for solo defenders and lean engineering teams. We welcome community contributions across collectors, deterministic detection rules, notification channels, remediation templates, and canary trap plugins.
 
 ## Language & Style Principles
 
@@ -11,9 +11,9 @@ KYUU is an open-source, self-hosted CTEM (continuous threat exposure management)
 
 ## License
 
-KYUU is licensed under the [Apache License, Version 2.0](LICENSE) (Apache-2.0).
+KYUU is licensed under [MINTNC-1.0](LICENSE). The source is public, but this is not an open source license. [Who can use it](https://link2theworld.github.io/mintnc/guide/who-can-use-mintnc/)
 
-By submitting a pull request, you agree to license your contribution under Apache-2.0. You retain copyright to your work. No Contributor License Agreement (CLA) or `Signed-off-by` trailer is required.
+By submitting a pull request, you agree to license your contribution under MINTNC-1.0. You retain copyright to your work. No Contributor License Agreement (CLA) or `Signed-off-by` trailer is required.
 
 ## Plugin Architecture Overview
 

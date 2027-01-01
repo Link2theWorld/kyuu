@@ -10,11 +10,11 @@
 
 **黑客能从哪里进来、先修哪个、怎么修，KYUU 直接告诉你。**
 
-免费，开源，装在你自己的电脑上。
+免费，源码公开，装在你自己的电脑上。
 
 [![最新版本](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/Link2theWorld/kyuu/releases/latest)
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License: MINTNC-1.0](https://img.shields.io/badge/License-MINTNC--1.0-10b981.svg)](LICENSE)
 
 [English](README.md) | **简体中文**
 
@@ -54,7 +54,7 @@ flowchart LR
 打开「终端」，粘贴这一行，按回车。它会自动选对版本，大约 60 MB。
 
 ```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v1.0.0/kyuu_v1.0.0_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -o kyuu && chmod +x kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v1.0.1/kyuu_v1.0.1_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -o kyuu && chmod +x kyuu
 ```
 
 ### 2. 打开
@@ -155,16 +155,16 @@ mkdir -p ~/.ssh && cp /mnt/c/Users/你的用户名/.ssh/id_ed25519 ~/.ssh/ && ch
 `SHA256SUMS` 由 KYUU 的发布流程签名。先验证签名，再用它核对二进制：
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v1.0.0"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v1.0.1"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v1.0.0" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v1.0.1" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # 平台名要和下载的一致；macOS 上改用 `shasum -a 256 -c -`
-grep ' kyuu_v1.0.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v1.0.1_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 两条命令应分别输出 `Verified OK` 和 `kyuu: OK`。
@@ -186,6 +186,13 @@ grep ' kyuu_v1.0.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256s
 <summary><b>要花钱吗？</b></summary>
 
 KYUU 免费。接上 AI 时用的是你自己的账号，费用由那家 AI 收。
+
+</details>
+
+<details>
+<summary><b>谁能用？</b></summary>
+
+个人都能用，拿来赚钱也行。公司看注册地和总部：在中国大陆、香港、新加坡、印度等名单内地区的不能用，替这些公司干活时也不能用。[完整名单](https://link2theworld.github.io/mintnc/zh/guide/who-can-use-mintnc/)
 
 </details>
 
@@ -718,6 +725,8 @@ kyuu ask "列出高危问题" --provider antigravity
 
 有问题或想法，来 [GitHub Discussions](https://github.com/Link2theWorld/kyuu/discussions)。想写代码，看[贡献指南](CONTRIBUTING.md)。觉得有用，点一颗 **Star**。
 
-自 [v0.5.2](docs/releases/v0.5.2.md) 起，KYUU 采用 [Apache License 2.0](LICENSE)（Apache-2.0），版权声明见 [NOTICE](NOTICE)。v0.3.0 至 v0.5.1 仍按 [AGPL-3.0-only](https://github.com/Link2theWorld/kyuu/blob/v0.5.1/LICENSE) 发布。
+自 [v1.0.1](docs/releases/v1.0.1.md) 起，KYUU 采用 [MINTNC-1.0](LICENSE)。源码公开，但不是开源许可证：个人和符合条件的公司可以使用、修改、出售，许可证里列出的官方机构和公司不可以。[谁能用](https://link2theworld.github.io/mintnc/zh/guide/who-can-use-mintnc/)
 
-贡献者保留著作权，提交的贡献按 Apache-2.0 授权，无需签署贡献者许可协议（CLA）。
+v0.5.2 至 v1.0.0 仍按 [Apache-2.0](https://github.com/Link2theWorld/kyuu/blob/v1.0.0/LICENSE) 发布，v0.3.0 至 v0.5.1 仍按 [AGPL-3.0-only](https://github.com/Link2theWorld/kyuu/blob/v0.5.1/LICENSE) 发布。KYUU 用到的外部代码保留各自的许可证，见 [NOTICE](NOTICE)。
+
+贡献者保留著作权，提交的贡献按 MINTNC-1.0 授权，无需签署贡献者许可协议（CLA）。
