@@ -360,10 +360,13 @@ func openVaultIfNeeded(g GlobalOptions, cfg *core.Config, forceCreate bool) (*se
 		if v, err = security.OpenVault(vaultPath, pass); err == nil {
 			break
 		}
-		if !typed || try == passphraseTries || !errors.Is(err, security.ErrVaultDecryptFailed) {
+		if !typed || !errors.Is(err, security.ErrVaultDecryptFailed) {
 			return nil, "", err
 		}
 		_, _ = fmt.Fprintln(g.stderr(), l.Console("wrongPassphrase", nil))
+		if try == passphraseTries {
+			return nil, "", err
+		}
 	}
 	if !vaultExists && forceCreate {
 		if err := v.Save(); err != nil {
