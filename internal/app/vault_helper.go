@@ -32,7 +32,7 @@ import (
 const DefaultConfigPath = "kyuu.yaml"
 
 // DefaultVersion is the baseline release identifier when not overridden via ldflags.
-const DefaultVersion = "0.14.0"
+const DefaultVersion = "0.15.0"
 
 // The vault holds the login keys of the servers. One that exists opens with whatever passphrase it has.
 var errShortPassphrase = fmt.Errorf("app: the passphrase of a new vault has at least %d characters", minBackupPassword)
