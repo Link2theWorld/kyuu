@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,13 +18,18 @@ import (
 type phone struct {
 	mu     sync.Mutex
 	broken bool
+	silent atomic.Bool
 	tried  int
 	late   int
 	got    []string // addresses
 }
 
 func (p *phone) ID() string { return "phone" }
-func (p *phone) Notify(_ context.Context, ev core.NotificationEvent) error {
+func (p *phone) Notify(ctx context.Context, ev core.NotificationEvent) error {
+	if p.silent.Load() {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.tried++
@@ -122,6 +128,19 @@ func TestAnAlertGetsThroughOnce(t *testing.T) {
 		time.Sleep(time.Hour)
 		rec.SendUnsent(t.Context())
 		expect("an hour later", one)
+
+		one.silent.Store(true)
+		use(rec, "203.0.113.5")
+		synctest.Wait()
+		began = time.Now()
+		rec.Close()
+		if d := time.Since(began); d > 4*time.Second {
+			t.Errorf("the end waits %s for a channel that does not answer", d)
+		}
+		one.silent.Store(false)
+		rec = start()
+		rec.SendUnsent(t.Context())
+		expect("the channel did not answer until KYUU ended", one, "203.0.113.5")
 	})
 }
 

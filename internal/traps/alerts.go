@@ -15,6 +15,7 @@ const (
 	alertTimeout = 2 * time.Minute  // for one try
 	unsentAfter  = 20 * time.Minute // longer than all alertRetries take: whoever sent the alert has given up or ended
 	lateAfter    = time.Hour
+	lastTry      = 3 * time.Second // for a channel that does not answer while KYUU ends
 )
 
 // alertRetries is how long a channel that did not take an alert rests before each further try.
@@ -25,6 +26,7 @@ type alertSender struct {
 	mu      sync.Mutex // no alert starts while Close begins to wait
 	sending sync.WaitGroup
 	ending  chan struct{}
+	over    chan struct{} // what is still on its way is given up
 	retries []time.Duration
 }
 
@@ -52,11 +54,12 @@ func (s *alertSender) begin(send func()) bool {
 func (r *Receiver) Wait() { r.alerts.sending.Wait() }
 
 // Close is for the end of KYUU: the alerts that wait for another try get it now, their last one. Those that nobody took stay
-// in the store for SendUnsent.
+// in the store for SendUnsent of the next start.
 func (r *Receiver) Close() {
 	r.alerts.mu.Lock()
 	if !r.alerts.ended() {
 		close(r.alerts.ending)
+		defer time.AfterFunc(lastTry, func() { close(r.alerts.over) }).Stop()
 	}
 	r.alerts.mu.Unlock()
 	r.Wait()
@@ -138,6 +141,13 @@ func (r *Receiver) deliver(ctx context.Context, to []core.Notifier, alert core.I
 	send := func(n core.Notifier) error {
 		ctx, cancel := context.WithTimeout(ctx, alertTimeout)
 		defer cancel()
+		go func() {
+			select {
+			case <-ctx.Done():
+			case <-r.alerts.over:
+				cancel()
+			}
+		}()
 		return n.Notify(ctx, r.message(&alert))
 	}
 	var took atomic.Bool

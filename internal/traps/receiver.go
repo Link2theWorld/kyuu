@@ -341,7 +341,7 @@ func NewReceiver(cfg ReceiverConfig) (*Receiver, error) {
 	return &Receiver{
 		cfg:      cfg,
 		registry: reg,
-		alerts:   alertSender{ending: make(chan struct{}), retries: alertRetries},
+		alerts:   alertSender{ending: make(chan struct{}), over: make(chan struct{}), retries: alertRetries},
 	}, nil
 }
 
