@@ -49,6 +49,8 @@ const T = {
   // What to do about each reason
   'do:refused': ['看看端口号对不对，服务器的 SSH 开着没有。', 'Check the port number, and that SSH runs on the server.', '포트 번호가 맞는지, 서버에서 SSH가 실행 중인지 확인하세요.', 'ポート番号と、サーバーで SSH が動いているかを確認します。'],
   'do:timeout': ['看看服务器开着没有，防火墙有没有放行这个端口。', 'Check that the server is on, and that its firewall lets this port through.', '서버가 켜져 있는지, 방화벽이 이 포트를 허용하는지 확인하세요.', 'サーバーが起動しているか、ファイアウォールがこのポートを通しているかを確認します。'],
+  cutOne: ['KYUU 正在这台上拦 {address}。这台电脑要是刚换到这个地址，换个网络再试。', 'KYUU blocks {address} on this server. If this computer has just moved to that address, try from another network.', 'KYUU가 이 서버에서 {address}을(를) 차단하고 있습니다. 이 컴퓨터가 방금 그 주소로 바뀌었다면 다른 네트워크에서 시도하세요.', 'KYUU はこのサーバーで {address} をブロックしています。このコンピューターがそのアドレスに変わったばかりなら、別のネットワークで試してください。'],
+  cutMany: ['KYUU 正在这台上拦 {n} 个地址。这台电脑要是刚换过网络，换一个再试。', 'KYUU blocks {n} addresses on this server. If this computer has just changed networks, try from another one.', 'KYUU가 이 서버에서 주소 {n}개를 차단하고 있습니다. 이 컴퓨터의 네트워크가 방금 바뀌었다면 다른 네트워크에서 시도하세요.', 'KYUU はこのサーバーで {n} 個のアドレスをブロックしています。このコンピューターのネットワークを変えたばかりなら、別のネットワークで試してください。'],
   'do:no_name': ['看看地址有没有打错。', 'Check the address for a typing mistake.', '주소를 잘못 입력하지 않았는지 확인하세요.', 'アドレスの打ち間違いがないか確認します。'],
   'do:no_route': ['看看这台电脑的网络和 VPN。', 'Check the network and the VPN of this computer.', '이 컴퓨터의 네트워크와 VPN을 확인하세요.', 'このコンピューターのネットワークと VPN を確認します。'],
   'do:closed': ['看看端口号对不对，服务器有没有限制谁能登录。', 'Check the port number, and whether the server limits who may log in.', '포트 번호가 맞는지, 서버가 접속을 제한하는지 확인하세요.', 'ポート番号と、サーバーが接続元を制限していないかを確認します。'],
@@ -87,7 +89,13 @@ const known = (d, id) => d.setup?.connected.some((s) => s.id === id);
 export const removeButton = (t, d, id) => (known(d, id) ? html`<button class="round" data-server="${id}" data-act="ask" aria-label="${say(t, 'remove')}">${icon('bin', 19)}<span>${say(t, 'remove')}</span></button>` : '');
 const moveButton = (t, d, id) => (known(d, id) ? html`<button class="btn small quiet" data-server="${id}" data-act="move">${say(t, 'move')}</button>` : '');
 export const reachButtons = (t, d, s) => (['unreachable', 'ports'].includes(s.why) ? html`<div class="acts-line">${auditButton(t, d, 'btn small')}${s.why === 'ports' ? '' : moveButton(t, d, s.id)}</div>` : '');
-export const howToReach = (t, s, when) => (s.why === 'ports' ? html`<p class="muted">${say(t, 'do:ports')}</p>` : s.how ? html`<p class="muted">${say(t, `do:${s.how}`)}</p>${s.read ? html`<p class="muted">${say(t, 'lastRead', { time: when(s.read) })}</p>` : ''}` : '');
+// The owner may have moved to an address that KYUU blocks there, such as that of a phone. Nobody gets an answer then.
+function cutOff(t, d, s) {
+  const on = s.how === 'timeout' ? d.actions.filter((a) => a.kind.startsWith('block_source') && a.target_id === s.id && ['active', 'applying'].includes(a.status) && a.channel !== 'edge') : [];
+  const n = on.reduce((sum, a) => sum + (a.count || 1), 0);
+  return n ? html`<p>${n > 1 ? say(t, 'cutMany', { n }) : say(t, 'cutOne', { address: on[0].subject })} <a class="more-link" href="#protection/blocked">${t('blocked')}${icon('chev', 16)}</a></p>` : '';
+}
+export const howToReach = (t, d, s, when) => (s.why === 'ports' ? html`<p class="muted">${say(t, 'do:ports')}</p>` : s.how ? html`${cutOff(t, d, s)}<p class="muted">${say(t, `do:${s.how}`)}</p>${s.read ? html`<p class="muted">${say(t, 'lastRead', { time: when(s.read) })}</p>` : ''}` : '');
 
 // The field of a form that an error is about.
 const FIELDS = { server: 'host', same_host: 'host', other_host: 'host', no_key_file: 'key_file', passphrase: 'passphrase', too_short: 'passphrase', differ: 'same' };
