@@ -31,7 +31,7 @@ body { overflow-x: clip; }
 
 /* Line breaks: Chinese after punctuation, like Japanese and Korean never inside a word. */
 .g :is(h1, h2, p, small) { overflow-wrap: anywhere; }
-.line { display: block; }
+.one-line { display: block; }
 :lang(zh) .g :is(p, .own h1, .own h2, .lesson b) { word-break: keep-all; }
 .whole { white-space: nowrap; }
 

@@ -297,6 +297,7 @@ import { plain } from "./stage.js";
       const asked = id + ": " + get("#bubble").innerText;
       check(n < 20, "no end of " + asked);
       drawn(asked);
+      check(all("#bubble h1 span").every((el) => getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)"), "a box behind the words: " + asked);
       const wide = all("#answers button, #bubble").find((el) => el.scrollWidth > el.clientWidth + 1);
       check(!wide, "too wide in " + asked + ": " + wide?.innerText + " " + wide?.scrollWidth + ">" + wide?.clientWidth);
       press(n < wrong ? '[data-a="1"]' : '[data-a="0"]');
