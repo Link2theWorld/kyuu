@@ -35,7 +35,7 @@
         "applicationCategory": "SecurityApplication",
         "applicationSubCategory": "Continuous Threat Exposure Management (CTEM)",
         "operatingSystem": "Linux, macOS, Windows (audit target), Docker",
-        "softwareVersion": "0.15.0",
+        "softwareVersion": "1.0.0",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "url": "https://link2theworld.github.io/kyuu/",
         "codeRepository": "https://github.com/Link2theWorld/kyuu",
@@ -132,7 +132,7 @@
         <h1>Self-hosted CTEM and active defense in one binary</h1>
         <p class="lead">Find, rank and close the exposures attackers can actually reach on Linux and Windows servers, Docker, Kubernetes, cloud accounts and self-hosted AI. Built against automated scanners and agentic offensive frameworks such as <strong>ARTEX</strong>. One Go binary, about 50 MB of RAM at rest, read-only by default, no hack-back.</p>
         <div class="acts">
-          <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.15.0</a>
+          <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v1.0.0</a>
           <a class="btn quiet" href="#quickstart">Quick start</a>
           <a class="btn quiet" href="https://github.com/Link2theWorld/kyuu/blob/main/README.zh-CN.md" lang="zh-CN">简体中文文档</a>
         </div>
@@ -155,20 +155,28 @@
         <h2>New since v0.8</h2>
         <dl class="card pairs">
           <div>
+            <dt>Move in</dt>
+            <dd>One command connects the servers in <code>~/.ssh/config</code>, on Debian, Ubuntu or Fedora. Keep fail2ban, use KYUU instead, or use both. One step undoes all of it. <a href="https://github.com/Link2theWorld/kyuu/blob/v1.0.0/docs/MOVE.md">What each costs</a>.</dd>
+          </div>
+          <div>
+            <dt>Click or type</dt>
+            <dd>A button puts a command line on every page, with completion and keys to get around. It shows the matching command for a terminal too.</dd>
+          </div>
+          <div>
             <dt>Decoys from the page</dt>
-            <dd>Choose Linux servers and run one command. Each gets a file with a fake login for another one. KYUU alerts you when somebody tries it. One answer blocks the address on both, where KYUU can block. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/README.md#place-decoys-on-the-page">How it works</a>.</dd>
+            <dd>Choose Linux servers and run one command. Each gets a file with a fake login for another one. KYUU alerts you when somebody tries it. One answer blocks the address on both, where KYUU can block. <a href="https://github.com/Link2theWorld/kyuu/blob/v1.0.0/README.md#decoys">How it works</a>.</dd>
           </div>
           <div>
             <dt>A daily summary</dt>
-            <dd>In the morning, in the evening, or both. Read it on the page or have it sent to you. It is off until you choose. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/UPKEEP.md#daily-summary--每日小结">What it tells you</a>.</dd>
+            <dd>In the morning, in the evening, or both. Read it on the page or have it sent to you. It is off until you choose. <a href="https://github.com/Link2theWorld/kyuu/blob/v1.0.0/docs/UPKEEP.md#daily-summary--每日小结">What it tells you</a>.</dd>
           </div>
           <div>
             <dt>How a website is found</dt>
-            <dd>KYUU lists what keeps a site out of search results and AI answers. Claude Code or Codex can fix it in a copy of the code. Nothing reaches your folder until you choose it. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/SITES.md">What leaves your computer</a>.</dd>
+            <dd>KYUU lists what keeps a site out of search results and AI answers. Claude Code or Codex can fix it in a copy of the code. Nothing reaches your folder until you choose it. <a href="https://github.com/Link2theWorld/kyuu/blob/v1.0.0/docs/SITES.md">What leaves your computer</a>.</dd>
           </div>
           <div>
             <dt>Block first, then ask</dt>
-            <dd>KYUU can block a sure attacker for 15 minutes while it waits for your answer, or send it to a decoy site. Both are off until you choose. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/AGENTIC_DEFENSE.md#block-first-then-ask">What that costs your visitors</a>.</dd>
+            <dd>KYUU can block a sure attacker for 15 minutes while it waits for your answer, or send it to a decoy site. Both are off until you choose. <a href="https://github.com/Link2theWorld/kyuu/blob/v1.0.0/docs/AGENTIC_DEFENSE.md#block-first-then-ask">What that costs your visitors</a>.</dd>
           </div>
           <div>
             <dt>Five nights in a small town</dt>
@@ -176,7 +184,7 @@
           </div>
           <div>
             <dt>KYUU looks after itself</dt>
-            <dd>It says when a new version is out, makes encrypted backups, compares your software with known flaws as often as every hour, and tells you when it had stopped. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/UPKEEP.md">Each part waits for your choice</a>.</dd>
+            <dd>It says when a new version is out, makes encrypted backups, compares your software with known flaws as often as every hour, and tells you when it had stopped. <a href="https://github.com/Link2theWorld/kyuu/blob/v1.0.0/docs/UPKEEP.md">Each part waits for your choice</a>.</dd>
           </div>
           <div>
             <dt>Agents that look for themselves</dt>
@@ -184,7 +192,7 @@
           </div>
           <div>
             <dt>Your honeypots in one place</dt>
-            <dd>Name their logs, and KYUU shows who came, what they were after, and who used the fake keys they took. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/README.md#3-run-the-onboarding-script-on-the-server">Which logs it reads</a>.</dd>
+            <dd>Name their logs, and KYUU shows who came, what they were after, and who used the fake keys they took. <a href="https://github.com/Link2theWorld/kyuu/blob/v1.0.0/README.md#3-run-the-onboarding-script-on-the-server">Which logs it reads</a>.</dd>
           </div>
           <div>
             <dt>Only the agents a request needs</dt>
@@ -192,18 +200,18 @@
           </div>
           <div>
             <dt>Blocks that reach further</dt>
-            <dd>At Cloudflare, on IPv6, ports that Docker forwards, a Mac, and one page that thousands of networks attack. Try a block at Cloudflare first: KYUU removes it again. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/AGENTIC_DEFENSE.md#a-page-that-thousands-of-networks-attack">What that costs your visitors</a>.</dd>
+            <dd>At Cloudflare, on IPv6, ports that Docker forwards, a Mac, and one page that thousands of networks attack. Try a block at Cloudflare first: KYUU removes it again. <a href="https://github.com/Link2theWorld/kyuu/blob/v1.0.0/docs/AGENTIC_DEFENSE.md#a-page-that-thousands-of-networks-attack">What that costs your visitors</a>.</dd>
           </div>
           <div>
             <dt>Abuse reports</dt>
-            <dd>Pick a day or an attack. KYUU collects the log lines, finds the abuse address of the network and writes the letter. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/ABUSE_REPORTS.md">You send it</a>.</dd>
+            <dd>Pick a day or an attack. KYUU collects the log lines, finds the abuse address of the network and writes the letter. <a href="https://github.com/Link2theWorld/kyuu/blob/v1.0.0/docs/ABUSE_REPORTS.md">You send it</a>.</dd>
           </div>
           <div>
             <dt>A window on the Mac</dt>
-            <dd>A script builds <code>KYUU.app</code>, the console in a window of its own. It can keep protecting after you close it. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/desktop/macos/README.md">Build it yourself</a>.</dd>
+            <dd>A script builds <code>KYUU.app</code>, the console in a window of its own. It can keep protecting after you close it. <a href="https://github.com/Link2theWorld/kyuu/blob/v1.0.0/desktop/macos/README.md">Build it yourself</a>.</dd>
           </div>
         </dl>
-        <p class="more"><a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.15.0">Release notes of v0.15.0</a>, and <a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.8.0">what to know before you upgrade from v0.7</a></p>
+        <p class="more"><a href="https://github.com/Link2theWorld/kyuu/releases/tag/v1.0.0">Release notes of v1.0.0</a>, and <a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.8.0">what to know before you upgrade from v0.7</a></p>
       </section>
 
       <section id="quickstart">
@@ -218,13 +226,13 @@
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-mcp">MCP server</button>
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-docker">Docker</button>
           </div>
-          <pre><code id="code"># Also linux_arm64, darwin_arm64 and darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0/kyuu_v0.15.0_linux_amd64" -o kyuu
+          <pre><code id="code"># Picks the right version for Mac and Linux
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v1.0.0/kyuu_v1.0.0_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -o kyuu
 chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm</code></pre>
           <button class="copy" id="copy" type="button">Copy</button>
-        <template id="cmd-binary"># Also linux_arm64, darwin_arm64 and darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0/kyuu_v0.15.0_linux_amd64" -o kyuu
+        <template id="cmd-binary"># Picks the right version for Mac and Linux
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v1.0.0/kyuu_v1.0.0_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -o kyuu
 chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm</template>
         <template id="cmd-console"># Opens the demo data at http://127.0.0.1:8787
@@ -239,8 +247,8 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
         <template id="cmd-mcp">./kyuu connect claude-code
 # or: ./kyuu connect codex, ./kyuu connect antigravity</template>
         <template id="cmd-docker">git clone https://github.com/Link2theWorld/kyuu.git &amp;&amp; cd kyuu
-docker build -t kyuu:v0.15.0 .
-docker run --rm kyuu:v0.15.0 demo --simulate-intrusion --no-llm</template>
+docker build -t kyuu:v1.0.0 .
+docker run --rm kyuu:v1.0.0 demo --simulate-intrusion --no-llm</template>
         </div>
       </section>
 
