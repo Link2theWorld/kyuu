@@ -15,8 +15,8 @@ authors:
   - name: "Mint Ryu"
     website: "https://github.com/Link2theWorld"
     email: "i@fand.dev"
-version: "0.15.0"
-date-released: 2026-12-31
+version: "1.0.0"
+date-released: "2027-01-01"
 repository-code: "https://github.com/Link2theWorld/kyuu"
 url: "https://link2theworld.github.io/kyuu/"
 license: Apache-2.0

@@ -180,7 +180,7 @@ With less than 1 GB left on the disk, the overview says so: KYUU may be unable t
 | | |
 |---|---|
 | Mac app · Mac 软件 | The releases do not hold it. [Build it](../desktop/macos/README.md) again from the new source and put it in the place of the old one · 发布页没有现成的，用新的源代码[重新做一个](../desktop/macos/README.md)，换掉旧的 |
-| Linux and macOS in a terminal · 终端里用的 | Download the new file as in the [README](../README.md#option-1-download-a-signed-prebuilt-binary-linux--macos), then `chmod +x kyuu` · 照[说明书](../README.zh-CN.md#方式一直接下载已签名的预编译二进制无需安装-go)下载新文件，再运行 `chmod +x kyuu` |
+| Linux and macOS in a terminal · 终端里用的 | Download the new file as in the [README](../README.md#1-download), then `chmod +x kyuu` · 照[说明书](../README.zh-CN.md#1-下载)下载新文件，再运行 `chmod +x kyuu` |
 | With Go · 用 Go 装的 | `go install github.com/Link2theWorld/kyuu/cmd/kyuu@latest` |
 | Started by itself · 设了自动启动的 | Afterwards · 换完后：`systemctl --user restart kyuu`，macOS `launchctl kickstart -k "gui/$(id -u)/kyuu"` |
 

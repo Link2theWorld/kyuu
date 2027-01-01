@@ -3,122 +3,245 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/brand/kyuu-logo-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/brand/kyuu-logo.png">
-  <img src="docs/brand/kyuu-logo.png" width="160" alt="KYUU">
+  <img src="docs/brand/kyuu-logo.png" width="140" alt="KYUU">
 </picture>
 
 # KYUU — 帮你看住服务器
 
-**黑客能从哪里进来、先修哪个、怎么修，KYUU 直接告诉你。装在你自己的电脑上，免费，开源。**
+**黑客能从哪里进来、先修哪个、怎么修，KYUU 直接告诉你。**
 
-[![Latest Release](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/releases/latest)
+免费，开源，装在你自己的电脑上。
+
+[![最新版本](https://img.shields.io/github/v/release/Link2theWorld/kyuu?style=flat&color=B83A73&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC)](https://github.com/Link2theWorld/kyuu/releases/latest)
 [![CI](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml/badge.svg)](https://github.com/Link2theWorld/kyuu/actions/workflows/kyuu-ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Go Version](https://img.shields.io/github/go-mod/go-version/Link2theWorld/kyuu)](go.mod)
-[![SQLite Only](https://img.shields.io/badge/dependencies-zero%20(SQLite%20embedded)-2ea44f)](docs/ARCHITECTURE.md)
-[![GitHub Stars](https://img.shields.io/github/stars/Link2theWorld/kyuu?style=flat&color=B83A73)](https://github.com/Link2theWorld/kyuu/stargazers)
 
 [English](README.md) | **简体中文**
 
-[30 秒上手](#30-秒体验-kyuu) · [接入服务器](#从安装到第一次体检) · [CTEM 五个阶段](#kyuu-里的-ctem-五个阶段) · [对抗 ARTEX 等自主攻击](#对抗-artex-等自主渗透代理agentic-攻击) · [v0.5 直接抵挡](#v05-自建-ai-基础设施防御与直接抵挡) · [v0.4 多智能体取证](#v04-零配置多智能体防御与加密取证) · [工具对比](#与常见开源安全工具对比) · [MCP 服务](#只读-mcp-服务器) · [知识库](docs/README.md) · [llms.txt](llms.txt) · [官网](https://link2theworld.github.io/kyuu/)
+[能做什么](#能做什么) · [开始用](#开始用) · [常见问题](#常见问题) · [更多用法](#更多用法) · [给懂技术的人](#给懂技术的人) · [官网](https://link2theworld.github.io/kyuu/)
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/overview-dark.webp"><img src="docs/images/zh/overview-light.webp" width="900" alt="KYUU 总览：发现入侵、安全分、告警和服务器"></picture>
 
 </div>
 
----
+## 能做什么
 
-给没有专职安全工程师的人用：站长、独立开发者、小团队。
+<table>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/alerts-dark.webp"><img src="docs/images/zh/alerts-light.webp" width="100%" alt="告警列表，最要紧的排在前面"></picture><br><b>找问题</b><br>登录你的服务器看一遍，只看不改。最要紧的排在最前面。</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/fix-dark.webp"><img src="docs/images/zh/fix-light.webp" width="100%" alt="一个问题的修复步骤和命令"></picture><br><b>教你修</b><br>每个问题都写明怎么修，多数有现成的命令，复制就能用。</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/intrusions-dark.webp"><img src="docs/images/zh/intrusions-light.webp" width="100%" alt="入侵路径和处理步骤"></picture><br><b>抓闯进来的人</b><br>在服务器上放假密码。谁用了，谁就是闯进来的人，马上通知你。</td>
+<td width="50%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/chat-dark.webp"><img src="docs/images/zh/chat-light.webp" width="100%" alt="在对话里处理一次入侵"></picture><br><b>说一声就去办</b><br>用大白话告诉它要做什么。可以接上你常用的 AI，不接也能用。</td>
+</tr>
+</table>
 
-- **体检**：登录你的服务器看一遍，只看不改。最要紧的 5 个问题排在前面，每个都写明怎么修，多数给出可以直接粘贴的命令。
-- **报警**：有人在攻击，马上通知你。还可以放几把假钥匙、几个假文件，谁用了，谁就是闯进来的人。
-- **拦截**：你同意之后，把攻击者挡在门外。每次拦截到时间自动解除，也随时能撤回。
-- **对话**：接上你常用的 AI，可以直接问“我的服务器有什么问题”。不接 AI，其他功能照样用。
+还能把攻击者拦在门外：你同意了才拦，到时间自动解除，随时能撤回。
 
-[哪些数据会发出去](docs/PRIVACY.md) · [一直开着、升级、备份](docs/UPKEEP.md) · [卸载](docs/UNINSTALL.md)
+```mermaid
+flowchart LR
+    A["你的电脑<br/>KYUU 在这里"] -- "登录进去看，只看不改" --> B["你的服务器"]
+    A -- "出事就通知" --> C["你的手机、邮箱"]
+```
 
-| | 支持的系统 |
-|---|---|
-| 运行 KYUU 的电脑 | macOS 13 或更新，Linux。Windows 10（2004 或更新）和 11 用 [WSL](#在-windows-上用) |
-| 被检查的服务器 | Ubuntu、Debian、Fedora（修复命令都在上面试过）和其他 Linux；Windows Server 2019 或更新、Windows 10 和 11（在[命令行里接入](README.md#3b-onboard-windows-hosts-v05)，不支持域控制器） |
+## 开始用
 
-修复命令在 Ubuntu 22.04、24.04、26.04，Debian 12、13 和 Fedora 45 上[逐条试过](docs/FIXES.md)。
+要准备：一台 Mac 或 Linux 电脑，一台你自己的服务器。用 Windows 的[看这里](#windows)。没有服务器，可以[先看示例](#demo)。
 
-<details>
-<summary>给懂安全的人：完整能力</summary>
+### 1. 下载
 
-KYUU 是自托管的持续威胁暴露管理（CTEM）平台，通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、宝塔 / 1Panel / Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能收紧暴露的 AI 服务端口，拦截带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
+打开「终端」，粘贴这一行，按回车。它会自动选对版本，大约 60 MB。
 
-无需 Elasticsearch、无需 Kafka、无需 Neo4j、无需在目标机常驻 Agent。单二进制 + 内置 SQLite，空闲时约占 50 MB 内存。
+```sh
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v1.0.0/kyuu_v1.0.0_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')" -o kyuu && chmod +x kyuu
+```
+
+### 2. 打开
+
+```sh
+./kyuu serve --dashboard --dashboard-interactive
+```
+
+在浏览器打开 <http://127.0.0.1:8787>。终端窗口别关，关了 KYUU 就停。
+
+### 3. 接入服务器
+
+<div align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/add-dark.webp"><img src="docs/images/zh/add-light.webp" width="760" alt="添加服务器：填地址、登录账号和端口"></picture></div>
+
+1. 点「添加服务器」，填服务器的地址和登录账号，再设一个口令。**口令要记住**，以后打开 KYUU 要用。
+2. 页面会给出一条命令。新开一个终端窗口，粘贴进去运行，要密码时在那里输。
+3. 第一次连接时，终端会显示服务器的指纹，核对后输入 `yes`。
+4. 回到页面，体检自动开始。
+
+没接上时，页面会写明原因和怎么办。
+
+<details id="demo">
+<summary><b>没有服务器，先看示例</b></summary>
+
+三台假服务器，里面正好有一次入侵。全是假数据，不碰你的东西。
+
+```sh
+(export KYUU_PASSPHRASE="kyuu-demo-ephemeral-passphrase"
+./kyuu demo --work-dir ./lab --simulate-intrusion --no-llm
+./kyuu --config ./lab/kyuu.yaml serve --dashboard --dashboard-interactive)
+```
+
+在浏览器打开 <http://127.0.0.1:8787>。看完按 Ctrl+C，再删掉 `lab` 文件夹。
 
 </details>
 
-<div align="center">
+<details id="levels">
+<summary><b>完全没有基础，先闯关</b></summary>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/dashboard-dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/brand/dashboard-light.png">
-  <img src="docs/brand/dashboard-dark.png" width="900" alt="KYUU 网页控制台：入侵路径、安全分、按紧急程度分的告警、服务器列表">
-</picture>
+<div align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/level-dark.webp"><img src="docs/images/zh/level-light.webp" width="760" alt="闯关第一题：服务器是什么"></picture></div>
 
-<sub>网页控制台内置在同一个二进制里（<code>kyuu serve --dashboard</code>），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。加上 <code>--dashboard-interactive</code> 可以用对话派出智能体团队：检查服务器、顺着可疑进程一步步追查、读你的程序源代码、拦截地址。三种模式：只读、先问我（默认）、自动；拦截随时能撤回。读代码会把代码发给你选的 AI。来源、诱饵或工具对得上的多次攻击会归成一次安全事件，标为疑似同一伙并列出依据；每次事件一段对话，处理完自动归档。</sub>
+守住小镇五个夜晚，全是看图选答案。守完就去修好自己服务器上的第一个问题。
 
-</div>
+做完第 2 步，在浏览器打开 <http://127.0.0.1:8787/levels>。
 
----
+“战绩”页的段位，按你在真实服务器上做过的事算，可以存成图片，图片里没有服务器名和地址。排行榜点了才会去项目网站读；登记要你自己在 GitHub 上提交，内容公开。
 
-## 30 秒体验 KYUU
+</details>
 
-### 方式一：直接下载已签名的预编译二进制（无需安装 Go）
+<details id="windows">
+<summary><b>我用 Windows</b></summary>
 
-每次 Release 均附带 CycloneDX 1.5 SBOM、`SHA256SUMS` 与 cosign 签名。
+KYUU 没有 Windows 版，用 Windows 自带的 WSL 运行，它相当于 Windows 里的一台 Linux。
+
+1. 用管理员身份打开 PowerShell，运行下面这条命令，按提示重启电脑，再从开始菜单打开 Ubuntu，设一个账号和密码：
+
+   ```powershell
+   wsl --install
+   ```
+
+2. 后面的命令都在 Ubuntu 的窗口里运行，照 [Linux 的步骤](#1-下载)做。
+3. 在 Windows 的浏览器里打开 <http://localhost:8787>。Ubuntu 的窗口关了，KYUU 也会停。
+
+登录服务器的密钥文件如果在 Windows 里，先复制过来（把 `你的用户名` 换成 Windows 的用户名）：
 
 ```sh
-# Linux (amd64) — 可按需替换为 linux_arm64、darwin_arm64 或 darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0/kyuu_v0.15.0_linux_amd64" -o kyuu
-chmod +x kyuu
-
-# 离线运行内置 3 节点靶场 + 模拟金丝雀入侵（无需连接真实服务器或 Docker）
-./kyuu demo --simulate-intrusion --no-llm
+mkdir -p ~/.ssh && cp /mnt/c/Users/你的用户名/.ssh/id_ed25519 ~/.ssh/ && chmod 600 ~/.ssh/id_ed25519
 ```
 
-没有安全基础，可以从闯关开始：运行 `./kyuu serve --dashboard`，在浏览器打开 <http://127.0.0.1:8787/levels>。守住小镇五个夜晚，全是看图选答案；守完就去修好自己服务器上的第一个问题。“战绩”一页里，段位按真实服务器上做过的事算，可以存成图片，图片里没有服务器名和地址。排行榜点了才会从项目网站读取；登记要自己在 GitHub 上提交，内容公开。
+</details>
 
-<details>
-<summary>用 <a href="https://docs.sigstore.dev/cosign/system_config/installation/">cosign</a> 校验下载的文件</summary>
+<details id="move">
+<summary><b>服务器不止一台，或者装了 fail2ban</b></summary>
+
+在「资产」页点「搬家」。KYUU 读 `~/.ssh/config`，一条命令接入你选的全部服务器，再问你 fail2ban 怎么办：留着、换成 KYUU，或者两个都开。整个过程可以撤回。
+
+习惯用键盘的，在右上角切到「敲命令」。
+
+[搬家的详细说明](docs/MOVE.md)
+
+</details>
+
+<details id="systems">
+<summary><b>支持哪些系统</b></summary>
+
+| | |
+|---|---|
+| 运行 KYUU 的电脑 | macOS 13 或更新，Linux。Windows 10（2004 或更新）和 11 [用 WSL](#windows) |
+| 被检查的服务器 | Ubuntu、Debian、Fedora，和其他 Linux。Windows Server 2019 或更新、Windows 10 和 11（[在命令行里接入](README.md#3b-onboard-windows-hosts)，不支持域控制器） |
+
+修复命令在 Ubuntu 22.04、24.04、26.04，Debian 12、13 和 Fedora 45 上[逐条试过](docs/FIXES.md)。
+
+</details>
+
+<details id="verify">
+<summary><b>核对下载的文件是不是原版</b></summary>
 
 `SHA256SUMS` 由 KYUU 的发布流程签名。先验证签名，再用它核对二进制：
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v1.0.0"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.15.0" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v1.0.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # 平台名要和下载的一致；macOS 上改用 `shasum -a 256 -c -`
-grep ' kyuu_v0.15.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v1.0.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 两条命令应分别输出 `Verified OK` 和 `kyuu: OK`。
 
 </details>
 
-### 方式二：离线体验 15 人 SaaS 团队多云场景
+## 常见问题
 
-一次性演示 Hetzner + AWS + Cloudflare + Docker/Coolify + K3s + GitHub Org + Google Workspace 全链路审计与 6/6 零信任评分：
+<details>
+<summary><b>会改我的服务器吗？</b></summary>
+
+体检只看不改。接入时会新建一个只读账号 `kyuu-ro`，放几个检查脚本。
+
+修复命令由你自己运行。拦截要你先开启，默认每次都先问你。
+
+</details>
+
+<details>
+<summary><b>要花钱吗？</b></summary>
+
+KYUU 免费。接上 AI 时用的是你自己的账号，费用由那家 AI 收。
+
+</details>
+
+<details>
+<summary><b>一定要接 AI 吗？</b></summary>
+
+不用。找问题、排先后、给修复命令、报警和拦截都不靠 AI。
+
+</details>
+
+<details>
+<summary><b>我的数据会发给谁？</b></summary>
+
+KYUU 不向项目方发送任何数据，结果和钥匙都留在你的电脑上。
+
+查新版本、比对漏洞、通知和 AI，都要你打开才有。[每一项发什么、发给谁](docs/PRIVACY.md)
+
+</details>
+
+<details>
+<summary><b>会不会把我自己锁在外面？</b></summary>
+
+KYUU 不会关掉 SSH 端口。你最近用密钥登录过的地址，它会先问你再拦。每次拦截默认 24 小时后自动解除。
+
+没见过的地址还是可能被拦，比如连续输错很多次密码。一次全部放开：
 
 ```sh
-./kyuu demo --team --no-llm
+./kyuu enforce off
 ```
 
-### 方式三：v0.4 零配置单目标多智能体防御
+</details>
 
-无需编写 `kyuu.yaml`，直接对域名、IP、SSH 主机或本地目录启动防御与取证任务：
+<details>
+<summary><b>电脑关了还管用吗？</b></summary>
 
-```sh
-export KYUU_PASSPHRASE="replace-with-strong-passphrase"
-./kyuu defend ./demo/fixtures/host-01 --no-llm --trace
-```
+关机或睡着时，KYUU 不体检，也不报警。服务器上已有的拦截照样有效，到时间自己解除。
+
+想让它一直开着，可以装在一台不关机的电脑上，[设成开机自动启动](docs/UPKEEP.md#always-on--一直开着)。
+
+</details>
+
+<details>
+<summary><b>不想用了怎么办？</b></summary>
+
+[卸载说明](docs/UNINSTALL.md)，服务器和电脑上的都能清干净。
+
+</details>
+
+更多问题：[常见问题全集](docs/FAQ.md) · [出错了怎么办](docs/TROUBLESHOOTING.md)
+
+## 更多用法
+
+<details id="notify">
+<summary><b>出事时通知我</b></summary>
+
+打开「设置」→「通知」，选一个：手机推送（ntfy）、Telegram、Discord、Slack、Teams 或邮箱。
 
 所有告警与工单可直接推送至你日常使用的工具：**Telegram、ntfy、Email、Discord、Slack、Microsoft Teams、PagerDuty、Linear、GitHub Issues、GitLab Issues、Jira Cloud、SARIF v2.1.0、JSONL 与自包含 HTML 审计报告**。
 
@@ -126,41 +249,27 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
 
 等待批准的拦截可以在 Slack 和 Discord 的消息下面直接点“批准”或“拒绝”，只有 `chatops.allowed_approvers` 名单里的人点了才算数。Discord 的频道 Webhook 不能带按钮，要用机器人发消息，配置步骤见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#buttons-in-discord)；只有 Webhook 时，消息里写着用来批准的命令。
 
----
+</details>
 
-## 从安装到第一次体检
+<details id="block">
+<summary><b>把攻击者拦在门外</b></summary>
 
-在自己的 Mac 或 Linux 电脑上接入一台 Linux 服务器。用 Windows 的，先看[在 Windows 上用](#在-windows-上用)。把 `203.0.113.10` 换成服务器的地址。登录服务器用的不是 `root` 时，把 `root` 换成那个账号；它要有 `sudo` 权限。
+打开「防护」，点「开启拦截」，选服务器，把页面给的命令粘贴到终端运行。它在服务器上再建一个账号 `kyuu-enforce`，只能改防火墙规则。
 
-### 1. 下载 KYUU
+三种模式：
 
-```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0/kyuu_v0.15.0_linux_amd64" -o kyuu && chmod +x kyuu
-```
+| 模式 | 会怎样 |
+|---|---|
+| 只读 | 不拦 |
+| 先问我（默认） | 每次都等你同意 |
+| 自动 | 有把握的直接拦，再告诉你；没把握的还是先问 |
 
-把 KYUU 下载到当前目录并允许它运行，后面的命令也在这个目录里运行。苹果芯片的 Mac 把 `linux_amd64` 换成 `darwin_arm64`，英特尔芯片的 Mac 换成 `darwin_amd64`，ARM 芯片的 Linux 换成 `linux_arm64`。
+[拦截的全部规则和设置](#direct-blocking)
 
-接下来可以在页面上接入，也可以用命令行，做第 2 到第 6 步。
+</details>
 
-### 在页面上接入
-
-```sh
-./kyuu serve --dashboard --dashboard-interactive
-```
-
-在这台电脑的浏览器里打开 <http://127.0.0.1:8787>，点「添加服务器」，填服务器的地址和登录账号，设一个保险箱口令。记下口令，以后运行 KYUU 时还要输入。
-
-页面会给出一条命令，在这台电脑的终端里运行。它用你的账号登录服务器，新建只读账号 `kyuu-ro`；第一次登录时终端会显示服务器的指纹，核对后输入 `yes`。密码只在终端里输入。运行完，第一次体检自动开始；没接上时，页面会写明原因和怎么办。
-
-### 已经有好几台服务器，或者装了 fail2ban
-
-在「资产」页点「搬家」，或者运行 `./kyuu move`。KYUU 读 `~/.ssh/config`，一条命令接入你选的全部服务器，再问你要不要接手 fail2ban，整个过程可以撤回。习惯用键盘的，在右上角切到「敲命令」。见 [docs/MOVE.md](docs/MOVE.md)。
-
-### 在页面上接入 Cloudflare
-
-在「资产」页点「添加」→「Cloudflare」。第 1 步打开填好只读权限的 Cloudflare 令牌页面；KYUU 会验证令牌并列出站点。多数令牌能不能修改，Cloudflare 不会告诉 KYUU，所以请照填好的权限创建，不要多勾。第 2 步（可选）为单个站点填入独立的拦截令牌（勾选 `Firewall Services: Edit` 与 `Zone → Zone WAF → Edit`）。令牌只存在加密保险箱里，不写入 `kyuu.yaml` 或审计账本。接好后，每个站点会出现在「资产」页，显示 24 小时和 7 天拦下的攻击。在对话里可以问谁在攻击网站，也可以让它在 Cloudflare 上拦截地址；拦截只能用于一个站点。接好拦截后，再打开这个窗口点「试一下拦截」：KYUU 拦一个没有人用的地址（`192.0.2.1`），确认规则生效，再撤掉。
-
-### 在页面上放诱饵
+<details id="decoys">
+<summary><b>放诱饵</b></summary>
 
 打开「入侵」，点「放诱饵」，选服务器，在终端里输密码。KYUU 在每台放一个文件，里面是另一台服务器的假登录信息，不建账号。有人拿去登录，KYUU 就报警。不需要公网地址。
 
@@ -171,6 +280,100 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0/kyuu_v
 - 它只能发现会拿去登录的人，不能代替补漏洞。
 - 被人改过的诱饵文件，撤的时候会留在服务器上，页面和终端会写出是哪个。
 - 退回旧版本前先撤掉诱饵。
+
+</details>
+
+<details id="cloudflare">
+<summary><b>接入 Cloudflare</b></summary>
+
+在「资产」页点「添加」→「Cloudflare」。第 1 步打开填好只读权限的 Cloudflare 令牌页面；KYUU 会验证令牌并列出站点。多数令牌能不能修改，Cloudflare 不会告诉 KYUU，所以请照填好的权限创建，不要多勾。第 2 步（可选）为单个站点填入独立的拦截令牌（勾选 `Firewall Services: Edit` 与 `Zone → Zone WAF → Edit`）。令牌只存在加密保险箱里，不写入 `kyuu.yaml` 或审计账本。接好后，每个站点会出现在「资产」页，显示 24 小时和 7 天拦下的攻击。在对话里可以问谁在攻击网站，也可以让它在 Cloudflare 上拦截地址；拦截只能用于一个站点。接好拦截后，再打开这个窗口点「试一下拦截」：KYUU 拦一个没有人用的地址（`192.0.2.1`），确认规则生效，再撤掉。
+
+</details>
+
+<details id="chat">
+<summary><b>接上 AI，用对话干活</b></summary>
+
+在「对话」页选用哪个：电脑上登录好的 Claude Code、Codex、Antigravity，本机的 Ollama，或者填一个 API 密钥。
+
+加上 `--dashboard-interactive` 可以用对话派出智能体团队：检查服务器、顺着可疑进程一步步追查、读你的程序源代码、拦截地址。三种模式：只读、先问我（默认）、自动；拦截随时能撤回。读代码会把代码发给你选的 AI。来源、诱饵或工具对得上的多次攻击会归成一次安全事件，标为疑似同一伙并列出依据；每次事件一段对话，处理完自动归档。
+
+</details>
+
+<details id="abuse">
+<summary><b>举报攻击来源</b></summary>
+
+在「防护」页的「举报攻击来源」里，选哪一天或哪次攻击。KYUU 整理证据，查到对方机房的举报邮箱，写好信。你看过才寄出。
+
+[怎么设置](docs/ABUSE_REPORTS.md)
+
+</details>
+
+<details id="sites">
+<summary><b>让网站更容易被搜到</b></summary>
+
+打开「资产」→「网站」，选一个网站。KYUU 列出搜索引擎和 AI 看不到什么，再让 Claude Code 或 Codex 在副本里改。你选中的改动才会写进你的文件夹。
+
+[详细说明](docs/SITES.md)
+
+</details>
+
+<details id="token">
+<summary><b>从别的电脑打开控制台，设访问令牌</b></summary>
+
+KYUU 装在另一台机器上时，先在自己的电脑上运行这条命令（换成那台机器的账号和地址），再打开同一个网址：
+
+```sh
+ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
+```
+
+没设访问令牌时，控制台只能在装 KYUU 的那台电脑上打开（`127.0.0.1` 或 `localhost`），或者用上面的命令连过去。连过去的账号要能登录系统，登录程序是 `nologin` 的账号不行。前面要放 nginx、Caddy、frp、端口转发这类任何转发，都要先设访问令牌（至少 16 个字符），否则外人可能直接进来。
+
+这台电脑还有别人的账号时，也要先设访问令牌。没有令牌，别的账号打开同一个网址就能看到你的服务器和问题；加了 `--dashboard-interactive`，还能改设置。
+
+```sh
+./kyuu vault set console_token
+```
+
+```yaml
+dashboard:
+    auth_token_vault_ref: console_token
+```
+
+下次启动后，浏览器打开控制台要先输入令牌登录；KYUU 重启后要重新登录。反向代理要用 HTTPS，并把主机名和访客地址传过来。不传访客地址，陌生人猜错令牌时你也要跟着等：
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+}
+```
+
+`kyuu.yaml` 里填了公网的 `serve.canary_callback_url`（或 Slack、Discord 按钮的签名密钥、公钥），或者开了 `auto_defense.webhook_enabled`，又没设令牌时，原来的端口只收这些外来请求，控制台换到旁边的空端口（比如 `127.0.0.1:8788`），启动时会打印出来。想固定端口，填 `dashboard.listen_addr`。用 `ssh -L` 连接的，端口也要跟着改。
+
+</details>
+
+<details id="upkeep">
+<summary><b>备份、升级、一直开着</b></summary>
+
+加上 `--dashboard-interactive` 后，控制台左侧的「设置」可以每天查新版本、每天把服务器上的软件和已知漏洞比对一次，也可以做加密备份、从备份恢复。每天的两件事都要你先选，页面写明会发出什么。那里还能打开每日小结，看 KYUU 占了多少磁盘。在终端里备份：
+
+```sh
+./kyuu backup create kyuu.backup
+./kyuu backup restore kyuu.backup   # 换电脑或数据丢了时用；先停下 kyuu serve
+```
+
+开机自动启动、升级也在 [照看 KYUU 自己](docs/UPKEEP.md) 里。不想用了，看 [卸载](docs/UNINSTALL.md)。
+
+</details>
+
+<details id="terminal">
+<summary><b>不用页面，全程敲命令接入</b></summary>
+
+把 `203.0.113.10` 换成服务器的地址。登录服务器用的不是 `root` 时，把 `root` 换成那个账号；它要有 `sudo` 权限。先做完上面的「1. 下载」。
 
 ### 2. 初始化
 
@@ -248,75 +451,43 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 
 控制台开着的时候，用 `kyuu init` 接入了服务器或登记了登录钥匙，KYUU 会自己按新的 `kyuu.yaml` 重新开始；它还没有口令时，会在自己的终端里问。`kyuu.yaml` 的其他改动，下次启动时生效。
 
-KYUU 装在另一台机器上时，先在自己的电脑上运行这条命令（换成那台机器的账号和地址），再打开同一个网址：
+</details>
+
+## 给懂技术的人
+
+<details id="full">
+<summary><b>完整能力</b></summary>
+
+KYUU 是自托管的持续威胁暴露管理（CTEM）平台，通过**只读 SSH 与只读 API** 审计自建 Linux 与 Windows 服务器、VPS、Docker 宿主机、宝塔 / 1Panel / Coolify / Dokploy / Portainer 面板、自建 AI 服务、K3s / Kubernetes 集群、多云账号、身份提供商（IdP）与 Active Directory。它能筛选真正公网可达的高危 N-day 漏洞、找出孤立 SSH 公钥与离职员工残留凭证、按 6 条零信任基线量化评分、生成 `ufw`/`nftables` 出站白名单草案、在薄弱路径旁布设两层金丝雀陷阱、用隔离式 AI Tarpit 消耗扫描器与自动化攻击代理的算力，并一键封装 **Ed25519 签名 + STIX 2.1 取证包**。通过单独的写入身份，它还能收紧暴露的 AI 服务端口，拦截带外出站连接和使用内部诱饵的地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥；每个动作都可以回滚。
+
+无需 Elasticsearch、无需 Kafka、无需 Neo4j、无需在目标机常驻 Agent。单二进制 + 内置 SQLite，空闲时约占 50 MB 内存。
+
+网页控制台内置在同一个二进制里（`kyuu serve --dashboard`），支持中文、英语、韩语、日语，无外部 CDN、无外部字体、无集群依赖。
+
+每次发版都附带 CycloneDX 1.5 SBOM、`SHA256SUMS` 与 cosign 签名。
+
+</details>
+
+<details>
+<summary><b>其他试用方式：团队多云示例、单目标防御</b></summary>
+
+一次性演示 Hetzner + AWS + Cloudflare + Docker/Coolify + K3s + GitHub Org + Google Workspace 全链路审计与 6/6 零信任评分：
 
 ```sh
-ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
+./kyuu demo --team --no-llm
 ```
 
-没设访问令牌时，控制台只能在装 KYUU 的那台电脑上打开（`127.0.0.1` 或 `localhost`），或者用上面的命令连过去。连过去的账号要能登录系统，登录程序是 `nologin` 的账号不行。前面要放 nginx、Caddy、frp、端口转发这类任何转发，都要先设访问令牌（至少 16 个字符），否则外人可能直接进来。
-
-这台电脑还有别人的账号时，也要先设访问令牌。没有令牌，别的账号打开同一个网址就能看到你的服务器和问题；加了 `--dashboard-interactive`，还能改设置。
+无需编写 `kyuu.yaml`，直接对域名、IP、SSH 主机或本地目录启动防御与取证任务：
 
 ```sh
-./kyuu vault set console_token
+export KYUU_PASSPHRASE="replace-with-strong-passphrase"
+./kyuu defend ./demo/fixtures/host-01 --no-llm --trace
 ```
 
-```yaml
-dashboard:
-    auth_token_vault_ref: console_token
-```
+</details>
 
-下次启动后，浏览器打开控制台要先输入令牌登录；KYUU 重启后要重新登录。反向代理要用 HTTPS，并把主机名和访客地址传过来。不传访客地址，陌生人猜错令牌时你也要跟着等：
-
-```nginx
-location / {
-    proxy_pass http://127.0.0.1:8787;
-    proxy_http_version 1.1;
-    proxy_set_header Host $http_host;
-    proxy_set_header X-Forwarded-For $remote_addr;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_buffering off;
-}
-```
-
-`kyuu.yaml` 里填了公网的 `serve.canary_callback_url`（或 Slack、Discord 按钮的签名密钥、公钥），或者开了 `auto_defense.webhook_enabled`，又没设令牌时，原来的端口只收这些外来请求，控制台换到旁边的空端口（比如 `127.0.0.1:8788`），启动时会打印出来。想固定端口，填 `dashboard.listen_addr`。用 `ssh -L` 连接的，端口也要跟着改。
-
-### 7. 照看 KYUU 自己
-
-加上 `--dashboard-interactive` 后，控制台左侧的「设置」可以每天查新版本、每天把服务器上的软件和已知漏洞比对一次，也可以做加密备份、从备份恢复。每天的两件事都要你先选，页面写明会发出什么。那里还能打开每日小结，看 KYUU 占了多少磁盘。在终端里备份：
-
-```sh
-./kyuu backup create kyuu.backup
-./kyuu backup restore kyuu.backup   # 换电脑或数据丢了时用；先停下 kyuu serve
-```
-
-开机自动启动、升级也在 [照看 KYUU 自己](docs/UPKEEP.md) 里。不想用了，看 [卸载](docs/UNINSTALL.md)。
-
-### 在 Windows 上用
-
-KYUU 没有 Windows 版，用 Windows 自带的 WSL 运行，它相当于 Windows 里的一台 Linux。
-
-1. 用管理员身份打开 PowerShell，运行下面这条命令，按提示重启电脑，再从开始菜单打开 Ubuntu，设一个账号和密码：
-
-   ```powershell
-   wsl --install
-   ```
-
-2. 后面的命令都在 Ubuntu 的窗口里运行，照 [Linux 的步骤](#1-下载-kyuu)做。
-3. 在 Windows 的浏览器里打开 <http://localhost:8787>。Ubuntu 的窗口关了，KYUU 也会停。
-
-登录服务器的密钥文件如果在 Windows 里，先复制过来（把 `你的用户名` 换成 Windows 的用户名）：
-
-```sh
-mkdir -p ~/.ssh && cp /mnt/c/Users/你的用户名/.ssh/id_ed25519 ~/.ssh/ && chmod 600 ~/.ssh/id_ed25519
-```
-
-要检查的是 Windows 服务器、诱饵、告警推送和其他选项，见英文版 [Production quick start & reference](README.md#production-quick-start--reference)。
-
----
-
-## KYUU 里的 CTEM 五个阶段
+<details id="ctem">
+<summary><b>持续威胁暴露管理（CTEM）的五个阶段</b></summary>
 
 KYUU 按持续威胁暴露管理（CTEM）的五个阶段工作。`kyuu serve` 会用增量审计不断重复这五步，新出现的暴露面会及时报出来。
 
@@ -328,7 +499,10 @@ KYUU 按持续威胁暴露管理（CTEM）的五个阶段工作。`kyuu serve` �
 | **验证** | 逐条核对监听端口、防火墙、反向代理和云安全组，确认是否真的可达；金丝雀诱饵和 AI 蜜罐能看出攻击者实际碰了哪些暴露面。 |
 | **推动修复** | 生成修复命令和带回滚脚本的出站白名单，在 GitHub、GitLab、Jira、Linear 建工单，提供合并前 CI 门禁，经审批后通过 `kyuu-enforce` 下发会自动过期的拦截。 |
 
-## 对抗 ARTEX 等自主渗透代理（Agentic 攻击）
+</details>
+
+<details id="agentic">
+<summary><b>对抗 ARTEX 等自主渗透代理</b></summary>
 
 以 **ARTEX**（及其衍生分支、以及 PentAGI、HexStrike、Cairn 等同类自主渗透框架）为代表的 Agentic 攻击工具，把侦察、漏洞利用、凭据收割与横向移动从“按天算”压缩到“按分钟算”。纯人工告警队列来不及响应，而生产环境又无法承担反杀式蜜罐（Hack-back）带来的法律与误伤风险。
 
@@ -347,11 +521,12 @@ KYUU 坚持**零反攻（Strictly No Hack-Back）**红线，在暴露面管理�
 
 完整英文对抗映射与部署指南见 [docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md) 与官网专题页 [Agentic Defense](https://link2theworld.github.io/kyuu/agentic-defense/)。
 
-## 基于安全事件数据与针对自建 AI 基础设施的攻击
-
 KYUU 的设计基于对 2024 年以来公开安全事件的分析，以及作者自有传感器收集到的、针对自建 AI 基础设施（LLM 网关、聊天界面、模型服务、MCP 工具链）的攻击，其中包括自动化与类智能体来源。自动化扫描器与自主渗透代理几分钟内就能发现这些服务，泄露的凭据几秒内就会被尝试使用，而且尝试者往往和发现者不在同一个网络。KYUU 的每项能力针对这条链路中的一步，抬高攻击者的成本。实验性 Tarpit 面向自动化与 Agentic 客户端：用假后台、无限分页与 MFA 循环消耗它们，并对 LLM Token 设置每日硬上限。
 
-## 防守方花多少力气，攻击者多花多少力气
+</details>
+
+<details>
+<summary><b>防守方花多少力气，攻击者多花多少力气</b></summary>
 
 自动化漏洞扫描器与 AI 渗透代理探测公网资产的边际成本已接近于零，而独立开发者与小团队既买不起商业漏洞管理平台，也没有精力维护多节点 ELK / Wazuh / SIEM 集群。
 
@@ -369,9 +544,10 @@ KYUU 挑的是防守方花力气少、攻击者却要绕路的做法。下表说
 | **多智能体加密取证（v0.4）** | 通过临时只读 SSH 运行 `kyuu defend` / `kyuu forensics` | 遏制前先将易失性证据封印为 Ed25519 + Merkle + STIX 2.1 取证包 |
 | **直接抵挡（v0.5）** | 在每台目标机上安装单独的 `kyuu-enforce` 写入身份 | 暴露的 AI 服务端口被收紧，带外出站被丢弃，使用内部诱饵的已验证地址被拦截 |
 
----
+</details>
 
-## 与常见开源安全工具对比
+<details id="compare">
+<summary><b>与常见开源安全工具对比</b></summary>
 
 | 能力维度 | **KYUU** | Wazuh / ELK SIEM | Trivy / Vuls | Lynis | CrowdSec | OpenCanary / Canarytokens |
 |---|---|---|---|---|---|---|
@@ -386,9 +562,10 @@ KYUU 挑的是防守方花力气少、攻击者却要绕路的做法。下表说
 
 KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **CrowdSec**、**Thinkst Canarytokens** 以及 CI 中的 **Trivy** 协同工作。
 
----
+</details>
 
-## v0.4 零配置多智能体防御与加密取证
+<details id="dfir">
+<summary><b>多智能体防御与加密取证</b></summary>
 
 `kyuu defend <target>` 无需预先配置 `kyuu.yaml`，自动完成 **L0 被动外网侦察 → L1 零落盘内存流式只读 SSH（`sh -s`）→ L2 反代与 Docker 拓扑自动发现**。写 `kyuu.yaml` 里服务器的编号或地址，就用那里登记的账号登录。
 
@@ -403,9 +580,10 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 
 详细设计文档见 [docs/MULTI_AGENT_DFIR.md](docs/MULTI_AGENT_DFIR.md)。
 
----
+</details>
 
-### 按公开战报新增的检查
+<details>
+<summary><b>按公开战报新增的检查，和默认关闭的选项</b></summary>
 
 - **对外网站**：`kyuu defend` 读取网站发给浏览器的脚本，报告公开的 source map、脚本里的密钥、运行时配置文件、调试报错页，以及代码里写明的 API 路径。每个目标最多多发 36 个 GET 请求；不在配置目标内的主机只列出，不请求。
 - **主机**：`kyuu forensics capture` 检查网站目录里的可疑脚本、`artex-probe-*` 文件与账号、写进网站目录的数据库日志、隧道工具，以及没有部署 AI 应用却连接模型 API 的进程。文件内容只留 SHA-256 与特征名。
@@ -423,7 +601,10 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 | `cloud.idps[].sign_in_logs` | 读取 Entra ID、Okta 登录日志，识别密码喷洒与服务主体异常，包括应用用有效密钥从陌生网络登录 | 需要额外的只读权限；Entra ID 需要 P1 许可 |
 | `cloud.idps[].app_inventory` | 列出 Entra ID 里的应用：哪家公司在用、权限、密钥、最近登录，用 `kyuu show --apps` 看 | 需要 `Application.Read.All`，能读到租户里所有应用 |
 
-## v0.5 自建 AI 基础设施防御与直接抵挡
+</details>
+
+<details id="direct-blocking">
+<summary><b>自建 AI 基础设施防御与直接抵挡</b></summary>
 
 - **直接抵挡**：`kyuu serve` 把发现与诱饵事件转成可回滚的拦截动作：收紧公网可达的自建 AI 服务端口、拦截连往带外回连服务的出站流量、拦截使用内部诱饵的已验证地址，并停用被植入后门的 Open WebUI 工具与 LiteLLM 密钥。主机防火墙动作经由运维在每台目标机上安装的 `kyuu-enforce` 写入身份执行；启用 Cloudflare WAF 后，诱饵来源地址也会在边缘被拦截；Open WebUI 与 LiteLLM 动作使用 `enforcement.ai_apps` 中的管理员密钥。默认每条都等你同意；写了 `enforcement.mode: auto` 之后，由确定性分类器逐条决定执行、等待审批或拒绝；防锁死保护不拦截 SSH 端口、KYUU 主机、目标地址与 `allow_cidrs`。你自己的地址（有人用密钥登录过、正登录着，或打开过控制台），以及很多访客共用的地址，KYUU 先问再拦，名单见 `kyuu enforce owners`。KYUU 自己动手的拦截先试 5 分钟，登录或网站因此打不开就撤掉。一场攻击一小时内来了 12 个以上的地址时，其余的合成一份名单一起拦；访问量突然暴涨时，先问你一次再拦。拦过的地址 30 天内再来，拦 3 天，再来拦 7 天。放出某一个地址用 `kyuu enforce rollback <地址>`。防火墙规则默认 24 小时后由系统内核自己结束，Cloudflare 上的拦截规则也写着结束时间，KYUU 关着也一样；`kyuu serve` 每分钟核对一次服务器上的规则和账本。每个动作执行前先写入审计账本，某一步失败时回滚已执行的步骤。直接抵挡不会先封存证据，`--auto-contain` 会。
 - **网站后面的面板和数据库**：读取 nginx、Apache 与 Caddy 的配置，找出陌生人经网站能打开的面板（如 Portainer、Grafana），以及不用登录的数据库。修复命令让网站只放行内网和 VPN。
@@ -453,11 +634,12 @@ scp .kyuu/scripts/kyuu-target-init.sh .kyuu/scripts/kyuu-readonly-collect.sh .ky
 ssh -t root@203.0.113.10 "sh kyuu-target-init.sh --pubkey '$(cat .kyuu/kyuu_ro.pub)' --enforce --enforce-pubkey '$(cat ~/.ssh/kyuu_enforce_ed25519.pub)'"
 ```
 
-动作的执行条件、`enforcement` 配置与 `kyuu enforce` 命令见英文 README 的 [Direct blocking (v0.5)](README.md#direct-blocking-v05)；Windows 接入步骤、配置项与完整命令见 [Production quick start & reference](README.md#production-quick-start--reference)。
+动作的执行条件、`enforcement` 配置与 `kyuu enforce` 命令见英文 README 的 [Direct blocking](README.md#direct-blocking)；Windows 接入步骤、配置项与完整命令见 [Reference](README.md#reference)。
 
----
+</details>
 
-## 只读 MCP 服务器
+<details id="mcp">
+<summary><b>只读 MCP 服务器，和用命令行 AI 做分析</b></summary>
 
 `kyuu mcp` 通过 `stdio` JSON-RPC 2.0 提供 7 个严格只读工具（`kyuu_list_findings`、`kyuu_get_finding`、`kyuu_zero_trust_score`、`kyuu_trap_status`、`kyuu_recon_digest`、`kyuu_egress_summary`、`kyuu_ask`）。所有输出均经过双层语义脱敏（`HOST_XX`、`USER_XX`、`IP_*`、`DOMAIN_XX`、`PATH_XX`），绝不向模型泄露明文密钥或原始敏感配置。
 
@@ -502,9 +684,10 @@ kyuu ask "列出高危问题" --provider antigravity
 }
 ```
 
----
+</details>
 
-## 六条安全设计红线
+<details>
+<summary><b>六条安全设计红线</b></summary>
 
 1. **零重型依赖（纯 SQLite）**：内嵌纯 Go SQLite（WAL 模式），拒绝 ELK / Kafka / Neo4j 运维负担。
 2. **确定性优先，LLM 可选（`--no-llm` 完全等价）**：漏洞匹配、可达性分级、零信任评分、取证规则与 Top 5 排序均由确定性代码完成。
@@ -513,9 +696,10 @@ kyuu ask "列出高危问题" --provider antigravity
 5. **采集数据一律视为不可信输入**：对攻击者可控的 UA、日志与 HTTP 负载做截断、转义、防提示词注入隔离与严格 JSON Schema 校验。
 6. **寄生式工作流集成**：直接接入团队现有的聊天、值班、工单与 CI 工具，不强迫每天盯新控制台。
 
----
+</details>
 
-## 文档与开源协议
+<details id="docs">
+<summary><b>全部文档</b></summary>
 
 - 完整英文 README、CLI 参数与 `kyuu.yaml` 配置字典：[README.md](README.md)
 - 对抗 ARTEX 等自主渗透代理防御指南：[docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md)
@@ -528,7 +712,11 @@ kyuu ask "列出高危问题" --provider antigravity
 - `<100 行 Go` 插件开发指南：[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md)
 - 贡献指南（无 CLA）：[CONTRIBUTING.md](CONTRIBUTING.md)
 
-如果 KYUU 帮你守护了服务器或 Homelab，欢迎点一颗 **Star** 支持项目，或在 [GitHub Discussions](https://github.com/Link2theWorld/kyuu/discussions) 分享你的自托管防线架构。
+</details>
+
+## 参与和许可
+
+有问题或想法，来 [GitHub Discussions](https://github.com/Link2theWorld/kyuu/discussions)。想写代码，看[贡献指南](CONTRIBUTING.md)。觉得有用，点一颗 **Star**。
 
 自 [v0.5.2](docs/releases/v0.5.2.md) 起，KYUU 采用 [Apache License 2.0](LICENSE)（Apache-2.0），版权声明见 [NOTICE](NOTICE)。v0.3.0 至 v0.5.1 仍按 [AGPL-3.0-only](https://github.com/Link2theWorld/kyuu/blob/v0.5.1/LICENSE) 发布。
 

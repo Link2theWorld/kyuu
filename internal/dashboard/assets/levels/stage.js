@@ -22,7 +22,7 @@ export const setLang = (lang) => {
 export const tx = (text, vars) => {
   const lines = text[t.at].split('\n').map((line) =>
     line.split(/\{(\w+)\}/).map((s, i) => (i % 2 ? vars[s] : s.replace(/(^|\d) (?=[\u3040-\u9fff])/g, '$1\u00a0'))));
-  return lines.length > 1 ? lines.map((line) => html`<span class="line">${line}</span>`) : lines[0];
+  return lines.length > 1 ? lines.map((line) => html`<span class="one-line">${line}</span>`) : lines[0];
 };
 export const plain = (text, vars) => tx(text, vars).join('');
 

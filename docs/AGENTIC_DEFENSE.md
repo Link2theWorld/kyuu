@@ -62,7 +62,7 @@ Start continuous CTEM audits, decoy listeners, and direct blocking:
 ./kyuu serve --config kyuu.yaml --postgres 0.0.0.0:5432 --smtp 0.0.0.0:2587 --no-llm
 ```
 
-Every block waits for your approval. With `enforcement.mode: auto` in `kyuu.yaml`, KYUU carries out by itself those that [its conditions](../README.md#direct-blocking-v05) allow.
+Every block waits for your approval. With `enforcement.mode: auto` in `kyuu.yaml`, KYUU carries out by itself those that [its conditions](../README.md#direct-blocking) allow.
 
 Inspect, approve, or roll back an action:
 
