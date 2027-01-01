@@ -842,7 +842,11 @@ func (d *abuseDesk) ours(ctx context.Context) ([]netip.Prefix, []string, error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, o := range owners {
+	servers, err := serverOwners(d.store, d.cfg.Targets)(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, o := range append(owners, servers...) {
 		if !o.Removed && o.How != core.SeenVisitors {
 			add(o.Address)
 		}
