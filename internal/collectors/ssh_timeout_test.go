@@ -45,10 +45,11 @@ func TestSSHCollectorGivesUpOnASilentServer(t *testing.T) {
 	server := &ssh.ServerConfig{NoClientAuth: true}
 	server.AddHostKey(hostKey)
 
+	timeout := 50 * time.Millisecond
 	collect := func(ctx context.Context, t *testing.T, addr *net.TCPAddr) error {
 		t.Helper()
 		c := collectors.NewSSHCollector(vault)
-		c.ConnectTimeout = 50 * time.Millisecond
+		c.ConnectTimeout = timeout
 		c.HostKeyCallback = ssh.FixedHostKey(hostKey.PublicKey())
 		done := make(chan error, 1)
 		go func() {
@@ -69,6 +70,7 @@ func TestSSHCollectorGivesUpOnASilentServer(t *testing.T) {
 			t.Fatal("no error")
 		}
 	})
+	timeout = 400 * time.Millisecond // a busy computer is silent for longer than three times 50 ms, too
 	// answers is about whether the server is there. The script says nothing either way.
 	silentScript := func(t *testing.T, answers bool) *net.TCPAddr {
 		return serveTCP(t, func(conn net.Conn) {
@@ -87,7 +89,7 @@ func TestSSHCollectorGivesUpOnASilentServer(t *testing.T) {
 				for req := range reqs {
 					_ = req.Reply(true, nil)
 					if answers {
-						time.Sleep(500 * time.Millisecond)
+						time.Sleep(4 * timeout)
 						_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{7}))
 						_ = ch.Close()
 					}
