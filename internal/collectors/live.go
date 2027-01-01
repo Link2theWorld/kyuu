@@ -52,6 +52,8 @@ type liveSections struct {
 	Kernel  string // release that runs, as uname prints it
 	// DecoyLogs is true when the owner of the host named logs of honeypots there.
 	DecoyLogs bool
+	// Jails are what a running fail2ban watches, and Ignored the addresses, networks and names that it never blocks.
+	Jails, Ignored []string
 	// Unread lists what the collector could not read, with the reason.
 	Unread []UnreadItem
 }
@@ -929,6 +931,14 @@ func parseLiveSections(sections map[string]string, today int) liveSections {
 	}
 	live.DecoyLogs = meta["decoy_logs"] == "yes"
 	live.parseAccounts(sections["accounts"], today)
+	for line := range strings.Lines(sections["fail2ban"]) {
+		switch kind, value, _ := strings.Cut(strings.TrimSpace(line), "|"); kind {
+		case "jail":
+			live.Jails = append(live.Jails, value)
+		case "ignore":
+			live.Ignored = append(live.Ignored, value)
+		}
+	}
 	live.Containers, live.ContainersRead = parseContainers(sections["containers"])
 	live.Swarm = parseSwarm(sections["containers"])
 	live.Sockets, live.SocketsRead = parseListeningSockets(sections["listening_sockets"])
@@ -1137,6 +1147,7 @@ func readRecordedSections(files *hostFiles) map[string]string {
 		"sshd":              {"sshd.txt"},
 		"containers":        {"containers.txt"},
 		"accounts":          {"accounts.txt"},
+		"fail2ban":          {"fail2ban.txt"},
 		"tunnels":           {"tunnels.txt"},
 	} {
 		for _, name := range names {

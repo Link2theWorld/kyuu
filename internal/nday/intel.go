@@ -205,6 +205,13 @@ func (db *IntelDB) reloadFromDiskLocked() error {
 			}
 			return err
 		})
+		load("fedora", func(path string, required bool) error {
+			_, err := loadOSVFile(path, required, vulnByID, &vulnOrder)
+			if err == nil {
+				maps.Copy(systems, meta.Entries["fedora"].Systems)
+			}
+			return err
+		})
 		load("kev", func(path string, required bool) error {
 			released, err := loadKEVFile(path, required, kevMap)
 			kevReleased = max(kevReleased, released)
@@ -797,6 +804,12 @@ func (db *IntelDB) buildVulnIntel(v osvVulnerability, id string, p Package, fixe
 // class. AlmaLinux publishes no other severity.
 var advisorySeverity = map[string]float64{"Critical": 9, "Important": 7, "Moderate": 4, "Low": 0.1}
 
+// ratedByWord reports whether the summary of an advisory begins with its severity.
+func ratedByWord(summary string) bool {
+	word, _, _ := strings.Cut(summary, ":")
+	return advisorySeverity[word] > 0
+}
+
 // vector returns the first CVSS vector of the record, in the terms of version 3: version 4 has other names for what
 // an attack does to the program itself.
 func (v osvVulnerability) vector() string {
@@ -858,7 +871,7 @@ type syncFeedMeta struct {
 	SyncedAt     string `json:"synced_at"`
 	Source       string `json:"source,omitempty"`
 	Count        int    `json:"count,omitempty"`
-	// Systems are those whose hosts had their packages looked up, and whether OSV has advisories for them.
+	// Systems are those whose hosts had their packages looked up, and whether the feed has advisories for them.
 	Systems map[string]bool `json:"systems,omitempty"`
 }
 

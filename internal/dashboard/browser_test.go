@@ -438,6 +438,20 @@ import { noteParts } from "./notes.js";
     check(root.dataset.theme !== before, "theme switch");
     if (query.get("storage") !== "blocked") check(localStorage.kyuuTheme === ui.theme && localStorage.kyuuLang === ui.lang, "choices are not kept");
 
+    // The other way to work: a command line on every page.
+    get('[data-habit="type"]').click();
+    for (const page of PAGES) {
+      await visit(page);
+      check(!$("line").hidden && get("#line input").placeholder, "no command line on " + page);
+    }
+    get("#line input").focus();
+    get("#line input").value = "?";
+    get("#line input").dispatchEvent(new Event("input", { bubbles: true }));
+    check(all(".hits button").length >= PAGES.length, "the commands");
+    drawn("the commands");
+    get('[data-habit="click"]').click();
+    check($("line").hidden, "the command line stays");
+
     await visit("alerts");
     if (d.alerts.length) {
       get('[data-urgency="soon"]').click();
@@ -524,6 +538,41 @@ import { noteParts } from "./notes.js";
       await until(() => ask.querySelector(".stop.good"), "the test");
       check(sent[2].join() === '/api/v1/servers/decoys/test,{"id":"decoy-1"}', "sent: " + sent[2]);
       drawn("the test");
+      button('[data-act="close"]').click();
+
+      // Enter completes what is not written out, and then does it.
+      get('[data-habit="type"]').click();
+      const typed = get("#line input");
+      const enter = (text) => {
+        if (text !== undefined) {
+          typed.value = text;
+          typed.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        typed.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      };
+      sent.length = 0;
+      enter("mode a");
+      check(typed.value === "mode approve_only" && !sent.length, "half a command: " + typed.value + " " + sent);
+      enter("mov");
+      check(typed.value === "move" && !ask.open, "half a name: " + typed.value);
+      enter();
+      await shows("[name=name]", "the servers to move in with");
+      check(ask.querySelectorAll("[name=name]:checked").length === 1 && ask.querySelectorAll("[name=name]:disabled").length === 1, "which servers can move");
+      button(".btn:not([type])").click();
+      await shows("[data-copy]", "the command for all");
+      check(sent[1].join() === '/api/v1/servers/bring,' + JSON.stringify({ names: ["lyon"], lines: "", passphrase: "", lang: ui.lang }), "sent: " + sent[1]);
+      button('[data-act="close"]').click();
+      await open("protection");
+      get('[data-move="tokyo"]').click();
+      await shows("[name=way]", "what becomes of fail2ban");
+      check(!ask.querySelector("[name=way]:checked") && button(".btn:not([type])").disabled, "KYUU has decided about fail2ban");
+      check(ask.querySelectorAll("[name=never]:checked").length === 1 && ask.querySelectorAll("[name=never]:disabled").length === 1, "which addresses can move");
+      button('[value="replace"]').click();
+      button(".btn:not([type])").click();
+      await until(() => sent.length === 3, "the decision");
+      check(sent[2][1] === JSON.stringify({ ids: ["tokyo"], do: "replace", never: ["203.0.113.99"], passphrase: "", lang: ui.lang }), "sent: " + sent[2]);
+      button('[data-act="close"]').click();
+      get('[data-habit="click"]').click();
       window.fetch = network;
     } else {
       get('[data-ask="q1"]').click();

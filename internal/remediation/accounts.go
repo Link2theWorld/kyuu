@@ -140,7 +140,7 @@ func renderRemoveSSHKey(h *Host, f core.Finding, params map[string]string) core.
 		}
 		plan.Before = append(plan.Before, note("logins_stay", "accounts", strings.Join(stay, ", ")))
 		// Another fix may have turned the passwords off since the audit.
-		change = append(change, run("sshd -T | grep -Ex '(password|kbdinteractive)authentication yes'"))
+		change = append(change, run("sshd -T | grep -Eix '(password|kbdinteractive)authentication yes'"))
 	} else {
 		user := ""
 		for _, a := range h.Accounts {

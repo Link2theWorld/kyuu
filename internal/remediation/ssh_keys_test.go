@@ -39,7 +39,7 @@ func TestSSHKeysOnly(t *testing.T) {
 			want: []string{
 				"ExecStart=-/usr/bin/env rm -f /etc/ssh/sshd_config.d/00-kyuu.conf\nExecStart=-/usr/bin/env systemctl try-reload-or-restart ssh\n", "systemd-run",
 				"PasswordAuthentication no\nKbdInteractiveAuthentication no\n", "| sudo tee /etc/ssh/sshd_config.d/00-kyuu.conf",
-				"sudo sshd -t &&", "sudo sshd -T | grep -x 'passwordauthentication no' &&", "sudo sshd -T | grep -x 'kbdinteractiveauthentication no' &&",
+				"sudo sshd -t &&", "sudo sshd -T | grep -ix 'passwordauthentication no' &&", "sudo sshd -T | grep -ix 'kbdinteractiveauthentication no' &&",
 				"sudo systemctl try-reload-or-restart ssh",
 			},
 			undo:  "sudo rm -f /etc/ssh/sshd_config.d/00-kyuu.conf &&\n  sudo systemctl try-reload-or-restart ssh",

@@ -17,7 +17,7 @@ const (
 
 // genericHostAccounts are shared local account names that never identify one person.
 var genericHostAccounts = map[string]bool{
-	"root": true, "admin": true, "administrator": true, "ubuntu": true, "debian": true, "centos": true,
+	"root": true, "admin": true, "administrator": true, "ubuntu": true, "debian": true, "centos": true, "fedora": true,
 	"ec2-user": true, "azureuser": true, "deploy": true, "deployer": true, "git": true, "www-data": true,
 	"nobody": true, "kyuu-ro": true, "user": true, "test": true, "guest": true, "backup": true,
 	"ansible": true, "jenkins": true, "postgres": true, "mysql": true, "oracle": true, "docker": true,

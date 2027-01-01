@@ -398,7 +398,7 @@ func (u *upkeeper) compare(ctx context.Context) {
 		feeds := u.feeds
 		feeds.Inventory, feeds.Exposed = all, exposed
 		rep, err := RunIntelSync(ctx, g, feeds)
-		failed := rep == nil || rep.FeedErrors["osv"] != ""
+		failed := rep == nil || rep.FeedErrors["osv"] != "" || rep.FeedErrors["fedora"] != ""
 		if ctx.Err() != nil {
 			return
 		}
@@ -418,7 +418,7 @@ func (u *upkeeper) compare(ctx context.Context) {
 			}
 		})
 		// The next audit follows soon anyway. News about a program that strangers reach does not wait for it.
-		if !failed && (all || rep.OSVNew > 0 || rep.KernelScores > 0 || !rep.KEVNotModified) && u.woke.mayAudit(u.g.nowUTC()) {
+		if !failed && (all || rep.OSVNew+rep.FedoraNew > 0 || rep.KernelScores > 0 || !rep.KEVNotModified) && u.woke.mayAudit(u.g.nowUTC()) {
 			u.audits.Request()
 		}
 	})

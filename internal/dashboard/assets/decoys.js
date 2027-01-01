@@ -33,8 +33,6 @@ const T = {
   kept: ['被人改过的文件会留在原处。', 'A file that someone changed stays.', '누군가 바꾼 파일은 그대로 둡니다.', '変更されたファイルは残ります。'],
   offGo: ['从 {n} 台撤掉', 'Remove from {n} server{s}', '서버 {n}대에서 치우기', '{n} 台から撤去'],
 
-  term: ['会打开终端，要密码时在那里输。', 'This opens Terminal. Type the password there if it asks.', '터미널이 열립니다. 비밀번호를 물으면 거기에 입력합니다.', 'ターミナルが開きます。パスワードを聞かれたら、そこに入力します。'],
-  paste: ['在运行 KYUU 的电脑上新开一个终端窗口，粘贴后按回车。要密码时在那里输。', 'On the computer that runs KYUU, open a new terminal window, paste it and press Enter. Type the password there if it asks.', 'KYUU를 실행 중인 컴퓨터에서 새 터미널 창을 열고 붙여 넣은 뒤 Enter를 누르세요. 비밀번호를 물으면 거기에 입력합니다.', 'KYUU を実行しているコンピューターで新しいターミナルを開き、貼り付けて Enter を押します。パスワードを聞かれたら、そこに入力します。'],
   // How far the command is with a server, when it places and when it removes
   wait: ['还没轮到', 'Waiting', '대기 중', '待機中'],
   run: ['正在放', 'Placing', '놓는 중', '設置中'],
@@ -234,7 +232,7 @@ export function createDecoys(box, { send, post, words }) {
     },
     command() {
       const p = waits(d);
-      return html`<form class="decoys"><h2>${says(t, 'run')}</h2><p>${say(t, shell() ? 'term' : 'paste')}</p>
+      return html`<form class="decoys"><h2>${says(t, 'run')}</h2><p>${says(t, shell() ? 'term' : 'paste')}</p>
         <section>${shell() ? html`<button type="button" class="btn" data-act="terminal" autofocus>${says(t, 'inTerminal')}</button>` : ''}
         ${command(t, 'decoys', p.command, shell() ? says(t, 'orPaste') : '')}</section>
         <ul class="chips" data-piece="steps" role="status"></ul>

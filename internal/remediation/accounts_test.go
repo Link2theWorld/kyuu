@@ -135,7 +135,7 @@ func TestRemoveUnknownKey(t *testing.T) {
 		"the administrator uses a password": {
 			facts:    []core.Fact{passwords, person("ops", 1000, sudoer), keyOf("ops", "old", "AAAAold/+x==", nil)},
 			evidence: unknown("SHA256:old"), variant: "authorized_keys", undo: on, before: "own_keys,known_key,logins_stay", after: "key_used",
-			want: []string{"sudo sshd -T | grep -Ex '(password|kbdinteractive)authentication yes' &&\n  " + off},
+			want: []string{"sudo sshd -T | grep -Eix '(password|kbdinteractive)authentication yes' &&\n  " + off},
 		},
 		// The administrator would be locked out.
 		"nobody else gets in": {

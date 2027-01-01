@@ -16,9 +16,10 @@ Unified index of architecture specs, agentic-defense guides, operator troublesho
 | Document | Contents |
 |---|---|
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | SSH `kyuu-ro` onboarding, `known_hosts`, Windows partial collection, `kyuu-enforce` rollback & firewall requirements, Docker socket proxy, MCP vault unlock, and tarpit container checks |
-| [FIXES.md](FIXES.md) | What became of each fix on Ubuntu, Debian, and Rocky Linux, by setup and system |
+| [FIXES.md](FIXES.md) | What became of each fix on Ubuntu, Debian, and Fedora, by setup and system |
 | [FIXLAB.md](FIXLAB.md) | The lab that tries the fixes, what a run checks, and how to run it |
 | [CODE_CHECKS.md](CODE_CHECKS.md) | The three checkers for source code, their versions, and what they leave unchecked |
+| [MOVE.md](MOVE.md) | Connect the servers in `~/.ssh/config` at once, take over from fail2ban, undo it, and use the console with the keyboard alone (English / 中文) |
 | [UPKEEP.md](UPKEEP.md) | New versions, known flaws, backups, upgrades, how KYUU starts by itself, and what tells you when it stops (English / 中文) |
 | [PRIVACY.md](PRIVACY.md) | What leaves your computer, when, and to whom (English / 中文) |
 | [UNINSTALL.md](UNINSTALL.md) | How to take KYUU off your servers and your computer (English / 中文) |

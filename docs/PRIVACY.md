@@ -21,6 +21,7 @@ KYUU 在你自己的电脑上运行，没有自己的服务器。它不向项目
 |---|---|---|
 | New versions · 检查新版本 | One request a day, without data · 每天问一次，不带数据 | `api.github.com` |
 | Known flaws, or `kyuu intel sync` · 比对已知漏洞 | The system version, the names and versions of the software on your servers, the package names of your repositories, and the numbers of the flaws found · 服务器的系统版本、软件名和版本，代码里用到的软件包名，查到的漏洞编号 | `api.osv.dev`, `api.first.org`. `www.cisa.gov` only sends a list · 从 `www.cisa.gov` 只下载名单 |
+| The same with a server that runs Fedora · 同上，有服务器用 Fedora 时 | The release, such as 45 · 版本号，比如 45 | `bodhi.fedoraproject.org` |
 | An AI · 接入 AI | See [below](#ai) · 见[下面](#ai) | The company of the AI you chose. Ollama stays on your computer · 你选的那家 AI 公司；Ollama 在本机 |
 | Alerts · 通知渠道 | The names of your servers, the problems found, the addresses of attackers. With `notifiers.minimal_detail: true` only what kind of message it is and how many problems, and when it happened if the message comes more than an hour late · 服务器名、发现的问题、攻击者的地址；设了 `notifiers.minimal_detail: true` 就只发消息类型和数量，晚了一小时以上的再加上发生时间 | The channel you set up · 你设的渠道 |
 | Daily summary · 每日小结 | "Send it to me": the names of servers and the problems found, or only the numbers with `notifiers.minimal_detail: true`. "Let the AI write it": numbers and kinds of alerts · 选“发给我”：服务器名和发现的问题，设了 `notifiers.minimal_detail: true` 就只有件数；选“让 AI 写”：件数和告警类型 | The channels you set up, and the company of the AI you chose · 你设的渠道；你选的那家 AI 公司 |

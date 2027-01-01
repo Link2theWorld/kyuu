@@ -282,6 +282,12 @@ func (e *Enforcer) noteOwner(action, actor string, o core.Owner) error {
 	return err
 }
 
+// OwnerNetwork reports whether AddOwner takes an address or a network.
+func OwnerNetwork(raw string) bool {
+	_, err := listedAs(raw)
+	return err == nil
+}
+
 // ErrOwnerNotListed means that an address is not on the list of the owner's.
 var ErrOwnerNotListed = errors.New("containment: this address is not listed as one of the owner's")
 

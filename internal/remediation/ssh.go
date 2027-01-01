@@ -177,10 +177,10 @@ func renderSSHKeysOnly(h *Host, _ core.Finding, _ map[string]string) core.Remedi
 		settings += "ChallengeResponseAuthentication no\n"
 	}
 	reload := run("systemctl try-reload-or-restart %s", h.sshUnit())
-	check := []step{
+	check := []step{ // OpenSSH 10.6 prints PasswordAuthentication, older ones passwordauthentication
 		run("sshd -t"),
-		run("sshd -T | grep -x 'passwordauthentication no'"),
-		run("sshd -T | grep -x 'kbdinteractiveauthentication no'"),
+		run("sshd -T | grep -ix 'passwordauthentication no'"),
+		run("sshd -T | grep -ix 'kbdinteractiveauthentication no'"),
 		reload,
 	}
 	if h.Family() == "debian" {

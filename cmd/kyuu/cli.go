@@ -183,6 +183,9 @@ func Execute(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	case "ad":
 		return runADCmd(ctx, &g, cmdArgs, stdout, stderr)
 
+	case "move":
+		return runMoveCmd(ctx, &g, cmdArgs, stdout, stderr)
+
 	case "backup":
 		return runBackupCmd(ctx, &g, cmdArgs, stdout, stderr)
 
@@ -1083,6 +1086,7 @@ Commands:
   capabilities          Emit machine-readable CLI, MCP, exit-code, and runtime posture manifest
   demo                  Run 3-host golden walkthrough, 15-person SaaS team showcase, or Docker lab
   init                  Initialize configuration, encrypted vault, and read-only target scripts
+  move [<server>...]    Connect the servers in ~/.ssh/config, and take over what fail2ban does there
   audit                 Collect facts, evaluate deterministic rules, push Top 5, and sync tickets
   show [<id>]           List active findings, or inspect one, accept, or allowlist it
   trap plan             Recommend two-tier canary placements and write deployment bundle
@@ -1119,7 +1123,7 @@ func printTopicHelp(w io.Writer, topic string) {
 	switch strings.ToLower(strings.TrimSpace(topic)) {
 	case "intel":
 		_, _ = fmt.Fprint(w, `Usage:
-  kyuu intel sync [--inventory] [--osv-api <url>] [--kev-url <url>] [--epss-api <url>]
+  kyuu intel sync [--inventory] [--osv-api <url>] [--kev-url <url>] [--epss-api <url>] [--fedora-api <url>]
   kyuu intel status
 
 Flags:
@@ -1128,6 +1132,7 @@ Flags:
   --osv-api <url>     OSV API base (default https://api.osv.dev)
   --kev-url <url>     CISA KEV catalog JSON (default CISA feed)
   --epss-api <url>    FIRST EPSS API (default https://api.first.org/data/v1/epss)
+  --fedora-api <url>  Updates of Fedora, for servers that run it (default https://bodhi.fedoraproject.org)
 
 Without --inventory, sync queries only a fixed list of AI infrastructure packages
 and EPSS scores for CVE IDs already in local intelligence.
@@ -1331,6 +1336,8 @@ Flags:
 		_, _ = fmt.Fprint(w, enforceHelp)
 	case "abuse":
 		_, _ = fmt.Fprint(w, abuseHelp)
+	case "move":
+		_, _ = fmt.Fprint(w, moveHelp)
 	case "backup":
 		_, _ = fmt.Fprint(w, backupHelp)
 	case "site":
@@ -1366,6 +1373,7 @@ func runIntelCmd(ctx context.Context, g *app.GlobalOptions, args []string, stdou
 		fs.StringVar(&opts.OSVAPI, "osv-api", "", "OSV API base URL")
 		fs.StringVar(&opts.KEVURL, "kev-url", "", "CISA KEV catalog JSON URL")
 		fs.StringVar(&opts.EPSSAPI, "epss-api", "", "FIRST EPSS API URL")
+		fs.StringVar(&opts.FedoraAPI, "fedora-api", "", "URL of the updates of Fedora")
 		pos, helpReq, err := parseInterspersedFlags(fs, rest)
 		if err != nil {
 			printOperationalErrorCode(*g, stderr, err, app.ExitUsageError)

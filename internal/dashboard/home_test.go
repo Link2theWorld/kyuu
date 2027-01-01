@@ -894,6 +894,8 @@ func decoyServers() *stubServers {
 			Decoys: &dashboard.PendingDecoys{Command: "sh '/home/me/.kyuu/decoys.sh'", Script: "#!/bin/sh\n", Servers: []dashboard.DecoyStep{
 				{ID: "tokyo", Step: "done", Login: "root"}, {ID: "paris", Step: "failed", Why: "taken", Login: "debian"},
 			}},
+			Fail2ban: []dashboard.Fail2banServer{{ID: "tokyo", State: "on"}, {ID: "paris", State: "kyuu", Blocks: true}},
+			Never:    []dashboard.NeverBlocked{{Address: "203.0.113.99", Servers: []string{"tokyo"}}, {Address: "office.example.com", Servers: []string{"tokyo"}, No: "name"}},
 		},
 		decoys: []dashboard.HomeLoginDecoy{
 			{ID: "decoy-1", Server: "tokyo", PointsTo: "paris", File: "/etc/default/restic-mirror", State: "on", PlacedAt: "2026-04-20T11:00:00Z", ReadAt: "2026-04-20T11:58:00Z"},
@@ -925,6 +927,29 @@ func (s *stubServers) AllowBlocking(context.Context, dashboard.ServerRequest) er
 	return nil
 }
 func (s *stubServers) MoveServer(context.Context, dashboard.ServerMove) error {
+	s.calls++
+	return nil
+}
+func (s *stubServers) FindServers(context.Context) (dashboard.FoundServers, error) {
+	s.calls++
+	return dashboard.FoundServers{File: "~/.ssh/config", Servers: []dashboard.FoundServer{
+		{Name: "lyon", Host: "203.0.113.30", Port: 22, Login: "root"}, {Name: "office", Host: "10.0.0.8", Port: 22, Login: "me", No: "jump"},
+	}}, nil
+}
+func (s *stubServers) BringServers(_ context.Context, req dashboard.BringRequest) error {
+	s.calls++
+	p := &dashboard.PendingBring{Do: "connect", Command: "sh '/home/me/.kyuu/bring.sh'", Script: "#!/bin/sh\n"}
+	for _, name := range req.Names {
+		p.Servers = append(p.Servers, dashboard.BringStep{ID: name, Step: "wait", Login: "root"})
+	}
+	s.setup.Bring = p
+	return nil
+}
+func (s *stubServers) SettleFail2ban(context.Context, dashboard.Fail2banRequest) error {
+	s.calls++
+	return nil
+}
+func (s *stubServers) UndoBring(context.Context, dashboard.UndoRequest) error {
 	s.calls++
 	return nil
 }
@@ -967,7 +992,7 @@ func TestServersChangeOnThisComputerOnly(t *testing.T) {
 		if offers(ask(http.MethodGet, "/api/v1/home", change)) {
 			t.Errorf("%s is offered to connect a server", name)
 		}
-		for _, path := range []string{"/api/v1/servers", "/api/v1/servers/blocking", "/api/v1/servers/move", "/api/v1/servers/remove", "/api/v1/servers/decoys", "/api/v1/servers/decoys/test"} {
+		for _, path := range []string{"/api/v1/servers", "/api/v1/servers/blocking", "/api/v1/servers/move", "/api/v1/servers/remove", "/api/v1/servers/decoys", "/api/v1/servers/decoys/test", "/api/v1/servers/found", "/api/v1/servers/bring", "/api/v1/servers/fail2ban", "/api/v1/servers/undo"} {
 			if rec := ask(http.MethodPost, path, change); rec.Code < 400 {
 				t.Errorf("POST %s from %s = %d", path, name, rec.Code)
 			}

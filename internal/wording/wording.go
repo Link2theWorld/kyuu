@@ -49,6 +49,11 @@ func Of(tag string) Lang {
 	return English
 }
 
+// Code is the name of the language as the page sends it.
+func (l Lang) Code() string {
+	return map[Lang]string{Chinese: "zh", Korean: "ko", Japanese: "ja"}[l]
+}
+
 // Vars are the values for the {names} in a text.
 type Vars map[string]any
 

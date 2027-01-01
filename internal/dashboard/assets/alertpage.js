@@ -1,5 +1,6 @@
 // The pages about alerts: all of them, and one with the way to fix it.
 import { badge } from './charts.js';
+import { types } from './habit.js';
 import { html } from './html.js';
 import { fill, nameOf } from './i18n.js';
 import { icon } from './icons.js';
@@ -32,16 +33,18 @@ const SIGNS = [
 ];
 const sign = (a) => SIGNS.find(([re]) => re.test(a.rule))?.[1] || 'warn';
 
-export function alertRow({ t, copy }, { u, alerts }) {
+export function alertRow({ t, copy, ui }, { u, alerts }) {
   const [first] = alerts;
-  return html`<li><a class="row" href="#alerts/${first.id}">${badge(sign(first), u, 22)}<span class="grow"><b>${copy(first).title}</b><span class="sub">${nameList(t, alerts.map((a) => ({ id: a.host })))}</span></span><span class="sr">${t(u)}</span>${icon('chev', 18, 1.8, 'chev')}</a></li>`;
+  return html`<li><a class="row" href="#alerts/${first.id}">${badge(sign(first), u, 22)}<span class="grow"><b>${copy(first).title}</b><span class="sub">${nameList(t, alerts.map((a) => ({ id: a.host })))}</span>${types(ui) ? html`<span class="sub mono">${first.rule} · ${first.id}</span>` : ''}</span><span class="sr">${t(u)}</span>${icon('chev', 18, 1.8, 'chev')}</a></li>`;
 }
 
 /* ---------- One ---------- */
 const ladder = (t, d, a) => html`<ol class="ladder">${planOn(t, d, a, d.servers.some((s) => s.id === a.host) ? '' : t('fix')).filter(Boolean).map((x) => html`<li>${x}</li>`)}</ol>${undo(t, a)}`;
-const about = (t, a) => html`${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}<div class="facts"><span>${t('rawName')} <b>${a.raw}</b></span><span>${t('number')} <b class="mono">${a.id}</b></span>${a.ticket ? html`<a href="${a.ticket}" target="_blank" rel="noreferrer">${t('ticket')}</a>` : ''}</div>`;
+// The names that other tools use for it, for who types.
+const facts = (a) => html`<div class="facts mono"><span>${a.rule}</span>${Object.entries(a.vars || {}).filter(([, v]) => v).map(([name, v]) => html`<span>${name}=<b>${v}</b></span>`)}</div>`;
+const about = (t, a, typed) => html`${typed ? facts(a) : ''}${a.ai ? html`<div class="note"><h3>${t('aiNote')}</h3><p>${a.ai}</p></div>` : ''}<div class="facts"><span>${t('rawName')} <b>${a.raw}</b></span><span>${t('number')} <b class="mono">${a.id}</b></span>${a.ticket ? html`<a href="${a.ticket}" target="_blank" rel="noreferrer">${t('ticket')}</a>` : ''}</div>`;
 // An AI does it when asked. Without one, or on a page that may change nothing, the person does it by hand.
-const byHand = ({ t, d, withAI }, x, again = '') => html`<details class="more" data-fold="by hand ${x.id}"${d.interactive && withAI() ? '' : ' open'}><summary>${t('byHand')}</summary>${ladder(t, d, x)}${again}${about(t, x)}</details>`;
+const byHand = ({ t, d, ui, withAI }, x, again = '') => html`<details class="more" data-fold="by hand ${x.id}"${d.interactive && withAI() && !types(ui) ? '' : ' open'}><summary>${t('byHand')}</summary>${ladder(t, d, x)}${again}${about(t, x, types(ui))}</details>`;
 function one(k, { u, alerts }) {
   const { t, d, ui, copy } = k;
   const [a] = alerts;

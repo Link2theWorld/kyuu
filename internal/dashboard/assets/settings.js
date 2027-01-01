@@ -5,6 +5,7 @@ import { sameDialog, showDialog } from './dialog.js';
 import { html, put } from './html.js';
 import { fill } from './i18n.js';
 import { icon } from './icons.js';
+import { habitChoice, habitName, habitSub } from './habit.js';
 import { toShell } from './servers.js';
 import { diskLow, spaceButtons, spacePart, spaceState } from './space.js';
 
@@ -33,7 +34,7 @@ const T = {
   look: ['现在查', 'Look now', '지금 확인', '今すぐ確認'],
 
   flaws: ['每天比对一次已知漏洞', 'Compare with known flaws every day', '매일 알려진 취약점과 비교', '毎日、既知の脆弱性と照合'],
-  flawsCost: ['服务器的系统版本、软件名和版本，还有你自己代码里用到的软件包名，会发给 osv.dev。查到的漏洞编号会发给 osv.dev 和 first.org。', 'The system version, and the names and versions of the software on your servers go to osv.dev, with the names of the packages that your own code uses. The numbers of the flaws found go to osv.dev and first.org.', '서버의 시스템 버전, 소프트웨어 이름과 버전, 내 코드가 쓰는 패키지 이름이 osv.dev로 전송됩니다. 찾은 취약점 번호는 osv.dev와 first.org로 전송됩니다.', 'サーバーのシステムのバージョン、ソフトウェアの名前とバージョン、自分のコードが使うパッケージの名前が osv.dev に送られます。見つかった脆弱性の番号は osv.dev と first.org に送られます。'],
+  flawsCost: ['服务器的系统版本、软件名和版本，还有你自己代码里用到的软件包名，会发给 osv.dev。查到的漏洞编号会发给 osv.dev 和 first.org。用 Fedora 的服务器，版本号还会发给 fedoraproject.org。', 'The system version, and the names and versions of the software on your servers go to osv.dev, with the names of the packages that your own code uses. The numbers of the flaws found go to osv.dev and first.org. For servers on Fedora, its release also goes to fedoraproject.org.', '서버의 시스템 버전, 소프트웨어 이름과 버전, 내 코드가 쓰는 패키지 이름이 osv.dev로 전송됩니다. 찾은 취약점 번호는 osv.dev와 first.org로 전송됩니다. Fedora를 쓰는 서버는 버전 번호가 fedoraproject.org로도 전송됩니다.', 'サーバーのシステムのバージョン、ソフトウェアの名前とバージョン、自分のコードが使うパッケージの名前が osv.dev に送られます。見つかった脆弱性の番号は osv.dev と first.org に送られます。Fedora のサーバーでは、バージョン番号が fedoraproject.org にも送られます。'],
   flawsOn: ['比对已知漏洞', 'Compare with known flaws', '알려진 취약점과 비교', '既知の脆弱性と照合'],
   everyTime: ['每比对一次就发一遍。', 'This happens with every comparison.', '비교할 때마다 전송됩니다.', '照合のたびに送られます。'],
   exposed: ['外面连得到的软件', 'Software that strangers reach', '외부에서 접속할 수 있는 소프트웨어', '外部から届くソフトウェア'],
@@ -48,7 +49,7 @@ const T = {
   e1440: ['每天', 'Daily', '매일', '毎日'],
   comparing: ['正在比对', 'Comparing', '비교 중', '照合中'],
   compared: ['比对过了', 'Compared', '비교 완료', '照合済み'],
-  compareFailed: ['上次没连上 osv.dev', 'osv.dev did not answer the last time', '지난번에 osv.dev에 연결하지 못했습니다', '前回は osv.dev に接続できませんでした'],
+  compareFailed: ['上次没查成', 'The last look did not work', '지난번에는 확인하지 못했습니다', '前回は調べられませんでした'],
   compareNow: ['现在比对', 'Compare now', '지금 비교', '今すぐ照合'],
   turnOn: ['开启', 'Turn on', '켜기', 'オンにする'],
   notNow: ['不开', 'Leave off', '켜지 않기', 'オフのまま'],
@@ -278,7 +279,7 @@ export const settingsTrail = ({ t }, [part]) => (PARTS.includes(part) ? [say(t, 
 export function settingsPage(k, [part], words) {
   const { t, d } = k;
   const far = d.upkeep.here ? '' : html`<p class="muted c12">${say(t, 'elsewhere')}</p>`;
-  return PARTS.includes(part) ? html`<div class="grid">${far}${DRAW[part](k, words)}</div>` : html`<div class="grid">${far}<div class="spots c12">${PARTS.map((p) => spot(k, p))}</div></div>`;
+  return PARTS.includes(part) ? html`<div class="grid">${far}${DRAW[part](k, words)}</div>` : html`<div class="grid">${far}${line(k.ui.habit === 'type' ? 'prompt' : 'pointer', habitName(t), muted(habitSub(t, k.ui)), habitChoice(t, k.ui))}<div class="spots c12">${PARTS.map((p) => spot(k, p))}</div></div>`;
 }
 
 /* ---------- On other pages ---------- */

@@ -34,7 +34,7 @@ No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go bina
 | | Supported systems |
 |---|---|
 | Computer that runs KYUU | macOS 13 or later, Linux. Windows 10 (2004 or later) and 11 [through WSL](#on-windows) |
-| Servers that KYUU checks | Ubuntu, Debian, Rocky Linux, RHEL, Alpine and other Linux; Windows Server 2019 or later, Windows 10 and 11 ([connected in a terminal](#3b-onboard-windows-hosts-v05), no domain controllers) |
+| Servers that KYUU checks | Ubuntu, Debian and Fedora (every fix is tried there), and other Linux; Windows Server 2019 or later, Windows 10 and 11 ([connected in a terminal](#3b-onboard-windows-hosts-v05), no domain controllers) |
 
 [What leaves your computer](docs/PRIVACY.md) · [Always on, upgrade, backup](docs/UPKEEP.md) · [Uninstall](docs/UNINSTALL.md)
 
@@ -306,10 +306,10 @@ flowchart LR
 The commands that KYUU proposes for a Linux server are tried on real systems first: does the problem go away, does the service still work, can you still log in, does the undo work. [See the results](docs/FIXES.md).
 
 ### 1. Reachable N-day exposure
-- Offline OSV (with the advisories of Debian, Ubuntu, Red Hat, Rocky Linux, AlmaLinux, and Alpine), CISA KEV, and FIRST EPSS matching using `dpkg`, `apk`, `rpm`, Composer, and SemVer comparators.
+- Offline OSV (with the advisories of Debian, Ubuntu, Red Hat, Rocky Linux, AlmaLinux, and Alpine), the security updates of Fedora, CISA KEV, and FIRST EPSS matching using `dpkg`, `apk`, `rpm`, Composer, and SemVer comparators.
 - Deterministic reachability ladder across socket binds, Docker port maps, host firewalls, reverse-proxy routes, Tailscale/WireGuard/Cloudflare Tunnels, Cloudflare proxy state, and cloud security groups.
 - Top-5 push cap (with every CISA KEV + publicly reachable finding always pushed) plus Caddy/Nginx/Cloudflare WAF virtual-patch drafts (`kyuu audit --mitigation-draft <id>`).
-- `kyuu intel sync` refreshes the bundled intelligence into `.kyuu/intel`: the CISA KEV catalog, OSV advisories for self-hosted AI packages (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector) and web shops (Magento, WooCommerce, PrestaShop), and FIRST EPSS scores for CVEs already known locally. `--inventory` adds the packages found by local scans to the OSV query and sends the system versions and that package list to the OSV API. Without it, packages are only compared with the bundled advisories. An audit lists under `Not read` which software of a server nobody compared, and which systems get no advisories, such as Ubuntu 20.04 and CentOS 9. Audit summaries show `Intel <n> d old` once intelligence is older than 7 days; `kyuu intel status` shows each feed.
+- `kyuu intel sync` refreshes the bundled intelligence into `.kyuu/intel`: the CISA KEV catalog, OSV advisories for self-hosted AI packages (LiteLLM, Open WebUI, vLLM, Ollama, MCP Inspector) and web shops (Magento, WooCommerce, PrestaShop), and FIRST EPSS scores for CVEs already known locally. `--inventory` adds the packages found by local scans to the OSV query and sends the system versions and that package list to the OSV API. For servers on Fedora it also fetches the security updates of their release from Fedora, which learns the release and no package; the first time takes minutes. Without it, packages are only compared with the bundled advisories. An audit lists under `Not read` which software of a server nobody compared, and which systems get no advisories, such as Ubuntu 20.04 and CentOS 9. Audit summaries show `Intel <n> d old` once intelligence is older than 7 days; `kyuu intel status` shows each feed.
 - Versions of self-hosted AI services come from container image tags (`ghcr.io/berriai/litellm:main-v1.55.3`) and, at L0, from the LiteLLM version header or the opt-in `--enable-version-probe` requests.
 - Magento Open Source, Adobe Commerce, WooCommerce, PrestaShop, and the packages in `composer.lock`, in the directories of the websites that nginx and Apache serve. Two patches of Adobe that leave the version as it is, for CVE-2026-75650 and CVE-2026-48356, are recognized by their code. Other patches of that kind are not. `kyuu ci` and local scans of a repository do not read `composer.lock`.
 - nginx and Apache websites that run PHP scripts from the upload directory of Magento, WordPress, or PrestaShop (`proxy.scripts_in_uploads`). When the settings leave it open whether a script runs, nothing is reported. Caddy is not checked.
@@ -707,7 +707,7 @@ Prints a finding and how to fix it. The ID is at the end of its line. `./kyuu sh
 ./kyuu intel sync --inventory && ./kyuu audit
 ```
 
-Looks up the software of the server for known holes and audits again. The first command sends the system version and the names and versions of the packages to osv.dev.
+Looks up the software of the server for known holes and audits again. The first command sends the system version and the names and versions of the packages to osv.dev, and for a server on Fedora its release to fedoraproject.org.
 
 ### 6. Open the web console
 
@@ -716,6 +716,8 @@ Looks up the software of the server for known holes and audits again. The first 
 ```
 
 Serves the console at <http://127.0.0.1:8787>. KYUU audits at start and then every 15 minutes (`--interval`). With `--dashboard-interactive`, the page can add servers, and "Check again" starts an audit. Ctrl+C stops it. A scheduled audit that cannot collect a source logs `KYUU serve · source failed · <source> · <error>` and the service keeps running. The overview page names the source and the reason. `kyuu serve --once` exits `1` after such a cycle.
+
+Several servers in `~/.ssh/config`, or fail2ban on them? `./kyuu move`, or **Assets → Move in**, connects them with one command and can take over what fail2ban does there. The round button at the top right switches the console between clicking and typing. [How that works](docs/MOVE.md).
 
 When `kyuu init` adds a server or a trusted login key meanwhile, KYUU starts again with the new `kyuu.yaml` by itself. If it does not have the passphrase of the vault yet, it asks for it in its terminal. Other changes to `kyuu.yaml` wait for the next start.
 
@@ -829,6 +831,10 @@ kyuu init [--non-interactive] [--host <id=user@host:port>] [--ssh-key <path>] [-
           [--llm-api-key <key>] [--llm-provider <auto|anthropic|openai|gemini|deepseek|openai_compatible|vllm|ollama|claude-code|codex|antigravity|none>]
           [--external-view <none|shodan_internetdb|external_probe|both>] [--write-target-script <dir>]
 kyuu init --ssh-key-only [--ssh-key <path>] [--write-target-script <dir>]
+
+kyuu move [--json]
+kyuu move <server>... | --all | --undo <server>...
+kyuu move [--fail2ban <replace|both|return> [<server>...]] [--never-block <all|address,...>]
 
 kyuu audit [--only-new] [--notify] [--no-notify]
            [--export-jsonl <path>] [--export-sarif <path>] [--export-html <path>]
@@ -944,9 +950,10 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | [v0.4 Multi-Agent Defense & Cryptographic DFIR](docs/MULTI_AGENT_DFIR.md) | `kyuu defend`, L0→L1→L2 resolution, 6-agent blackboard, Ed25519 + STIX 2.1 evidence bags, self-hosted AI service forensics, and Forensic-Freeze-Before-Contain |
 | [Architecture Specification](docs/ARCHITECTURE.md) | Pipeline diagram, Finding lifecycle, Windows collection and write channel, redaction & prompt-injection boundary, 6-law Zero Trust engine, egress, ChatOps, Dashboard, MCP, and tarpit isolation |
 | [Plugin Developer Guide](docs/PLUGIN_GUIDE.md) | `<100 LoC` Go tutorials for `Collector`, `Notifier`, `Rule`, `RemediationTemplate`, and `TrapPlugin` |
-| [Fixes Tried on Real Systems](docs/FIXES.md) & [Fix Lab](docs/FIXLAB.md) | What became of each fix on Ubuntu, Debian, and Rocky Linux: audit, fix, audit again, restart, undo. One command runs it again |
+| [Fixes Tried on Real Systems](docs/FIXES.md) & [Fix Lab](docs/FIXLAB.md) | What became of each fix on Ubuntu, Debian, and Fedora: audit, fix, audit again, restart, undo. One command runs it again |
 | [Checks of Source Code](docs/CODE_CHECKS.md) | Gitleaks, Semgrep, and Trivy in containers without a network: versions, limits, what stays unchecked |
 | [Abuse Reports](docs/ABUSE_REPORTS.md) | `kyuu abuse`: who is reported, what the letters say, and how they leave |
+| [Moving in](docs/MOVE.md) | The servers in `~/.ssh/config` at once, what becomes of fail2ban, undo, and the console with the keyboard alone |
 | [Keeping KYUU in order](docs/UPKEEP.md) | New versions, known flaws, backups, upgrades, starting by itself, and what tells you when KYUU stops |
 | [What leaves your computer](docs/PRIVACY.md) & [Remove KYUU](docs/UNINSTALL.md) | What is sent, when, and to whom; taking KYUU off servers and computer |
 | [How a website is found](docs/SITES.md) | What keeps a website out of search results and AI answers, and how Claude Code or Codex changes its source code |

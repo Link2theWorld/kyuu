@@ -331,3 +331,11 @@ func targetsAtOnce() int {
 	}
 	return 2
 }
+
+// family is the package manager that the system shares with others: "apt" or "dnf".
+func (s System) family() string {
+	if s.file == "fedora.Dockerfile" {
+		return "dnf"
+	}
+	return strings.TrimSuffix(s.file, ".Dockerfile")
+}

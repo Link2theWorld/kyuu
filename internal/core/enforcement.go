@@ -546,6 +546,11 @@ type ServerCheck struct {
 	LoginsError string    `json:"logins_error,omitempty"`
 	// LoggedIn are the addresses with a login open at that time that is not known to have used a key.
 	LoggedIn []Owner `json:"logged_in,omitempty"`
+
+	// Fail2ban is "on" while the fail2ban of the server runs, "free" when KYUU may stop it, and "kyuu" while KYUU has. Fail2banError says why
+	// KYUU could not stop or start it.
+	Fail2ban      string `json:"fail2ban,omitempty"`
+	Fail2banError string `json:"fail2ban_error,omitempty"`
 }
 
 // EnforcementFilter selects enforcement records.

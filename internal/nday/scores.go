@@ -90,7 +90,9 @@ func (db *IntelDB) unscored(now time.Time, more []string, unfixed bool) []string
 			at, err := time.Parse(time.RFC3339, v.Published)
 			return err == nil && fresh(at, now) && tracker.MatchString(v.ID) && slices.ContainsFunc(v.Affected, func(a osvAffected) bool { return a.firstFix() == "" })
 		}
-		if slices.ContainsFunc(v.Affected, func(a osvAffected) bool { return kernelSource.MatchString(a.Package.Name) }) || unfixed && waits() {
+		// Fedora leaves the severity of some updates open.
+		unrated := strings.HasPrefix(v.ID, "FEDORA-") && !ratedByWord(v.Summary)
+		if slices.ContainsFunc(v.Affected, func(a osvAffected) bool { return kernelSource.MatchString(a.Package.Name) }) || unrated || unfixed && waits() {
 			for _, id := range holes {
 				ask(id)
 			}

@@ -12,6 +12,7 @@ import { createDecoys, quiet, seeing, seeingAll } from './decoys.js';
 import { watchDialog } from './dialog.js';
 import { digestCard } from './digest.js';
 import { createGuard, guardNote } from './guard.js';
+import { createLine, firstHabit, habitButton } from './habit.js';
 import { honeypotsName } from './honeypots.js';
 import { html, put, renew } from './html.js';
 import { icon, mark } from './icons.js';
@@ -20,10 +21,11 @@ import { QUESTION } from './keys.js';
 import { createLabels, renameButton } from './labels.js';
 import { askIgnore } from './ignore.js';
 import { morph, still, turnTheme, watchFocus, zoom } from './motion.js';
-import { api, auditButton, canAudit, command, copyNear, firstLang, firstLook, firstTheme, hideTrouble, inOrder, isNew, keepFocus, languages, menu as choices, menuButton, missed, missedTitle, nameList, onNews, openIntrusion, pick, placeTrouble, planOn, saved, showTips, showTrouble, story, themes, undo, unsure, whyMissed } from './page.js';
+import { api, auditButton, canAudit, command, copyNear, firstLang, firstLook, firstTheme, hideTrouble, inOrder, isNew, keepFocus, languages, loginTo, menu as choices, menuButton, missed, missedTitle, nameList, onNews, openIntrusion, pick, placeTrouble, planOn, saved, showTips, showTrouble, story, themes, undo, unsure, whyMissed } from './page.js';
 import { protectionPage, protectionTrail, ring } from './protection.js';
 import { addSite, createSearch, forgetSite } from './search.js';
 import { createSettings, settingsPage, settingsTrail, upkeepAsks, upkeepNews } from './settings.js';
+import { createMove, moveButton } from './move.js';
 import { addButton, createServers, removeButton, samplePill, toMine, toSample, toShell } from './servers.js';
 import { SITES, askPictures } from './sites.js';
 
@@ -42,6 +44,7 @@ const boot = document.body.dataset;
 const ui = {
   lang: firstLang(),
   theme: firstTheme(),
+  habit: firstHabit(), // click or type
   page: 'overview',
   path: [], // what of the page is open: a server and one group of things on it, for example
   urgency: 'all',
@@ -132,6 +135,7 @@ async function look() {
     servers.update(t, d);
     guard.update(t, d);
     decoys.update(t, d);
+    move.update(t, d);
     updateAbuse(t, d);
   }
 }
@@ -169,6 +173,21 @@ const guard = createGuard($('ask'), {
 });
 
 const decoys = createDecoys($('ask'), {
+  post: api,
+  send: async (path, body) => {
+    setHome(await api(path, body));
+    repaint();
+    return d;
+  },
+  words: (code) => reason(code),
+});
+
+const setHabit = (habit) => {
+  ui.habit = saved('kyuuHabit', habit);
+  repaint();
+};
+const move = createMove($('ask'), {
+  habit: setHabit, ui,
   post: api,
   send: async (path, body) => {
     setHome(await api(path, body));
@@ -408,7 +427,7 @@ function hero() {
   if (!d.servers.length && d.locked) return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('lock', 40, 2)}<h2>${t('locked')}</h2></div><p>${t('lockedSub')}</p></div></section>`;
   if (!d.servers.length) {
     return html`<section class="card hero safe c8"><div class="hero-line">${icon('assets', 40, 2)}<h2>${t('noServers')}</h2></div>${d.audit || d.setup ? html`<div class="ways">
-      <div><h3>${icon('assets', 22)}${t('connect')}</h3><p>${t('connectSub')}</p>${addButton(t, d, 'btn') || command(t, 'init', d.commands.init)}</div>
+      <div><h3>${icon('assets', 22)}${t('connect')}</h3><p>${t('connectSub')}</p><div class="acts-line">${addButton(t, d, 'btn') || command(t, 'init', d.commands.init)}${moveButton(t, d, 'btn quiet')}</div></div>
       <div><h3>${icon('flag', 22)}${t('levels')}</h3><p>${t('levelsSub')}</p><a class="btn quiet" href="/levels">${t('play')}</a></div></div>${toSample(t, d)}` : command(t, 'audit', d.commands.audit)}</section>`;
   }
   return html`<section class="card hero safe c8"><div><div class="hero-line">${icon('okRing', 40, 2)}<h2>${t(d.alerts.length ? 'heroCalm' : areas() < 6 || !seeingAll(d) || d.servers.some((s) => s.unread.length) ? 'noAlerts' : 'heroSafe')}</h2></div>${facts()}</div>
@@ -471,7 +490,7 @@ function gapLine(names) {
 /* ---------- Pages ---------- */
 // What the pages share. They are drawn from it, each in its own file.
 const kit = {
-  get t() { return t; }, get d() { return d; }, ui, urgencies: URGENCY, reason,
+  get t() { return t; }, get d() { return d; }, ui, urgencies: URGENCY, reason, pages: () => pages(),
   country, when, hourAt, dayAt, copy, alertById, service, num, countBy, rowsNow, weaknesses, head, more, handOff, withAI, noAlerts, gapLine,
   verdict, areasRead, many, hours, days, probeLegend, sources, route, decoy, blind, calm, serverState, sortedServers, missName,
   alertRow: (r) => alertRow(kit, r),
@@ -536,6 +555,7 @@ async function claim(fingerprint) {
   const left = row?.alerts.find((a) => alertById(a.id));
   if (left && ui.path[0] === open && !alertById(open)) history.replaceState(null, '', `#alerts/${left.id}`);
 }
+// It returns false when the person thought better of it.
 async function change(b, k) {
   if ('audit' in k) setHome(await api('audits', {}));
   else if ('owner' in k) {
@@ -546,7 +566,7 @@ async function change(b, k) {
     if (next) setHome(next);
   } else if (k.verb) {
     const sent = k.verb === 'rollback' ? await askUndo(t, $('ask')) : {};
-    if (!sent) return;
+    if (!sent) return false;
     await api(`enforcement/${encodeURIComponent(k.id)}/${k.verb}`, sent);
     await load();
   } else if (k.block) {
@@ -562,9 +582,10 @@ async function change(b, k) {
   else {
     // Watch only drops every block, in effect or waiting.
     const lost = d.blocking.active + d.blocking.waiting;
-    if (k.mode === 'observe' && lost && !(await ask($('ask'), t('askWatch', { n: lost }), [['yes', t('switchTo')], ['', t('cancel')]]))) return;
+    if (k.mode === 'observe' && lost && !(await ask($('ask'), t('askWatch', { n: lost }), [['yes', t('switchTo')], ['', t('cancel')]]))) return false;
     setHome(await api('settings/blocking', { value: k.mode }));
   }
+  return undefined;
 }
 
 /* ---------- Render ---------- */
@@ -590,7 +611,7 @@ function addControl() {
     if (d.setup) items.push({ attr: html`data-server=""`, label: t('server') });
     if (d.cf_setup) items.push({ attr: html`data-cloudflare=""`, label: 'Cloudflare' });
     if (d.takes_site) items.push(addSite(t));
-    return items.length ? menu('add', html`${icon('plus', 19)}<span>${t('add')}</span>`, t('add'), items) : '';
+    return html`${moveButton(t, d, 'round')}${items.length ? menu('add', html`${icon('plus', 19)}<span>${t('add')}</span>`, t('add'), items) : ''}`;
   }
   // Without a server the overview has a card for it, and the other pages have nothing to show.
   const empty = !d.servers.length && ['intrusions', 'alerts', 'protection'].includes(ui.page) && !trail().length;
@@ -609,8 +630,69 @@ function topBar() {
     ${samplePill(t, d)}${toMine(t, d, 'round')}
     ${addControl()}
     ${ui.page === 'overview' || (ui.page === 'alerts' && !names.length) ? auditButton(t, d, 'round') : ''}${ui.outcome ? html`<span class="pill" role="status">${icon('check', 15, 2.2)}${outcome()}</span>` : ''}
-    ${languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}${d.upkeep && ui.page === 'overview' ? html`<a class="round to-settings" href="#settings" aria-label="${t('settings')}">${icon('settings', 20)}</a>` : ''}`);
+    ${habitButton(t, ui)}${languages(t, ui.menu === 'lang')}${themes(t, ui.theme)}${d.upkeep && ui.page === 'overview' ? html`<a class="round to-settings" href="#settings" aria-label="${t('settings')}">${icon('settings', 20)}</a>` : ''}`);
+  line.draw(inTerminal());
 }
+// The command of a terminal that shows what the page does, or does what its button does, and how the page writes it.
+function inTerminal() {
+  const [open] = ui.path;
+  const kyuu = d.commands.audit.replace(/ audit$/, '');
+  const same = {
+    overview: 'audit',
+    alerts: open && alertById(open) ? `show ${open}` : 'show',
+    protection: { waiting: 'enforce list --pending', blocked: 'enforce list --active', owners: 'enforce owners', reports: 'abuse list' }[open] || 'enforce status',
+    assets: open ? '' : d.setup && 'move',
+  }[ui.page];
+  const ssh = ui.page === 'assets' && loginTo(d, open)?.ssh;
+  return same ? [`${kyuu} ${same}`, `kyuu ${same}`] : ssh && [ssh, ssh];
+}
+// What the command line can do. Each is what a button does.
+const LINE = {
+  go: (page) => { location.hash = page; return false; },
+  audit: () => change($('line'), { audit: '' }),
+  show: (id) => { location.hash = `${alertById(id) ? 'alerts' : 'assets'}/${encodeURIComponent(id)}`; return false; },
+  fix: async (id) => {
+    await chat.hand(id);
+    if (ui.page === 'chat') repaint();
+    location.hash = 'chat';
+    return false;
+  },
+  ssh: async (id) => {
+    const { ssh } = loginTo(d, id);
+    await navigator.clipboard.writeText(ssh);
+    return { copied: ssh };
+  },
+  approve: (id) => change($('line'), { verb: 'approve', id }),
+  deny: (id) => change($('line'), { verb: 'deny', id }),
+  rollback: (id) => change($('line'), { verb: 'rollback', id }),
+  owners: async (address) => setHome(await api('enforcement/owners', { address })),
+  mode: (mode) => change($('line'), { mode }),
+  move: () => { move.open(t, d, ''); return false; },
+  add: () => { servers.open(t, d, ''); return false; },
+  ask: async (text) => {
+    const draft = chat.draft;
+    chat.draft = text;
+    try {
+      await chat.send();
+    } finally {
+      chat.draft = draft;
+    }
+    if (ui.page === 'chat') drawSent();
+    location.hash = 'chat';
+    return false;
+  },
+  click: () => { setHabit('click'); return false; },
+};
+const line = createLine($('line'), kit, async (word, what) => {
+  let said;
+  try {
+    said = await LINE[word](what);
+  } catch (e) {
+    throw Object.assign(e, { words: reason(e.code, d.actions.find((a) => a.id === what)) });
+  }
+  if (said !== false) repaint();
+  return said;
+});
 const parts = (address) => address.split('/').map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
 let onShow; // the address that was drawn last
 function render() {
@@ -743,6 +825,7 @@ document.addEventListener('click', async (e) => {
     location.hash = `intrusions/${k.see}`;
     return;
   }
+  else if (k.habit) ui.habit = saved('kyuuHabit', k.habit);
   else if (k.lang) ui.lang = saved('kyuuLang', k.lang);
   else if ('themeToggle' in k) {
     turnTheme();
@@ -769,6 +852,16 @@ document.addEventListener('click', async (e) => {
   } else if ('decoys' in k) {
     if (wasOpen) repaint();
     decoys.open(t, d, k.decoys, k.act);
+    return;
+  } else if ('move' in k) {
+    if (wasOpen) repaint();
+    if (k.act === 'back') {
+      b.disabled = true;
+      if (await act(b, async () => setHome(await api('servers/fail2ban', { ids: [k.move], do: 'return', lang: t.lang.id })))) repaint();
+      else b.disabled = false;
+      return;
+    }
+    move.open(t, d, k.move, k.act);
     return;
   } else if (k.label) {
     if (wasOpen) repaint(from);

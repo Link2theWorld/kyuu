@@ -60,6 +60,9 @@ const (
 	EnforceInspect  EnforceOp = "inspect"
 	EnforceLogins   EnforceOp = "logins" // a list, with the SSH logins on the host
 	EnforceOff      EnforceOp = "off"
+	// Stop the fail2ban of the host in favor of KYUU, and start it again.
+	EnforceFail2banOff EnforceOp = "fail2ban_off"
+	EnforceFail2banOn  EnforceOp = "fail2ban_on"
 )
 
 // Chains owned by kyuu-enforce.
@@ -126,7 +129,7 @@ func (r EnforceRequest) Validate() error {
 		return invalidf("unsupported firewall backend %q", r.Backend)
 	}
 	switch r.Op {
-	case EnforceList, EnforceInspect, EnforceOff:
+	case EnforceList, EnforceInspect, EnforceOff, EnforceFail2banOff, EnforceFail2banOn:
 		return nil
 	case EnforceLogins:
 		if r.Since < time.Second || r.Since > ownerFor {
@@ -428,6 +431,8 @@ type EnforceReceipt struct {
 	// Sources are the lists that the host blocks, by action. An action that blocks no address now is not among them.
 	Sources map[string]HostSources `json:"sources,omitempty"`
 	Skipped []SkippedSource        `json:"skipped,omitempty"`
+	// Fail2ban is Fail2banRuns, Fail2banStopped, or empty.
+	Fail2ban string `json:"fail2ban,omitempty"`
 	// Left are the rules that an undo or an off could not remove: backend, place, number of rules.
 	Left   []string    `json:"left,omitempty"`
 	Logins []HostLogin `json:"-"`
@@ -543,6 +548,8 @@ func ParseEnforceReceipt(raw string) (EnforceReceipt, error) {
 				n, _ := strconv.Atoi(f[1])
 				rc.Sources[f[0]] = HostSources{N: n, Digest: f[2]}
 			}
+		case "fail2ban":
+			rc.Fail2ban = val
 		case "left":
 			rc.Left = append(rc.Left, val)
 		case "open_logins":
@@ -596,6 +603,8 @@ var enforceErrors = map[string]string{
 	"iptables_failed":     "iptables refused the rules",
 	"not_in_effect":       "the firewall accepted the rules but does not hold them",
 	"rules_left":          "rules are left in the firewall",
+	"not_allowed":         "the owner of the server did not let KYUU stop fail2ban",
+	"fail2ban_failed":     "systemctl did not change fail2ban",
 	"ssh_port":            "the port carries SSH",
 	"ssh_client":          "KYUU itself connects from there",
 	"ssh_client_unparsed": "the address of the SSH session is unknown",

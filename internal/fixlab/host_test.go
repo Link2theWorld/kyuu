@@ -438,7 +438,7 @@ func (h *host) terminal() *terminal {
 			program = []string{"sshpass", "-p", adminPassword, "ssh", "-tt", "-o", "PubkeyAuthentication=no",
 				"-o", "UserKnownHostsFile=/lab/" + h.work + "/known_hosts", h.user + "@" + h.login}
 		}
-		// A window has a size. Without one, and in a terminal as plain as this, bash of Rocky Linux 9 crashes at some commands.
+		// A window has a size. Without one, and in a terminal as plain as this, some versions of bash crash at some commands.
 		h.term = h.newTerminal("script", "-q", "-c", "stty rows 24 cols 80; exec '"+strings.Join(program, "' '")+"'", "/dev/null")
 		h.t.Cleanup(h.hangUp)
 	}
@@ -500,11 +500,11 @@ func (h *host) hangUp() {
 
 // questions are what programs ask the administrator for, with the answers.
 var questions = map[*regexp.Regexp]string{
-	regexp.MustCompile(`password for ` + adminUser + `:|'s password:`):      adminPassword,
-	regexp.MustCompile(`\[sudo: authenticate\] Password:`):                  adminPassword, // Ubuntu 26.04
-	regexp.MustCompile(`continue connecting \(yes/no`):                      "yes",
-	regexp.MustCompile(`Enter passphrase .*:|Enter same passphrase again:`): "",
-	regexp.MustCompile(`[Vv]ault passphrase: |The same passphrase again: `): vaultPassphrase,
+	regexp.MustCompile(`password for ` + adminUser + `:|'s password:`):                                 adminPassword,
+	regexp.MustCompile(`\[sudo: authenticate\] Password:`):                                             adminPassword, // Ubuntu 26.04
+	regexp.MustCompile(`continue connecting \(yes/no`):                                                 "yes",
+	regexp.MustCompile(`Enter passphrase .*:|Enter same passphrase again:`):                            "",
+	regexp.MustCompile(`[Vv]ault passphrase(, \d+ characters or more)?: |The same passphrase again: `): vaultPassphrase,
 }
 
 // wait reads the output from the given position up to the next prompt, and answers the questions of the programs.

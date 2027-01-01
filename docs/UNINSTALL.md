@@ -8,7 +8,13 @@ First the servers, then the computer: the servers need what is on the computer.
 On its page under **Assets**, press **Remove**. KYUU then shows a command that takes everything of KYUU off the server.
 在 **资产** 里点开这台服务器，点 **移除**，KYUU 会给出一条命令，把服务器上 KYUU 的东西清掉。
 
-Without the page · 不用页面:
+Without the page, for a server that you can log in to from this computer · 不用页面，这台电脑能直接登录的服务器:
+
+```sh
+./kyuu move --undo web-1
+```
+
+By hand · 自己动手:
 
 ```sh
 ./kyuu enforce off        # ends all blocks · 撤掉全部拦截

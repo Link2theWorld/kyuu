@@ -27,6 +27,15 @@ type ServerDesk interface {
 	// TestDecoy tries a made-up name at the server that the decoy points to, and sees whether KYUU notices. It fails with
 	// CodeTriedLately soon after another try there: a server may shut out an address whose logins fail.
 	TestDecoy(ctx context.Context, id string) (DecoyTest, error)
+	// FindServers lists the servers in the SSH settings of the person.
+	FindServers(ctx context.Context) (FoundServers, error)
+	// BringServers prepares several servers. It works like ConnectServer, with one command for all: ServerSetup.Bring.
+	BringServers(ctx context.Context, req BringRequest) error
+	// SettleFail2ban does what the person decided about the fail2ban of their servers, and about the addresses that it never
+	// blocks. Where that needs rights that KYUU does not have, the person runs the command of ServerSetup.Bring.
+	SettleFail2ban(ctx context.Context, req Fail2banRequest) error
+	// UndoBring forgets servers, and addresses that came with them, and prepares the command that takes KYUU off all of them.
+	UndoBring(ctx context.Context, req UndoRequest) error
 }
 
 // ServerRequest is the form of the page.
@@ -84,6 +93,92 @@ type DecoyTest struct {
 	Why     string `json:"why"`     // empty when KYUU saw it
 }
 
+// FoundServer is a server in the SSH settings of the person. Name is the word behind ssh that leads there.
+type FoundServer struct {
+	Name    string `json:"name"`
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	Login   string `json:"login"`
+	KeyFile string `json:"-"`
+	// No says why KYUU cannot connect it: "connected" already, "jump" for one that is reached through another computer, or
+	// "address".
+	No string `json:"no"`
+}
+
+// FoundServers is what FindServers found. File is where, as the person writes it.
+type FoundServers struct {
+	File    string        `json:"file"`
+	Servers []FoundServer `json:"servers"`
+}
+
+// BringRequest names the servers to connect: some of FoundServers, and others with a line for each, as in root@203.0.113.10:22.
+type BringRequest struct {
+	Names      []string `json:"names"`
+	Lines      string   `json:"lines"`
+	Passphrase string   `json:"passphrase"` // see ServerSetup.Passphrase
+	Lang       string   `json:"lang"`
+}
+
+// What becomes of a fail2ban.
+const (
+	Fail2banReplace = "replace" // KYUU blocks in its place
+	Fail2banBoth    = "both"    // KYUU blocks too
+	Fail2banReturn  = "return"  // the one that KYUU stopped starts again
+)
+
+// Fail2banRequest is a decision about servers with fail2ban. Without a Do they stay as they are.
+type Fail2banRequest struct {
+	IDs        []string `json:"ids"`
+	Do         string   `json:"do"`
+	Never      []string `json:"never"` // addresses that KYUU is never to block by itself
+	Passphrase string   `json:"passphrase"`
+	Lang       string   `json:"lang"`
+}
+
+// UndoRequest names the servers that KYUU is to forget, and the addresses that it may block again.
+type UndoRequest struct {
+	IDs   []string `json:"ids"`
+	Never []string `json:"never"`
+	Lang  string   `json:"lang"`
+}
+
+// Fail2banServer is a server whose fail2ban blocks addresses, or did before KYUU.
+type Fail2banServer struct {
+	ID string `json:"id"`
+	// State is "on", "free" when KYUU may stop it, or "kyuu" while KYUU blocks in its place.
+	State  string `json:"state"`
+	Blocks bool   `json:"blocks"` // KYUU can block there too
+	Waits  bool   `json:"waits"`  // KYUU takes its place as soon as it can block
+	Failed bool   `json:"failed"` // and could not stop or start it
+}
+
+// NeverBlocked is an address that the fail2ban of some servers never blocks, and that KYUU does not know yet.
+type NeverBlocked struct {
+	Address string   `json:"address"`
+	Servers []string `json:"servers"`
+	No      string   `json:"no"` // why KYUU cannot take it over: "name" for the name of a computer, or "wide"
+}
+
+// PendingBring waits for a command for several servers: one that connects them, one that lets KYUU block there, or one that
+// takes KYUU off them. It stays for a while after its end.
+type PendingBring struct {
+	Do       string      `json:"do"` // "connect", "block" or "remove"
+	Command  string      `json:"command"`
+	Script   string      `json:"script"`
+	Finished bool        `json:"finished"`
+	Servers  []BringStep `json:"servers"`
+}
+
+// BringStep is how far the command is with one server. Step and Why are those of DecoyStep.
+type BringStep struct {
+	ID      string `json:"id"` // for a new server the name that it gets
+	Address string `json:"address"`
+	Login   string `json:"login"`
+	Step    string `json:"step"`
+	Why     string `json:"why"`
+	Known   bool   `json:"known"` // kyuu.yaml has it
+}
+
 // ServerSetup is what the page says about the server that is being connected, and about decoys.
 type ServerSetup struct {
 	Passphrase string            `json:"passphrase"` // what the form asks for: "new" for a new vault, "old" for a locked one, or ""
@@ -92,6 +187,9 @@ type ServerSetup struct {
 	Ways       []DecoyWay        `json:"ways"`
 	Here       []string          `json:"here,omitempty"` // the servers that are the computer that runs KYUU
 	Decoys     *PendingDecoys    `json:"decoys"`         // null without a command for decoys
+	Bring      *PendingBring     `json:"bring"`          // null without a command for several servers
+	Fail2ban   []Fail2banServer  `json:"fail2ban"`
+	Never      []NeverBlocked    `json:"never"`
 }
 
 // DecoyWay is how KYUU thinks that the person logs in to a server, for a decoy there.
@@ -145,7 +243,9 @@ type ConnectedServer struct {
 
 // handleAPIServers connects a server, POST /api/v1/servers, lets KYUU block there, POST /api/v1/servers/blocking, changes
 // its address, POST /api/v1/servers/move, or removes it, POST /api/v1/servers/remove. It also places and removes decoys,
-// POST /api/v1/servers/decoys, and tries one, POST /api/v1/servers/decoys/test.
+// POST /api/v1/servers/decoys, and tries one, POST /api/v1/servers/decoys/test. For who moves in with many servers it lists
+// those that the person has, POST /api/v1/servers/found, connects several, POST /api/v1/servers/bring, and settles what
+// becomes of fail2ban, POST /api/v1/servers/fail2ban. POST /api/v1/servers/undo takes that back.
 func (s *Server) handleAPIServers(w http.ResponseWriter, r *http.Request) {
 	if !s.allowMutation(w, r) {
 		return
@@ -218,6 +318,45 @@ func (s *Server) handleAPIServers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = s.cfg.Servers.PlaceDecoys(r.Context(), req)
+	case "/found":
+		var found FoundServers
+		if found, err = s.cfg.Servers.FindServers(r.Context()); err == nil {
+			s.writeJSON(w, http.StatusOK, found)
+			return
+		}
+	case "/bring":
+		var req BringRequest
+		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.recordConsoleLedger("dashboard.server.bring", strings.Join(req.Names, ", "), actor, nil); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		err = s.cfg.Servers.BringServers(r.Context(), req)
+	case "/undo":
+		var req UndoRequest
+		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.recordConsoleLedger("dashboard.server.undo", strings.Join(req.IDs, ", "), actor, nil); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		err = s.cfg.Servers.UndoBring(r.Context(), req)
+	case "/fail2ban":
+		var req Fail2banRequest
+		if err := decodeOptionalJSONBody(w, r, &req); err != nil {
+			s.writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.recordConsoleLedger("dashboard.server.fail2ban", strings.Join(req.IDs, ", "), actor, map[string]string{"do": req.Do}); err != nil {
+			s.writeJSONError(w, http.StatusInternalServerError, "Audit ledger write failed")
+			return
+		}
+		err = s.cfg.Servers.SettleFail2ban(r.Context(), req)
 	case "/decoys/test":
 		var req struct {
 			ID string `json:"id"`

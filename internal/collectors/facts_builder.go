@@ -28,6 +28,7 @@ const (
 	FactHostSSHD         = "host.sshd"
 	FactHostNetwork      = "host.network"
 	FactHostServices     = "host.services"
+	FactHostFail2ban     = "host.fail2ban" // what it watches, and the addresses that it never blocks
 )
 
 func stampFact(f core.Fact, collectedAt time.Time) core.Fact {
@@ -430,6 +431,9 @@ func buildLiveFacts(collector, targetID string, live *liveSections, meta *core.F
 			data["sudoers_dir"] = true
 		}
 		out = append(out, stamp(FactHostServices, data))
+	}
+	if len(live.Jails) > 0 {
+		out = append(out, stamp(FactHostFail2ban, map[string]any{"jails": live.Jails, "ignore": live.Ignored}))
 	}
 	out = append(out, live.webServerFacts(collector, targetID, collectedAt)...)
 	out = append(out, live.shopFacts(collector, targetID, collectedAt)...)

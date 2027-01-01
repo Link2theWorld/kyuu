@@ -220,7 +220,11 @@ func (d *serverDesk) writeDecoys(ctx context.Context, p *pendingDecoys, cfg *cor
 			return err
 		}
 	}
-	all := decoysScript(p, say)
+	var names []string
+	for _, s := range p.Servers {
+		names = append(names, s.ID)
+	}
+	all := batchScript(p.dir, names, say[3], say[4], say[5])
 	p.Script = all + "\n" + first
 	if err := os.WriteFile(filepath.Join(home, decoysScriptName), []byte(all), 0o700); err != nil {
 		return err
@@ -337,11 +341,12 @@ func decoyScript(p *pendingDecoys, i int, login *pendingServer, key sshKey, asse
 	return c.text(assets)
 }
 
-// decoysScript returns the script that the person runs.
-func decoysScript(p *pendingDecoys, say [7]string) string {
-	var names []string
-	for _, s := range p.Servers {
-		names = append(names, "'"+strings.ReplaceAll(s.ID, "'", `'\''`)+"'")
+// batchScript returns the script that runs those of several servers: 1.sh in dir for the first name, and so on. good, bad
+// and back are what it says at its end.
+func batchScript(dir string, names []string, good, bad, back string) string {
+	names = slices.Clone(names)
+	for i, name := range names {
+		names[i] = "'" + strings.ReplaceAll(name, "'", `'\''`) + "'"
 	}
 	return fmt.Sprintf(`#!/bin/sh
 # Made by KYUU. Does one server after the other. One that fails does not keep the others from their turn.
@@ -369,7 +374,7 @@ printf %[3]s "$good"
 [ -z "$bad" ] || printf %[4]s "${bad# }"
 printf '%%s\n' %[5]s
 [ -z "$bad" ]
-`, shellArg(p.dir), strings.Join(names, " "), shellArg(say[3]+`\n`), shellArg(say[4]+`\n`), shellArg(say[5]))
+`, shellArg(dir), strings.Join(names, " "), shellArg(good+`\n`), shellArg(bad+`\n`), shellArg(back))
 }
 
 // decoyFailure says why the script for one server failed, like connectFailure.

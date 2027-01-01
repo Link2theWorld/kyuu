@@ -189,7 +189,9 @@ login = struct.Struct('<i32s256s' if platform.machine() == 'x86_64' else '<q32s2
 with open('/var/log/lastlog', 'r+b' if os.path.exists('/var/log/lastlog') else 'w+b') as f:
     f.seek(int(sys.argv[1]) * login.size)
     f.write(login.pack(int(sys.argv[2]), b'pts/0', b'192.0.2.50'))
-EOF`, user, time.Now().Add(-ago).Unix()))
+EOF
+	# Fedora keeps them in a database, which takes over what such a file holds.
+	if ! command -v lastlog >/dev/null && command -v lastlog2 >/dev/null; then lastlog2 --import /var/log/lastlog; rm /var/log/lastlog; fi`, user, time.Now().Add(-ago).Unix()))
 }
 
 // sshd puts a line in front of the settings of sshd, where it counts more than the others.

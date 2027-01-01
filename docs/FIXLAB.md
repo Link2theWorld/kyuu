@@ -37,7 +37,7 @@ A plan without commands has to give the reason that the setup expects. Once a pe
 
 ## Blocks
 
-`TestEnforce/<case>/<system>` lets KYUU change the firewall of such a server. The owner has set up the firewall that comes with the distribution: ufw on Ubuntu, `nftables.conf` on Debian, firewalld on the Red Hat family. `kyuu-target-init.sh --enforce` has added the write identity, and a second server in `kyuu.yaml` never answers.
+`TestEnforce/<case>/<system>` lets KYUU change the firewall of such a server. The owner has set up the firewall that comes with the distribution: ufw on Ubuntu, `nftables.conf` on Debian, firewalld on Fedora. `kyuu-target-init.sh --enforce` has added the write identity, and a second server in `kyuu.yaml` never answers.
 
 | Case | What happens |
 | --- | --- |
@@ -51,6 +51,7 @@ A plan without commands has to give the reason that the setup expects. Once a pe
 | `ipv6` | An attacker comes over IPv6. KYUU blocks the /64, so another address of it is shut out too, and lets it in again. The administrator over IPv6 stays logged in and can log in anew |
 | `botnet` | KYUU blocks the sources of one attack as a list, over IPv4 and IPv6, on the server and on the ports of containers |
 | `stop` | `kyuu enforce off` leaves nothing and names the server that does not answer. Nothing comes back |
+| `fail2ban` | The server has the fail2ban of its distribution. KYUU cannot stop it before the owner allows that. Then it stops once KYUU can block, and the emergency stop and the owner each bring it back with the addresses that it blocked |
 
 After each case the rules of the owner are the ones from before, and the administrator can log in.
 

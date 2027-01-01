@@ -40,6 +40,8 @@ DRY_RUN=0
 ENFORCE=0
 ENFORCE_PUBKEY="${KYUU_ENFORCE_PUBKEY:-}"
 ENFORCE_SRC=""
+BANNER="/etc/kyuu/fail2ban" # as in kyuu-enforce.sh
+REPLACE_BANNER=0
 DECOY_LIST="/etc/kyuu/decoy-logs"
 DECOY_LOGS=""
 WITH_FILES=0
@@ -62,6 +64,8 @@ Options:
   --enforce               Install the kyuu-enforce write channel (separate user, key and sudoers entry)
   --enforce-pubkey KEY    SSH public key of the write identity (or set KYUU_ENFORCE_PUBKEY)
   --enforce-src PATH      Path to kyuu-enforce.sh (defaults to sibling script)
+  --replace-fail2ban      With --enforce: KYUU may stop fail2ban once it can block here, and start it again. Nothing stops
+                          before that. Taking KYUU off this host starts it again too
   --dry-run               Print planned actions without modifying the host
   -h, --help              Show this help text
 EOF
@@ -123,6 +127,10 @@ while [ "$#" -gt 0 ]; do
             ENFORCE_SRC="$2"
             shift 2
             ;;
+        --replace-fail2ban)
+            REPLACE_BANNER=1
+            shift
+            ;;
         --dry-run)
             DRY_RUN=1
             shift
@@ -162,6 +170,10 @@ check_pubkey() {
 }
 check_pubkey --pubkey "$PUBKEY"
 
+if [ "$REPLACE_BANNER" -eq 1 ] && [ "$ENFORCE" -eq 0 ]; then
+    echo "error: --replace-fail2ban requires --enforce" >&2
+    exit 2
+fi
 if [ "$ENFORCE" -eq 1 ]; then
     if [ -z "$ENFORCE_PUBKEY" ]; then
         echo "error: --enforce requires --enforce-pubkey (or KYUU_ENFORCE_PUBKEY)" >&2
@@ -300,6 +312,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
         command -v flock >/dev/null 2>&1 || echo "[dry-run] Install the package util-linux"
         has_firewall || echo "[dry-run] Install the package nftables"
         echo "[dry-run] Validate and install ${ENFORCE_SUDOERS_DEST} (0440): ${ENFORCE_DEST} as root, no arguments"
+        [ "$REPLACE_BANNER" -eq 0 ] || echo "[dry-run] Write ${BANNER}: KYUU may stop fail2ban, and start it again"
     fi
     exit 0
 fi
@@ -479,6 +492,11 @@ Defaults:${ENFORCE_USER} env_keep += "SSH_CLIENT"
 ${ENFORCE_USER} ALL=(root) NOPASSWD: ${ENFORCE_DEST} ""
 EOF
     install_sudoers "$TMP_ESUDO" "$ENFORCE_SUDOERS_DEST"
+    if [ "$REPLACE_BANNER" -eq 1 ] && ! grep -q '^stopped' "$BANNER" 2>/dev/null; then
+        install -d -o root -g root -m 0755 "${BANNER%/*}"
+        rm -f "$BANNER"
+        (umask 022; echo may-stop > "$BANNER")
+    fi
     echo "KYUU write channel installed for user '${ENFORCE_USER}'."
 fi
 

@@ -42,9 +42,7 @@ var Systems = []System{
 	{"ubuntu-26.04", "Ubuntu 26.04", "ubuntu:26.04", "apt.Dockerfile"},
 	{"debian-12", "Debian 12", "debian:12", "apt.Dockerfile"},
 	{"debian-13", "Debian 13", "debian:13", "apt.Dockerfile"},
-	{"rocky-8", "Rocky Linux 8", "rockylinux/rockylinux:8", "dnf.Dockerfile"},
-	{"rocky-9", "Rocky Linux 9", "rockylinux/rockylinux:9", "dnf.Dockerfile"},
-	{"rocky-10", "Rocky Linux 10", "rockylinux/rockylinux:10", "dnf.Dockerfile"},
+	{"fedora-45", "Fedora 45", "fedora:45", "fedora.Dockerfile"},
 }
 
 // Status is the outcome of a run.

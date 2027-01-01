@@ -170,7 +170,7 @@ var notes = map[string]string{
 	"sshd_first":           "OpenSSH is updated first. The update can bring a newer OpenSSL, and the old sshd does not start with it.",
 	"sshd_broken":          "The settings of sshd have an error: {error}. Once sshd restarts, nobody can log in. Correct the error, then run kyuu audit again.",
 	"held_apt":             "This server holds {packages} back from updates. Release them, then run kyuu audit again: {command}",
-	"held_dnf":             "This server holds {packages} back from updates. Delete the entry in /etc/dnf/plugins/versionlock.list, or under excludepkgs in /etc/dnf/dnf.conf, then run kyuu audit again.",
+	"held_dnf":             "This server holds {packages} back from updates. Delete the entry in /etc/dnf/plugins/versionlock.list or /etc/dnf/versionlock.toml, or under excludepkgs in /etc/dnf/dnf.conf, then run kyuu audit again.",
 	"not_offered":          "{package} is fixed in {fixed}. The package sources of this server have {offered} at most. Add the source of the security updates in /etc/apt, or move to a release that still gets updates, then run kyuu audit again.",
 	"kernel_waits":         "The fixed kernel {version} is installed. The server uses it after a restart.",
 	"no_fix_yet":           "There is no fixed version of {package} yet. When it is out, kyuu audit shows how to get it.",

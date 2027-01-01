@@ -32,9 +32,7 @@ jobs:
           - ubuntu-26.04
           - debian-12
           - debian-13
-          - rocky-8
-          - rocky-9
-          - rocky-10
+          - fedora-45
         fix:
           - ZT-02/close-port
           - ZT-02/close-route

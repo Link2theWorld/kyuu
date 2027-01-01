@@ -29,6 +29,7 @@ var shellTemplate = template.Must(template.New("shell").Parse(`<!DOCTYPE html>
     <aside class="side" id="side"></aside>
     <div class="main">
       <header class="top" id="top"></header>
+      <div class="line" id="line" hidden></div>
       <main id="page" tabindex="-1"><noscript>KYUU needs JavaScript.</noscript></main>
     </div>
   </div>

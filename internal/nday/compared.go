@@ -52,7 +52,7 @@ func (db *IntelDB) NotCompared(facts []core.Fact, now time.Time) []core.Fact {
 		for _, system := range slices.Sorted(maps.Keys(systems[host])) {
 			name := cmp.Or(strings.Replace(system, ":", " ", 1), "the programs of this host")
 			has, asked := db.systems[system]
-			if osvEcosystems(system) == nil || asked && !has {
+			if !hasAdvisories(system) || asked && !has {
 				unknown = append(unknown, name)
 				continue
 			}
@@ -115,6 +115,8 @@ func updatesEnded(system string, now time.Time) string {
 		}
 	case "Debian":
 		last, _ = time.Parse("2006-01", map[string]string{"10": "2024-06", "11": "2026-08", "12": "2028-06", "13": "2030-06"}[version])
+	case "Fedora":
+		last, _ = time.Parse("2006-01", map[string]string{"41": "2025-12", "42": "2026-05", "43": "2026-12", "44": "2027-06", "45": "2027-12", "46": "2028-05"}[version])
 	case "Rocky Linux", "AlmaLinux", "Red Hat":
 		last, _ = time.Parse("2006-01", map[string]string{"8": "2029-05", "9": "2032-05", "10": "2035-05"}[version])
 	}
