@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>KYUU — Self-Hosted CTEM, Self-Hosted AI Security &amp; Agentic Defense</title>
-  <meta name="description" content="Open-source, self-hosted CTEM in one Go binary (<150 MB RAM). Agentless audits for Linux, Windows, Docker, K8s &amp; self-hosted AI (Ollama, Open WebUI, LiteLLM), canary traps, AI tarpit, and reversible direct blocking against scanners and agentic attacks (ARTEX) with no hack-back.">
+  <meta name="description" content="Open-source, self-hosted CTEM in one Go binary (~50 MB RAM at rest). Agentless audits for Linux, Windows, Docker, K8s &amp; self-hosted AI (Ollama, Open WebUI, LiteLLM), canary traps, AI tarpit, and reversible direct blocking against scanners and agentic attacks (ARTEX) with no hack-back.">
   <meta name="keywords" content="CTEM, continuous threat exposure management, self-hosted CTEM, self-hosted AI security, Ollama security, Open WebUI security, LiteLLM security, MCP Inspector security, defend against ARTEX, agentic offensive framework defense, AI tarpit, canary traps, lightweight Wazuh alternative, agentless Linux security audit, Windows Active Directory audit, reachable CVE, CISA KEV, EPSS, DFIR, zero trust, mcp server, golang security">
   <link rel="canonical" href="https://link2theworld.github.io/kyuu/">
   <link rel="icon" type="image/png" href="assets/kyuu-mark.png">
@@ -20,7 +20,7 @@
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="KYUU — Self-Hosted CTEM &amp; Defense Against Agentic Attacks (ARTEX)">
-  <meta name="twitter:description" content="Single Go binary (<150 MB RAM): audit Linux, Windows, Docker, K8s &amp; Ollama/Open WebUI/LiteLLM, block decoys &amp; exposed AI ports, trap agentic scanners in an AI tarpit. Apache-2.0, zero hack-back.">
+  <meta name="twitter:description" content="Single Go binary (~50 MB RAM at rest): audit Linux, Windows, Docker, K8s &amp; Ollama/Open WebUI/LiteLLM, block decoys &amp; exposed AI ports, trap agentic scanners in an AI tarpit. Apache-2.0, zero hack-back.">
   <meta name="twitter:image" content="https://link2theworld.github.io/kyuu/assets/kyuu-social.png?v=2">
 
   <!-- Structured Data: SoftwareApplication + FAQPage -->
@@ -35,7 +35,7 @@
         "applicationCategory": "SecurityApplication",
         "applicationSubCategory": "Continuous Threat Exposure Management (CTEM)",
         "operatingSystem": "Linux, macOS, Windows (audit target), Docker",
-        "softwareVersion": "0.14.0",
+        "softwareVersion": "0.15.0",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "url": "https://link2theworld.github.io/kyuu/",
         "codeRepository": "https://github.com/Link2theWorld/kyuu",
@@ -46,7 +46,7 @@
           "price": "0",
           "priceCurrency": "USD"
         },
-        "description": "Open-source, self-hosted continuous threat exposure management (CTEM) in a single Go binary with embedded SQLite (<150 MB RAM). Agentless read-only audits of Linux, Windows, VPS, Docker, Kubernetes, cloud accounts, and self-hosted AI stacks (Ollama, Open WebUI, LiteLLM, vLLM, MCP Inspector), with canary traps, an isolated AI tarpit, reversible direct blocking, and Ed25519 DFIR evidence bags."
+        "description": "Open-source, self-hosted continuous threat exposure management (CTEM) in a single Go binary with embedded SQLite (~50 MB RAM at rest). Agentless read-only audits of Linux, Windows, VPS, Docker, Kubernetes, cloud accounts, and self-hosted AI stacks (Ollama, Open WebUI, LiteLLM, vLLM, MCP Inspector), with canary traps, an isolated AI tarpit, reversible direct blocking, and Ed25519 DFIR evidence bags."
       },
       {
         "@type": "FAQPage",
@@ -80,7 +80,7 @@
             "name": "How does KYUU compare to Wazuh or ELK SIEM?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "KYUU ships as a single static Go binary with embedded SQLite using under 150 MB RAM and requires no Elasticsearch, Kafka, or persistent host agents. It focuses on high-asymmetry CTEM and active defense for solo operators, homelabs, and lean engineering teams."
+              "text": "KYUU ships as a single static Go binary with embedded SQLite that uses about 50 MB of RAM at rest, and requires no Elasticsearch, Kafka, or persistent host agents. It focuses on high-asymmetry CTEM and active defense for solo operators, homelabs, and lean engineering teams."
             }
           },
           {
@@ -130,9 +130,9 @@
     <main id="top">
       <div class="hero">
         <h1>Self-hosted CTEM and active defense in one binary</h1>
-        <p class="lead">Find, rank and close the exposures attackers can actually reach on Linux and Windows servers, Docker, Kubernetes, cloud accounts and self-hosted AI. Built against automated scanners and agentic offensive frameworks such as <strong>ARTEX</strong>. One Go binary, under 150 MB of RAM, read-only by default, no hack-back.</p>
+        <p class="lead">Find, rank and close the exposures attackers can actually reach on Linux and Windows servers, Docker, Kubernetes, cloud accounts and self-hosted AI. Built against automated scanners and agentic offensive frameworks such as <strong>ARTEX</strong>. One Go binary, about 50 MB of RAM at rest, read-only by default, no hack-back.</p>
         <div class="acts">
-          <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.14.0</a>
+          <a class="btn" href="https://github.com/Link2theWorld/kyuu/releases/latest">Download v0.15.0</a>
           <a class="btn quiet" href="#quickstart">Quick start</a>
           <a class="btn quiet" href="https://github.com/Link2theWorld/kyuu/blob/main/README.zh-CN.md" lang="zh-CN">简体中文文档</a>
         </div>
@@ -155,24 +155,28 @@
         <h2>New since v0.8</h2>
         <dl class="card pairs">
           <div>
-            <dt>Block first, then ask</dt>
-            <dd>KYUU can block a sure attacker for 15 minutes while it waits for your answer, or send it to a decoy site. Both are off until you choose. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.14.0/docs/AGENTIC_DEFENSE.md#block-first-then-ask">What that costs your visitors</a>.</dd>
+            <dt>Decoys from the page</dt>
+            <dd>Choose Linux servers and run one command. Each gets a file with a fake login for another one. KYUU alerts you when somebody tries it. One answer blocks the address on both, where KYUU can block. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/README.md#place-decoys-on-the-page">How it works</a>.</dd>
           </div>
           <div>
-            <dt>Known flaws, as often as every hour</dt>
-            <dd>One pace for the software that strangers reach, one for the rest. A flaw in the kernel is rated by what is open on that server. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.14.0/docs/UPKEEP.md">You choose the pace</a>.</dd>
+            <dt>A daily summary</dt>
+            <dd>In the morning, in the evening, or both. Read it on the page or have it sent to you. It is off until you choose. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/UPKEEP.md#daily-summary--每日小结">What it tells you</a>.</dd>
+          </div>
+          <div>
+            <dt>How a website is found</dt>
+            <dd>KYUU lists what keeps a site out of search results and AI answers. Claude Code or Codex can fix it in a copy of the code. Nothing reaches your folder until you choose it. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/SITES.md">What leaves your computer</a>.</dd>
+          </div>
+          <div>
+            <dt>Block first, then ask</dt>
+            <dd>KYUU can block a sure attacker for 15 minutes while it waits for your answer, or send it to a decoy site. Both are off until you choose. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/AGENTIC_DEFENSE.md#block-first-then-ask">What that costs your visitors</a>.</dd>
           </div>
           <div>
             <dt>Five nights in a small town</dt>
             <dd>Learn to defend a server by picking answers to picture questions. A bird helps you, and a raccoon tries to get in.</dd>
           </div>
           <div>
-            <dt>Servers and sites apart</dt>
-            <dd>Each has a list, with names of your own and the logo of the hosting company.</dd>
-          </div>
-          <div>
             <dt>KYUU looks after itself</dt>
-            <dd>It says when a new version is out, makes encrypted backups, compares your software with known flaws, and tells you when it had stopped. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.14.0/docs/UPKEEP.md">Each part waits for your choice</a>.</dd>
+            <dd>It says when a new version is out, makes encrypted backups, compares your software with known flaws as often as every hour, and tells you when it had stopped. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/UPKEEP.md">Each part waits for your choice</a>.</dd>
           </div>
           <div>
             <dt>Agents that look for themselves</dt>
@@ -180,11 +184,7 @@
           </div>
           <div>
             <dt>Your honeypots in one place</dt>
-            <dd>Name their logs, and KYUU shows who came, what they were after, and who used the fake keys they took. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.14.0/README.md#3-run-the-onboarding-script-on-the-server">Which logs it reads</a>.</dd>
-          </div>
-          <div>
-            <dt>Cloudflare</dt>
-            <dd>Connect with a token, see the blocked traffic of each site, and block at the edge. Try a block first: KYUU removes it again.</dd>
+            <dd>Name their logs, and KYUU shows who came, what they were after, and who used the fake keys they took. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/README.md#3-run-the-onboarding-script-on-the-server">Which logs it reads</a>.</dd>
           </div>
           <div>
             <dt>Only the agents a request needs</dt>
@@ -192,18 +192,18 @@
           </div>
           <div>
             <dt>Blocks that reach further</dt>
-            <dd>IPv6, ports that Docker forwards, a Mac, and one page that thousands of networks attack. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.14.0/docs/AGENTIC_DEFENSE.md#a-page-that-thousands-of-networks-attack">What that costs your visitors</a>.</dd>
+            <dd>At Cloudflare, on IPv6, ports that Docker forwards, a Mac, and one page that thousands of networks attack. Try a block at Cloudflare first: KYUU removes it again. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/AGENTIC_DEFENSE.md#a-page-that-thousands-of-networks-attack">What that costs your visitors</a>.</dd>
           </div>
           <div>
             <dt>Abuse reports</dt>
-            <dd>Pick a day or an attack. KYUU collects the log lines, finds the abuse address of the network and writes the letter. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.14.0/docs/ABUSE_REPORTS.md">You send it</a>.</dd>
+            <dd>Pick a day or an attack. KYUU collects the log lines, finds the abuse address of the network and writes the letter. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/docs/ABUSE_REPORTS.md">You send it</a>.</dd>
           </div>
           <div>
             <dt>A window on the Mac</dt>
-            <dd>A script builds <code>KYUU.app</code>, the console in a window of its own. It can keep protecting after you close it. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.14.0/desktop/macos/README.md">Build it yourself</a>.</dd>
+            <dd>A script builds <code>KYUU.app</code>, the console in a window of its own. It can keep protecting after you close it. <a href="https://github.com/Link2theWorld/kyuu/blob/v0.15.0/desktop/macos/README.md">Build it yourself</a>.</dd>
           </div>
         </dl>
-        <p class="more"><a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.14.0">Release notes of v0.14.0</a>, and <a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.8.0">what to know before you upgrade from v0.7</a></p>
+        <p class="more"><a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.15.0">Release notes of v0.15.0</a>, and <a href="https://github.com/Link2theWorld/kyuu/releases/tag/v0.8.0">what to know before you upgrade from v0.7</a></p>
       </section>
 
       <section id="quickstart">
@@ -219,12 +219,12 @@
           <button type="button" role="tab" aria-selected="false" tabindex="-1" data-from="cmd-docker">Docker</button>
           </div>
           <pre><code id="code"># Also linux_arm64, darwin_arm64 and darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.14.0/kyuu_v0.14.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0/kyuu_v0.15.0_linux_amd64" -o kyuu
 chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm</code></pre>
           <button class="copy" id="copy" type="button">Copy</button>
         <template id="cmd-binary"># Also linux_arm64, darwin_arm64 and darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.14.0/kyuu_v0.14.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0/kyuu_v0.15.0_linux_amd64" -o kyuu
 chmod +x kyuu
 ./kyuu demo --simulate-intrusion --no-llm</template>
         <template id="cmd-console"># Opens the demo data at http://127.0.0.1:8787
@@ -239,8 +239,8 @@ export KYUU_PASSPHRASE="replace-with-strong-passphrase"
         <template id="cmd-mcp">./kyuu connect claude-code
 # or: ./kyuu connect codex, ./kyuu connect antigravity</template>
         <template id="cmd-docker">git clone https://github.com/Link2theWorld/kyuu.git &amp;&amp; cd kyuu
-docker build -t kyuu:v0.14.0 .
-docker run --rm kyuu:v0.14.0 demo --simulate-intrusion --no-llm</template>
+docker build -t kyuu:v0.15.0 .
+docker run --rm kyuu:v0.15.0 demo --simulate-intrusion --no-llm</template>
         </div>
       </section>
 
@@ -337,7 +337,7 @@ docker run --rm kyuu:v0.14.0 demo --simulate-intrusion --no-llm</template>
           <tbody>
             <tr>
               <td>Footprint</td>
-              <td class="ours">1 Go binary + SQLite (&lt;150 MB)</td>
+              <td class="ours">1 Go binary + SQLite (~50 MB RAM at rest)</td>
               <td>Cluster + host agents</td>
               <td>CLI / CI scanner</td>
               <td>Host shell script</td>
