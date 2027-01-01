@@ -861,7 +861,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	if checkRT.crawlers != nil {
 		writeOut(" KYUU enforce · KYUU_TARPIT_CRAWLER_RANGES is not in use · " + core.SanitizeUntrustedText(checkRT.crawlers.Error(), 200))
 	}
-	blocks.store = st
+	blocks.store = checkRT.store // --once closes st before the audit
 	blocks.start(ctx, checkRT.enforcer)
 	defer blocks.close() // after everything that acts has stopped
 
