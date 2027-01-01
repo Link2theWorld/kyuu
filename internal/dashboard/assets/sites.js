@@ -3,6 +3,7 @@ import { zoneFacts, zonePart, zoneState } from './cloudflare.js';
 import { fill } from './i18n.js';
 import { html } from './html.js';
 import { icon } from './icons.js';
+import { searchLine, searchPart } from './search.js';
 import { toShell } from './servers.js';
 
 // UI copy. Each entry is [zh, en, ko, ja].
@@ -26,7 +27,7 @@ const title = (x) => html`<b>${siteName(x)}</b>${x.name ? html`<span class="mute
 export function siteTile({ t, d }, x) {
   const z = zoneOf(d, x);
   return html`<a class="spot site" href="${siteLink(x.id)}">${shot(x)}<span class="site-name"><span class="grow">${title(x)}</span>${cloud(z)}</span>
-    ${z ? zoneFacts(t, z) : ''}${x.below.length ? html`<span class="pips">${icon('globe', 15)}${say(t, 'below')} <b class="num">${x.below.length}</b></span>` : ''}</a>`;
+    ${z ? zoneFacts(t, z) : ''}${x.below.length ? html`<span class="pips">${icon('globe', 15)}${say(t, 'below')} <b class="num">${x.below.length}</b></span>` : ''}${searchLine(t, x)}</a>`;
 }
 const chips = (list) => html`<div class="chips">${list.map((x) => html`<span class="chip">${icon('web', 15)}${x}</span>`)}</div>`;
 export function sitePage(k, x) {
@@ -34,13 +35,14 @@ export function sitePage(k, x) {
   const z = zoneOf(d, x);
   const rest = x.below.length - FEW;
   const below = x.below.length ? html`<h3>${icon('globe', 18)}${say(t, 'below')} <b class="num">${x.below.length}</b></h3>${chips(x.below.slice(0, FEW))}${rest > 0 ? html`<details data-fold="below"><summary>${t('more', { n: rest })}</summary>${chips(x.below.slice(FEW))}</details>` : ''}` : '';
-  return html`<div class="grid"><section class="card c12 site-top">${shot(x)}<div>${x.name ? html`<b>${x.id}</b>` : ''}${cloud(z)}${below}</div></section>${z ? zonePart(t, d, z, k) : ''}</div>`;
+  const top = x.picture || z || below || x.name ? html`<section class="card c12 site-top">${shot(x)}<div>${x.name ? html`<b>${x.id}</b>` : ''}${cloud(z)}${below}</div></section>` : '';
+  return html`<div class="grid">${top}${searchPart(k, x)}${z ? zonePart(t, d, z, k) : ''}</div>`;
 }
 
-// Has the Mac app take pictures of the home pages at Cloudflare: those are of the person. A name that only stands in a
-// file on a server can belong to anybody.
+// Has the Mac app take pictures of the home pages at Cloudflare, and of those that the person added. A name that only
+// stands in a file on a server can belong to anybody.
 export function askPictures(d) {
   if (d.sample || !d.interactive) return;
-  const old = d.sites.filter((x) => zoneOf(d, x) && Date.now() - (x.picture || 0) * 1000 > DAY);
+  const old = d.sites.filter((x) => (zoneOf(d, x) || x.added) && Date.now() - (x.picture || 0) * 1000 > DAY);
   if (old.length) toShell(`pictures ${old.map((x) => x.id).join(' ')}`);
 }

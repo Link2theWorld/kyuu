@@ -189,6 +189,19 @@ func TestHomeTellsWhatTheLastAuditRead(t *testing.T) {
 	if home.Audits == nil || home.Audits.Running || home.Audits.Last != fixedNow.Add(-time.Hour).UTC().Format(time.RFC3339) {
 		t.Fatalf("audits = %+v", home.Audits)
 	}
+	// Before the first one ends, the page has what an earlier KYUU read, and no time where nobody knows it.
+	audits.state = dashboard.AuditState{First: true}
+	if home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }, Audits: audits}); home.Audits.Last != "" {
+		t.Errorf("last = %q without a reading", home.Audits.Last)
+	}
+	read := core.NewFact("ssh", "host-01", "host.meta", "meta", map[string]any{"os": "Debian"})
+	read.CollectedAt = fixedNow.Add(-3 * time.Hour)
+	if _, err := st.UpsertFacts(context.Background(), []core.Fact{read}); err != nil {
+		t.Fatal(err)
+	}
+	if home := getHome(t, dashboard.Config{Store: st, Now: func() time.Time { return fixedNow }, Audits: audits}); home.Audits.Last != fixedNow.Add(-3*time.Hour).UTC().Format(time.RFC3339) {
+		t.Errorf("last = %q after an earlier KYUU", home.Audits.Last)
+	}
 	for _, a := range home.Alerts {
 		f, err := st.GetFinding(context.Background(), a.ID)
 		if err != nil {
@@ -218,7 +231,7 @@ func TestHomeShowsTheCommandsOfThisProcess(t *testing.T) {
 // Every language of every copy entry must be filled in and use the same variables.
 func TestConsoleCopyIsCompleteInFourLanguages(t *testing.T) {
 	scripts := dashboard.EmbeddedScripts()
-	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"] + scripts["ai.js"] + scripts["cloudflare.js"] + scripts["honeypots.js"] + scripts["assets.js"] + scripts["protection.js"] + scripts["settings.js"]
+	js := scripts["i18n.js"] + scripts["notes.js"] + scripts["blocking.js"] + scripts["servers.js"] + scripts["ai.js"] + scripts["cloudflare.js"] + scripts["honeypots.js"] + scripts["assets.js"] + scripts["protection.js"] + scripts["settings.js"] + scripts["space.js"] + scripts["digest.js"]
 	entry := regexp.MustCompile(`(?m)^  '?([\w:]+)'?: \[(.*)\],$`)
 	text := regexp.MustCompile(`'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"`)
 	variable := regexp.MustCompile(`\{\w+\}`)
@@ -437,6 +450,10 @@ func (s *stubChat) SetIntrusionStep(_ context.Context, id string, step int, done
 	s.steps = map[string]dashboard.IntrusionProgress{id: p}
 	return nil
 }
+func (s *stubChat) BlockIntrusion(_ context.Context, id, actor string) error {
+	s.log("block", id, actor)
+	return nil
+}
 func (s *stubChat) SetIntrusionApart(_ context.Context, id string, apart bool) error {
 	s.log("apart", id)
 	s.steps = map[string]dashboard.IntrusionProgress{id: {Apart: apart}}
@@ -570,6 +587,7 @@ func TestChatRoutes(t *testing.T) {
 		{"/api/v1/settings/token", `{"value":"x"}`, http.StatusNotFound, ""},
 		{"/api/v1/intrusions/" + id + "/steps/1", `{"done":true}`, http.StatusOK, "step " + id},
 		{"/api/v1/intrusions/" + id + "/steps/4", `{"done":true}`, http.StatusBadRequest, ""},
+		{"/api/v1/intrusions/" + id + "/block", `{}`, http.StatusOK, "block " + id + " web:loopback"},
 	} {
 		chat.calls = nil
 		rec := httptest.NewRecorder()
@@ -598,7 +616,7 @@ func TestChatRoutes(t *testing.T) {
 	for _, e := range entries {
 		seen[e.Action] = true
 	}
-	for _, action := range []string{"dashboard.chat.send", "dashboard.chat.stop", "dashboard.settings.engine", "dashboard.settings.blocking", "dashboard.intrusion.step"} {
+	for _, action := range []string{"dashboard.chat.send", "dashboard.chat.stop", "dashboard.settings.engine", "dashboard.settings.blocking", "dashboard.intrusion.step", "dashboard.intrusion.block"} {
 		if !seen[action] {
 			t.Errorf("the ledger has no %s", action)
 		}
@@ -608,7 +626,7 @@ func TestChatRoutes(t *testing.T) {
 func TestChatRoutesRejectOtherSites(t *testing.T) {
 	chat := &stubChat{}
 	srv, _ := newChatServer(t, chat)
-	for _, path := range []string{"/api/v1/audits", "/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/chats/c1/asks/a1", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0"} {
+	for _, path := range []string{"/api/v1/audits", "/api/v1/chats", "/api/v1/chats/c1/stop", "/api/v1/chats/c1/asks/a1", "/api/v1/settings/blocking", "/api/v1/intrusions/0123456789ab/steps/0", "/api/v1/intrusions/0123456789ab/block", "/api/v1/alerts/ignore", "/api/v1/alerts/restore"} {
 		for name, change := range map[string]func(*http.Request){
 			"other origin": func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
 			"form post": func(r *http.Request) {
@@ -623,8 +641,8 @@ func TestChatRoutesRejectOtherSites(t *testing.T) {
 			change(req)
 			rec := httptest.NewRecorder()
 			srv.ServeHTTP(rec, req)
-			if rec.Code != http.StatusForbidden {
-				t.Errorf("%s: POST %s = %d, want 403", name, path, rec.Code)
+			if want := map[bool]int{true: http.StatusUnauthorized, false: http.StatusForbidden}[name == "rebound host"]; rec.Code != want {
+				t.Errorf("%s: POST %s = %d, want %d", name, path, rec.Code, want)
 			}
 		}
 	}
@@ -854,16 +872,65 @@ assert.deepEqual(got, [
 `)
 }
 
-type stubServers struct{ calls int }
+type stubServers struct {
+	calls  int
+	setup  dashboard.ServerSetup
+	decoys []dashboard.HomeLoginDecoy // its method LoginDecoys is for the config
+	placed dashboard.DecoyRequest
+	test   dashboard.DecoyTest
+	fails  error // of TestDecoy
+}
 
-func (s *stubServers) ServerSetup() dashboard.ServerSetup { return dashboard.ServerSetup{} }
+// decoyServers has one decoy that works, one that KYUU cannot see, and a command that is half done.
+func decoyServers() *stubServers {
+	return &stubServers{
+		setup: dashboard.ServerSetup{
+			Connected: []dashboard.ConnectedServer{{ID: "tokyo", Address: "203.0.113.10"}, {ID: "paris", Address: "203.0.113.20"}},
+			Ways: []dashboard.DecoyWay{
+				{ID: "tokyo", DecoyLogin: dashboard.DecoyLogin{Login: "root"}, Sure: true, Read: true},
+				{ID: "paris", DecoyLogin: dashboard.DecoyLogin{Login: "debian", KeyFile: "/home/me/.ssh/paris"}},
+				{ID: "win1", No: "windows"},
+			},
+			Decoys: &dashboard.PendingDecoys{Command: "sh '/home/me/.kyuu/decoys.sh'", Script: "#!/bin/sh\n", Servers: []dashboard.DecoyStep{
+				{ID: "tokyo", Step: "done", Login: "root"}, {ID: "paris", Step: "failed", Why: "taken", Login: "debian"},
+			}},
+		},
+		decoys: []dashboard.HomeLoginDecoy{
+			{ID: "decoy-1", Server: "tokyo", PointsTo: "paris", File: "/etc/default/restic-mirror", State: "on", PlacedAt: "2026-04-20T11:00:00Z", ReadAt: "2026-04-20T11:58:00Z"},
+			{ID: "decoy-2", Server: "paris", PointsTo: "tokyo", File: "/etc/default/nightly-copy", State: "blind", Why: "no_log", PlacedAt: "2026-04-20T11:00:00Z", ReadAt: ""},
+		},
+		test: dashboard.DecoyTest{Seen: true, Seconds: 2, From: "203.0.113.9"},
+	}
+}
+
+func (s *stubServers) ServerSetup() dashboard.ServerSetup { return s.setup }
+func (s *stubServers) LoginDecoys(context.Context) ([]dashboard.HomeLoginDecoy, error) {
+	return s.decoys, nil
+}
+func (s *stubServers) PlaceDecoys(_ context.Context, req dashboard.DecoyRequest) error {
+	s.calls++
+	s.placed = req
+	return nil
+}
+func (s *stubServers) TestDecoy(context.Context, string) (dashboard.DecoyTest, error) {
+	s.calls++
+	return s.test, s.fails
+}
 func (s *stubServers) ConnectServer(context.Context, dashboard.ServerRequest) error {
 	s.calls++
 	return nil
 }
-func (s *stubServers) RemoveServer(context.Context, string) error {
+func (s *stubServers) AllowBlocking(context.Context, dashboard.ServerRequest) error {
 	s.calls++
 	return nil
+}
+func (s *stubServers) MoveServer(context.Context, dashboard.ServerMove) error {
+	s.calls++
+	return nil
+}
+func (s *stubServers) RemoveServer(context.Context, dashboard.ServerRemoval) (dashboard.ServerCleanup, error) {
+	s.calls++
+	return dashboard.ServerCleanup{}, nil
 }
 
 // Whoever reaches the console over a network cannot change the servers, not even with the token of the console.
@@ -900,7 +967,7 @@ func TestServersChangeOnThisComputerOnly(t *testing.T) {
 		if offers(ask(http.MethodGet, "/api/v1/home", change)) {
 			t.Errorf("%s is offered to connect a server", name)
 		}
-		for _, path := range []string{"/api/v1/servers", "/api/v1/servers/remove"} {
+		for _, path := range []string{"/api/v1/servers", "/api/v1/servers/blocking", "/api/v1/servers/move", "/api/v1/servers/remove", "/api/v1/servers/decoys", "/api/v1/servers/decoys/test"} {
 			if rec := ask(http.MethodPost, path, change); rec.Code < 400 {
 				t.Errorf("POST %s from %s = %d", path, name, rec.Code)
 			}
@@ -914,5 +981,81 @@ func TestServersChangeOnThisComputerOnly(t *testing.T) {
 	}
 	if rec := ask(http.MethodPost, "/api/v1/servers", func(*http.Request) {}); rec.Code != http.StatusOK || desk.calls != 1 {
 		t.Errorf("POST from this computer = %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// The page and the desk agree on this JSON. The history names the servers of a decoy, and never how the person logs in.
+func TestDecoysOfThePage(t *testing.T) {
+	desk := decoyServers()
+	ledger, err := security.OpenLedger(filepath.Join(t.TempDir(), "ledger.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := dashboard.Config{Store: openEmptyStore(t), Ledger: ledger, EnableInteractive: true, Console: &stubConsoleController{}, Chat: &stubChat{}, Servers: desk, LoginDecoys: desk.LoginDecoys}
+	srv, err := dashboard.NewServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const decoys = `"login_decoys":[{"id":"decoy-1","server":"tokyo","points_to":"paris","file":"/etc/default/restic-mirror","state":"on","why":"","alone":false,"placed_at":"2026-04-20T11:00:00Z","read_at":"2026-04-20T11:58:00Z","used":false}`
+	const place = `{"ids":["tokyo","paris"],"off":false,"ways":{"paris":{"login":"debian","key_file":"/home/me/.ssh/paris"}},"passphrase":"a synthetic passphrase","lang":"zh"}`
+
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, postConsole("/api/v1/servers/decoys", place))
+	for _, want := range []string{
+		`"ways":[{"id":"tokyo","login":"root","key_file":"","sure":true,"read":true,"no":""}`,
+		`"decoys":{"off":false,"command":"sh '/home/me/.kyuu/decoys.sh'","script":"#!/bin/sh\n","finished":false,"servers":[{"id":"tokyo","step":"done","why":"","file":"","login":"root"},{"id":"paris","step":"failed","why":"taken","file":"","login":"debian"}]}`,
+		decoys,
+	} {
+		// The page gets the quote of a shell escaped.
+		if body := strings.ReplaceAll(rec.Body.String(), `\u0027`, `'`); rec.Code != http.StatusOK || !strings.Contains(body, want) {
+			t.Errorf("home = %d %s, want %s", rec.Code, body, want)
+		}
+	}
+	if got := desk.placed; !slices.Equal(got.IDs, []string{"tokyo", "paris"}) || got.Off || got.Ways["paris"] != (dashboard.DecoyLogin{Login: "debian", KeyFile: "/home/me/.ssh/paris"}) || got.Passphrase != "a synthetic passphrase" || got.Lang != "zh" {
+		t.Errorf("the desk got %+v", got)
+	}
+	entries, err := ledger.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, _ := json.Marshal(entries)
+	if !strings.Contains(string(history), "tokyo, paris") {
+		t.Errorf("the history does not name the servers: %s", history)
+	}
+	for _, secret := range []string{"debian", ".ssh", "synthetic"} {
+		if strings.Contains(string(history), secret) {
+			t.Errorf("the history has %q: %s", secret, history)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, postConsole("/api/v1/servers/decoys/test", `{"id":"decoy-1"}`))
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"seen":true,"seconds":2,"from":"203.0.113.9","why":""}` {
+		t.Errorf("test = %d %s", rec.Code, got)
+	}
+	desk.fails = &dashboard.CodedError{Code: dashboard.CodeTriedLately, Err: errors.New("app: tried a moment ago")}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, postConsole("/api/v1/servers/decoys/test", `{"id":"decoy-1"}`))
+	if rec.Code < 400 || !strings.Contains(rec.Body.String(), `"code":"tried_lately"`) {
+		t.Errorf("a second test = %d %s", rec.Code, rec.Body)
+	}
+
+	// A read-only page shows the decoys and changes none, though this process could.
+	cfg.EnableInteractive = false
+	if srv, err = dashboard.NewServer(cfg); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, newLoopbackRequest(http.MethodGet, "/api/v1/home"))
+	if body := rec.Body.String(); !strings.Contains(body, decoys) || !strings.Contains(body, `"setup":null`) {
+		t.Errorf("read-only home = %s", body)
+	}
+	calls := desk.calls
+	for _, path := range []string{"/api/v1/servers/decoys", "/api/v1/servers/decoys/test"} {
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, postConsole(path, place))
+		if rec.Code != http.StatusMethodNotAllowed || desk.calls != calls {
+			t.Errorf("POST %s on a read-only page = %d", path, rec.Code)
+		}
 	}
 }

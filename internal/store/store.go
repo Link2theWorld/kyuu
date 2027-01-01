@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -30,6 +33,8 @@ var (
 type Store struct {
 	db   *sql.DB
 	path string
+
+	alertsRefused atomic.Bool // see AlertsGetThrough
 }
 
 // Open opens (or creates) a pure-Go SQLite database at dbPath and applies all schema migrations.
@@ -39,11 +44,23 @@ func Open(dbPath string) (*Store, error) {
 	if trimmed == "" {
 		return nil, errors.New("store: database path cannot be empty")
 	}
-
 	isMemory := trimmed == ":memory:" || strings.Contains(trimmed, "mode=memory")
+	s, err := open(trimmed, isMemory)
+	if err != nil && !isMemory {
+		name, _, _ := strings.Cut(strings.TrimPrefix(trimmed, "file:"), "?")
+		err = OnFullDisk(name, err)
+	}
+	return s, err
+}
+
+func open(trimmed string, isMemory bool) (*Store, error) {
 	if !isMemory && !strings.HasPrefix(trimmed, "file:") {
 		if err := os.MkdirAll(filepath.Dir(trimmed), 0o700); err != nil {
 			return nil, fmt.Errorf("store: mkdir %s: %w", filepath.Dir(trimmed), err)
+		}
+		name, _, _ := strings.Cut(trimmed, "?")
+		if err := ownerOnly(name); err != nil {
+			return nil, fmt.Errorf("store: create %s: %w", name, err)
 		}
 	}
 
@@ -73,6 +90,29 @@ func Open(dbPath string) (*Store, error) {
 	return s, nil
 }
 
+var creating sync.Mutex
+
+// ownerOnly keeps the other accounts of the computer out of the database, also of one that an earlier KYUU made. SQLite
+// gives its two files beside it the same mode.
+func ownerOnly(path string) error {
+	// Closing a file drops every lock that this process has on it, so the file is never opened once SQLite can use it.
+	creating.Lock()
+	defer creating.Unlock()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err == nil {
+		return f.Close()
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		if info, err := os.Stat(name); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o077 != 0 {
+			_ = os.Chmod(name, 0o600) // the file can belong to somebody else, who then decides
+		}
+	}
+	return nil
+}
+
 // Close cleanly closes the underlying SQLite connection pool.
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {
@@ -96,6 +136,7 @@ func (s *Store) configurePragmas(isMemory bool) error {
 		pragmas = append(pragmas,
 			"PRAGMA journal_mode = WAL;",
 			"PRAGMA synchronous = NORMAL;",
+			"PRAGMA journal_size_limit = 16777216;", // the file would keep the size of the largest write
 		)
 	}
 	for _, p := range pragmas {
@@ -113,8 +154,7 @@ func (s *Store) configurePragmas(isMemory bool) error {
 
 func isBusy(err error) bool {
 	const sqliteBusy = 5
-	var coded interface{ Code() int }
-	return errors.As(err, &coded) && coded.Code()&0xff == sqliteBusy
+	return isCode(err, sqliteBusy)
 }
 
 type migration struct {
@@ -298,11 +338,35 @@ type PruneStats struct {
 	FactsDeleted         int64
 	FixedFindingsDeleted int64
 	TokenUsageDeleted    int64
+	BlocksDeleted        int64
+	DigestsDeleted       int64
+	OtherDeleted         int64 // alerts about servers that are gone, what honeypots reported, and the hours of Cloudflare
 }
 
 // PruneRetention enforces KYUU's data retention policy (default 90 days),
-// removing aged trap events, redaction maps, stale facts, old fixed findings, and aged token usage rows.
+// removing aged trap events, redaction maps, stale facts, old fixed findings, daily summaries, and aged token usage rows.
 func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.Time) (PruneStats, error) {
+	return s.prune(ctx, retentionDays, now, true)
+}
+
+// WouldPrune returns what PruneRetention would delete now, and deletes nothing.
+func (s *Store) WouldPrune(ctx context.Context, retentionDays int, now time.Time) (PruneStats, error) {
+	return s.prune(ctx, retentionDays, now, false)
+}
+
+// OldestRecord returns the time of the oldest one that PruneRetention deletes some day, or zero.
+func (s *Store) OldestRecord(ctx context.Context) (time.Time, error) {
+	var raw sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT MIN(at) FROM (
+SELECT MIN(triggered_at) AS at FROM trap_events UNION ALL SELECT MIN(updated_at) FROM facts UNION ALL SELECT MIN(last_seen_at) FROM findings WHERE status = ?
+UNION ALL SELECT MIN(until) FROM digests)`,
+		string(core.StatusFixed)).Scan(&raw); err != nil {
+		return time.Time{}, err
+	}
+	return parseTime(raw.String)
+}
+
+func (s *Store) prune(ctx context.Context, retentionDays int, now time.Time, really bool) (PruneStats, error) {
 	if retentionDays <= 0 {
 		retentionDays = core.DefaultRetentionDays
 	}
@@ -328,59 +392,113 @@ func (s *Store) PruneRetention(ctx context.Context, retentionDays int, now time.
 		return stats, err
 	}
 
-	res, err := tx.ExecContext(ctx, `DELETE FROM trap_events WHERE triggered_at < ?`, cutoffStr)
-	if err != nil {
+	for _, x := range []struct {
+		count *int64
+		query string
+		args  []any
+	}{
+		{&stats.TrapEventsDeleted, `DELETE FROM trap_events WHERE triggered_at < ?`, []any{cutoffStr}},
+		{&stats.RedactionMapsDeleted, `DELETE FROM redaction_maps WHERE created_at < ? OR (expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?)`, []any{cutoffStr, nowStr}},
+		{&stats.FactsDeleted, `DELETE FROM facts WHERE updated_at < ?`, []any{cutoffStr}},
+		{&stats.FixedFindingsDeleted, `DELETE FROM findings WHERE status = ? AND last_seen_at < ?`, []any{string(core.StatusFixed), cutoffStr}},
+		{&stats.OtherDeleted, `DELETE FROM findings WHERE asset_host IN (SELECT target_id FROM uncovered_targets) AND last_seen_at < ?`, []any{cutoffStr}},
+		{nil, `DELETE FROM finding_runs WHERE fingerprint NOT IN (SELECT fingerprint FROM findings)`, nil},
+		{&stats.TokenUsageDeleted, `DELETE FROM token_usage WHERE usage_date < ?`, []any{cutoffDate}},
+		{nil, `DELETE FROM unsent_alerts WHERE used_at < ?`, []any{formatTime(now.Add(-unsentAlertsKept))}},
+		{&stats.DigestsDeleted, `DELETE FROM digests WHERE until < ?`, []any{cutoffStr}},
+		{&stats.OtherDeleted, `DELETE FROM honeypots WHERE read_at < ?`, []any{cutoffStr}},
+		{&stats.OtherDeleted, `DELETE FROM cloudflare_edge_hours WHERE hour_utc < ?`, []any{cutoffStr}},
+		{nil, `DELETE FROM cloudflare_edge_seen WHERE event_at < ?`, []any{cutoffStr}},
+		{nil, `DELETE FROM cloudflare_zones WHERE updated_at < ?`, []any{cutoffStr}},
+	} {
+		res, err := tx.ExecContext(ctx, x.query, x.args...)
+		if err != nil {
+			return stats, err
+		}
+		if x.count != nil {
+			n, _ := res.RowsAffected()
+			*x.count += n
+		}
+	}
+	if stats.BlocksDeleted, err = pruneEnforcementTx(ctx, tx, cutoff, now); err != nil {
 		return stats, err
 	}
-	stats.TrapEventsDeleted, _ = res.RowsAffected()
-
-	res, err = tx.ExecContext(ctx, `DELETE FROM redaction_maps WHERE created_at < ? OR (expires_at IS NOT NULL AND expires_at != '' AND expires_at <= ?)`, cutoffStr, nowStr)
-	if err != nil {
-		return stats, err
-	}
-	stats.RedactionMapsDeleted, _ = res.RowsAffected()
-
-	res, err = tx.ExecContext(ctx, `DELETE FROM facts WHERE updated_at < ?`, cutoffStr)
-	if err != nil {
-		return stats, err
-	}
-	stats.FactsDeleted, _ = res.RowsAffected()
-
-	res, err = tx.ExecContext(ctx, `DELETE FROM findings WHERE status = ? AND last_seen_at < ?`, string(core.StatusFixed), cutoffStr)
-	if err != nil {
-		return stats, err
-	}
-	stats.FixedFindingsDeleted, _ = res.RowsAffected()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM findings WHERE asset_host IN (SELECT target_id FROM uncovered_targets) AND last_seen_at < ?`, cutoffStr); err != nil {
-		return stats, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM finding_runs WHERE fingerprint NOT IN (SELECT fingerprint FROM findings)`); err != nil {
-		return stats, err
-	}
-
-	res, err = tx.ExecContext(ctx, `DELETE FROM token_usage WHERE usage_date < ?`, cutoffDate)
-	if err != nil {
-		return stats, err
-	}
-	stats.TokenUsageDeleted, _ = res.RowsAffected()
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM honeypots WHERE read_at < ?`, cutoffStr); err != nil {
-		return stats, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM cloudflare_edge_hours WHERE hour_utc < ?`, cutoffStr); err != nil {
-		return stats, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM cloudflare_edge_seen WHERE event_at < ?`, cutoffStr); err != nil {
-		return stats, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM cloudflare_zones WHERE updated_at < ?`, cutoffStr); err != nil {
-		return stats, err
+	if !really {
+		return stats, nil
 	}
 
 	if err := tx.Commit(); err != nil {
 		return stats, err
 	}
+	s.shrink(ctx)
 	return stats, nil
+}
+
+// shrink gives the disk back what was deleted, once that is a third of the file. Nothing is lost when it fails.
+func (s *Store) shrink(ctx context.Context) {
+	if pages, free, _, err := s.pages(ctx); err == nil && free > 1000 && free*3 > pages {
+		_, _ = s.Compact(ctx)
+	}
+}
+
+// The key in enforcement_state under which ClockAhead keeps a clock that it does not trust: the last time that it did trust,
+// and the time that the clock showed then.
+const clockDoubtKey = "store.clock_doubt"
+
+// clockProven is how long a clock has to go on from a doubtful time until it is right after all: KYUU was off that long.
+const clockProven = 7 * 24 * time.Hour
+
+// ClockAhead reports whether now is so long after everything in the store that the clock is more likely wrong than KYUU was
+// off. What PruneRetention deletes at such a time does not come back. What KYUU stores meanwhile has the wrong time too, so
+// the doubt stays until the clock is back or has gone on for a week.
+func (s *Store) ClockAhead(ctx context.Context, retentionDays int, now time.Time) (bool, error) {
+	if retentionDays <= 0 {
+		retentionDays = core.DefaultRetentionDays
+	}
+	states, err := s.EnforcementStates(ctx, clockDoubtKey)
+	if err != nil {
+		return false, err
+	}
+	var trusted, shown time.Time
+	if last, first, ok := strings.Cut(states[clockDoubtKey], " "); ok {
+		if trusted, err = parseTime(last); err == nil {
+			shown, err = parseTime(first)
+		}
+		if err != nil {
+			return false, err
+		}
+	} else {
+		var raw sql.NullString
+		if err := s.db.QueryRowContext(ctx, `SELECT MAX(at) FROM (
+SELECT MAX(updated_at) AS at FROM facts UNION ALL SELECT MAX(last_seen_at) FROM findings UNION ALL SELECT MAX(triggered_at) FROM trap_events)`).Scan(&raw); err != nil || !raw.Valid {
+			return false, err
+		}
+		if trusted, err = parseTime(raw.String); err != nil {
+			return false, err
+		}
+		shown = now
+	}
+	ahead := now.Sub(trusted) > time.Duration(retentionDays)*12*time.Hour && now.Sub(shown) < clockProven
+	switch known := len(states) > 0; {
+	case ahead && !known:
+		err = s.SetEnforcementState(ctx, clockDoubtKey, formatTime(trusted)+" "+formatTime(now))
+	case !ahead && known:
+		err = s.SetEnforcementState(ctx, clockDoubtKey, "")
+	}
+	return ahead, err
+}
+
+// ClockJumped notes that the clock went from one time to another while KYUU did nothing. ClockAhead cannot see that any more once
+// an audit or an attack was stored with the new time.
+func (s *Store) ClockJumped(ctx context.Context, retentionDays int, from, to time.Time) error {
+	if to.Sub(from) <= time.Duration(retentionDays)*12*time.Hour {
+		return nil
+	}
+	states, err := s.EnforcementStates(ctx, clockDoubtKey)
+	if err != nil || len(states) > 0 {
+		return err
+	}
+	return s.SetEnforcementState(ctx, clockDoubtKey, formatTime(from)+" "+formatTime(to))
 }
 
 // formatTime formats timestamps using fixed-width 9-digit nanoseconds in UTC so lexicographical SQLite comparisons match chronological order.

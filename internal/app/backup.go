@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,10 +20,12 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/upkeep"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 // A backup is one encrypted file with everything that KYUU knows and could not find out again. The synced advisories are not
@@ -191,7 +194,7 @@ func serverAddress(t core.TargetConfig) string {
 	if port == 0 {
 		port = 22
 	}
-	return net.JoinHostPort(t.Host, strconv.Itoa(port))
+	return net.JoinHostPort(cmp.Or(strings.TrimSpace(t.Host), strings.TrimSpace(t.PublicIP)), strconv.Itoa(port)) // as KYUU logs in
 }
 
 // openedBackup is a backup that was read and checked, and that is not in use yet. Its secrets are only here.
@@ -201,6 +204,10 @@ type openedBackup struct {
 	cfg     *core.Config
 	secrets map[string]string
 	hosts   []hostKeys
+	// The backup let KYUU do more by itself than it does today. This stays as it is today: the working mode, or empty, and
+	// that KYUU asks before it blocks.
+	mode      string
+	asksFirst bool
 }
 
 func (b *openedBackup) drop() { _ = os.RemoveAll(b.dir) }
@@ -264,7 +271,7 @@ func blocksActive(ctx context.Context, st *store.Store, cfg *core.Config) error 
 // install puts the backup in the place of the data of cfg, which moves to the folder kept. Nothing else may use the data:
 // with an error everything is as it was. undo makes it so again later, until the backup is dropped. The new vault gets
 // passphrase.
-func (b *openedBackup) install(g GlobalOptions, cfg *core.Config, passphrase string) (kept string, undo func(), err error) {
+func (b *openedBackup) install(ctx context.Context, g GlobalOptions, cfg *core.Config, passphrase string) (kept string, undo func(), err error) {
 	release, err := holdState(cfg, true)
 	if err != nil {
 		return "", nil, err
@@ -284,6 +291,13 @@ func (b *openedBackup) install(g GlobalOptions, cfg *core.Config, passphrase str
 		}
 		if _, err := os.Stat(filepath.Dir(resolveKnownHostsPath(t.KnownHostsPath))); err != nil {
 			restored.Targets[i].KnownHostsPath = resolveKnownHostsPath("")
+		}
+	}
+	// Nobody whom the owner trusts today is a stranger afterwards.
+	restored.Enforcement.AllowCIDRs = slices.Clone(restored.Enforcement.AllowCIDRs)
+	for _, trusted := range cfg.Enforcement.AllowCIDRs {
+		if allow := &restored.Enforcement.AllowCIDRs; !slices.Contains(*allow, trusted) && len(*allow) < containment.MaxAllowCIDRs {
+			*allow = append(*allow, trusted)
 		}
 	}
 	newConfig, newVault := filepath.Join(b.dir, "new.yaml"), filepath.Join(b.dir, "vault.enc")
@@ -314,6 +328,9 @@ func (b *openedBackup) install(g GlobalOptions, cfg *core.Config, passphrase str
 				return "", nil, err
 			}
 		}
+	}
+	if err := b.carryPresent(ctx, g.nowUTC(), cfg, &restored); err != nil {
+		return "", nil, err
 	}
 
 	kept, err = filepath.Abs(filepath.Join(upkeepDir(cfg), "before-restore", g.nowUTC().Local().Format("20060102-150405")))
@@ -358,6 +375,8 @@ func (b *openedBackup) install(g GlobalOptions, cfg *core.Config, passphrase str
 		// What these two hold belongs to the database that moves away.
 		{"", cfg.Storage.DBPath + "-wal", "kyuu.db-wal"},
 		{"", cfg.Storage.DBPath + "-shm", "kyuu.db-shm"},
+		// Nobody waits for the command any more, so the next start takes it away.
+		{"", filepath.Join(filepath.Dir(cfg.Storage.VaultPath), decoysFileName), decoysFileName},
 	}
 	for name, file := range ledgerFiles(cfg) {
 		places = append(places, place{filepath.Join(b.dir, filepath.FromSlash(name)), file, filepath.Base(filepath.FromSlash(name))})
@@ -386,12 +405,210 @@ func (b *openedBackup) install(g GlobalOptions, cfg *core.Config, passphrase str
 	}, nil
 }
 
+// carryPresent has the backup know what a restore does not change: what a person decided since, who the owner is, and the decoys
+// on the servers, with who used them.
+func (b *openedBackup) carryPresent(ctx context.Context, at time.Time, cfg, restored *core.Config) error {
+	if _, err := os.Stat(cfg.Storage.DBPath); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	now, err := store.Open(cfg.Storage.DBPath)
+	if err != nil {
+		return err
+	}
+	defer now.Close()
+	st, err := store.Open(filepath.Join(b.dir, filepath.FromSlash(backupDBName)))
+	if err != nil {
+		return err
+	}
+	ids := make(map[string]string)
+	for _, t := range cfg.Targets {
+		if i := slices.IndexFunc(restored.Targets, func(r core.TargetConfig) bool { return serverAddress(r) == serverAddress(t) }); i >= 0 {
+			ids[t.ID] = restored.Targets[i].ID
+		}
+	}
+	return errors.Join(b.carryDecisions(ctx, now, st, ids), b.carryMode(ctx, now, st, cfg, restored), carryOwners(ctx, now, st, ids),
+		carryDecoys(ctx, at, now, st, cfg, restored, ids), st.Close())
+}
+
+// carryDecisions takes the actions that changed since the backup, and what a person said about whole attacks. Nothing is in
+// effect at a restore. Without them, KYUU would do again what a person undid, and ask again what they answered.
+func (b *openedBackup) carryDecisions(ctx context.Context, now, st *store.Store, ids map[string]string) error {
+	recs, err := now.ListEnforcementRecords(ctx, core.EnforcementFilter{})
+	if err != nil {
+		return err
+	}
+	for _, rec := range recs {
+		if rec.UpdatedAt.Before(b.Made.Add(-time.Minute)) {
+			continue
+		}
+		named := func(id string) string { return ids[id] }
+		if old, err := st.GetEnforcementRecord(ctx, rec.ID); err == nil { // also of a server that KYUU does not have any more
+			named = func(id string) string {
+				if id == rec.TargetID {
+					return old.TargetID
+				}
+				return firstNonEmpty(ids[id], old.Began)
+			}
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if moved, ok := containment.Moved(rec, named); ok {
+			if err := st.PutEnforcementRecord(ctx, moved); err != nil {
+				return err
+			}
+		}
+	}
+
+	said, err := now.EnforcementStates(ctx, core.AttackStatePrefix)
+	if err != nil {
+		return err
+	}
+	answers := make(map[string]string)
+	for _, raw := range said {
+		var a core.AttackAnswer
+		if json.Unmarshal([]byte(raw), &a) != nil || ids[a.Server] == "" {
+			continue
+		}
+		a.Server = ids[a.Server]
+		a.ID = core.AttackID(a.Server, a.Deed)
+		moved, err := json.Marshal(a)
+		if err != nil {
+			return err
+		}
+		answers[core.AttackStatePrefix+a.ID] = string(moved)
+	}
+	old, err := st.EnforcementStates(ctx, core.AttackStatePrefix)
+	if err != nil {
+		return err
+	}
+	for key, raw := range old { // the consent to block without asking ended since
+		var a core.AttackAnswer
+		if json.Unmarshal([]byte(raw), &a) == nil && a.Block && answers[key] == "" {
+			answers[key] = ""
+		}
+	}
+	for key, raw := range answers {
+		if err := st.SetEnforcementState(ctx, key, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// carryMode has KYUU do no more by itself after the restore than it does today.
+func (b *openedBackup) carryMode(ctx context.Context, now, st *store.Store, cfg, restored *core.Config) error {
+	today, waits, err := workingMode(ctx, now, cfg)
+	if err != nil {
+		return err
+	}
+	was, wouldWait, err := workingMode(ctx, st, restored)
+	if err != nil {
+		return err
+	}
+	if mode := containment.Stricter(today, was); mode != was {
+		b.mode = string(mode)
+		if err := st.SetEnforcementState(ctx, containment.EnforcementStateModeOverride, string(mode)); err != nil {
+			return err
+		}
+	}
+	if wouldWait > 0 && waits == 0 {
+		b.asksFirst = true
+		return st.SetEnforcementState(ctx, containment.EnforcementStateHold, "off")
+	}
+	return nil
+}
+
+// workingMode returns what KYUU does by itself with a config and its data, and for how long it blocks while it asks.
+func workingMode(ctx context.Context, st *store.Store, cfg *core.Config) (mode containment.Mode, hold time.Duration, err error) {
+	base, err := containment.ParseEnforcementMode(cfg.Enforcement.Mode)
+	if err != nil {
+		return "", 0, err
+	}
+	if mode, err = containment.StoredMode(ctx, st, base, enforcementLimit(cfg, base)); err != nil {
+		return "", 0, err
+	}
+	life, choice, err := enforcementHold(cfg)
+	if err != nil {
+		return "", 0, err
+	}
+	hold, err = containment.StoredHold(ctx, st, life, choice)
+	return mode, hold, err
+}
+
+// carryOwners takes the addresses of the owner that KYUU knows today, so that it blocks none of them.
+func carryOwners(ctx context.Context, now, st *store.Store, ids map[string]string) error {
+	owners, err := now.Owners(ctx)
+	if err != nil {
+		return err
+	}
+	for _, o := range owners {
+		o.Server = firstNonEmpty(ids[o.Server], o.Server)
+		if err := st.PutOwner(ctx, o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// carryDecoys takes the decoys as they are now: a restore changes no file on a server, and somebody may still use one that was
+// placed since.
+func carryDecoys(ctx context.Context, at time.Time, now, st *store.Store, cfg, restored *core.Config, ids map[string]string) error {
+	decoys, err := now.LoginDecoys(ctx)
+	if err != nil {
+		return err
+	}
+	watches, err := now.LoginWatches(ctx)
+	if err != nil || len(decoys) == 0 && len(watches) == 0 {
+		return err
+	}
+	address := make(map[string]string)
+	for _, t := range cfg.Targets {
+		address[t.ID] = shownAddress(decoyAddress(t), t.SSHPort)
+	}
+	// Another server can have the name in the backup.
+	named := func(id string) string {
+		if ids[id] == "" && address[id] != "" && slices.ContainsFunc(restored.Targets, func(t core.TargetConfig) bool { return t.ID == id }) {
+			return address[id]
+		}
+		return firstNonEmpty(ids[id], id)
+	}
+	issued := make(map[string]core.IssuedTrap, len(decoys))
+	for i, d := range decoys {
+		trap, err := now.GetTrap(ctx, d.TrapID)
+		if err != nil {
+			return err
+		}
+		if ids[d.Server] == "" && d.State != core.LoginDecoyRetired { // the backup does not have this server
+			decoys[i].State, decoys[i].RetiredAt = core.LoginDecoyRetired, at
+		}
+		if is := named(d.Server); is != d.Server || ids[d.Server] != "" {
+			decoys[i].Server, trap.TargetID, trap.Host = is, is, is
+		}
+		issued[d.TrapID] = *trap
+		decoys[i].PointsTo = firstNonEmpty(ids[d.PointsTo], address[d.PointsTo], d.PointsTo)
+	}
+	var known []core.LoginWatch
+	for id, w := range watches {
+		if to, ok := ids[id]; ok {
+			w.Server = to
+			known = append(known, w)
+		}
+	}
+	if err := st.CarryLoginDecoys(ctx, decoys, issued, known); err != nil {
+		return err
+	}
+	return st.CarryLoginUses(ctx, now, decoys, named)
+}
+
 // holdState marks the data of cfg as in use. kyuu serve holds it with others, and a restore holds it alone.
 func holdState(cfg *core.Config, alone bool) (release func(), err error) {
 	if err := os.MkdirAll(upkeepDir(cfg), 0o700); err != nil {
 		return nil, err
 	}
 	release, err = security.Hold(filepath.Join(upkeepDir(cfg), "in-use.lock"), alone)
+	if _, unopened := errors.AsType[*fs.PathError](err); unopened {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errServeRuns
 	}
@@ -400,9 +617,14 @@ func holdState(cfg *core.Config, alone bool) (release func(), err error) {
 
 // noteRestored writes the restore into the ledger that came with the backup.
 func noteRestored(cfg *core.Config, actor string, b *openedBackup) error {
-	_, err := security.OpenLedgerForRemoval(cfg.Storage.LedgerPath).AppendRemoval("backup.restored", actor, "data", map[string]string{
-		"made": b.Made.Format(time.RFC3339), "version": core.SanitizeUntrustedText(b.Version, 32),
-	})
+	about := map[string]string{"made": b.Made.Format(time.RFC3339), "version": core.SanitizeUntrustedText(b.Version, 32)}
+	if b.mode != "" {
+		about["mode"] = b.mode
+	}
+	if b.asksFirst {
+		about["hold"] = "off"
+	}
+	_, err := security.OpenLedgerForRemoval(cfg.Storage.LedgerPath).AppendRemoval("backup.restored", actor, "data", about)
 	return err
 }
 
@@ -419,6 +641,7 @@ type BackupReport struct {
 	Made    time.Time `json:"made"`
 	Servers int       `json:"servers"`
 	Kept    string    `json:"kept,omitempty"` // where the data went that a restore replaced
+	Mode    string    `json:"mode,omitempty"` // the working mode of before, when the backup has a stronger one
 }
 
 // RunBackupCreate writes a backup into a new file.
@@ -434,7 +657,7 @@ func RunBackupCreate(ctx context.Context, g GlobalOptions, opts BackupOptions) (
 	if err != nil {
 		return nil, err
 	}
-	if opts.Password, err = backupPassword(g, opts.Password, true); err != nil {
+	if opts.Password, err = backupPassword(g, terminalLang(cfg), opts.Password, true); err != nil {
 		return nil, err
 	}
 	out, err := os.OpenFile(opts.File, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -475,7 +698,7 @@ func RunBackupRestore(ctx context.Context, g GlobalOptions, opts BackupOptions) 
 			return nil, err
 		}
 	}
-	if opts.Password, err = backupPassword(g, opts.Password, false); err != nil {
+	if opts.Password, err = backupPassword(g, terminalLang(cfg), opts.Password, false); err != nil {
 		return nil, err
 	}
 	b, err := openBackup(ctx, cfg, opts.Password, in)
@@ -489,30 +712,39 @@ func RunBackupRestore(ctx context.Context, g GlobalOptions, opts BackupOptions) 
 			return nil, err
 		}
 	}
-	kept, _, err := b.install(g, cfg, passphrase)
+	kept, _, err := b.install(ctx, g, cfg, passphrase)
 	if err != nil {
 		return nil, err
 	}
-	if err := noteRestored(cfg, wafActor(opts.Actor), b); err != nil {
+	notes := readUpkeepNotes(cfg)
+	notes.digestsFrom(g.nowUTC())
+	if err := errors.Join(noteRestored(cfg, wafActor(opts.Actor), b), notes.save(cfg)); err != nil {
 		return nil, err
 	}
 	rep := &BackupReport{File: opts.File, Made: b.Made, Servers: b.Servers, Kept: kept}
 	_, _ = fmt.Fprintf(g.stdout(), " KYUU restored · backup of %s · %d servers\n The data from before is in %s\n", b.Made.Local().Format("2006-01-02 15:04"), b.Servers, kept)
+	if rep.Mode = b.mode; b.mode != "" {
+		_, _ = fmt.Fprintf(g.stdout(), " The working mode stays %s\n", b.mode)
+	}
+	if b.asksFirst {
+		_, _ = fmt.Fprintln(g.stdout(), " KYUU still asks before it blocks")
+	}
 	return rep, nil
 }
 
 // backupPassword returns the password of a backup: the one that was given, that of the environment, or one from the terminal.
-func backupPassword(g GlobalOptions, given string, making bool) (password string, err error) {
+func backupPassword(g GlobalOptions, l wording.Lang, given string, making bool) (password string, err error) {
 	password = firstNonEmpty(given, os.Getenv("KYUU_BACKUP_PASSWORD"))
 	if password == "" {
-		if g.NonInteractive || g.JSON || !isReaderTTY(g.stdin()) {
+		if !g.asks() {
 			return "", errors.New("app: set KYUU_BACKUP_PASSWORD to the password of the backup")
 		}
+		defer hideTyping(g)()
 		again := ""
 		if making {
-			again = "The same password again: "
+			again = "sameBackupPass"
 		}
-		if password, err = askHidden(g, "Password of the backup: ", again); err != nil {
+		if password, err = askHidden(g, l, "backupPass", again, 0); err != nil {
 			return "", err
 		}
 	}

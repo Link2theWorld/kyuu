@@ -82,7 +82,7 @@ openssl	1:3.0.7-24.el9	x86_64	openssl-3.0.7-24.el9.src.rpm	(none)	CentOS
 ===KYUU_END===
 `}, nil
 	})
-	res, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "pass", Stdout: io.Discard, Stderr: io.Discard},
+	res, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "passphrase", Stdout: io.Discard, Stderr: io.Discard},
 		DefendOptions{Target: "root@192.0.2.10", StateDir: t.TempDir(), SSHRunner: runner, L0Collector: quietL0([]int{22}, nil)})
 	if err != nil {
 		t.Fatal(err)

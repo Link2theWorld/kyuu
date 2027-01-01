@@ -353,6 +353,7 @@ func runEmbeddedScriptOnFixture(ctx context.Context, fixtureRoot string, extraAr
 	args := append([]string{"-s", "--", "--fixture-root", fixtureRoot}, extraArgs...)
 	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
 	cmd.Stdin = CollectorScriptReader()
+	cmd.WaitDelay = time.Second // for what the script started, which can hang
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -365,6 +366,7 @@ func runEmbeddedScriptOnFixture(ctx context.Context, fixtureRoot string, extraAr
 func runEmbeddedScriptLive(ctx context.Context) (string, error) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-s")
 	cmd.Stdin = CollectorScriptReader()
+	cmd.WaitDelay = time.Second // for what the script started, which can hang
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

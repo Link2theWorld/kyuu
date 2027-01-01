@@ -10,11 +10,16 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
+	"github.com/Link2theWorld/kyuu/internal/abuse"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
@@ -70,11 +75,15 @@ func ResolveWebhookURL(endpoint, secretRef string, vault SecretGetter) (string, 
 	return "", errors.New("notifiers: missing secret_vault_ref for webhook URL")
 }
 
+// httpClientOrDefault returns a client that follows no redirect: whoever gets the messages must not choose whom KYUU calls
+// next, such as its own console, which takes the request for one of the owner.
 func httpClientOrDefault(c *http.Client) *http.Client {
+	stays := &http.Client{Timeout: defaultHTTPTimeout}
 	if c != nil {
-		return c
+		*stays = *c
 	}
-	return &http.Client{Timeout: defaultHTTPTimeout}
+	stays.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return stays
 }
 
 func postJSON(ctx context.Context, client *http.Client, channel, targetURL string, headers map[string]string, payload any) error {
@@ -93,6 +102,26 @@ func postJSON(ctx context.Context, client *http.Client, channel, targetURL strin
 	return postRaw(ctx, client, channel, targetURL, hdrs, body)
 }
 
+// statusError is an answer that does not say that the message was taken.
+type statusError struct {
+	channel, body string
+	code          int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("notifiers(%s): upstream status %d: %s", e.channel, e.code, e.body)
+}
+
+// unlessTaken drops the error of an address that only says where its answer is: a script that has taken the message, such as
+// one of Google, does that. Nobody needs the answer.
+func unlessTaken(err error) error {
+	var other *statusError
+	if errors.As(err, &other) && (other.code == http.StatusFound || other.code == http.StatusSeeOther) {
+		return nil
+	}
+	return err
+}
+
 func postRaw(ctx context.Context, client *http.Client, channel, targetURL string, headers map[string]string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
@@ -103,19 +132,26 @@ func postRaw(ctx context.Context, client *http.Client, channel, targetURL string
 			req.Header.Set(k, v)
 		}
 	}
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(w httptrace.WroteRequestInfo) {
+		sent.Store(w.Err == nil)
+	}}))
 	resp, err := httpClientOrDefault(client).Do(req)
 	if err != nil {
 		var uerr *url.Error
 		if errors.As(err, &uerr) && uerr.Err != nil {
-			return fmt.Errorf("notifiers(%s): send request: %w", channel, uerr.Err)
+			err = fmt.Errorf("notifiers(%s): send request: %w", channel, uerr.Err)
+			if sent.Load() { // and nobody answered
+				err = fmt.Errorf("%w (%w)", err, abuse.ErrUnsure)
+			}
+			return err
 		}
 		return fmt.Errorf("notifiers(%s): send request failed", channel)
 	}
 	defer resp.Body.Close()
 	respSnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := core.SanitizeUntrustedText(strings.TrimSpace(string(respSnippet)), 160)
-		return fmt.Errorf("notifiers(%s): upstream status %d: %s", channel, resp.StatusCode, msg)
+		return &statusError{channel, core.SanitizeUntrustedText(strings.TrimSpace(string(respSnippet)), 160), resp.StatusCode}
 	}
 	return nil
 }
@@ -198,13 +234,61 @@ func BuildChannelNotifier(ch core.NotifierChannelConfig, globalMinimal bool, vau
 	}
 }
 
-// inLanguage is a channel that says everything in one language.
-type inLanguage struct {
-	core.Notifier
-	language string
+// Narrow returns what a channel with only says about ev, and false when that is nothing.
+func Narrow(only *core.NotifyOnly, ev core.NotificationEvent) (core.NotificationEvent, bool) {
+	if only == nil {
+		return ev, true
+	}
+	wanted := func(f core.Finding) bool {
+		return only.Urgent && f.Severity.Urgent() || only.Intrusions && f.Severity == core.RiskIntrusion
+	}
+	switch EffectiveKind(ev) {
+	case core.NotifyIntrusionAlert:
+		return ev, only.Intrusions
+	case core.NotifyEnforcement:
+		return ev, only.Approvals && ev.Enforcement != nil && ev.Enforcement.Event == core.NoticePending
+	case core.NotifyLiveFinding:
+		return ev, ev.Finding != nil && wanted(*ev.Finding)
+	case core.NotifyAuditSummary:
+		if ev.Report == nil {
+			return ev, false
+		}
+		// Each audit names all intrusions again, which had a message of their own.
+		report := *ev.Report
+		other := func(f core.Finding) bool { return !wanted(f) }
+		report.PushFindings = slices.DeleteFunc(slices.Clone(report.PushFindings), other)
+		ev.Rest = slices.DeleteFunc(slices.Clone(ev.Rest), other)
+		report.Findings, report.ActiveIntrusions, report.RemainingCount = report.PushFindings, nil, len(ev.Rest)
+		ev.Report = &report
+		return ev, len(report.PushFindings) > 0
+	case core.NotifyDigest: // which has a switch of its own
+		return ev, true
+	default:
+		return ev, false
+	}
 }
 
-func (n inLanguage) Notify(ctx context.Context, ev core.NotificationEvent) error {
+// configured is a channel that says everything in one language, and only what it is for.
+type configured struct {
+	core.Notifier
+	language string
+	only     *core.NotifyOnly
+}
+
+// Narrow is for core.Says.
+func (n configured) Narrow(ev core.NotificationEvent) (core.NotificationEvent, bool) {
+	ev, wanted := Narrow(n.only, ev)
+	if !wanted {
+		return ev, false
+	}
+	return core.Says(n.Notifier, ev)
+}
+
+func (n configured) Notify(ctx context.Context, ev core.NotificationEvent) error {
+	ev, wanted := n.Narrow(ev)
+	if !wanted {
+		return nil
+	}
 	ev.Language = n.language
 	return n.Notifier.Notify(ctx, ev)
 }
@@ -214,7 +298,7 @@ func buildConfigured(ch core.NotifierChannelConfig, cfg core.NotifiersConfig, va
 	if err != nil {
 		return nil, err
 	}
-	return inLanguage{n, cfg.Language}, nil
+	return configured{n, cfg.Language, ch.Only}, nil
 }
 
 // RegisterConfigured instantiates and registers all enabled notification channels into reg.
@@ -261,17 +345,45 @@ func NewDispatcher(cfg core.NotifiersConfig, vault SecretGetter, client *http.Cl
 
 // Dispatch delivers event to every configured Notifier, enforcing global MinimalDetail when enabled.
 func (d *Dispatcher) Dispatch(ctx context.Context, ev core.NotificationEvent) error {
+	_, err := d.Deliver(ctx, ev)
+	return err
+}
+
+// deliverWithin limits how long one that does not answer holds up whoever tells them. A mail server may look through a letter
+// before it says that it has it: abuse.Mailer gives it 90 seconds, and 10 for the connection.
+var deliverWithin = 100 * time.Second
+
+// Deliver is Dispatch, and returns what got through, one event for each Notifier that said something. An error is about
+// the others. None waits for another one.
+func (d *Dispatcher) Deliver(ctx context.Context, ev core.NotificationEvent) (sent []core.NotificationEvent, _ error) {
 	if d == nil {
-		return nil
+		return nil, nil
 	}
 	if d.MinimalDetail {
 		ev.MinimalDetail = true
 	}
-	var errs []error
-	for _, n := range d.Notifiers {
-		if err := n.Notify(ctx, ev); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", n.ID(), err))
+	ctx, cancel := context.WithTimeout(ctx, deliverWithin)
+	defer cancel()
+	said, errs := make([]*core.NotificationEvent, len(d.Notifiers)), make([]error, len(d.Notifiers))
+	var wg sync.WaitGroup
+	for i, n := range d.Notifiers {
+		some, wanted := core.Says(n, ev)
+		if !wanted {
+			continue
+		}
+		wg.Go(func() {
+			if err := n.Notify(ctx, ev); err != nil {
+				errs[i] = fmt.Errorf("%s: %w", n.ID(), err)
+				return
+			}
+			said[i] = &some
+		})
+	}
+	wg.Wait()
+	for _, some := range said {
+		if some != nil {
+			sent = append(sent, *some)
 		}
 	}
-	return errors.Join(errs...)
+	return sent, errors.Join(errs...)
 }

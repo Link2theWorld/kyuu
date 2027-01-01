@@ -42,6 +42,7 @@ ENFORCE_PUBKEY="${KYUU_ENFORCE_PUBKEY:-}"
 ENFORCE_SRC=""
 DECOY_LIST="/etc/kyuu/decoy-logs"
 DECOY_LOGS=""
+WITH_FILES=0
 
 usage() {
     cat <<'EOF'
@@ -57,6 +58,7 @@ Options:
                           /etc/kyuu/decoy-logs
   --decoy-keys PATH       List of the fake keys that a honeypot gave away
   --decoy-uses PATH       Log of a listener that the fake keys lead to
+  --files                 Do what kyuu-target-init.list next to this script says, and delete that list
   --enforce               Install the kyuu-enforce write channel (separate user, key and sudoers entry)
   --enforce-pubkey KEY    SSH public key of the write identity (or set KYUU_ENFORCE_PUBKEY)
   --enforce-src PATH      Path to kyuu-enforce.sh (defaults to sibling script)
@@ -102,6 +104,10 @@ while [ "$#" -gt 0 ]; do
 " ;;
             esac
             shift 2
+            ;;
+        --files)
+            WITH_FILES=1
+            shift
             ;;
         --enforce)
             ENFORCE=1
@@ -200,9 +206,33 @@ if [ "$ENFORCE" -eq 1 ]; then
     fi
 fi
 
+# Files that the person wants on this server come in a list next to this script. It is read once, and then it is gone. One
+# that a broken connection left behind says nothing about this run.
+FILE_LIST=""
+if [ "$WITH_FILES" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+    FILE_LIST=$(cat "${SCRIPT_DIR}/kyuu-target-init.list"; echo .)
+    rm -f "${SCRIPT_DIR}/kyuu-target-init.list"
+fi
+
 FORCED_OPTS="command=\"${COLLECTOR_DEST}\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty"
 AUTH_LINE="${FORCED_OPTS} ${PUBKEY}"
 ENFORCE_AUTH_LINE="command=\"/usr/bin/sudo -n ${ENFORCE_DEST}\",no-pty,no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-user-rc ${ENFORCE_PUBKEY}"
+
+# lock_password USER: no password opens the account, and its SSH key still does. sshd takes a "!" there, which the adduser
+# of Alpine leaves behind, for an account that nobody may use.
+lock_password() {
+    if command -v usermod >/dev/null 2>&1; then
+        usermod -p '*' "$1" >/dev/null 2>&1 || true
+    elif command -v chpasswd >/dev/null 2>&1; then
+        printf '%s:*\n' "$1" | chpasswd -e >/dev/null 2>&1 || true
+    fi
+}
+
+# install_script SRC DEST: Alpine comes without /usr/local/sbin.
+install_script() {
+    [ -d "${2%/*}" ] || install -d -o root -g root -m 0755 "${2%/*}"
+    install -o root -g root -m 0755 "$1" "$2"
+}
 
 # install_package NAME
 install_package() {
@@ -217,6 +247,10 @@ install_package() {
     elif command -v zypper >/dev/null 2>&1; then
         zypper --non-interactive install "$1"
     fi
+}
+
+has_firewall() {
+    command -v nft >/dev/null 2>&1 || command -v iptables >/dev/null 2>&1
 }
 
 # install_sudoers TMP DEST: puts a file into /etc/sudoers.d if visudo accepts it.
@@ -255,7 +289,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
         echo "[dry-run] Deploy read-only ${DOCKER_PROXY_IMAGE} (${DOCKER_PROXY_BIND}, POST=0)"
     fi
     if [ -n "$DECOY_LOGS" ]; then
-        echo "[dry-run] Write the logs of the honeypots to ${DECOY_LIST} (0644):"
+        echo "[dry-run] Write the logs of the honeypots to ${DECOY_LIST} (0600):"
         decoy_list_text | sed 's/^/          /'
     fi
     if [ "$ENFORCE" -eq 1 ]; then
@@ -264,6 +298,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
         echo "[dry-run] Write root-owned forced-command authorized_keys entry:"
         echo "          ${ENFORCE_AUTH_LINE}"
         command -v flock >/dev/null 2>&1 || echo "[dry-run] Install the package util-linux"
+        has_firewall || echo "[dry-run] Install the package nftables"
         echo "[dry-run] Validate and install ${ENFORCE_SUDOERS_DEST} (0440): ${ENFORCE_DEST} as root, no arguments"
     fi
     exit 0
@@ -286,10 +321,7 @@ if ! id -u "$KYUU_USER" >/dev/null 2>&1; then
     fi
 fi
 
-# Lock password authentication while permitting SSH public-key forced command on Linux
-if command -v usermod >/dev/null 2>&1; then
-    usermod -p '*' "$KYUU_USER" >/dev/null 2>&1 || true
-fi
+lock_password "$KYUU_USER"
 
 KYUU_HOME=$(awk -F: -v u="$KYUU_USER" '$1==u {print $6}' /etc/passwd)
 if [ -z "$KYUU_HOME" ]; then
@@ -299,10 +331,10 @@ fi
 KYUU_GROUP=$(id -gn "$KYUU_USER")
 
 # 2. Install collector script owned by root:root (0755) so kyuu-ro cannot modify it
-install -o root -g root -m 0755 "$COLLECTOR_SRC" "$COLLECTOR_DEST"
+install_script "$COLLECTOR_SRC" "$COLLECTOR_DEST"
 LOOK_RULE=""
 if [ -f "$LOOK_SRC" ]; then
-    install -o root -g root -m 0755 "$LOOK_SRC" "$LOOK_DEST"
+    install_script "$LOOK_SRC" "$LOOK_DEST"
     # The script has a fixed list of looks and checks its argument itself.
     LOOK_RULE="${KYUU_USER} ALL=(root) NOPASSWD: ${LOOK_DEST}"
 else
@@ -379,14 +411,17 @@ if [ "$WITH_DOCKER_PROXY" -eq 1 ]; then
         "$DOCKER_PROXY_IMAGE" >/dev/null
 fi
 
-# 6. Optionally name the logs of the honeypots. kyuu-look.sh reads the list only when root alone can change it.
+# 6. Optionally name the logs of the honeypots. kyuu-look.sh reads the list only when root alone can change it, and
+# another account that could read it would know what to stay away from.
 if [ -n "$DECOY_LOGS" ]; then
     install -d -o root -g root -m 0755 "${DECOY_LIST%/*}"
     TMP_DECOY=$(mktemp "${DECOY_LIST}.tmp.XXXXXX")
     decoy_list_text > "$TMP_DECOY"
     chown root:root "$TMP_DECOY"
-    chmod 0644 "$TMP_DECOY"
+    chmod 0600 "$TMP_DECOY"
     mv -f "$TMP_DECOY" "$DECOY_LIST"
+elif [ -f "$DECOY_LIST" ] && [ ! -L "$DECOY_LIST" ]; then
+    chmod 0600 "$DECOY_LIST"
 fi
 
 # 7. Optionally install the kyuu-enforce write channel
@@ -405,9 +440,7 @@ if [ "$ENFORCE" -eq 1 ]; then
             exit 1
         fi
     fi
-    if command -v usermod >/dev/null 2>&1; then
-        usermod -p '*' "$ENFORCE_USER" >/dev/null 2>&1 || true
-    fi
+    lock_password "$ENFORCE_USER"
     ENFORCE_HOME=$(awk -F: -v u="$ENFORCE_USER" '$1==u {print $6}' /etc/passwd)
     if [ -z "$ENFORCE_HOME" ]; then
         echo "error: unable to resolve home directory for ${ENFORCE_USER}" >&2
@@ -420,7 +453,13 @@ if [ "$ENFORCE" -eq 1 ]; then
         command -v flock >/dev/null 2>&1 ||
             echo "warning: the command flock is missing. KYUU cannot block anything on this host without it." >&2
     fi
-    install -o root -g root -m 0755 "$ENFORCE_SRC" "$ENFORCE_DEST"
+    if ! has_firewall; then
+        echo "Installing nftables: KYUU blocks with it, and this host has no iptables either."
+        install_package nftables || true
+        has_firewall ||
+            echo "warning: neither nft nor iptables is there. KYUU cannot block anything on this host." >&2
+    fi
+    install_script "$ENFORCE_SRC" "$ENFORCE_DEST"
 
     # Root-owned so the write identity cannot change its own forced command.
     ENFORCE_SSH_DIR="${ENFORCE_HOME}/.ssh"
@@ -443,4 +482,55 @@ EOF
     echo "KYUU write channel installed for user '${ENFORCE_USER}'."
 fi
 
+# place_files: reads the list: "KYUU-FILES/1", then "take PATH SHA256" lines, then at most one "put PATH TIME", after which
+# everything is the content. "drop" is a "take" of a file that may never have been there. No program gets a path or a word
+# of a file as its argument: every account can read those. The status 6 says that all is done, but a file stays.
+place_files() {
+    pf_stays=0
+    read -r pf_head && [ "$pf_head" = "KYUU-FILES/1" ] || return 4
+    while read -r pf_do pf_path pf_rest; do
+        [ "$pf_do" != . ] || break
+        case "$pf_path" in
+            /etc/default/*/* | /etc/conf.d/*/*) return 4 ;;
+            /etc/default/* | /etc/conf.d/*) ;;
+            *) return 4 ;;
+        esac
+        case "${pf_path##*/}" in '' | *[!a-z0-9-]*) return 4 ;; esac
+        case "$pf_do" in
+            take | drop)
+                # A file that somebody changed since is no longer ours.
+                if [ -f "$pf_path" ] && [ ! -L "$pf_path" ] && [ "$(sha256sum < "$pf_path" | cut -c1-64)" = "$pf_rest" ]; then
+                    rm -f "$pf_path" || return 3
+                elif [ "$pf_do" = take ] && { [ -e "$pf_path" ] || [ -L "$pf_path" ]; }; then
+                    pf_stays=6
+                fi
+                ;;
+            put)
+                case "$pf_rest" in '' | *[!0-9]*) return 4 ;; esac
+                [ -d "${pf_path%/*}" ] && [ ! -L "${pf_path%/*}" ] || return 5
+                if [ -e "$pf_path" ] || [ -L "$pf_path" ]; then
+                    # The run before this one may have put it there and lost the connection before it could say so.
+                    [ -f "$pf_path" ] && [ ! -L "$pf_path" ] && [ "$(sed '$d' | sha256sum)" = "$(sha256sum < "$pf_path")" ] || return 5
+                    return "$pf_stays"
+                fi
+                (umask 022; set -C; : > "$pf_path") || return 5
+                # On a full disk a part of the file would stay, and the next run would take it for that of somebody else.
+                sed '$d' > "$pf_path" || { rm -f "$pf_path"; return 3; }
+                touch -d "@$pf_rest" /dev/fd/3 3>> "$pf_path" || true
+                return "$pf_stays"
+                ;;
+            *) return 4 ;;
+        esac
+    done
+    return "$pf_stays"
+}
+pf_status=0
+if [ -n "$FILE_LIST" ]; then
+    place_files <<EOF || pf_status=$?
+$FILE_LIST
+EOF
+    case "$pf_status" in 0 | 6) ;; *) echo "error: the file could not be put in place (${pf_status})" >&2; exit "$pf_status" ;; esac
+fi
+
 echo "KYUU target onboarding complete for user '${KYUU_USER}'."
+exit "$pf_status"

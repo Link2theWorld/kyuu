@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -693,4 +694,139 @@ func TestServerThatIsNotConfigured(t *testing.T) {
 	if err != nil || len(rep.Errors) != 0 || !slices.Contains(rep.Cleared, "local-rootfs") || len(h.servers["local-rootfs"].rules) != 0 {
 		t.Fatalf("stop: %+v, err %v, rules %v", rep, err, h.servers["local-rootfs"].rules)
 	}
+}
+
+// Cloudflare has an address once, whatever servers it attacked. One undo lets it in at every website, and the other servers
+// go on with their own blocks. When the block just runs out, the next action goes on with it.
+func TestSourceIsBlockedOnceAtCloudflare(t *testing.T) {
+	const addr = "203.0.113.7"
+	ctx := context.Background()
+	only := func(h *enforceHarness, id string, legs ...string) {
+		h.t.Helper()
+		if r := h.get(id); r.Status != core.EnforcementActive || r.Undo != nil || !slices.Equal(r.Channels, legs) || r.EdgeEnds {
+			h.t.Errorf("want %s active with %v: %+v", id, legs, r)
+		}
+		if r := h.get(id); h.servers[r.TargetID].rules[id] == nil {
+			h.t.Errorf("%s has lost its block", r.TargetID)
+		}
+	}
+	two := func(t *testing.T) (*enforceHarness, core.EnforcementRecord, core.EnforcementRecord) {
+		h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{}, "web-1", "web-2")
+		a := h.block("web-1", addr, true)
+		h.wait(time.Hour)
+		return h, a, h.block("web-2", addr, true)
+	}
+
+	t.Run("undone", func(t *testing.T) {
+		h, a, b := two(t)
+		if only(h, b.ID, LegHost); len(h.edge.applied) != 1 {
+			t.Errorf("asked of Cloudflare: %v", h.edge.applied)
+		}
+		h.servers["web-2"].down = true // and does not matter
+		if _, err := h.e.Rollback(ctx, a.ID, "alice", ""); err != nil {
+			t.Fatal(err)
+		}
+		h.servers["web-2"].down = false
+		h.minute()
+		h.minute()
+		if only(h, b.ID, LegHost); len(h.edge.applied) != 1 || len(h.edge.revoked) != 1 {
+			t.Errorf("at Cloudflare: %v, gone %v", h.edge.applied, h.edge.revoked)
+		}
+		if h.e.covers(h.get(b.ID), blockCand("web-2", addr, true, true)) {
+			t.Error("whoever asks for a block at Cloudflare now hears that there is one")
+		}
+	})
+	t.Run("the second one undone", func(t *testing.T) {
+		h, a, b := two(t)
+		if _, err := h.e.Rollback(ctx, b.ID, "alice", core.EndedMistake); err != nil {
+			t.Fatal(err)
+		}
+		h.minute()
+		if only(h, a.ID, LegHost); len(h.edge.applied) != 1 || len(h.edge.revoked) != 1 {
+			t.Errorf("at Cloudflare: %v, gone %v", h.edge.applied, h.edge.revoked)
+		}
+	})
+	t.Run("only on the server", func(t *testing.T) {
+		h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{}, "web-1", "web-2")
+		a, b := h.block("web-1", addr, false), h.block("web-2", addr, true)
+		if _, err := h.e.Rollback(ctx, a.ID, "alice", ""); err != nil {
+			t.Fatal(err)
+		}
+		if only(h, b.ID, LegHost, LegEdge); len(h.edge.revoked) != 0 {
+			t.Errorf("gone at Cloudflare: %v", h.edge.revoked)
+		}
+	})
+	t.Run("run out", func(t *testing.T) {
+		h, a, b := two(t)
+		h.wait(23*time.Hour - time.Minute)
+		h.minute()
+		if r := h.get(a.ID); r.Open() {
+			t.Errorf("the first one goes on: %+v", r)
+		}
+		if only(h, b.ID, LegHost, LegEdge); len(h.edge.applied) != 2 {
+			t.Errorf("asked of Cloudflare: %v", h.edge.applied)
+		}
+	})
+	t.Run("run out on a silent server", func(t *testing.T) {
+		h, a, b := two(t)
+		h.servers["web-1"].down = true
+		h.wait(23*time.Hour - time.Minute)
+		h.minute()
+		h.minute()
+		if only(h, b.ID, LegHost, LegEdge); len(h.edge.applied) != 2 || len(h.edge.revoked) != 1 {
+			t.Errorf("at Cloudflare: %v, gone %v, and %+v", h.edge.applied, h.edge.revoked, h.get(a.ID))
+		}
+	})
+	t.Run("the address is the owner's meanwhile", func(t *testing.T) {
+		h, _, b := two(t)
+		h.edge.fail, h.servers["web-2"].down = true, true
+		h.wait(23*time.Hour - time.Minute)
+		h.minute()
+		if _, err := h.e.AddOwner(ctx, addr, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		h.edge.fail = false
+		h.e = h.enforcer(ModeAuto, core.EnforcementRules{}) // which tries again at once
+		h.minute()
+		if only(h, b.ID, LegHost); len(h.edge.applied) != 1 {
+			t.Errorf("asked of Cloudflare: %v", h.edge.applied)
+		}
+	})
+	t.Run("refused where nothing else blocks", func(t *testing.T) {
+		h := newEnforceHarness(t, ModeAuto, core.EnforcementRules{})
+		h.block("web-1", addr, true)
+		h.wait(time.Hour)
+		b := h.block("no-firewall", addr, true)
+		h.edge.fail = true
+		h.wait(23*time.Hour - time.Minute)
+		h.minute()
+		if r := h.get(b.ID); r.Status != core.EnforcementFailed || r.Error == "" {
+			t.Errorf("nothing blocks the address, and the record says %+v", r)
+		}
+	})
+	t.Run("twice since an older version", func(t *testing.T) {
+		h, a, b := two(t)
+		b = h.get(b.ID)
+		b.EdgeBy, b.Channels, b.Receipts = "", []string{LegHost, LegEdge}, maps.Clone(b.Receipts)
+		b.Receipts[LegEdge+".driver"], b.Receipts[LegEdge+".rule_id"] = "fake_edge", "cf_rule_2"
+		if err := h.store.PutEnforcementRecord(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+		h.edge.gone = errors.New("no access to the zone")
+		if _, err := h.e.Rollback(ctx, a.ID, "alice", ""); err == nil {
+			t.Error("Cloudflare keeps the address out, and the undo says it worked")
+		}
+		h.e = h.enforcer(ModeAuto, core.EnforcementRules{}) // kyuu serve starts again
+		h.minute()
+		if r := h.get(b.ID); !r.EdgeEnds || r.Undo != nil {
+			t.Errorf("the wish of the person is forgotten: %+v", r)
+		}
+		h.edge.gone = nil
+		h.minute()
+		h.minute()
+		if r := h.get(a.ID); r.Open() || len(h.edge.revoked) != 2 {
+			t.Errorf("gone at Cloudflare: %v, and %+v", h.edge.revoked, r)
+		}
+		only(h, b.ID, LegHost)
+	})
 }

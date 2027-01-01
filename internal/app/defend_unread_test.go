@@ -76,7 +76,7 @@ func TestDefendFailsWhenTheTargetWasNotRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
 			tc.opts.StateDir = t.TempDir()
-			_, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "pass", Stdout: &out, Stderr: &out}, tc.opts)
+			_, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "passphrase", Stdout: &out, Stderr: &out}, tc.opts)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error %v, want one with %q", err, tc.want)
 			}
@@ -93,7 +93,7 @@ func TestDefendFailsWhenTheTargetWasNotRead(t *testing.T) {
 // A host that refuses connections was looked at: nothing is open.
 func TestDefendSucceedsWhenEveryPortIsClosed(t *testing.T) {
 	var out bytes.Buffer
-	_, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "pass", Stdout: &out, Stderr: &out},
+	_, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "passphrase", Stdout: &out, Stderr: &out},
 		DefendOptions{Target: "192.0.2.10", StateDir: t.TempDir(), L0Collector: quietL0(nil, []int{22, 80, 443})})
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +140,7 @@ unread|nft list ruleset|Operation not permitted (you must be root)
 `}, nil
 	})
 	var out bytes.Buffer
-	res, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "pass", Stdout: &out, Stderr: &out},
+	res, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "passphrase", Stdout: &out, Stderr: &out},
 		DefendOptions{Target: "root@192.0.2.10", StateDir: t.TempDir(), SSHRunner: runner, L0Collector: quietL0([]int{22}, nil)})
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func TestHuntListsWhatTheSnapshotDidNotRead(t *testing.T) {
 	})
 	for _, mode := range []string{"hunt", "ir"} {
 		var out bytes.Buffer
-		res, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "pass", Stdout: &out, Stderr: &out},
+		res, err := RunDefend(context.Background(), GlobalOptions{NoLLM: true, NoColor: true, Passphrase: "passphrase", Stdout: &out, Stderr: &out},
 			DefendOptions{Target: "root@192.0.2.10", Mode: mode, StateDir: t.TempDir(), SSHRunner: runner, L0Collector: quietL0([]int{22}, nil)})
 		if err != nil {
 			t.Fatal(err)

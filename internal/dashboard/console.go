@@ -78,10 +78,15 @@ type EnforcementActionView struct {
 	Ended  string `json:"ended,omitempty"` // why it is over, as in core.EnforcementRecord
 	// HeldUntil is set on a request whose source is blocked until then, while it waits for a person.
 	HeldUntil string `json:"held_until,omitempty"`
+	Hours     int    `json:"hours,omitempty"` // for how long a request blocks once it is approved
 	Hold      bool   `json:"hold,omitempty"`  // the action is that short block
 	Decoy     bool   `json:"decoy,omitempty"` // the source sees the decoy site in place of the website
 	// PageRule is what a rule about one page does to its visitors.
 	PageRule *core.PageRule `json:"page_rule,omitempty"`
+	// Servers is set on the action that stands for all of its question, and With names that one on the others, see
+	// core.EnforcementRecord.Question.
+	Servers []ActionServer `json:"servers,omitempty"`
+	With    string         `json:"with,omitempty"`
 }
 
 // AutoDefenseStatusView summarizes the autonomous wake controller posture.
@@ -144,6 +149,8 @@ type DefenseResponse struct {
 	Missions       []MissionJobView        `json:"missions"`
 	RecentEvents   []StreamEvent           `json:"recent_events"`
 	KnownTargets   []string                `json:"known_targets"`
+
+	blockOf func(core.IntrusionAlert) AddressBlock
 }
 
 // DefenseRuntimeSnapshot is supplied by an attached ConsoleController from kyuu serve.
@@ -156,6 +163,7 @@ type DefenseRuntimeSnapshot struct {
 	AutoDefenseEnabled bool
 	MissionsEnabled    bool
 	Channels           DefenseChannelsView
+	Hosts              []string // the servers that KYUU has a write channel to
 	AutoDefense        AutoDefenseStatusView
 	RecentWakes        []WakeSummaryView
 	Missions           []MissionJobView
@@ -176,6 +184,8 @@ type DefenseRuntimeSnapshot struct {
 	HoldChoice bool
 	// ApproveBlocked returns the Code of what keeps actor from approving a pending action, or "".
 	ApproveBlocked func(rec core.EnforcementRecord, actor string) string
+	// BlockOf says what can be done about the address of an intrusion.
+	BlockOf func(core.IntrusionAlert) AddressBlock
 }
 
 // EnforcementToggleResult reports the outcome of emergency kill-switch off/on.
@@ -282,6 +292,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 	var recentWakes []WakeSummaryView
 	var missions []MissionJobView
 	var approveBlocked func(core.EnforcementRecord, string) string
+	var blockOf func(core.IntrusionAlert) AddressBlock
 	blocking := homeBlocking(DefenseRuntimeSnapshot{})
 	limitMode := ""
 	if s.cfg.Console != nil {
@@ -304,11 +315,15 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 		adView = sanitizeAutoDefenseView(snap.AutoDefense)
 		recentWakes = sanitizeWakeSummaries(snap.RecentWakes)
 		missions = sanitizeMissionJobs(snap.Missions)
-		approveBlocked = snap.ApproveBlocked
+		approveBlocked, blockOf = snap.ApproveBlocked, snap.BlockOf
 		blocking = homeBlocking(snap)
 	}
 	blocking.Enabled, blocking.Mode, blocking.Limit = caps.EnforcementEnabled, effectiveMode, firstNonEmpty(limitMode, configuredMode)
 	blocking.Waiting, blocking.Active = waiting, open
+	blocking.Edge = channels.Edge
+	if blocking.Unable, err = s.unableActions(ctx, blocking.Servers, now); err != nil {
+		return DefenseResponse{}, err
+	}
 	caps.Interactive = s.interactiveEnabled()
 	if !caps.Interactive {
 		caps.MissionsEnabled = false
@@ -329,11 +344,19 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 			v.CanApprove = v.ApproveBlocked == ""
 		}
 		recent = append(recent, v)
+	}
+	joinActions(records, recent, func(rec core.EnforcementRecord) string {
+		if approveBlocked == nil {
+			return CodeNoHostChannel
+		}
+		return approveBlocked(rec, actor)
+	})
+	for i, rec := range records {
 		switch rec.Status {
 		case core.EnforcementPending:
-			pending = append(pending, v)
+			pending = append(pending, recent[i])
 		case core.EnforcementActive, core.EnforcementApplying:
-			active = append(active, v)
+			active = append(active, recent[i])
 		}
 	}
 
@@ -371,6 +394,7 @@ func (s *Server) buildDefense(ctx context.Context, actor string) (DefenseRespons
 		Missions:       missions,
 		RecentEvents:   revEvents,
 		KnownTargets:   targets,
+		blockOf:        blockOf,
 	}, nil
 }
 
@@ -383,9 +407,9 @@ func (s *Server) collectKnownTargets(ctx context.Context) []string {
 			}
 		}
 	}
-	if facts, err := s.cfg.Store.ListFacts(ctx, "", ""); err == nil {
-		for _, f := range facts {
-			if tid := cleanSafeProse(f.TargetID); tid != "" {
+	if ids, err := s.cfg.Store.FactTargets(ctx); err == nil {
+		for _, id := range ids {
+			if tid := cleanSafeProse(id); tid != "" {
 				set[tid] = struct{}{}
 			}
 		}
@@ -445,6 +469,10 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 	if rec.Status == core.EnforcementPending && rec.HeldUntil != nil && s.now().Before(*rec.HeldUntil) {
 		held = timeOrNone(*rec.HeldUntil)
 	}
+	hours := 0
+	if rec.Status == core.EnforcementPending {
+		hours = int(rec.RuleTTL / time.Hour)
+	}
 	listed, count, sources := rec.Listed(), 0, []string(nil)
 	if rec.Kind == "block_sources" {
 		count, sources = len(listed), listed[:min(len(listed), maxShownSources)]
@@ -479,6 +507,7 @@ func (s *Server) buildEnforcementActionView(rec core.EnforcementRecord, interact
 		Auto:          rec.Auto,
 		Ended:         cleanSafeProse(rec.Ended),
 		HeldUntil:     held,
+		Hours:         hours,
 		Hold:          rec.Hold != "",
 		Decoy:         rec.ToDecoy(),
 		PageRule:      page,
@@ -770,8 +799,9 @@ func (s *Server) handleAPIEnforcementAction(w http.ResponseWriter, r *http.Reque
 	}
 	status, outcome := http.StatusOK, "completed"
 	if err != nil {
-		// KYUU goes on with an action that a channel has not confirmed, and the console says how far it is.
-		now, gErr := s.cfg.Store.GetEnforcementRecord(context.WithoutCancel(r.Context()), id)
+		// KYUU goes on with an action that a channel has not confirmed, and the console says how far it is. On several servers it
+		// can be another action than the one that was named.
+		now, gErr := s.cfg.Store.GetEnforcementRecord(context.WithoutCancel(r.Context()), firstNonEmpty(rec.ID, id))
 		if gErr == nil && (verb == "approve" && now.Status == core.EnforcementApplying || verb == "rollback" && actionState(now) == StateUndoing) {
 			rec, err, status, outcome = now, nil, http.StatusAccepted, "not confirmed yet"
 		}

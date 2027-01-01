@@ -263,7 +263,7 @@ const rules = [
   { id: 'web-2', at: at(-1), read: true, ledger: 5, rules: 5, differ: 0, why: '', logins: '' },
 ];
 let text = await show({ ...same, blocking: blocking({ rules, active: 12, auto: 12, wrong: 1 }) }, '#protection/blocked');
-assert.ok(text.includes('12 in the records, 12 on the servers, difference 0'), text);
+assert.ok(text.includes('The rules that were read match the records'), text);
 assert.ok(text.includes('Compared 2 minutes ago'), 'the time is not that of the oldest check');
 assert.ok(text.includes('12 automatic blocks in 30 days, 1 wrong'));
 assert.ok(!text.includes('web-2'), 'a server without a problem is listed');
@@ -276,14 +276,14 @@ text = await show({ ...same, blocking: blocking({ rules: [
   { id: 'web-5', at: at(-1), read: true, ledger: 1, rules: 0, differ: 1, why: 'other', logins: '' },
   { id: 'web-6', at: at(-1), read: true, ledger: 0, rules: 0, differ: 0, why: '', logins: 'old_script' },
 ] }) }, '#protection/blocked');
-for (const s of ['8 in the records, 7 on the servers, difference 1',
+for (const s of ['1 rule not as in the records of KYUU <',
   'web-3', t('w:unreachable') + ' · Last read 5 hours ago', 'web-4', t('w:login') + ' · Not read yet',
-  'web-5', 'Difference 1 · Run kyuu enforce status for the reason', 'web-6', t('oldScript', { host: 'web-6' })]) assert.ok(text.includes(s), 'lacks ' + s + '\n' + text);
+  'web-5', '1 rule not as in the records of KYUU · Run kyuu enforce status for the reason', 'web-6', t('oldScript', { host: 'web-6' })]) assert.ok(text.includes(s), 'lacks ' + s + '\n' + text);
 
 text = await show({ ...same, blocking: blocking({ rules: [{ ...rules[0], read: false, at: '', why: 'unreachable' }] }) }, '#protection/blocked');
-assert.ok(!text.includes('difference'), 'numbers without a server that was read');
+assert.ok(!text.includes('the records'), 'a comparison without a server that was read');
 text = await show({ ...same, blocking: blocking() }, '#protection/blocked');
-assert.ok(!text.includes('difference') && !text.includes('automatic blocks'), 'numbers without a server');
+assert.ok(!text.includes('the records') && !text.includes('automatic blocks'), 'numbers without a server');
 
 // What makes the firewall of a Mac read the rules is on the page until a block works there.
 const pf = { pf_setup: ['turn on', 'load'], pf_undo: ['turn off'] };
@@ -349,7 +349,7 @@ for (const [more, shown, never] of [
   [{ status: 'applying', state: 'trial', not_checked: ['sites', 'logins'] }, ['On trial. It stays if the server and its sites still answer', 'Not checked during the trial: the sites, who is logged in'], ['did soon', 'did off']],
   [{ status: 'pending', reason: 'approve_only_mode', owner: { how: 'key', server: 'web-1' } }, ['This is your address · Logged in to web-1 with a key'], []],
   [{ status: 'pending', reason: 'visitors_address', owner: { how: 'visitors', server: '' } }, ['Many visitors share this address'], ['This is your address']],
-  [{ status: 'pending', reason: 'undone_before' }, ['The last block was undone', t('canUndo')], []],
+  [{ status: 'pending', reason: 'undone_before' }, ['The last block was refused or undone', t('canUndo')], []],
   [{ status: 'pending', reason: 'irreversible' }, ['Cannot be undone'], [t('canUndo')]],
   [{ status: 'pending', reason: 'approve_only_mode' }, [t('canUndo')], ['approve_only']],
   [{ reason: 'Blocks the scanner on /login' }, [], ['scanner']],
@@ -421,6 +421,6 @@ assert.deepEqual(sent, [
 globalThis.fetch = async () => ({ ok: false, status: 400, json: async () => ({ error: 'no address', code: 'address' }) });
 answer('yes', 'nonsense');
 await press({ owner: '' });
-assert.equal(page.tip.textContent, t('notAddress'));
+assert.ok(page.trouble.innerHTML.includes(t('notAddress')));
 `)
 }

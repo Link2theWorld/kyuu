@@ -68,6 +68,9 @@ func (n *WebhookNotifier) Notify(ctx context.Context, ev core.NotificationEvent)
 	if ev.Upkeep != nil && !r.Minimal {
 		payload["upkeep"] = ev.Upkeep
 	}
+	if ev.Digest != nil && !r.Minimal {
+		payload["digest"] = cleanDigest(ev.Digest, false)
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -76,7 +79,7 @@ func (n *WebhookNotifier) Notify(ctx context.Context, ev core.NotificationEvent)
 	}
 	body := bytes.TrimRight(buf.Bytes(), "\n")
 	hdrs := map[string]string{"Content-Type": "application/json", "X-Kyuu-Signature": SignWebhookPayload(hmacKey, body)}
-	return postRaw(ctx, n.Client, "webhook", targetURL, hdrs, body)
+	return unlessTaken(postRaw(ctx, n.Client, "webhook", targetURL, hdrs, body))
 }
 
 func (n *WebhookNotifier) resolveEndpointAndHMAC() (string, string, error) {

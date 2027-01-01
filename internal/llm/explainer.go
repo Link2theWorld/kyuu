@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,7 +24,14 @@ import (
 const (
 	defaultFindingMaxCompletionTokens   = 320
 	defaultIntrusionMaxCompletionTokens = 256
+
+	explainOne   = time.Minute      // for one answer
+	explainAll   = 2 * time.Minute  // after that, Explain asks nothing more
+	explainRest  = 10 * time.Minute // for an AI that did not answer
+	explainFails = 2                // questions without a good answer, one after the other, that end a round
 )
+
+var errNoExplanation = errors.New("llm: no explanation")
 
 var sessionSeq uint64
 
@@ -56,8 +66,10 @@ type Explainer struct {
 	allowedIDs []string
 	language   string
 
-	mu    sync.Mutex
-	cache map[string]cachedExplanation
+	mu     sync.Mutex
+	cache  map[string]cachedExplanation
+	hung   time.Time       // when the AI last left a question without an answer
+	failed map[string]bool // the findings, by fingerprint, about which the AI failed last
 }
 
 type cachedExplanation struct {
@@ -238,31 +250,114 @@ func (e *Explainer) ExplainFindings(ctx context.Context, findings []core.Finding
 	if len(findings) == 0 {
 		return nil, false
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-
 	out := make([]core.Finding, len(findings))
-	copy(out, findings)
+	at := make(map[string]int, len(findings))
+	for i, f := range findings {
+		out[i], _ = e.Recall(ctx, f)
+		at[f.Fingerprint] = i
+	}
+	return out, e.Explain(ctx, out, now, func(f core.Finding) { out[at[f.Fingerprint]] = f })
+}
 
-	anyLLMUsed := false
-	for i := range out {
-		enriched, used := e.ExplainFinding(ctx, out[i], now)
-		out[i] = enriched
-		if used {
-			anyLLMUsed = true
+// Explain asks the AI about the findings that have no explanation of it, the first ones first, and gives said each one that
+// got it. A round ends after explainAll and one more answer, or when the AI fails twice in a row: a local model can need the
+// first time to load. The findings that are left wait for another round. What the AI failed at comes last: it can refuse some
+// questions and answer the others.
+func (e *Explainer) Explain(ctx context.Context, findings []core.Finding, now time.Time, said func(core.Finding)) (used bool) {
+	if !e.Enabled() || e.rests() {
+		return false
+	}
+	began, fails := time.Now(), 0
+	for _, f := range e.failedLast(findings) {
+		if fails == explainFails || time.Since(began) >= explainAll || ctx.Err() != nil {
+			break
+		}
+		if f.AIExplanation != "" || f.Status.IsSuppressed() {
+			continue
+		}
+		f, known := e.Recall(ctx, f)
+		if !known {
+			one, stop := context.WithTimeout(ctx, explainOne)
+			var err error
+			f, err = e.ask(one, f, now)
+			stop()
+			failed := err != nil && !errors.Is(err, errNoExplanation)
+			if e.note(f, failed); failed {
+				fails++
+			} else {
+				used, fails = used || err == nil, 0
+			}
+		}
+		if f.AIExplanation != "" {
+			said(f)
 		}
 	}
-	return out, anyLLMUsed
+	return used
+}
+
+// failedLast puts the findings at the end about which the AI failed.
+func (e *Explainer) failedLast(findings []core.Finding) []core.Finding {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	rank := func(f core.Finding) int {
+		if e.failed[f.Fingerprint] {
+			return 1
+		}
+		return 0
+	}
+	out := slices.Clone(findings)
+	slices.SortStableFunc(out, func(a, b core.Finding) int { return rank(a) - rank(b) })
+	return out
+}
+
+func (e *Explainer) note(f core.Finding, failed bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.failed == nil {
+		e.failed = make(map[string]bool)
+	}
+	if e.failed[f.Fingerprint] = true; !failed {
+		delete(e.failed, f.Fingerprint)
+	}
+}
+
+// rests reports whether the AI hung a short time ago.
+func (e *Explainer) rests() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.hung.IsZero() && time.Since(e.hung) < explainRest
+}
+
+// complete asks the AI, and remembers whether it answers in time.
+func (e *Explainer) complete(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+	resp, err := e.client.Complete(ctx, req)
+	var late net.Error
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &late) && late.Timeout() {
+		e.hung = time.Now()
+	} else if err == nil {
+		e.hung = time.Time{}
+	}
+	return resp, err
 }
 
 // ExplainFinding explains a single Finding with hash deduplication, budget checks, semantic redaction,
 // Vault-encrypted redaction map persistence, strict schema validation, and deterministic fallback.
 func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, now time.Time) (core.Finding, bool) {
-	f := finding
-	if now.IsZero() {
-		now = time.Now().UTC()
+	f, known := e.Recall(ctx, finding)
+	if known || !e.Enabled() {
+		return f, false
 	}
+	f, err := e.ask(ctx, f, now)
+	return f, err == nil
+}
+
+// Recall gives a finding the baseline, and what the AI said about it before if the facts are still the same. known is false
+// without that.
+func (e *Explainer) Recall(ctx context.Context, finding core.Finding) (_ core.Finding, known bool) {
+	f := finding
+	f.AIExplanation = ""
 
 	// Always ensure deterministic baseline explanation is available.
 	if strings.TrimSpace(f.Explanation) == "" {
@@ -272,7 +367,6 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 	}
 
 	if !e.Enabled() {
-		f.AIExplanation = ""
 		return f, false
 	}
 
@@ -285,7 +379,7 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 	if inCache && cached.explanation != "" {
 		f.AIExplanation = cached.explanation
 		e.applyDeterministicTemplateIfUnset(&f, cached.templateID)
-		return f, false
+		return f, true
 	}
 
 	// Step 2: Deduplication check against SQLite Store for unchanged findings across scans.
@@ -296,7 +390,11 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 		}
 		if lookupKey != "" {
 			if stored, err := e.store.GetFinding(ctx, lookupKey); err == nil && stored != nil {
-				if strings.TrimSpace(stored.AIExplanation) != "" && ComputeFindingFactHash(*stored) == factHash {
+				same := *stored
+				if f.Remediation.TemplateID == "" { // the AI chose that of the stored one
+					same.Remediation.TemplateID = ""
+				}
+				if strings.TrimSpace(stored.AIExplanation) != "" && ComputeFindingFactHash(same) == factHash {
 					cleanPrev := FlattenCommandFormatting(stored.AIExplanation)
 					if cleanPrev != "" {
 						e.mu.Lock()
@@ -306,12 +404,22 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 						}
 						e.mu.Unlock()
 						f.AIExplanation = cleanPrev
-						return f, false
+						e.applyDeterministicTemplateIfUnset(&f, stored.Remediation.TemplateID)
+						return f, true
 					}
 				}
 			}
 		}
 	}
+	return f, false
+}
+
+// ask has the AI explain f. The error is errNoExplanation when the AI was not asked, or when nobody can use what it said.
+func (e *Explainer) ask(ctx context.Context, f core.Finding, now time.Time) (core.Finding, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	factHash := ComputeFindingFactHash(f)
 
 	// Step 3: Build Layer 1 + Layer 2 redacted payload & allowed template list.
 	redactor := NewRedactor()
@@ -321,13 +429,13 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 	sysPrompt := FindingSystemPrompt(allowed)
 	userBlock, err := WrapUntrustedDataJSON(redactedFacts)
 	if err != nil {
-		return f, false
+		return f, errNoExplanation
 	}
 
 	// Step 4: Check daily and monthly token budgets BEFORE calling external LLM.
 	estimatedTokens := EstimateTokens(sysPrompt) + EstimateTokens(userBlock) + defaultFindingMaxCompletionTokens
 	if !e.withinBudget(ctx, now, estimatedTokens) {
-		return f, false
+		return f, errNoExplanation
 	}
 
 	// Step 5: Persist semantic placeholder mapping encrypted in SQLite via security.Vault.
@@ -335,26 +443,26 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 	persistedInVault := false
 	if e.store != nil && e.vault != nil {
 		if err := redactor.SaveRedactionMap(ctx, e.store, e.vault, sessionID, DefaultRedactionMapTTL); err != nil {
-			return f, false
+			return f, errNoExplanation
 		}
 		persistedInVault = true
 	}
 
 	// Step 6: Execute LLM HTTP call and record consumed tokens immediately.
-	resp, err := e.client.Complete(ctx, CompletionRequest{
+	resp, err := e.complete(ctx, CompletionRequest{
 		SystemPrompt: sysPrompt,
 		UserPrompt:   userBlock,
 		MaxTokens:    defaultFindingMaxCompletionTokens,
 	})
 	if err != nil {
-		return f, false
+		return f, err
 	}
 	e.recordUsage(ctx, now, resp)
 
 	// Step 7: Validate strict JSON schema, allowed template_id, and flatten command-like formatting.
 	validated, err := ValidateFindingResponse(resp.Content, allowed)
 	if err != nil {
-		return f, false
+		return f, errNoExplanation
 	}
 
 	// Step 8: Decrypt placeholder mapping locally from SQLite+Vault (when configured) and restore real identifiers.
@@ -362,13 +470,13 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 	if persistedInVault {
 		loaded, err := LoadRedactionMap(ctx, e.store, e.vault, sessionID)
 		if err != nil {
-			return f, false
+			return f, errNoExplanation
 		}
 		restorer = loaded
 	}
 	restoredProse := ui.SanitizeCopy(FlattenCommandFormatting(restorer.Restore(validated.Explanation)))
 	if restoredProse == "" {
-		return f, false
+		return f, errNoExplanation
 	}
 
 	f.AIExplanation = restoredProse
@@ -381,7 +489,7 @@ func (e *Explainer) ExplainFinding(ctx context.Context, finding core.Finding, no
 	}
 	e.mu.Unlock()
 
-	return f, true
+	return f, nil
 }
 
 // ExplainIntrusion generates an Attacker Intel Brief (<= 5 lines) for an internal canary alert.
@@ -400,6 +508,9 @@ func (e *Explainer) ExplainIntrusion(ctx context.Context, alert core.IntrusionAl
 	if !e.Enabled() {
 		out.AIIntelBrief = ""
 		return out, false
+	}
+	if e.rests() {
+		return out, false // the alert waits for the answer
 	}
 
 	redactor := NewRedactor()
@@ -428,7 +539,7 @@ func (e *Explainer) ExplainIntrusion(ctx context.Context, alert core.IntrusionAl
 		persistedInVault = true
 	}
 
-	resp, err := e.client.Complete(ctx, CompletionRequest{
+	resp, err := e.complete(ctx, CompletionRequest{
 		SystemPrompt: sysPrompt,
 		UserPrompt:   userBlock,
 		MaxTokens:    defaultIntrusionMaxCompletionTokens,

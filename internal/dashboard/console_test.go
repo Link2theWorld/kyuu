@@ -348,6 +348,9 @@ func TestDefenseReadOnlyDefaultFailClosedAndSSR(t *testing.T) {
 		"/api/v1/settings/engine",
 		"/api/v1/settings/blocking",
 		"/api/v1/intrusions/0123456789ab/steps/0",
+		"/api/v1/intrusions/0123456789ab/block",
+		"/api/v1/alerts/ignore",
+		"/api/v1/alerts/restore",
 	} {
 		req := httptest.NewRequest(http.MethodPost, ep, strings.NewReader(`{}`))
 		req.RemoteAddr = "127.0.0.1:54321"
@@ -563,8 +566,8 @@ func TestInteractiveRequiresLedgerAndRejectsLoopbackDNSRebinding(t *testing.T) {
 	rebindReq.Header.Set("X-Kyuu-Action", "1")
 	rec := httptest.NewRecorder()
 	srv.ServeHTTP(rec, rebindReq)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("DNS-rebinding Host expected 403 Forbidden, got %d (body=%s)", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("DNS-rebinding Host expected 401 Unauthorized, got %d (body=%s)", rec.Code, rec.Body.String())
 	}
 
 	// 3. Legitimate loopback Host headers (127.0.0.1, localhost, [::1]) succeed cleanly.

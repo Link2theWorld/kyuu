@@ -10,7 +10,10 @@ import (
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
+	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
+	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/store"
 )
 
@@ -36,6 +39,52 @@ func noteConsoleUse(ctx context.Context, st *store.Store, now func() time.Time) 
 		if st.SeeOwner(ctx, core.Owner{Address: address, How: core.OwnerByConsole, LastSeen: at}) == nil {
 			stored[address] = at
 		}
+	}
+}
+
+// serverAddresses returns the addresses that the servers have, as the last audits saw them: the one that KYUU reaches, and
+// those of their interfaces on the internet. A server often goes out from another one than the one in the config.
+func serverAddresses(ctx context.Context, st *store.Store, targets []core.TargetConfig) (map[string][]netip.Addr, error) {
+	var facts []core.Fact
+	for _, kind := range []string{collectors.FactHostMeta, collectors.FactHostNetwork} {
+		some, err := st.ListFacts(ctx, "", kind)
+		if err != nil {
+			return nil, err
+		}
+		facts = append(facts, some...)
+	}
+	out, hosts := make(map[string][]netip.Addr), remediation.Hosts(facts)
+	for _, t := range targets {
+		h := hosts[t.ID]
+		if h == nil {
+			continue
+		}
+		out[t.ID] = enforcementTargetAddrs([]core.TargetConfig{{Host: h.Address}})
+		for _, addr := range h.Addresses {
+			if containment.IsPublicUnicast(addr) && !slices.Contains(out[t.ID], addr) {
+				out[t.ID] = append(out[t.ID], addr)
+			}
+		}
+	}
+	return out, nil
+}
+
+// serverOwners lists these addresses for the Enforcer: a person decides before one is blocked.
+func serverOwners(st *store.Store, targets []core.TargetConfig) func(context.Context) ([]core.Owner, error) {
+	return func(ctx context.Context) ([]core.Owner, error) {
+		have, err := serverAddresses(ctx, st, targets)
+		if err != nil {
+			return nil, err
+		}
+		var out []core.Owner
+		for _, t := range targets {
+			for _, addr := range have[t.ID] {
+				if at, ok := core.OwnerAddress(addr); ok {
+					out = append(out, core.Owner{Address: at, How: core.OwnerServer, Server: t.ID})
+				}
+			}
+		}
+		return out, nil
 	}
 }
 

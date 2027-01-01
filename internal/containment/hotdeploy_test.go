@@ -296,9 +296,9 @@ func TestHotDeployControllerEndToEndWAFAndFirewall(t *testing.T) {
 		t.Fatalf("RollbackAction WAF: %+v err=%v", rbWAF, err)
 	}
 	cfMu.Lock()
-	restoredExpr := cfRules[0]["expression"]
+	restoredExpr, _ := cfRules[0]["expression"].(string)
 	cfMu.Unlock()
-	if restoredExpr != `(http.request.uri.path eq "/old")` {
+	if !strings.HasPrefix(restoredExpr, `((http.request.uri.path eq "/old")) and http.request.timestamp.sec lt `) {
 		t.Fatalf("expected restored CF expression, got %v", restoredExpr)
 	}
 

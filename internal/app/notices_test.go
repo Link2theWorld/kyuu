@@ -304,6 +304,21 @@ func TestLiveFindingsAreToldNowAndThen(t *testing.T) {
 	b.tell = func(context.Context, core.Finding) error { return errNobodyToTell }
 	b.after(0, surge(4000))
 	b.want("without a channel", b.open(), "new 4000 requests or more in a minute, at most 90 before")
+
+	// A channel that is down has the news later, once.
+	b = newBoardOfTest(t, openStoreOfTest(t), boardStart)
+	works, failed := b.tell, b.failed
+	b.failed = func(error) {}
+	b.tell = func(context.Context, core.Finding) error { return errors.New("down") }
+	b.after(0, surge(4000))
+	b.want("while the channel is down", b.told)
+	b.tell, b.failed = works, failed
+	for range 5 {
+		b.after(time.Hour)
+	}
+	if len(b.told) != 1 {
+		t.Errorf("after the channel came back: %q, want it once", b.told)
+	}
 }
 
 func TestLiveFindingsLeaveTheOwnerOut(t *testing.T) {

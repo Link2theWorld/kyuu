@@ -9,10 +9,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 // Running kyuu init again adds to kyuu.yaml. What is set there stays, also what init never asks for.
@@ -191,10 +193,11 @@ func TestNewVaultAsksForThePassphraseTwice(t *testing.T) {
 		exists bool
 		want   string
 	}{
-		"twice":           {typed: []string{"lamp", "lamp"}, want: "lamp"},
-		"empty, then set": {typed: []string{"", "lamp", "lamp"}, want: "lamp"},
-		"mistyped":        {typed: []string{"lamp", "lamb", "lamp", "lamp"}, want: "lamp"},
-		"end of input":    {typed: []string{"lamp"}},
+		"twice":           {typed: []string{"a warm lamp", "a warm lamp"}, want: "a warm lamp"},
+		"empty, then set": {typed: []string{"", "a warm lamp", "a warm lamp"}, want: "a warm lamp"},
+		"mistyped":        {typed: []string{"a warm lamp", "a warm lamb", "a warm lamp", "a warm lamp"}, want: "a warm lamp"},
+		"too short":       {typed: []string{"lamp", "a warm lamp", "a warm lamp"}, want: "a warm lamp"},
+		"end of input":    {typed: []string{"a warm lamp"}},
 		"existing vault":  {typed: []string{"", "lamp"}, exists: true, want: "lamp"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -206,12 +209,57 @@ func TestNewVaultAsksForThePassphraseTwice(t *testing.T) {
 			}
 			var prompts strings.Builder
 			g := GlobalOptions{Stdin: typedPassphrase{strings.NewReader(strings.Join(tc.typed, "\n") + "\n")}, Stderr: &prompts}
-			got, err := ResolvePassphrase(g, path, !tc.exists)
+			got, err := ResolvePassphrase(g, wording.English, path, !tc.exists)
 			if got != tc.want || (err == nil) != (tc.want != "") {
 				t.Errorf("got %q, %v\n%s", got, err, prompts.String())
 			}
 			if strings.Contains(prompts.String(), "lamp") {
 				t.Error("the prompt shows the passphrase")
+			}
+		})
+	}
+}
+
+// Only the terminal asks again after a wrong passphrase. A service or a script ends at once, and nobody shows what was typed.
+func TestTheTerminalAsksThreeTimesForThePassphrase(t *testing.T) {
+	cfg := &core.Config{Storage: core.StorageConfig{VaultPath: filepath.Join(t.TempDir(), "vault.enc")}}
+	v, err := security.OpenVault(cfg.Storage.VaultPath, "a warm lamp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		typed string
+		env   string
+		pipe  bool
+		asked int
+		opens bool
+	}{
+		"right at last":       {typed: "a cold lamp\na warm lamb\na warm lamp\n", asked: 3, opens: true},
+		"wrong three times":   {typed: "a cold lamp\na warm lamb\nno lamp\na warm lamp\n", asked: 3},
+		"wrong in the setup":  {typed: "a warm lamp\n", env: "a cold lamp"},
+		"without a terminal":  {typed: "a warm lamp\n", pipe: true},
+		"the end of the file": {typed: "a cold lamp\n", asked: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("KYUU_PASSPHRASE", tc.env)
+			var said strings.Builder
+			in := iotest.OneByteReader(strings.NewReader(tc.typed))
+			g := GlobalOptions{Stdin: typedPassphrase{in}, Stdout: &said, Stderr: &said}
+			if tc.pipe {
+				g.Stdin = in
+			}
+			_, pass, err := openVaultIfNeeded(g, cfg, false)
+			if (err == nil) != tc.opens || tc.opens && pass != "a warm lamp" {
+				t.Errorf("opened with %q: %v", pass, err)
+			}
+			if n := strings.Count(said.String(), "Vault passphrase: "); n != tc.asked {
+				t.Errorf("asked %d times, want %d", n, tc.asked)
+			}
+			if strings.Contains(said.String(), "lam") || err != nil && strings.Contains(err.Error(), "lam") {
+				t.Errorf("shows what was typed: %s %v", said.String(), err)
 			}
 		})
 	}

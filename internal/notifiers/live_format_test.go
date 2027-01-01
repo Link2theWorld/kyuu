@@ -8,23 +8,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/remediation"
 )
 
-// Every channel says what the logs show and what to do about it. The short form names no server and no address.
-func TestLiveFindingMessage(t *testing.T) {
-	evidence := map[string]any{"client": "203.0.113.7", "request": "POST /key/generate", "site": "gateway.example.test"}
-	f := core.Finding{
-		Fingerprint: "9a8b7c6d5e4f", RuleID: core.RuleLiveGatewayChange, Severity: core.RiskHigh,
-		Title: "203.0.113.7 changed the AI gateway: POST /key/generate", Asset: core.Asset{Host: "web-01"},
-		Evidence: evidence, Remediation: remediation.ForNotice(core.RuleLiveGatewayChange, evidence),
-	}
-	if len(f.Remediation.Before) != 2 {
-		t.Fatalf("steps: %+v", f.Remediation.Before)
-	}
-
+// everyChannel returns a function that sends ev to one channel of each kind, and says what each of them got.
+func everyChannel(t *testing.T) (send func(ev core.NotificationEvent) map[string]string) {
+	t.Helper()
 	var mu sync.Mutex
 	got := map[string]string{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -35,7 +27,7 @@ func TestLiveFindingMessage(t *testing.T) {
 		got[channel] += r.Header.Get("Title") + "\n" + string(body)
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	vault := newTestVault(t, map[string]string{
 		"key": "test-secret", "discord": srv.URL + "/discord", "slack": srv.URL + "/slack", "teams": srv.URL + "/teams",
 	})
@@ -52,16 +44,65 @@ func TestLiveFindingMessage(t *testing.T) {
 		channel("webhook", srv.URL+"/webhook", "key", nil),
 		channel("pagerduty", srv.URL+"/pagerduty", "key", nil),
 	}
-	for _, minimal := range []bool{false, true} {
+	return func(ev core.NotificationEvent) map[string]string {
+		t.Helper()
 		clear(got)
-		disp, err := NewDispatcher(core.NotifiersConfig{MinimalDetail: minimal, Channels: channels}, vault, srv.Client())
+		disp, err := NewDispatcher(core.NotifiersConfig{MinimalDetail: ev.MinimalDetail, Channels: channels}, vault, srv.Client())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := disp.Dispatch(context.Background(), core.NotificationEvent{Kind: core.NotifyLiveFinding, MinimalDetail: minimal, Finding: &f}); err != nil {
+		if err := disp.Dispatch(context.Background(), ev); err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != len(channels)-1 || got["pagerduty"] != "" { // which wakes people for an intrusion only
+		return got
+	}
+}
+
+// Somebody used a fake login. The short form names neither the servers, the address nor the file.
+func TestShortMessageOfAFakeLoginNamesNobody(t *testing.T) {
+	at := time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC)
+	alert := core.IntrusionAlert{
+		ID: "alert_9a8b7c6d5e4f0011", Severity: core.RiskIntrusion, Title: "Decoy used · tokyo", CreatedAt: at,
+		IntelBrief: "Time: 2026-12-31T08:00:00Z · Host: tokyo\nDecoy: fake SSH login · tried on paris", AIIntelBrief: "osaka tried it on paris",
+		Trap: core.IssuedTrap{PluginID: "trap.login", TargetID: "tokyo", Host: "tokyo", Location: "/etc/default/restic-mirror"},
+		Event: core.TrapTriggerEvent{Host: "tokyo", SourceIP: "203.0.113.9", RoutePath: "ssh:login", RequestSummary: "SSH login", TriggeredAt: at,
+			Headers: map[string]string{core.LoginSeenOnHeader: "paris", core.LoginFromServerHeader: "osaka", core.LoginNoticedHeader: "2026-12-31T08:01:00Z"}},
+	}
+	send := everyChannel(t)
+	for _, minimal := range []bool{false, true} {
+		got := send(core.NotificationEvent{Kind: core.NotifyIntrusionAlert, MinimalDetail: minimal, Late: true, Intrusion: &alert})
+		if len(got) != 8 {
+			t.Errorf("minimal %v: %d channels heard about it", minimal, len(got))
+		}
+		for name, text := range got {
+			for _, secret := range []string{"tokyo", "paris", "osaka", "203.0.113.9", "restic"} {
+				if minimal && strings.Contains(text, secret) {
+					t.Errorf("%s: the short message has %q\n%s", name, secret, text)
+				}
+			}
+			if !minimal && !strings.Contains(text, "paris") {
+				t.Errorf("%s does not say where it was tried\n%s", name, text)
+			}
+		}
+	}
+}
+
+// Every channel says what the logs show and what to do about it. The short form names no server and no address.
+func TestLiveFindingMessage(t *testing.T) {
+	evidence := map[string]any{"client": "203.0.113.7", "request": "POST /key/generate", "site": "gateway.example.test"}
+	f := core.Finding{
+		Fingerprint: "9a8b7c6d5e4f", RuleID: core.RuleLiveGatewayChange, Severity: core.RiskHigh,
+		Title: "203.0.113.7 changed the AI gateway: POST /key/generate", Asset: core.Asset{Host: "web-01"},
+		Evidence: evidence, Remediation: remediation.ForNotice(core.RuleLiveGatewayChange, evidence),
+	}
+	if len(f.Remediation.Before) != 2 {
+		t.Fatalf("steps: %+v", f.Remediation.Before)
+	}
+
+	send := everyChannel(t)
+	for _, minimal := range []bool{false, true} {
+		got := send(core.NotificationEvent{Kind: core.NotifyLiveFinding, MinimalDetail: minimal, Finding: &f})
+		if len(got) != 7 || got["pagerduty"] != "" { // which wakes people for an intrusion only
 			t.Errorf("minimal %v: %d channels heard about it, PagerDuty %q", minimal, len(got), got["pagerduty"])
 		}
 		got["discord"] = strings.ReplaceAll(got["discord"], `\\_`, "_") // as Discord shows it

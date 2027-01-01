@@ -3,6 +3,7 @@ package notifiers
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -88,6 +89,8 @@ func EffectiveKind(ev core.NotificationEvent) core.NotificationKind {
 		return core.NotifyLiveFinding
 	case ev.Upkeep != nil:
 		return core.NotifyUpkeep
+	case ev.Digest != nil:
+		return core.NotifyDigest
 	default:
 		return core.NotifyAuditSummary
 	}
@@ -106,6 +109,8 @@ func DominantRisk(ev core.NotificationEvent) core.RiskLevel {
 		return liveRisk(ev.Finding)
 	case core.NotifyUpkeep:
 		return upkeepRisk(ev.Upkeep)
+	case core.NotifyDigest:
+		return core.RiskLow
 	case core.NotifyAuditSummary:
 		if ev.Report == nil {
 			return core.RiskPass
@@ -147,9 +152,9 @@ func DominantRisk(ev core.NotificationEvent) core.RiskLevel {
 }
 
 // NtfyPriority returns the ntfy Priority header value:
-// INTRUSION: 5, CRITICAL: 4, HIGH & audit summary: 3, recon digest: 2.
+// INTRUSION: 5, CRITICAL: 4, HIGH & audit summary: 3, recon digest and daily summary: 2.
 func NtfyPriority(ev core.NotificationEvent) string {
-	if EffectiveKind(ev) == core.NotifyReconDigest {
+	if kind := EffectiveKind(ev); kind == core.NotifyReconDigest || kind == core.NotifyDigest {
 		return "2"
 	}
 	switch DominantRisk(ev) {
@@ -169,7 +174,7 @@ func EmailSubjectPrefix(ev core.NotificationEvent) string {
 	switch risk := DominantRisk(ev); {
 	case EffectiveKind(ev) == core.NotifyEnforcement:
 		tag = l.Say("tagBlock", nil)
-	case EffectiveKind(ev) == core.NotifyLiveFinding || EffectiveKind(ev) == core.NotifyUpkeep:
+	case slices.Contains([]core.NotificationKind{core.NotifyLiveFinding, core.NotifyUpkeep, core.NotifyDigest}, EffectiveKind(ev)):
 		tag = l.Say("tagLive", nil)
 	case risk == core.RiskIntrusion || risk == core.RiskCritical || risk == core.RiskHigh || risk == core.RiskRecon:
 		tag = l.Level(risk)
@@ -305,6 +310,9 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 	}
 	minimal := ev.MinimalDetail || channelMinimal
 	kind := EffectiveKind(ev)
+	if kind == core.NotifyDigest && ev.Digest != nil {
+		ev.Language = ev.Digest.Language
+	}
 	prefix := EmailSubjectPrefix(ev)
 	lang := wording.Of(ev.Language)
 	inEnglish := labelFn
@@ -326,7 +334,7 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 
 	switch kind {
 	case core.NotifyIntrusionAlert:
-		formatIntrusion(&out, ev.Intrusion, minimal, labelFn)
+		formatIntrusion(&out, ev.Intrusion, minimal, ev.Late, labelFn)
 	case core.NotifyReconDigest:
 		formatRecon(&out, ev.Recon, minimal, labelFn)
 	case core.NotifyEnforcement:
@@ -335,6 +343,8 @@ func FormatNotification(ev core.NotificationEvent, channelMinimal bool, labelFn 
 		formatLiveFinding(&out, ev.Finding, minimal, labelFn)
 	case core.NotifyUpkeep:
 		formatUpkeep(&out, ev.Upkeep, minimal, labelFn)
+	case core.NotifyDigest:
+		formatDigest(&out, ev.Digest, minimal)
 	default:
 		formatAuditSummary(&out, ev.Report, minimal, labelFn)
 	}
@@ -400,7 +410,7 @@ func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, min
 	if hostCount <= 0 && len(report.TargetIDs) > 0 {
 		hostCount = len(report.TargetIDs)
 	}
-	out.Title = l.Say("auditOf", wording.Vars{"n": hostCount, "date": formatDateUTC(report.GeneratedAt)})
+	out.Title = l.Say("auditOf", wording.Vars{"n": hostCount, "date": formatDate(report.GeneratedAt)})
 
 	unknown := l.Say("unknown", nil)
 	var lines []string
@@ -479,20 +489,8 @@ func formatAuditSummary(out *RenderedNotification, report *core.AuditReport, min
 		out.Fields = append(out.Fields, RenderedField{Name: fmt.Sprintf("%s  %s", item.Label, item.Title), Value: fieldVal})
 	}
 
-	remaining := report.RemainingCount
-	if remaining <= 0 && len(report.Findings) > len(pushed) {
-		totalActionable := 0
-		for _, f := range report.Findings {
-			if isCountableFinding(f) {
-				totalActionable++
-			}
-		}
-		if totalActionable > len(pushed) {
-			remaining = totalActionable - len(pushed)
-		}
-	}
-	if remaining > 0 {
-		remLine := fmt.Sprintf("+%d", remaining)
+	if report.RemainingCount > 0 {
+		remLine := fmt.Sprintf("+%d", report.RemainingCount)
 		lines = append(lines, remLine)
 		out.Footer = remLine
 	}
@@ -508,7 +506,31 @@ func vulnID(f core.Finding) string {
 	return CleanCopy(core.SanitizeUntrustedText(firstNonEmpty(f.Vuln.CVE, f.Vuln.ID), 40))
 }
 
-func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, minimal bool, labelFn RiskLabelFunc) {
+func usedAt(l wording.Lang, alert *core.IntrusionAlert) string {
+	ts := alert.Event.TriggeredAt
+	if ts.IsZero() {
+		ts = alert.CreatedAt
+	}
+	if ts.IsZero() {
+		return l.Say("unknown", nil)
+	}
+	return core.ClockTime(ts)
+}
+
+// known returns the parts that KYUU could find out.
+func known(parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" || p == "Unknown" }), " · ")
+}
+
+// restOfBrief leaves out of the stored brief what the fields of the message say, see internal/traps/intel.go.
+func restOfBrief(brief string) string {
+	lines := slices.DeleteFunc(strings.Split(brief, "\n"), func(line string) bool {
+		return line == "Networks using token: 1" || slices.ContainsFunc([]string{"Time: ", "Decoy: ", "Used by: ", "Credential: "}, func(label string) bool { return strings.HasPrefix(line, label) })
+	})
+	return strings.Join(lines, "\n")
+}
+
+func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, minimal, late bool, labelFn RiskLabelFunc) {
 	l := out.Lang
 	if minimal || alert == nil {
 		out.Title = l.Say("intrusion", nil)
@@ -520,21 +542,17 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 			forbidden = []string{alert.Trap.Host, alert.Event.Host, alert.Event.SourceIP, alert.Trap.Location}
 		}
 		formatCount(out, countLine, "kyuu show "+safeOpaqueID(rawID, "intrusion", forbidden...))
+		if late && alert != nil { // or it reads as if it happened just now
+			when := RenderedField{Name: l.Say("time", nil), Value: usedAt(l, alert), Inline: true}
+			out.Fields = append(out.Fields, when)
+			out.PlainText += "\n" + l.Label(when.Name, when.Value)
+		}
 		return
 	}
 
 	unknown := l.Say("unknown", nil)
 	host := CleanCopy(firstNonEmpty(alert.Trap.Host, alert.Event.Host, unknown))
 	out.Title = l.DecoyUsed(CleanCopy(DefangURLsInText(alert.Title)), host)
-
-	ts := alert.Event.TriggeredAt
-	if ts.IsZero() {
-		ts = alert.CreatedAt
-	}
-	timeVal := unknown
-	if !ts.IsZero() {
-		timeVal = ts.UTC().Format(time.RFC3339)
-	}
 
 	decoyParts := []string{}
 	if alert.Trap.PluginID != "" {
@@ -555,10 +573,7 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 	}
 
 	srcIP := CleanCopy(firstNonEmpty(alert.Event.SourceIP, unknown))
-	asnVal := CleanCopy(firstNonEmpty(alert.Event.ASN, unknown))
-	if alert.Event.Country != "" {
-		asnVal += " · " + CleanCopy(alert.Event.Country)
-	}
+	asnVal := known(CleanCopy(alert.Event.ASN), CleanCopy(alert.Event.Country))
 
 	uaVal := unknown
 	if strings.TrimSpace(alert.Event.UserAgent) != "" {
@@ -572,22 +587,34 @@ func formatIntrusion(out *RenderedNotification, alert *core.IntrusionAlert, mini
 		unknown,
 	))
 
+	// A fake login is known by its name alone, which goes nowhere.
+	on, from := alert.Event.Headers[core.LoginSeenOnHeader], alert.Event.Headers[core.LoginFromServerHeader]
+	if on != "" {
+		decoyVal = l.Say("decoyLogin", wording.Vars{"host": CleanCopy(on)})
+	}
+	source := srcIP
+	if from != "" {
+		source += " · " + CleanCopy(from)
+	}
+
 	out.Fields = []RenderedField{
-		{Name: l.Say("time", nil), Value: timeVal, Inline: true},
+		{Name: l.Say("time", nil), Value: usedAt(l, alert), Inline: true},
 		{Name: l.Say("host", nil), Value: host, Inline: true},
 		{Name: l.Say("decoy", nil), Value: decoyVal},
-		{Name: l.Say("sourceIP", nil), Value: srcIP, Inline: true},
-		{Name: "ASN", Value: asnVal, Inline: true},
-		{Name: l.Say("credential", nil), Value: credVal, Inline: true},
-		{Name: "User-Agent", Value: uaVal},
+		{Name: l.Say("sourceIP", nil), Value: source, Inline: true},
+	}
+	if asnVal != "" {
+		out.Fields = append(out.Fields, RenderedField{Name: "ASN", Value: asnVal, Inline: true})
+	}
+	if on == "" {
+		out.Fields = append(out.Fields, RenderedField{Name: l.Say("credential", nil), Value: credVal, Inline: true}, RenderedField{Name: "User-Agent", Value: uaVal})
+		if strings.TrimSpace(alert.Event.RequestSummary) != "" {
+			reqVal := "`" + core.SanitizeUntrustedText(DefangURLsInText(alert.Event.RequestSummary), 200) + "`"
+			out.Fields = append(out.Fields, RenderedField{Name: l.Say("request", nil), Value: reqVal})
+		}
 	}
 
-	if strings.TrimSpace(alert.Event.RequestSummary) != "" {
-		reqVal := "`" + core.SanitizeUntrustedText(DefangURLsInText(alert.Event.RequestSummary), 200) + "`"
-		out.Fields = append(out.Fields, RenderedField{Name: l.Say("request", nil), Value: reqVal})
-	}
-
-	brief := l.Brief(CleanCopy(DefangURLsInText(alert.IntelBrief)))
+	brief := l.Brief(CleanCopy(DefangURLsInText(restOfBrief(alert.IntelBrief))))
 	if brief != "" {
 		out.SummaryLines = append(out.SummaryLines, brief)
 	}
@@ -655,7 +682,7 @@ func formatRecon(out *RenderedNotification, recon *core.ReconDigest, minimal boo
 		return
 	}
 
-	out.Title += " · " + formatDateUTC(end)
+	out.Title += " · " + formatDate(end)
 	totalLine := l.Say("totalHits", wording.Vars{"n": recon.TotalHits})
 	out.SummaryLines = []string{totalLine}
 
@@ -833,11 +860,12 @@ func sanitizeTicketURL(raw string) string {
 	return trimmed
 }
 
-func formatDateUTC(t time.Time) string {
+// formatDate is by the clock of the computer that runs KYUU, as core.ClockTime is.
+func formatDate(t time.Time) string {
 	if t.IsZero() {
-		return time.Now().UTC().Format("2006-01-02")
+		t = time.Now()
 	}
-	return t.UTC().Format("2006-01-02")
+	return t.Local().Format("2006-01-02")
 }
 
 func firstNonEmpty(vals ...string) string {

@@ -10,6 +10,7 @@ const (
 	OwnerByKey     = "key"     // an SSH login with a key
 	OwnerByConsole = "console" // somebody uses the web console from there
 	OwnerByHand    = "hand"    // a person added it
+	OwnerServer    = "server"  // one of their servers has it, as the last audit saw
 
 	// These two count only while the login is open: an attacker can have guessed the password.
 	OwnerByPass  = "password" // an SSH login with a password
@@ -68,18 +69,22 @@ func (o Owner) Sign() string {
 	if o.Account != "" {
 		where += " as " + o.Account
 	}
-	at := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
 	switch o.How {
 	case OwnerByKey:
-		return "SSH login with a key" + where + ", last " + at(o.LastSeen)
+		return "SSH login with a key" + where + ", last " + ClockTime(o.LastSeen)
 	case OwnerByConsole:
-		return "the KYUU console was used from there, last " + at(o.LastSeen)
+		return "the KYUU console was used from there, last " + ClockTime(o.LastSeen)
 	case OwnerByPass:
-		return "SSH login with a password" + where + ", open since " + at(o.FirstSeen)
+		return "SSH login with a password" + where + ", open since " + ClockTime(o.FirstSeen)
 	case OwnerByLogin:
 		return "open SSH login" + where
+	case OwnerServer:
+		return "the server " + o.Server + " has it"
 	case SeenVisitors:
-		return "visitors of a website" + where + " come from it, last " + at(o.LastSeen)
+		return "visitors of a website" + where + " come from it, last " + ClockTime(o.LastSeen)
 	}
 	return "added by hand"
 }
+
+// ClockTime writes a time for a person, by the clock of the computer that runs KYUU.
+func ClockTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04 MST") }

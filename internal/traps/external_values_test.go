@@ -183,6 +183,7 @@ func newPerSourceFixtureWith(t *testing.T, d DecoyDefaults) *perSourceFixture {
 	if err != nil {
 		t.Fatalf("NewReceiver: %v", err)
 	}
+	f.notif.wait = rec.Wait
 	f.rec = rec
 	f.srv = httptest.NewServer(rec)
 	t.Cleanup(f.srv.Close)
@@ -327,8 +328,8 @@ func TestPerSourceRoutes_ServeOnlyWithRouteKey_DeterministicPerNetwork(t *testin
 			}
 		}
 	}
-	if served != 7 {
-		t.Errorf("served reads = %d, want 7", served)
+	if served != 6 { // the one that came twice counts once
+		t.Errorf("served reads = %d, want 6", served)
 	}
 }
 
@@ -474,6 +475,7 @@ func TestInternalLLMKeyUse_IntrusionBriefCountsNetworksAndFirstUse(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	notif.wait = rec.Wait
 	srv := httptest.NewServer(rec)
 	defer srv.Close()
 

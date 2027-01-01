@@ -15,6 +15,7 @@ import (
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/security"
 )
 
 // Use the same HTTP handlers as kyuu serve, with an in-memory store.
@@ -27,6 +28,11 @@ func TestDashboardBrowser(t *testing.T) {
 		if path, err := exec.LookPath(name); err == nil {
 			chrome = path
 			break
+		}
+	}
+	if mac := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; chrome == "" {
+		if _, err := os.Stat(mac); err == nil {
+			chrome = mac
 		}
 	}
 	if chrome == "" {
@@ -51,6 +57,27 @@ func TestDashboardBrowser(t *testing.T) {
 	empty := func(audits dashboard.Audits) func(*testing.T) dashboard.Config {
 		return func(t *testing.T) dashboard.Config {
 			return dashboard.Config{Store: openEmptyStore(t), Now: func() time.Time { return fixedNow }, Audits: audits}
+		}
+	}
+	decoys := func(interactive bool) func(*testing.T) dashboard.Config {
+		return func(t *testing.T) dashboard.Config {
+			cfg := consoleConfig(openEmptyStore(t), "tokyo", "paris", "win1")
+			for _, id := range []string{"tokyo", "paris", "win1"} {
+				if _, err := cfg.Store.UpsertFacts(context.Background(), hostFacts(id, nil)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			desk := decoyServers()
+			cfg.LoginDecoys = desk.LoginDecoys
+			if interactive {
+				ledger, err := security.OpenLedger(filepath.Join(t.TempDir(), "ledger.jsonl"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Ledger = ledger
+				cfg.EnableInteractive, cfg.Console, cfg.Chat, cfg.Servers = true, &stubConsoleController{}, &stubChat{}, desk
+			}
+			return cfg
 		}
 	}
 	for _, tc := range []struct {
@@ -84,6 +111,9 @@ func TestDashboardBrowser(t *testing.T) {
 			logFindings(t, st)
 			return consoleConfig(st, "web-1")
 		}},
+		{name: "decoys", query: "lang=zh", width: 1360, config: decoys(true)},
+		{name: "decoys-phone", query: "lang=en&theme=dark", width: 500, config: decoys(true)},
+		{name: "decoys-read-only", query: "lang=ko", width: 1360, config: decoys(false)},
 		{name: "chat", query: "lang=zh", width: 1360, chat: true},
 		{name: "chat-phone", query: "lang=ja&theme=dark", width: 500, chat: true},
 		{name: "levels", page: "levels", query: "lang=zh", width: 1360, config: empty(nil)},
@@ -113,7 +143,7 @@ func TestDashboardBrowser(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking",
-				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
+				"--disable-extensions", "--no-first-run", "--use-mock-keychain", "--user-data-dir="+t.TempDir(),
 				fmt.Sprintf("--window-size=%d,1024", tc.width),
 				"--virtual-time-budget=20000", "--dump-dom", srv.URL+"/"+tc.page+"?"+tc.query)
 			out, err := cmd.CombinedOutput()
@@ -152,7 +182,7 @@ func TestDashboardBrowser(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			path := filepath.Join(dir, "dashboard-"+theme+".png")
 			cmd := exec.CommandContext(ctx, chrome, "--headless", "--disable-background-networking",
-				"--disable-extensions", "--no-first-run", "--user-data-dir="+t.TempDir(),
+				"--disable-extensions", "--no-first-run", "--use-mock-keychain", "--user-data-dir="+t.TempDir(),
 				"--window-size=1360,1010", "--hide-scrollbars", "--virtual-time-budget=4000", "--screenshot="+path, preview.URL+"/?lang=en&theme="+theme)
 			out, err := cmd.CombinedOutput()
 			cancel()
@@ -358,7 +388,7 @@ import { plain } from "./stage.js";
 // Runs inside app.js, so it can see the module's own state.
 const browserChecks = `
 import { LANGS } from "./i18n.js";
-import { noteCopy } from "./notes.js";
+import { noteParts } from "./notes.js";
 (async () => {` + browserTools + `
   const sound = (where) => {
     drawn(where);
@@ -415,12 +445,15 @@ import { noteCopy } from "./notes.js";
       get('[data-urgency="soon"]').click();
       for (const a of d.alerts) {
         await open("alerts/" + a.id);
-        const parts = [a.cmd, a.confirm, a.undo].filter((x) => x?.length).map((x) => x.join("\n"));
-        check(all("#page .more .cmd pre").map((x) => x.textContent).join() === parts.join(), "commands of " + a.id);
+        const parts = (notes) => (notes || []).map((n) => noteParts(n, t.at, d.interactive && !!d.audits));
+        const [before, after] = [parts(a.before), parts(a.after)];
+        const run = (list) => list.map((x) => x[1]).filter(Boolean);
+        const commands = [...run(before), a.cmd?.join("\n"), a.confirm?.join("\n"), ...run(after), a.again?.join("\n"), a.undo?.join("\n")].filter(Boolean);
+        check(all("#page .more .cmd pre").map((x) => x.textContent).join() === commands.join(), "commands of " + a.id);
         const said = all("#page .more .note p").map((x) => x.textContent);
-        const notes = [...(a.before || []), ...(a.after || [])];
-        check(said.length === notes.length + (a.ai ? 1 : 0), "sentences of " + a.id);
-        for (const n of notes) check(said.includes(noteCopy(n, t.at)), "sentence " + n.code);
+        const sentences = [...before, ...after].flatMap((x) => [x[0], x[2]]).filter(Boolean);
+        check(said.length === sentences.length + (a.ai ? 1 : 0), "sentences of " + a.id);
+        for (const x of sentences) check(said.includes(x), "sentence " + x);
         check(!all("#page .more .note p").some((x) => x.children.length), "a sentence is markup");
         check(!a.rule.startsWith("live.") || copy(a).title !== a.raw, "no copy for " + a.rule);
       }
@@ -436,9 +469,63 @@ import { noteCopy } from "./notes.js";
     for (const m of misses) check(get("#page").innerText.includes(m.id), m.id + " is not among the servers");
     for (const link of all('#page a.spot').map((x) => x.hash.slice(1))) await open(link);
 
+    if (d.login_decoys.length) {
+      await visit("intrusions");
+      check(!get(".lead.good") && get(".lead h2").textContent === t("decoysSome", { n: 1, m: 1 }), "a decoy that KYUU cannot see: " + get(".lead h2").textContent);
+      check(all("#page .rows .mono").map((x) => x.textContent).join() === "/etc/default/nightly-copy,/etc/default/restic-mirror", "the decoy that KYUU cannot see is not first");
+      check(!!get("[data-decoys]") === d.interactive, "who can change the decoys");
+      const was = d.login_decoys;
+      d.login_decoys = was.map((x) => ({ ...x, state: "on", why: "cut" }));
+      for (const page of ["overview", "intrusions"]) {
+        await visit(page);
+        const shown = get("#page").innerText;
+        check(!shown.includes(t("decoysUnused")) && !shown.includes(["没人用过", "Not used", "사용 안 됨", "未使用"][t.at]), "all is well on " + page + " while part of the log is missing");
+      }
+      d.login_decoys = was;
+    }
+
     await visit("chat");
     if (!d.interactive) check(!get("#saybox") && !get("[data-hand]"), "read-only page offers controls");
-    else {
+    else if (d.setup?.ways.length) {
+      // Nothing is asked of a server before the person says so, and only what the person changed is sent.
+      const network = window.fetch;
+      const sent = [];
+      window.fetch = (path, request) => {
+        if (request) sent.push([path, request.body]);
+        return network(path, request);
+      };
+      const ask = $("ask");
+      const button = (name) => ask.querySelector(name);
+      const shows = async (name, where) => {
+        await until(() => ask.open && button(name), where);
+        drawn(where);
+        check(ask.scrollWidth <= ask.clientWidth, "overflow in the dialog on " + where);
+      };
+      await visit("intrusions");
+      get('[data-decoys=""]:not([data-act])').click();
+      await shows("[data-copy]", "the command");
+      check(ask.querySelectorAll(".pill.good").length === 1 && ask.querySelectorAll(".pill.soon").length === 1, "how far the command is");
+      button('[data-act="back"]').click();
+      await shows("[name=id]", "the servers");
+      get('[name="login paris"]').value = "admin";
+      check(!sent.length, "sent before the person said so: " + sent);
+      button(".btn:not([type])").click();
+      await shows("[data-copy]", "the next command");
+      check(sent.length === 1 && sent[0][1] === JSON.stringify({ ids: ["tokyo", "paris"], off: false, ways: { paris: { login: "admin", key_file: "/home/me/.ssh/paris" } }, passphrase: "", lang: ui.lang }), "sent: " + sent);
+      button('[data-act="close"]').click();
+      get('[data-act="off"][data-decoys="paris"]').click();
+      await shows("[name=id]", "one server to clean");
+      button(".btn:not([type])").click();
+      await until(() => sent.length === 2, "the removal");
+      check(sent[1][1] === JSON.stringify({ ids: ["paris"], off: true, ways: {}, passphrase: "", lang: ui.lang }), "sent: " + sent[1]);
+      await shows("[data-copy]", "the command that removes");
+      button('[data-act="close"]').click();
+      get('[data-act="test"][data-decoys="tokyo"]').click();
+      await until(() => ask.querySelector(".stop.good"), "the test");
+      check(sent[2].join() === '/api/v1/servers/decoys/test,{"id":"decoy-1"}', "sent: " + sent[2]);
+      drawn("the test");
+      window.fetch = network;
+    } else {
       get('[data-ask="q1"]').click();
       await until(() => all("#log .me").length === 1, "message");
       sound("conversation");
@@ -449,8 +536,8 @@ import { noteCopy } from "./notes.js";
       box.value = "busy";
       box.dispatchEvent(new Event("input", { bubbles: true }));
       get("[data-send]").click();
-      await until(() => !$("tip").hidden, "refusal");
-      check($("tip").textContent === t("chatBusy"), "refusal: " + $("tip").textContent);
+      await until(() => !$("trouble").hidden, "refusal");
+      check(get("#trouble p").textContent === t("chatBusy"), "refusal: " + $("trouble").textContent);
       check(get("#saybox").value === "busy", "the refused message was lost");
 
       // Losing the connection and getting it back changes the header, not the text box.
@@ -493,7 +580,7 @@ import { noteCopy } from "./notes.js";
         check(get("#saybox").value === " and more", "draft after " + name + ": " + get("#saybox").value);
         check(get("#saybox").selectionStart === 4, "caret after " + name + ": " + get("#saybox").selectionStart);
         check(get("#saybox") === typing && document.activeElement === typing, "the text box was replaced after " + name);
-        check($("tip").hidden, "the refusal is still shown after " + name);
+        check($("trouble").hidden, "the refusal is still shown after " + name);
       }
       // A change to the box breaks off an IME, so the sent text leaves when the IME is done.
       const compose = (kind) => typing.dispatchEvent(new CompositionEvent(kind, { bubbles: true }));
@@ -542,10 +629,10 @@ import { noteCopy } from "./notes.js";
         }
         check(lines.size === pending.length, "two codes share a line in " + id);
         check(get("#page").innerText.includes(t("acWaf", { x: "198.51.100.44" })), "rule title in " + id);
-        $("tip").hidden = true;
+        $("trouble").hidden = true;
         get('[data-verb="approve"]').click();
-        await until(() => !$("tip").hidden, "refused approval");
-        check($("tip").textContent === t("xFailed"), "refused approval: " + $("tip").textContent);
+        await until(() => !$("trouble").hidden, "refused approval");
+        check(get("#trouble p").textContent === t("xFailed"), "refused approval: " + $("trouble").textContent);
       }
       sound("pending actions");
     }

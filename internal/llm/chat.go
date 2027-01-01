@@ -62,6 +62,9 @@ type ChatIntrusion struct {
 	IP       string `json:"ip"`
 	At       string `json:"at"`
 	Handled  bool   `json:"handled"`
+
+	TriedOn    string `json:"tried_on,omitempty"`    // where somebody tried the login that a decoy on Host has
+	FromServer string `json:"from_server,omitempty"` // the server of the person that has the address IP
 }
 
 // ChatIncident holds several intrusions that probably have the same people behind them.
@@ -221,7 +224,7 @@ func chatRules(lang string) string {
 			"A server with a name is called by it: write the name to the person, and its id only in the field server.\n"+
 			"Keep placeholders such as HOST_01, USER_01 and IP_PUB_01 exactly as they are.\n"+
 			"Reply with one JSON object and nothing else.\n",
-		UntrustedDataBegin, UntrustedDataEnd, lang)
+		UntrustedDataBegin, UntrustedDataEnd, Written(lang))
 }
 
 // verdict matches talk about whether something is safe, or whether an attacker got through.

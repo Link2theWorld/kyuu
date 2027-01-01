@@ -381,6 +381,7 @@ type TrapEventFilter struct {
 	ExcludeSelfTest bool
 	Since           time.Time
 	Until           time.Time
+	Brief           bool // what was sent is left out, except for private decoys
 }
 
 // RecordTrapEvent sanitizes untrusted attacker strings (User-Agent, request summary, route path)
@@ -445,10 +446,16 @@ INSERT INTO trap_events (
 // ListTrapEvents queries stored canary trigger events ordered newest-first. It leaves SourceVerified unset, so that a
 // block for a stored event always waits for a person. See VerifiedTrapEvents.
 func (s *Store) ListTrapEvents(ctx context.Context, filter TrapEventFilter) ([]core.TrapTriggerEvent, error) {
+	agent, summary, headers := "user_agent", "request_summary", "headers_json"
+	if filter.Brief {
+		agent = "CASE tier WHEN 'internal' THEN user_agent ELSE '' END"
+		summary = "CASE tier WHEN 'internal' THEN request_summary ELSE '' END"
+		headers = "CASE tier WHEN 'internal' THEN headers_json ELSE '' END"
+	}
 	query := `
 SELECT id, trap_id, token_id, tier, kind, host, source_ip, asn, country,
-       user_agent, credential_used, route_path, request_summary,
-       self_test, public_scanner, headers_json, triggered_at
+       ` + agent + `, credential_used, route_path, ` + summary + `,
+       self_test, public_scanner, ` + headers + `, triggered_at
 FROM trap_events WHERE 1=1`
 	var args []any
 
@@ -514,25 +521,27 @@ FROM trap_events WHERE 1=1`
 	return out, rows.Err()
 }
 
-// VisitTrapEventSources streams non-test canary event metadata newest-first.
-func (s *Store) VisitTrapEventSources(ctx context.Context, since, until time.Time, visit func(id, source string, at time.Time)) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, source_ip, triggered_at FROM trap_events
-WHERE self_test = 0 AND triggered_at >= ? AND triggered_at <= ? ORDER BY triggered_at DESC, id DESC`,
-		formatTime(since), formatTime(until))
+// VisitTrapEventSources streams who used a decoy, without the tests: internal decoys with a verified source first, then
+// newest-first.
+func (s *Store) VisitTrapEventSources(ctx context.Context, since, until time.Time, visit func(core.TrapTriggerEvent)) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, source_ip, triggered_at, tier, kind, public_scanner, source_verified FROM trap_events
+WHERE self_test = 0 AND triggered_at >= ? AND triggered_at <= ?
+ORDER BY tier = ? AND source_verified = 1 DESC, triggered_at DESC, id DESC`,
+		formatTime(since), formatTime(until), string(core.TrapTierInternal))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, source, ts string
-		if err := rows.Scan(&id, &source, &ts); err != nil {
+		var ev core.TrapTriggerEvent
+		var ts string
+		if err := rows.Scan(&ev.ID, &ev.SourceIP, &ts, &ev.Tier, &ev.Kind, &ev.PublicScanner, &ev.SourceVerified); err != nil {
 			return err
 		}
-		at, err := parseTime(ts)
-		if err != nil {
+		if ev.TriggeredAt, err = parseTime(ts); err != nil {
 			return err
 		}
-		visit(id, source, at)
+		visit(ev)
 	}
 	return rows.Err()
 }

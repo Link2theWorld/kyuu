@@ -172,6 +172,21 @@ func TestAlive(t *testing.T) {
 		t.Fatalf("clock back OpenAlive: p=%+v err=%v", p, err)
 	}
 
+	// A note that cannot be written, as on a full disk, is no sleep once it can be again.
+	lost := filepath.Join(t.TempDir(), "gone", "alive.json")
+	f, _, err := upkeep.OpenAlive(lost, t0)
+	if f == nil || err == nil {
+		t.Fatalf("OpenAlive without its folder: a=%v err=%v", f, err)
+	}
+	for i := range 20 {
+		if p, err := f.Beat(t0.Add(time.Duration(i) * time.Minute)); p != nil || err == nil {
+			t.Fatalf("Beat without its folder: p=%+v err=%v", p, err)
+		}
+	}
+	if p, _ := f.Beat(t0.Add(time.Hour)); p == nil || p.Why != upkeep.Slept {
+		t.Fatalf("sleep without its folder: p=%+v", p)
+	}
+
 	// Damaged and oversized notes are no error and start fresh.
 	var e *upkeep.Alive
 	for _, content := range []string{"{broken", `{}`, strings.Repeat("x", 1<<20)} {

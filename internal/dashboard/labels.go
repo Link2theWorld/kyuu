@@ -29,6 +29,7 @@ func (s *Server) addLabels(ctx context.Context, h *HomeResponse, addresses map[s
 		x := &h.Servers[i]
 		l := servers[x.ID]
 		x.Name, x.ProviderSet = l.Name, l.Provider != ""
+		x.Address = escapeUntrustedField(addresses[x.ID], 64)
 		x.Provider = firstNonEmpty(l.Provider, providerIn(l.Name), providerIn(x.ID))
 		if x.Provider == "" && !h.Sample {
 			x.Provider = s.providerOf(addresses[x.ID])

@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/cloudflare"
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/exporters"
@@ -32,12 +35,15 @@ type AuditOptions struct {
 	OnlyNew             bool
 	Notify              bool
 	NoNotify            bool
+	NotSent             func(error) // hears of the channels that did not take the notification; without it the audit returns that
 	ExportJSONLPath     string
 	ExportSARIFPath     string
 	ExportHTMLPath      string
 	CreateGitHubIssueID string
 	GitHubRepo          string
 	Quiet               bool
+	Unexplained         bool // the AI is not asked: a later audit does that, or serve itself
+	CountTold           bool // with OnlyNew: what a message only counts is no news for the next one, unless it is urgent
 
 	// v0.2 / v0.3 optional actions.
 	SyncLinear          bool
@@ -52,6 +58,9 @@ type AuditOptions struct {
 	StreamJSONL bool
 	FailOn      string
 }
+
+// maxNamed is how many findings of a regular audit one message names. More would not fit into the smallest channel.
+const maxNamed = 12
 
 // ShowOptions configures `kyuu show <id>`.
 type ShowOptions struct {
@@ -188,7 +197,7 @@ func RunAudit(ctx context.Context, g GlobalOptions, opts AuditOptions) (*core.Au
 
 // RunAuditWithConfig executes the full deterministic KYUU audit pipeline against an in-memory *core.Config.
 // When some sources fail and the others are stored, it returns the report with a *PartialAuditError. A
-// notification that cannot be sent also leaves the results stored: its error comes with the report too.
+// notification that cannot be sent also leaves the results stored: its error comes with the report too, or to opts.NotSent.
 func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, opts AuditOptions) (*core.AuditReport, error) {
 	if cfg == nil {
 		return nil, errors.New("app: nil config")
@@ -318,28 +327,39 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		rawFindings[i].SetEvidence(rawFindings[i].Evidence)
 		rawFindings[i].EnsureFingerprint("")
 	}
-	rawFindings = remediation.AttachRemediations(reg, rawFindings, allFacts)
+	ways, err := st.LoginWatches(ctx)
+	if err != nil {
+		return nil, err
+	}
+	owners := map[string]string{}
+	for id, w := range ways {
+		owners[id] = w.Login
+	}
+	rawFindings = remediation.AttachFor(owners, reg, rawFindings, allFacts)
 	ranked := core.RankFindings(rawFindings)
 
-	// 5. Optional LLM prose enrichment (strictly after deterministic ranking; never alters order/severity/commands).
-	llmUsed := false
+	// 5. Optional LLM prose (strictly after deterministic ranking; never alters order/severity/commands). What an AI said about
+	// the same facts before is part of the results. New questions wait until these are stored and sent.
+	var explainer *llm.Explainer
 	if effCfg.LLM.Enabled() {
 		llmClient, err := llm.NewClient(effCfg.LLM, vault, g.HTTPClient)
 		if err != nil {
 			return nil, err
 		}
-		explainer := llm.NewExplainer(llm.ExplainerConfig{
+		explainer = llm.NewExplainer(llm.ExplainerConfig{
 			LLM:      effCfg.LLM,
 			Client:   llmClient,
 			Store:    st,
 			Vault:    vault,
 			Registry: reg,
 		})
-		ranked, llmUsed = explainPrioritizingTopPush(ctx, explainer, ranked, scanNow)
-	} else {
-		for i := range ranked {
+	}
+	for i := range ranked {
+		if explainer == nil {
 			ranked[i].AIExplanation = ""
+			continue
 		}
+		ranked[i], _ = explainer.Recall(ctx, ranked[i])
 	}
 
 	// 6. Persist the results of the round together, the facts last: facts without the findings of their round
@@ -349,7 +369,7 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		return nil, err
 	}
 	reconciled, err := st.UpsertRunFindings(ctx, ranked, store.Run{
-		Kind: store.RunAudit, Version: g.versionString(), Time: scanNow, Keep: round.keepUnseen,
+		Kind: store.RunAudit, Version: g.versionString(), Time: scanNow, Keep: round.keepUnseen, Recalled: explainer != nil,
 		Dropped: func(f core.Finding) bool { return nday.Dropped(f, &effCfg, scanNow) },
 	})
 	if err != nil {
@@ -369,7 +389,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	if err := honeypots().store(ctx, st); err != nil {
 		return nil, err
 	}
-	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), allFacts); err != nil {
+	// The events of Cloudflare have served their purpose. The store counts them by the hour, see cloudflare_edge_hours.
+	kept := slices.DeleteFunc(slices.Clone(allFacts), func(f core.Fact) bool { return f.Kind == cloudflare.FactSecurityEvent })
+	if _, err := st.ReplaceTargetsFacts(ctx, replacedFactTargets(round, allFacts), kept); err != nil {
 		return nil, err
 	}
 	if !effCfg.LLM.Enabled() {
@@ -378,12 +400,38 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		}
 	}
 
+	llmUsed := false
+	var report *core.AuditReport
+	explain := sync.OnceFunc(func() {
+		if explainer == nil || opts.Unexplained {
+			return
+		}
+		said := make(map[string]core.Finding)
+		llmUsed = explainer.Explain(ctx, reconciled, scanNow, func(f core.Finding) {
+			said[f.Fingerprint] = f
+			_ = st.SetExplanation(ctx, f) // the next audit asks again
+		})
+		lists := [][]core.Finding{reconciled}
+		if report != nil {
+			lists = append(lists, report.PushFindings)
+			report.LLMUsed = llmUsed
+		}
+		for _, list := range lists {
+			for i := range list {
+				if f, ok := said[list[i].Fingerprint]; ok {
+					list[i].AIExplanation, list[i].Remediation = f.AIExplanation, f.Remediation
+				}
+			}
+		}
+	})
+
 	// 7. Optional GitHub Issue creation (--create-github-issue <id> --github-repo <owner/repo>).
 	var createdIssue *exporters.CreatedIssue
 	if issueTargetID := strings.TrimSpace(opts.CreateGitHubIssueID); issueTargetID != "" {
 		if strings.TrimSpace(opts.GitHubRepo) == "" {
 			return nil, errors.New("app: --github-repo <owner/repo> is required with --create-github-issue")
 		}
+		explain() // for the issue
 		targetFinding, err := st.GetFinding(ctx, issueTargetID)
 		if err != nil {
 			return nil, fmt.Errorf("app: lookup finding %q for GitHub issue: %w", issueTargetID, err)
@@ -440,17 +488,25 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 		pushPool = filtered
 	}
 	pushFindings := core.SelectTopPushFindings(pushPool)
-	actionableCount := countActionableFindings(pushPool)
-	remaining := 0
-	if actionableCount > len(pushFindings) {
-		remaining = actionableCount - len(pushFindings)
+	if !opts.NoNotify {
+		pushFindings = withWanted(pushFindings, pushPool, reg.Notifiers())
+	}
+	if opts.OnlyNew && opts.CountTold && len(pushFindings) > maxNamed {
+		pushFindings = pushFindings[:maxNamed] // the next message goes on
+	}
+	remaining := max(countActionableFindings(pushPool)-len(pushFindings), 0)
+	var rest []core.Finding
+	if opts.OnlyNew && opts.CountTold {
+		rest = slices.DeleteFunc(slices.Clone(pushPool), func(f core.Finding) bool {
+			return !actionable(f) || slices.ContainsFunc(pushFindings, func(p core.Finding) bool { return p.Fingerprint == f.Fingerprint })
+		})
 	}
 
 	trapCandidates := traps.RecommendTraps(reconciled, allFacts)
 
 	// The report covers the targets collected this round; failed ones are listed in FailedSources.
 	reportID := "audit_" + core.ComputeFingerprint("audit.report", strings.Join(targetIDs, ","), scanNow.Format(time.RFC3339Nano))[:16]
-	report := &core.AuditReport{
+	report = &core.AuditReport{
 		ID:               reportID,
 		GeneratedAt:      scanNow,
 		TargetsScanned:   len(targetIDs),
@@ -470,7 +526,9 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 	// 9. Dispatch notifications across enabled channels unless --no-notify is set.
 	registeredNotifiers := reg.Notifiers()
 	shouldNotify := !opts.NoNotify && len(registeredNotifiers) > 0
-	if shouldNotify && opts.OnlyNew && !opts.Notify && len(pushFindings) == 0 && len(activeIntrusions) == 0 {
+	var notSent error
+	// An intrusion is no news here: traps.Receiver sends the alert about it, and keeps it until somebody has it.
+	if shouldNotify && opts.OnlyNew && !opts.Notify && len(pushFindings) == 0 {
 		shouldNotify, err = st.FailedSourcesToNotify(ctx)
 		if err != nil {
 			return report, err
@@ -481,24 +539,48 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			MinimalDetail: effCfg.Notifiers.MinimalDetail,
 			Notifiers:     registeredNotifiers,
 		}
-		if err := disp.Dispatch(ctx, core.NotificationEvent{
+		news := *report
+		chosen := core.Coverage{FailedSources: report.FailedSources, Unread: report.Unread}.Chosen(effCfg.Upkeep)
+		news.FailedSources, news.Unread = chosen.FailedSources, chosen.Unread
+		if opts.OnlyNew && !opts.Notify {
+			news.ActiveIntrusions = nil
+		}
+		var sent []core.NotificationEvent
+		sent, notSent = disp.Deliver(ctx, core.NotificationEvent{
 			Kind:          core.NotifyAuditSummary,
 			MinimalDetail: effCfg.Notifiers.MinimalDetail,
-			Report:        report,
-		}); err != nil {
-			return report, err
+			Report:        &news,
+			Rest:          rest,
+		})
+		if notSent != nil && opts.NotSent != nil {
+			opts.NotSent(notSent)
+			notSent = nil
 		}
-		if err := st.MarkFailedSourcesNotified(ctx); err != nil {
-			return report, err
-		}
-		notifiedFPs := make(map[string]bool, len(report.PushFindings))
-		for i := range report.PushFindings {
-			fp := report.PushFindings[i].Fingerprint
-			if err := st.MarkFindingNotified(ctx, fp); err != nil {
+		after := context.WithoutCancel(ctx) // KYUU can end while a channel answers. Its next start must not say the same.
+		if len(sent) > 0 {
+			if err := st.MarkFailedSourcesNotified(after); err != nil {
 				return report, err
 			}
-			notifiedFPs[fp] = true
-			if report.PushFindings[i].Status != core.StatusTicketed {
+		}
+		// What one channel took is no news any more. The rest stays new for the next audit.
+		notifiedFPs := make(map[string]bool, len(report.PushFindings))
+		for _, ev := range sent {
+			for _, f := range ev.Report.PushFindings {
+				notifiedFPs[f.Fingerprint] = true
+			}
+			for _, f := range ev.Rest {
+				if !f.Severity.Urgent() && !f.IsPublicKEV() { // a number does not say that
+					notifiedFPs[f.Fingerprint] = true
+				}
+			}
+		}
+		for fp := range notifiedFPs { // the owner can have dealt with one of them meanwhile
+			if err := st.MarkFindingNotified(after, fp); err != nil && !errors.Is(err, store.ErrInvalidLifecycleTransition) {
+				return report, err
+			}
+		}
+		for i := range report.PushFindings {
+			if notifiedFPs[report.PushFindings[i].Fingerprint] && report.PushFindings[i].Status != core.StatusTicketed {
 				report.PushFindings[i].Status = core.StatusNotified
 			}
 		}
@@ -508,6 +590,8 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 			}
 		}
 	}
+
+	explain()
 
 	// 10. Optional JSONL and repo-only SARIF exports.
 	if jsonlPath := strings.TrimSpace(opts.ExportJSONLPath); jsonlPath != "" {
@@ -595,9 +679,13 @@ func RunAuditWithConfig(ctx context.Context, g GlobalOptions, cfg *core.Config, 
 
 	// 12. Results are stored; a round that missed a source still reports an error.
 	if len(report.FailedSources) > 0 {
-		return report, &PartialAuditError{Failed: report.FailedSources}
+		partial := &PartialAuditError{Failed: report.FailedSources}
+		if notSent != nil {
+			return report, errors.Join(partial, notSent)
+		}
+		return report, partial
 	}
-	return report, nil
+	return report, notSent
 }
 
 // RunShow looks up a finding by 8-char ShortID or full fingerprint, applies optional --accept / --allowlist
@@ -808,6 +896,9 @@ var builtinDispatchedCollectors = map[string]bool{
 	secrets.CollectorIDScanner:     true,
 }
 
+// targetsAtOnce is how many servers are read at the same time.
+const targetsAtOnce = 8
+
 // collectFacts collects trusted GitHub keys, then every target with its secret scanner and custom
 // collectors, and returns the facts with the IDs of the targets collected. With a non-nil round a
 // failing source is recorded and skipped; a target that fails at any collector contributes no facts.
@@ -836,24 +927,40 @@ func collectFacts(ctx context.Context, g GlobalOptions, vault *security.Vault, r
 		}
 	}
 
-	for _, target := range cfg.Targets {
-		var tFacts []core.Fact
-		collectorID := string(target.Type)
-		target, err := withSSHKey(g, vault, target)
-		if err == nil {
-			tFacts, collectorID, err = collectTarget(ctx, reg, target, secCol, customCollectors)
-		}
-		if err != nil {
-			src := sourceRef{kind: core.SourceKindTarget, id: target.ID, collector: collectorID, key: target.ID}
-			if err := round.fail(ctx, src, err); err != nil {
+	type reading struct {
+		target    core.TargetConfig
+		facts     []core.Fact
+		collector string
+		err       error
+	}
+	// A server that does not answer holds up only its own place. The round goes through the answers in the order of kyuu.yaml.
+	readings := make([]reading, len(cfg.Targets))
+	busy := make(chan struct{}, targetsAtOnce)
+	var wg sync.WaitGroup
+	for i, target := range cfg.Targets {
+		busy <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-busy }()
+			r := reading{collector: string(target.Type)}
+			if r.target, r.err = withSSHKey(g, vault, target); r.err == nil {
+				r.facts, r.collector, r.err = collectTarget(ctx, reg, r.target, secCol, customCollectors)
+			}
+			readings[i] = r
+		})
+	}
+	wg.Wait()
+	for _, r := range readings {
+		if r.err != nil {
+			src := sourceRef{kind: core.SourceKindTarget, id: r.target.ID, collector: r.collector, key: r.target.ID}
+			if err := round.fail(ctx, src, r.err); err != nil {
 				return nil, nil, err
 			}
 			continue
 		}
-		allFacts = append(allFacts, tFacts...)
-		targetIDs = append(targetIDs, target.ID)
-		round.ok(target.ID)
-		round.checkSockets(target, tFacts)
+		allFacts = append(allFacts, r.facts...)
+		targetIDs = append(targetIDs, r.target.ID)
+		round.ok(r.target.ID)
+		round.checkSockets(r.target, r.facts)
 	}
 	return allFacts, targetIDs, nil
 }
@@ -995,42 +1102,6 @@ func accumulateLoginHistory(ctx context.Context, st *store.Store, facts []core.F
 	return historyMap, nil
 }
 
-func explainPrioritizingTopPush(ctx context.Context, explainer *llm.Explainer, ranked []core.Finding, now time.Time) ([]core.Finding, bool) {
-	if len(ranked) == 0 || !explainer.Enabled() {
-		return ranked, false
-	}
-	out := make([]core.Finding, len(ranked))
-	copy(out, ranked)
-
-	topSet := make(map[string]bool)
-	for _, tf := range core.SelectTopPushFindings(out) {
-		topSet[tf.Fingerprint] = true
-	}
-
-	anyUsed := false
-	for i := range out {
-		if !topSet[out[i].Fingerprint] {
-			continue
-		}
-		enriched, used := explainer.ExplainFinding(ctx, out[i], now)
-		out[i] = enriched
-		if used {
-			anyUsed = true
-		}
-	}
-	for i := range out {
-		if topSet[out[i].Fingerprint] {
-			continue
-		}
-		enriched, used := explainer.ExplainFinding(ctx, out[i], now)
-		out[i] = enriched
-		if used {
-			anyUsed = true
-		}
-	}
-	return out, anyUsed
-}
-
 func loadStoredActiveIntrusions(ctx context.Context, st *store.Store) ([]core.IntrusionAlert, error) {
 	events, err := st.ListTrapEvents(ctx, store.TrapEventFilter{
 		Tier:            core.TrapTierInternal,
@@ -1068,18 +1139,36 @@ func loadStoredActiveIntrusions(ctx context.Context, st *store.Store) ([]core.In
 	return alerts, nil
 }
 
+// withWanted adds to the findings of a notification, which come from pool, the first ones that each channel wants. What a
+// channel leaves out, or a broken one has not taken yet, would keep them away otherwise.
+func withWanted(push, pool []core.Finding, channels []core.Notifier) []core.Finding {
+	for _, n := range channels {
+		said, wanted := core.Says(n, core.NotificationEvent{Kind: core.NotifyAuditSummary, Report: &core.AuditReport{PushFindings: pool}})
+		if !wanted {
+			continue
+		}
+		for _, f := range core.SelectTopPushFindings(said.Report.PushFindings) {
+			if !slices.ContainsFunc(push, func(p core.Finding) bool { return p.Fingerprint == f.Fingerprint }) {
+				push = append(push, f)
+			}
+		}
+	}
+	return core.RankFindings(push)
+}
+
 func countActionableFindings(findings []core.Finding) int {
 	n := 0
 	for _, f := range findings {
-		if f.Status.IsSuppressed() || f.Status == core.StatusFixed {
-			continue
+		if actionable(f) {
+			n++
 		}
-		if f.Severity == core.RiskPass || f.Severity == core.RiskNA || f.Severity == core.RiskRecon {
-			continue
-		}
-		n++
 	}
 	return n
+}
+
+func actionable(f core.Finding) bool {
+	return !f.Status.IsSuppressed() && f.Status != core.StatusFixed &&
+		f.Severity != core.RiskPass && f.Severity != core.RiskNA && f.Severity != core.RiskRecon
 }
 
 func anyToInt(v any) (int, bool) {

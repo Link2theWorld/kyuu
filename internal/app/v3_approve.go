@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,14 +71,22 @@ func newWAFGate(g GlobalOptions, cfg *core.Config, vault *security.Vault, ledger
 			Enabled:       cfg.Cloudflare.WAF.UnderAttack.Enabled,
 			TokenVaultRef: cfg.Cloudflare.WAF.UnderAttack.TokenVaultRef,
 		},
-		SavePending:   func(rule cloudflare.WAFAppliedRule) error { return writePendingWAFRule(cfg, rule, true) },
-		UpdatePending: func(rule cloudflare.WAFAppliedRule) error { return writePendingWAFRule(cfg, rule, false) },
+		NetworkAllowed: func(p netip.Prefix) error { return blockAllowed(cfg, p) },
+		SavePending:    func(rule cloudflare.WAFAppliedRule) error { return writePendingWAFRule(cfg, rule, true) },
+		UpdatePending:  func(rule cloudflare.WAFAppliedRule) error { return writePendingWAFRule(cfg, rule, false) },
 		CurrentPending: func(rule cloudflare.WAFAppliedRule) (cloudflare.WAFAppliedRule, error) {
 			return currentPendingWAFRule(cfg, rule)
 		},
 		DeletePending:       func(rule cloudflare.WAFAppliedRule) error { return deletePendingWAFRule(cfg, rule) },
 		WithPendingMutation: func(ctx context.Context, fn func() error) error { return withPendingWAFMutation(ctx, cfg, fn) },
 	}, vault, ledger)
+}
+
+// blockAllowed refuses the addresses of the owner, of the servers, and the others that KYUU never blocks.
+func blockAllowed(cfg *core.Config, p netip.Prefix) error {
+	guard, _, err := enforcementGuard(cfg, maxWAFTTL)
+	guard.HostIPs = slices.Concat(guard.HostIPs, enforcementTargetAddrs(cfg.Targets))
+	return errors.Join(err, guard.CheckSourceAllowed(p))
 }
 
 // RunApprove executes a human-approved Cloudflare WAF rule through cloudflare.WAFApprovalGate:
@@ -161,6 +170,11 @@ func RunApprove(ctx context.Context, g GlobalOptions, opts ApproveOptions) (*App
 	})
 	if err != nil {
 		return nil, err
+	}
+	if ip, err := netip.ParseAddr(req.SourceIP); err == nil { // the gate looks at a network itself
+		if err := blockAllowed(cfg, netip.PrefixFrom(ip, ip.BitLen())); err != nil {
+			return nil, err
+		}
 	}
 	applied, err := gate.ApproveAndExecute(ctx, req, cloudflare.HumanApproval{
 		RequestID:  req.RequestID,

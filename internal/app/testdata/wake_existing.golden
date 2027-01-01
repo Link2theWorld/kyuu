@@ -360,7 +360,7 @@
   }
  ],
  "writes": [
-  "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.77 and starts_with(http.request.uri.path, \\\"/v1/models\\\") and lower(http.user_agent) contains \\\"artex\\\")\",\"description\":\"KYUU auto-defense: artex_agent (abnd_ff6fee7cd81a6b59) req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}"
+  "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"((ip.src eq 198.51.100.77 and starts_with(http.request.uri.path, \\\"/v1/models\\\") and lower(http.user_agent) contains \\\"artex\\\")) and http.request.timestamp.sec lt 1776787200\",\"description\":\"KYUU auto-defense: artex_agent (abnd_ff6fee7cd81a6b59) req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}"
  ]
 }
 ## auto 1
@@ -442,7 +442,7 @@
   }
  ],
  "writes": [
-  "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.79 and (any(lower(http.request.headers.names[*])[*] == \\\"x-original-url\\\") or any(lower(http.request.headers.names[*])[*] == \\\"x-rewrite-url\\\")))\",\"description\":\"KYUU anti-artex proxy-bypass: abnd_befedbc85c52e06d req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}",
-  "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"(ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \\\"/.env\\\"))\",\"description\":\"KYUU auto-defense: external_sensor (abnd_befedbc85c52e06d) req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}"
+  "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"((ip.src eq 198.51.100.79 and (any(lower(http.request.headers.names[*])[*] == \\\"x-original-url\\\") or any(lower(http.request.headers.names[*])[*] == \\\"x-rewrite-url\\\")))) and http.request.timestamp.sec lt 1776787200\",\"description\":\"KYUU anti-artex proxy-bypass: abnd_befedbc85c52e06d req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}",
+  "POST /zones/zone-test/rulesets/http_request_firewall_custom/rules {\"action\":\"managed_challenge\",\"expression\":\"((ip.src eq 198.51.100.79 and starts_with(http.request.uri.path, \\\"/.env\\\"))) and http.request.timestamp.sec lt 1776787200\",\"description\":\"KYUU auto-defense: external_sensor (abnd_befedbc85c52e06d) req=enf_X expires=2026-04-21T16:00:00Z origin=kyuu\",\"enabled\":true}"
  ]
 }

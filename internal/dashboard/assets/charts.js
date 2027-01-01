@@ -1,5 +1,6 @@
 // Drawings of the console. Sizes go in data-* and are applied after render, so the page needs no inline styles.
 import { html } from './html.js';
+import { fill } from './i18n.js';
 import { icon } from './icons.js';
 import { hostName, logo } from './providers.js';
 
@@ -16,12 +17,13 @@ const at = (deg) => {
   const a = (deg * Math.PI) / 180;
   return `${(100 + RADIUS * Math.sin(a)).toFixed(2)} ${(100 - RADIUS * Math.cos(a)).toFixed(2)}`;
 };
-// Six values around one middle. Each piece leads to its page, and stands next to its name: the first three run down the
+// Six values around one middle. Each piece leads to its page if it has one, and stands next to its name: the first three run down the
 // left side and the others down the right.
 const MIDDLES = [330, 270, 210, 30, 90, 150];
 export const wheel = (parts, inside) => html`<div class="wheel"><svg viewBox="0 0 200 200" fill="none" stroke-width="17" stroke-linecap="round" aria-hidden="true">${parts.map((p, i) => {
     const d = `M${at(MIDDLES[i] - HALF)}A${RADIUS} ${RADIUS} 0 0 1 ${at(MIDDLES[i] + HALF)}`;
-    return html`<a href="${p.href}" tabindex="-1" data-tip="${p.name}"><path d="${d}" stroke="var(--inset)"/>${p.value ? html`<path d="${d}" stroke="var(--${p.tone})" pathLength="100" stroke-dasharray="${p.value} 200" data-arc="${p.value}"/>` : ''}</a>`;
+    const piece = html`<path d="${d}" stroke="var(--inset)"/>${p.value ? html`<path d="${d}" stroke="var(--${p.tone})" pathLength="100" stroke-dasharray="${p.value} 200" data-arc="${p.value}"/>` : ''}`;
+    return p.href ? html`<a href="${p.href}" tabindex="-1" data-tip="${p.name}">${piece}</a>` : piece;
   })}</svg><div class="gauge-in">${inside}</div></div>`;
 
 /* ---------- Areas ---------- */
@@ -51,11 +53,22 @@ export function areas(items, wide) {
   return html`<div class="areas">${lay(items, wide, 1, (x) => html`<a class="area t${tone(x.size)}" href="${x.href}" data-grow="${x.size}" data-tip="${`${x.name}\n${x.note}`}" aria-label="${`${x.name}, ${x.note}`}"><span>${icon(x.icon, 22)}<b>${x.name}</b><small class="num">${x.count}</small></span></a>`)}</div>`;
 }
 
+// The same as a list, for a screen on which the areas would have no room for their names.
+export const ranked = (items) => html`<ul class="rank">${items.map((x) => html`<li><a href="${x.href}"><span>${icon(x.icon, 18)}${x.name}</span><b class="num">${x.count}</b><div class="track"><i data-w="${(x.size / items[0].size) * 100}"></i></div></a></li>`)}</ul>`;
+
 /* ---------- Columns ---------- */
+const SPOKEN = ['共 {n}，最多在{at}：{top}', '{n} in all, most at {at}: {top}', '모두 {n}, 가장 많은 때 {at}: {top}', '合計 {n}、最多は{at}：{top}'];
+// What a screen reader says for columns. label names the time of one.
+export function spoken(t, values, label) {
+  const number = (n) => new Intl.NumberFormat(t.lang.tag).format(n);
+  const n = values.reduce((sum, v) => sum + v, 0);
+  const top = Math.max(...values);
+  return n ? fill(SPOKEN[t.at], { n: number(n), top: number(top), at: label(values.indexOf(top)) }) : '0';
+}
 // Small columns without an axis, for a tile.
 export const mini = (values, tip) => {
   const max = Math.max(...values, 1);
-  return html`<span class="mini" data-tip="${tip}">${values.map((v) => html`<i data-h="${Math.max(v ? 6 : 2, (v / max) * 100)}"></i>`)}</span>`;
+  return html`<span class="mini" role="img" aria-label="${tip}" data-tip="${tip}">${values.map((v) => html`<i data-h="${Math.max(v ? 6 : 2, (v / max) * 100)}"></i>`)}</span>`;
 };
 
 /* ---------- Signs ---------- */

@@ -25,9 +25,11 @@ const rest = () => {
 // The mark of the chosen item slides over from the one chosen before.
 const CHOSEN = { '.nav a[aria-current]': ['::before', '::after'], '.segs .seg[aria-pressed="true"]': ['::before'] };
 const slides = new Map();
+// Counted from the first item, so that it stays put when the whole row moves.
 const place = (sel) => {
   const el = document.querySelector(sel);
-  return el && { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth };
+  const first = el?.parentElement.firstElementChild;
+  return el && { x: el.offsetLeft - first.offsetLeft, y: el.offsetTop - first.offsetTop, w: el.offsetWidth };
 };
 function slide(sel, from) {
   const to = place(sel);
@@ -125,7 +127,7 @@ export function morph(work, arriving = false) {
   for (const [k, from] of old.sizes) resize(k, from);
   fold(old.lines);
   for (const el of all('[data-step][aria-pressed="true"]')) {
-    if (!old.done.has(`${el.dataset.of} ${el.dataset.step}`)) run(el.querySelector('i path'), [{ strokeDasharray: '0 40' }, { strokeDasharray: '40 40' }], 420);
+    if (!old.done.has(`${el.dataset.of} ${el.dataset.step}`)) run(el.querySelector('path'), [{ strokeDasharray: '0 40' }, { strokeDasharray: '40 40' }], 420);
   }
   const { of, said } = talk();
   if (said.length > old.talk.said.length && (of === old.talk.of || !old.talk.of)) {

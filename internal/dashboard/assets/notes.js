@@ -1,5 +1,7 @@
 // What to do before a fix, or why there is none, keyed by the codes of internal/remediation/notes.go.
 // Each entry is [zh, en, ko, ja]. An unknown code keeps the English text of the server.
+import { LANGS } from './i18n.js';
+
 const NOTES = {
   no_access: ['命令要看服务器的情况。先用 kyuu init 把它加进来，再运行 kyuu audit。', 'The commands depend on the host. Add it with kyuu init, then run kyuu audit.', '명령은 서버 상태에 따라 달라집니다. kyuu init으로 서버를 추가한 뒤 kyuu audit을 실행하세요.', 'コマンドはサーバーの状態によって変わります。kyuu init で追加してから kyuu audit を実行してください。'],
   need_systemd: ['这些命令需要 systemd，这台服务器没有。', 'The commands need systemd, which this host does not run.', '이 명령에는 systemd가 필요하지만 이 서버에는 없습니다.', 'これらのコマンドには systemd が必要ですが、このサーバーにはありません。'],
@@ -123,26 +125,26 @@ const NOTES = {
   live_end_sessions: ['不是的话，在服务器上结束 {account} 的登录，再换掉它的密码。', 'If not, end the sessions of {account} on the server and change its password.', '아니라면 서버에서 {account}의 로그인을 끊고 비밀번호를 바꾸세요.', '違うなら、サーバーで {account} のログインを切断し、パスワードを変えます。'],
   live_left_behind: ['然后看它在上面留了什么：没人认识的登录钥匙、定时任务和新账号。', 'Then look for what it left there: login keys that nobody knows, scheduled tasks and new accounts.', '그다음 서버에 무엇을 남겼는지 확인하세요: 아무도 모르는 로그인 키, 예약 작업, 새 계정.', '次に、残されたものがないか確認します: 誰も知らないログイン鍵、定期タスク、新しいアカウント。'],
   live_sign_out: ['不是的话，让这个账号在所有地方退出登录，再换掉它的密码和接口密钥。', 'If not, sign the account out everywhere, and replace its password and API keys.', '아니라면 그 계정을 모든 곳에서 로그아웃시키고 비밀번호와 API 키를 바꾸세요.', '違うなら、そのアカウントをすべての場所でログアウトさせ、パスワードと API キーを交換します。'],
-  live_not_blocked: ['{server} 是你自己的服务器，KYUU 不会封它。', 'KYUU does not block {server}, because it is a server of yours.', '{server}은(는) 내 서버이므로 KYUU가 차단하지 않습니다.', '{server} は自分のサーバーなので、KYUU はブロックしません。'],
+  live_not_blocked: ['{server} 是你自己的服务器，KYUU 不会拦它。', 'KYUU does not block {server}, because it is a server of yours.', '{server}은(는) 내 서버이므로 KYUU가 차단하지 않습니다.', '{server} は自分のサーバーなので、KYUU はブロックしません。'],
   live_who_is_there: ['看看现在谁登录着 {server}，上面在运行什么程序。可能有人在用它攻击。', 'Look at who is logged in to {server} and which programs run there. Somebody may use it for the attack.', '지금 {server}에 누가 로그인해 있고 어떤 프로그램이 실행 중인지 확인하세요. 누군가 공격에 이용하고 있을 수 있습니다.', '{server} に今だれがログインしていて、何のプログラムが動いているかを確認します。攻撃に使われているかもしれません。'],
   live_passes_on: ['如果 {server} 本来就替访客转发请求，让这个网站的日志记下访客自己的地址。', 'If {server} passes on the requests of visitors, let this website log their own addresses.', '{server}이(가) 방문자의 요청을 전달하는 서버라면, 이 웹사이트의 로그에 방문자의 실제 주소가 남게 하세요.', '{server} が訪問者のリクエストを中継しているなら、このサイトのログに訪問者自身のアドレスを残すようにします。'],
   live_page_asked: ['KYUU 可以只保护这个页面一小时。请求在等你决定：kyuu enforce list --pending。', 'KYUU can protect this page alone for an hour. The request waits for you: kyuu enforce list --pending.', 'KYUU는 이 페이지만 한 시간 동안 보호할 수 있습니다. 요청이 결정을 기다리고 있습니다: kyuu enforce list --pending.', 'KYUU はこのページだけを 1 時間守れます。リクエストがあなたの判断を待っています：kyuu enforce list --pending。'],
   live_page_include: ['KYUU 可以只限制这个页面的请求数。先让 nginx 读到这些限制：在 http 块里加上 include /etc/nginx/kyuu-waf.d/*.limit;，目录用 enforcement.local_waf.snippet_dir 里的。', 'KYUU can limit the requests for this page alone. nginx has to read its limits for that: include /etc/nginx/kyuu-waf.d/*.limit; in the http block, with the directory from enforcement.local_waf.snippet_dir.', 'KYUU는 이 페이지의 요청 수만 제한할 수 있습니다. 먼저 nginx가 이 제한을 읽게 하세요. http 블록에 include /etc/nginx/kyuu-waf.d/*.limit;을 넣고, 디렉터리는 enforcement.local_waf.snippet_dir의 값을 쓰세요.', 'KYUU はこのページのリクエスト数だけを制限できます。先に nginx がその制限を読むようにしてください。http ブロックに include /etc/nginx/kyuu-waf.d/*.limit; を加え、ディレクトリは enforcement.local_waf.snippet_dir の値にします。'],
   live_page_own_limit: ['nginx 已经在限制请求数（limit_req），所以 KYUU 不再给这个页面加限制。', 'nginx limits requests already (limit_req), so KYUU adds no limit for this page.', 'nginx가 이미 요청 수를 제한하고 있어서(limit_req) KYUU는 이 페이지에 제한을 더하지 않습니다.', 'nginx がすでにリクエスト数を制限しているので（limit_req）、KYUU はこのページに制限を加えません。'],
-  live_proxy_not_blocked: ['日志里记的是代理的地址，不是访客的。KYUU 不会封它，封了所有访客都进不来。', 'The log has the address of the proxy and not that of the visitor. KYUU does not block it: that would turn every visitor away.', '로그에 방문자가 아니라 프록시의 주소가 남습니다. 차단하면 모든 방문자가 막히므로 KYUU는 차단하지 않습니다.', 'ログには訪問者ではなくプロキシのアドレスが残っています。ブロックすると全員が入れなくなるため、KYUU はブロックしません。'],
+  live_proxy_not_blocked: ['日志里记的是代理的地址，不是访客的。KYUU 不会拦它，拦了所有访客都进不来。', 'The log has the address of the proxy and not that of the visitor. KYUU does not block it: that would turn every visitor away.', '로그에 방문자가 아니라 프록시의 주소가 남습니다. 차단하면 모든 방문자가 막히므로 KYUU는 차단하지 않습니다.', 'ログには訪問者ではなくプロキシのアドレスが残っています。ブロックすると全員が入れなくなるため、KYUU はブロックしません。'],
   live_log_visitors: ['让网站服务器把访客自己的地址写进日志。kyuu audit 会给出命令。', 'Let the web server write the address of the visitor into its log. kyuu audit has the commands.', '웹 서버가 방문자의 실제 주소를 로그에 남기게 하세요. 명령은 kyuu audit에 나옵니다.', 'ウェブサーバーのログに訪問者自身のアドレスが残るようにします。コマンドは kyuu audit に出ます。'],
-  live_past_firewall: ['服务器的防火墙只看得到代理，看不到对方，在那里封它没有用。', 'The firewall of the server sees the proxy and not the client, so a block there does not stop it.', '서버의 방화벽에는 상대가 아니라 프록시만 보이므로, 거기서 차단해도 소용없습니다.', 'サーバーのファイアウォールに見えるのはプロキシだけなので、そこでブロックしても止まりません。'],
+  live_past_firewall: ['服务器的防火墙只看得到代理，看不到对方，在那里拦它没有用。', 'The firewall of the server sees the proxy and not the client, so a block there does not stop it.', '서버의 방화벽에는 상대가 아니라 프록시만 보이므로, 거기서 차단해도 소용없습니다.', 'サーバーのファイアウォールに見えるのはプロキシだけなので、そこでブロックしても止まりません。'],
   live_rule_at_cloudflare: ['在 Cloudflare 上加规则才行。在 kyuu.yaml 里设置 cloudflare.waf，并打开 auto_defense 下的 allow_waf_modify。', 'A rule at Cloudflare does. Set cloudflare.waf in kyuu.yaml, and allow_waf_modify under auto_defense.', 'Cloudflare의 규칙이 필요합니다. kyuu.yaml에서 cloudflare.waf를 설정하고 auto_defense의 allow_waf_modify를 켜세요.', 'Cloudflare のルールが必要です。kyuu.yaml で cloudflare.waf を設定し、auto_defense の allow_waf_modify を有効にします。'],
   live_rule_of_site: ['在网站服务器上加规则才行。在 kyuu.yaml 里设置 enforcement.local_waf，并打开 auto_defense 下的 allow_waf_modify。', 'A rule of the web server does. Set enforcement.local_waf in kyuu.yaml, and allow_waf_modify under auto_defense.', '웹 서버의 규칙이 필요합니다. kyuu.yaml에서 enforcement.local_waf를 설정하고 auto_defense의 allow_waf_modify를 켜세요.', 'ウェブサーバーのルールが必要です。kyuu.yaml で enforcement.local_waf を設定し、auto_defense の allow_waf_modify を有効にします。'],
   live_shared_address: ['公司、学校和手机网络会共用一个地址。先看新账号像不像不同的人。', 'An office, a school or a phone network can share one address. See whether the new accounts look like different people.', '회사, 학교, 휴대전화 통신망은 주소 하나를 함께 쓸 수 있습니다. 새 계정이 서로 다른 사람처럼 보이는지 확인하세요.', '会社や学校、携帯回線は 1 つのアドレスを共有することがあります。新しいアカウントが別々の人に見えるか確認します。'],
   live_stop_sign_ups: ['不像的话，停用这些账号，并给注册加上验证码。', 'If not, disable them and add a captcha to the sign-up form.', '그렇지 않다면 계정을 비활성화하고 가입 화면에 보안 문자를 추가하세요.', 'そう見えなければ、アカウントを停止し、登録フォームに CAPTCHA を追加します。'],
   live_own_program: ['是自己的程序：它的密码或密钥不对，或者过期了，换一个新的。', 'If it is a program of yours, its password or key is wrong or has run out. Give it a new one.', '내 프로그램이라면 비밀번호나 키가 틀렸거나 만료된 것입니다. 새것으로 바꾸세요.', '自分のプログラムなら、パスワードやキーが間違っているか、期限が切れています。新しいものに替えます。'],
-  live_guessing: ['不是的话，就是有人在猜。封掉这个地址，再限制每个地址能试几次。', 'If not, somebody is guessing. Block the address, and limit how often one address can try.', '아니라면 누군가 추측하고 있는 것입니다. 주소를 차단하고, 주소 하나가 시도할 수 있는 횟수를 제한하세요.', '違うなら、誰かが推測しています。アドレスをブロックし、1 つのアドレスが試せる回数を制限します。'],
+  live_guessing: ['不是的话，就是有人在猜。拦截这个地址，再限制每个地址能试几次。', 'If not, somebody is guessing. Block the address, and limit how often one address can try.', '아니라면 누군가 추측하고 있는 것입니다. 주소를 차단하고, 주소 하나가 시도할 수 있는 횟수를 제한하세요.', '違うなら、誰かが推測しています。アドレスをブロックし、1 つのアドレスが試せる回数を制限します。'],
   live_new_accounts: ['先看新账号像不像真人。', 'See whether the new accounts look like people.', '새 계정이 실제 사람처럼 보이는지 확인하세요.', '新しいアカウントが本物の人に見えるか確認します。'],
-  live_stop_claims: ['不像的话，停用它们，并在注册和领取前加上验证码。每个地址只来一次，封地址没有用。', 'If not, disable them and put a captcha before registering and claiming. Blocking does not help: each address came once.', '그렇지 않다면 계정을 비활성화하고 가입과 혜택 수령 앞에 보안 문자를 추가하세요. 주소마다 한 번씩만 왔으므로 차단은 소용없습니다.', 'そう見えなければ停止し、登録と受け取りの前に CAPTCHA を置きます。どのアドレスも 1 回しか来ないため、ブロックは効きません。'],
+  live_stop_claims: ['不像的话，停用它们，并在注册和领取前加上验证码。每个地址只来一次，拦地址没有用。', 'If not, disable them and put a captcha before registering and claiming. Blocking does not help: each address came once.', '그렇지 않다면 계정을 비활성화하고 가입과 혜택 수령 앞에 보안 문자를 추가하세요. 주소마다 한 번씩만 왔으므로 차단은 소용없습니다.', 'そう見えなければ停止し、登録と受け取りの前に CAPTCHA を置きます。どのアドレスも 1 回しか来ないため、ブロックは効きません。'],
   live_two_steps: ['给重要账号打开两步验证，并给登录加上验证码。', 'Turn on two-step sign-in for important accounts and add a captcha to the sign-in form.', '중요한 계정에 2단계 인증을 켜고 로그인 화면에 보안 문자를 추가하세요.', '重要なアカウントで 2 段階認証を有効にし、ログインフォームに CAPTCHA を追加します。'],
   live_sign_ins: ['看一遍最近的登录记录，有陌生人登录过的账号就换密码。', 'Look through the recent sign-ins. If a stranger got into an account, change its password.', '최근 로그인 기록을 살펴보고, 모르는 사람이 들어온 계정은 비밀번호를 바꾸세요.', '最近のログイン記録を見て、知らない人が入ったアカウントはパスワードを変えます。'],
-  live_one_client: ['每 100 次访问里有 {n} 次来自 {client}。是自己的程序就停掉它，不是就封掉这个地址。', '{n} of 100 requests come from {client}. Stop it if it is a program of yours, or block the address.', '요청 100회 중 {n}회가 {client}에서 옵니다. 내 프로그램이면 멈추고, 아니면 주소를 차단하세요.', '100 回のアクセスのうち {n} 回が {client} からです。自分のプログラムなら止め、違えばアドレスをブロックします。'],
+  live_one_client: ['每 100 次访问里有 {n} 次来自 {client}。是自己的程序就停掉它，不是就拦截这个地址。', '{n} of 100 requests come from {client}. Stop it if it is a program of yours, or block the address.', '요청 100회 중 {n}회가 {client}에서 옵니다. 내 프로그램이면 멈추고, 아니면 주소를 차단하세요.', '100 回のアクセスのうち {n} 回が {client} からです。自分のプログラムなら止め、違えばアドレスをブロックします。'],
   live_missing_pages: ['每 100 次访问里有 {n} 次在打开不存在的网页，多半不是真人。', '{n} of 100 requests ask for pages that do not exist, which people seldom do.', '요청 100회 중 {n}회가 없는 페이지를 찾습니다. 사람일 가능성은 낮습니다.', '100 回のアクセスのうち {n} 回が存在しないページです。人のアクセスではない可能性が高いです。'],
   live_more_visitors: ['先看是不是搞了活动，或者链接被转发了。是的话不用管。', 'See whether an event or a shared link brings the visitors. Then there is nothing to do.', '행사를 열었거나 링크가 공유되었는지 확인하세요. 그렇다면 할 일이 없습니다.', 'イベントやリンクの共有で人が来ていないか確認します。その場合は何もしなくて構いません。'],
   live_protection: ['打开 CDN 的防护模式，Cloudflare 的叫 Under Attack。没用 CDN 的，先接上一个。', 'Turn on the protection of your CDN, which Cloudflare calls Under Attack Mode. Without a CDN, put one in front of the site.', 'CDN의 보호 모드를 켜세요. Cloudflare에서는 Under Attack 모드라고 합니다. CDN이 없다면 사이트 앞에 하나 두세요.', 'CDN の防御モードを有効にします。Cloudflare では Under Attack モードです。CDN がなければ、サイトの前に置きます。'],
@@ -247,7 +249,7 @@ const NOTES = {
   win_admin: ['在服务器上打开开始菜单，输入 PowerShell，选“以管理员身份运行”，在里面运行命令。', 'Run the command on the server: open the Start menu, type PowerShell and choose Run as administrator.', '서버에서 시작 메뉴를 열고 PowerShell을 입력한 다음 "관리자 권한으로 실행"을 선택해 그 안에서 명령을 실행하세요.', 'サーバーでスタート メニューを開き、PowerShell と入力して「管理者として実行」を選び、その中でコマンドを実行します。'],
   new_address: ['以后从 {address} 登录。先试一次，能登录再继续。', 'From now on, log in at {address}. Try it first, and go on when it works.', '앞으로는 {address}(으)로 로그인합니다. 먼저 시험해 보고, 로그인되면 계속하세요.', '今後は {address} からログインします。先に試し、ログインできたら続けてください。'],
   win_firewall_first: ['Windows 防火墙没开，单独关端口不起作用。先打开防火墙，再运行 kyuu audit。', 'The Windows firewall is off, so closing a single port has no effect. Switch the firewall on first, then run kyuu audit again.', 'Windows 방화벽이 꺼져 있어 포트 하나만 닫아도 효과가 없습니다. 먼저 방화벽을 켠 뒤 kyuu audit을 다시 실행하세요.', 'Windows ファイアウォールが無効なので、ポートを 1 つ閉じても効きません。先にファイアウォールを有効にし、kyuu audit を再実行してください。'],
-  win_policy_rules: ['这台电脑只执行域里的防火墙规则。到组策略里封掉 {port} 端口。', 'This computer only follows the firewall rules of its domain. Block port {port} there, in the group policy.', '이 컴퓨터는 도메인의 방화벽 규칙만 따릅니다. 그룹 정책에서 {port} 포트를 차단하세요.', 'このコンピューターはドメインのファイアウォール規則だけに従います。グループ ポリシーでポート {port} をブロックしてください。'],
+  win_policy_rules: ['这台电脑只执行域里的防火墙规则。到组策略里拦截到 {port} 端口的连接。', 'This computer only follows the firewall rules of its domain. Block port {port} there, in the group policy.', '이 컴퓨터는 도메인의 방화벽 규칙만 따릅니다. 그룹 정책에서 {port} 포트를 차단하세요.', 'このコンピューターはドメインのファイアウォール規則だけに従います。グループ ポリシーでポート {port} をブロックしてください。'],
   win_firewall_console: ['先在服务商网站上打开这台服务器的控制台。改完后远程桌面可能连不上。', 'Open the console of the server on the website of your provider first. Remote desktop may stop working after the change.', '먼저 서비스 업체 웹사이트에서 이 서버의 콘솔을 여세요. 변경 후 원격 데스크톱이 연결되지 않을 수 있습니다.', '先に事業者のサイトでこのサーバーのコンソールを開いておきます。変更後、リモート デスクトップがつながらなくなることがあります。'],
   win_firewall_service: ['Windows 防火墙的服务没有运行。在服务器上打开注册表编辑器，把 {key} 下面的 Start 改成 2，再重启服务器。', 'The service of the Windows firewall does not run. Open the Registry Editor on the server, set Start to 2 under {key}, and restart the server.', 'Windows 방화벽 서비스가 실행되고 있지 않습니다. 서버에서 레지스트리 편집기를 열어 {key} 아래의 Start를 2로 바꾸고 서버를 다시 시작하세요.', 'Windows ファイアウォールのサービスが動いていません。サーバーでレジストリ エディターを開き、{key} の Start を 2 に変えて、サーバーを再起動します。'],
   win_firewall_policy: ['{profiles} 的防火墙由组策略决定。在组策略里打开 {page}，再点“属性”，启用防火墙，并阻止入站连接。', 'A group policy decides about the firewall for {profiles}. Open {page} in it, then Properties. Switch the firewall on and block inbound connections.', '{profiles}의 방화벽은 그룹 정책이 정합니다. 그룹 정책에서 {page}을(를) 열고 "속성"에서 방화벽을 켜고 인바운드 연결을 차단하세요.', '{profiles} のファイアウォールはグループ ポリシーで決まっています。ポリシーの {page} を開き、「プロパティ」でファイアウォールを有効にして受信接続をブロックします。'],
@@ -452,5 +454,21 @@ const NOTES = {
 
 export const NOTE_CODES = Object.keys(NOTES);
 
-// Returns the sentence for a note of an alert. i is the language column.
-export const noteCopy = (n, i) => (NOTES[n.code] ? NOTES[n.code][i].replace(/\{(\w+)\}/g, (_, k) => n.args?.[k] ?? '') : n.text);
+// Where the page has a button for a check, the sentences name that in place of the command. By language, in this order.
+const CHECK = [
+  [[/再?运行(一次)? kyuu audit/g, '再体检一次'], [/kyuu audit ?/g, '体检']],
+  [[/\bRun kyuu audit( again)?/g, 'Check again'], [/\brun kyuu audit( again)?|\bkyuu audit again/g, 'check again'], [/(\. )?kyuu audit/g, (_, begins) => (begins ? '. The check' : 'the check')]],
+  [[/kyuu audit[을를] (다시 )?실행/g, '다시 점검'], [/kyuu audit에/g, '점검 결과에'], [/kyuu audit/g, '점검']],
+  [[/ ?(もう一度 )?kyuu audit を(もう一度|再)?実行/g, 'もう一度点検'], [/ ?kyuu audit に/g, '点検結果に'], [/ ?kyuu audit /g, '点検']],
+];
+// A time comes in UTC. The person reads it by their own clock.
+const clock = (at, i) => (Number.isNaN(Date.parse(at)) ? at : new Intl.DateTimeFormat(LANGS[i].tag, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(at)));
+const filled = (text, n, i) => text.replace(/\{(\w+)\}/g, (_, k) => (k === 'time' && n.args?.time ? clock(n.args.time, i) : n.args?.[k] ?? ''));
+// Returns what a note of an alert says: a sentence, and a command with what comes after it where it names one. i is the
+// language column, and checks is whether the page can have KYUU audit.
+export function noteParts(n, i, checks = false) {
+  if (!NOTES[n.code]) return [n.text];
+  const text = checks ? CHECK[i].reduce((all, [from, to]) => all.replace(from, to), NOTES[n.code][i]) : NOTES[n.code][i];
+  const [, before, name, after] = /^(.*?)\s*\{(command|login)\}[.。]?\s*(.*)$/s.exec(text) || [];
+  return n.args?.[name] ? [filled(before, n, i), n.args[name], filled(after, n, i)] : [filled(text, n, i)];
+}

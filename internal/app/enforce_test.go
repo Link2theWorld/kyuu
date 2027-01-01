@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,8 @@ import (
 type recordingHostChannel struct {
 	mu        sync.Mutex
 	available map[string]bool
+	silent    bool                // no server answers
+	refuses   string              // what every server says instead of doing something
 	onChange  func(change string) // before a server changes
 	reqs      []string
 	rules     map[string]map[string]containment.EnforceRequest // by server and action
@@ -68,6 +71,12 @@ func (h *recordingHostChannel) Enforce(_ context.Context, targetID string, req c
 			h.onChange(line)
 		}
 		h.reqs = append(h.reqs, line)
+	}
+	if h.silent {
+		return containment.EnforceReceipt{}, errors.New("ssh: connection timed out")
+	}
+	if h.refuses != "" {
+		return containment.EnforceReceipt{Status: "error", Error: h.refuses}, nil
 	}
 	if h.rules == nil {
 		h.rules = make(map[string]map[string]containment.EnforceRequest)
@@ -584,6 +593,27 @@ func TestServeOnceEnforcesAuditFindings(t *testing.T) {
 	host = &recordingHostChannel{available: map[string]bool{"gpu-01": true}}
 	if text := serve(); strings.Count(text, " KYUU enforce · approval needed · ") != 3 || len(host.requests()) != 0 {
 		t.Fatalf("without a mode:\n%s\n%v", text, host.requests())
+	}
+
+	// A question that no channel took is asked in the next cycle, and then no more.
+	works, asked := false, 0
+	phone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); !works {
+			w.WriteHeader(http.StatusInternalServerError)
+		} else if strings.Contains(string(body), "kyuu enforce approve") {
+			asked++
+		}
+	}))
+	defer phone.Close()
+	anchorStoragePaths(&cfg, filepath.Join(t.TempDir(), "kyuu.yaml"))
+	cfg.Notifiers.Channels = []core.NotifierChannelConfig{{ID: "ntfy", Type: "ntfy", Enabled: true, Endpoint: phone.URL, Options: map[string]string{"topic": "kyuu"}}}
+	serve()
+	works = true
+	serve()
+	first := asked
+	serve()
+	if first == 0 || asked != first {
+		t.Errorf("%d questions in the next cycle, %d in the one after it", first, asked-first)
 	}
 }
 

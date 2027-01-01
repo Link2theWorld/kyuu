@@ -3,7 +3,10 @@ package core
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -166,6 +169,14 @@ type NotifierChannelConfig struct {
 	Endpoint       string            `json:"endpoint,omitempty" yaml:"endpoint,omitempty"`
 	SecretVaultRef string            `json:"secret_vault_ref,omitempty" yaml:"secret_vault_ref,omitempty"`
 	Options        map[string]string `json:"options,omitempty" yaml:"options,omitempty"`
+	Only           *NotifyOnly       `json:"only,omitempty" yaml:"only,omitempty"`
+}
+
+// NotifyOnly narrows a channel to these messages. A channel without it gets every message.
+type NotifyOnly struct {
+	Intrusions bool `json:"intrusions" yaml:"intrusions"`
+	Urgent     bool `json:"urgent" yaml:"urgent"`       // findings to act on at once
+	Approvals  bool `json:"approvals" yaml:"approvals"` // actions that wait for a person
 }
 
 // EffectiveMinimalDetail resolves per-channel minimal_detail override against global NotifiersConfig.
@@ -264,6 +275,47 @@ type UpkeepConfig struct {
 	// ReportUnfixed also reports the worst holes that have no update yet, where others can reach them.
 	ReportUnfixed   bool   `json:"report_unfixed,omitempty" yaml:"report_unfixed,omitempty"`
 	PingURLVaultRef string `json:"ping_url_vault_ref,omitempty" yaml:"ping_url_vault_ref,omitempty"` // a monitoring service that tells when KYUU goes quiet
+	NoMessages      bool   `json:"no_messages,omitempty" yaml:"no_messages,omitempty"`               // the owner said no to a channel, and the page does not ask again
+	// Digest is the daily summary. Nil means none.
+	Digest *DigestConfig `json:"digest,omitempty" yaml:"digest,omitempty"`
+}
+
+// DigestConfig is when KYUU sums up what is new, and who gets that. Without an hour there is no summary.
+type DigestConfig struct {
+	Morning  *int   `json:"morning,omitempty" yaml:"morning,omitempty"`   // an hour of the clock of the computer, 5 to 11
+	Evening  *int   `json:"evening,omitempty" yaml:"evening,omitempty"`   // 17 to 23
+	Send     bool   `json:"send,omitempty" yaml:"send,omitempty"`         // to the notification channels, and not only for the page
+	AI       bool   `json:"ai,omitempty" yaml:"ai,omitempty"`             // the AI of the console writes a paragraph above the lines
+	Language string `json:"language,omitempty" yaml:"language,omitempty"` // one of MessageLanguages; empty for notifiers.language
+}
+
+// Hours returns when a summary is due, and nothing while there is none.
+func (d *DigestConfig) Hours() (hours []int) {
+	if d == nil {
+		return nil
+	}
+	for _, h := range []*int{d.Morning, d.Evening} {
+		if h != nil {
+			hours = append(hours, *h)
+		}
+	}
+	return hours
+}
+
+func (d *DigestConfig) validate() error {
+	if d == nil {
+		return nil
+	}
+	if h := d.Morning; h != nil && (*h < 5 || *h > 11) {
+		return fmt.Errorf("core: upkeep.digest.morning %d is not an hour from 5 to 11", *h)
+	}
+	if h := d.Evening; h != nil && (*h < 17 || *h > 23) {
+		return fmt.Errorf("core: upkeep.digest.evening %d is not an hour from 17 to 23", *h)
+	}
+	if d.Language != "" && MessageLanguage(d.Language) == "" {
+		return fmt.Errorf("core: upkeep.digest.language %q is not one of %s", d.Language, strings.Join(MessageLanguages, ", "))
+	}
+	return nil
 }
 
 const (
@@ -293,7 +345,7 @@ func (u UpkeepConfig) validate() error {
 			return fmt.Errorf("core: upkeep.%s %q is not a time from 15m to 168h", name, text)
 		}
 	}
-	return nil
+	return u.Digest.validate()
 }
 
 // TrapsConfig configures optional Module 5 decoy value kinds, external decoy routes, and the protocol listener.
@@ -828,6 +880,7 @@ func (c *Config) ApplyDefaults() {
 	if c.Storage.RetentionDays <= 0 {
 		c.Storage.RetentionDays = DefaultRetentionDays
 	}
+	c.Targets = slices.Clone(c.Targets) // c can be a copy of a configuration that others read
 	for i := range c.Targets {
 		if c.Targets[i].Type == "" {
 			if c.Targets[i].FixturePath != "" {
@@ -935,6 +988,12 @@ func (c *Config) Validate() error {
 // applies safe defaults, and validates all constraints.
 func LoadConfig(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if full, absErr := filepath.Abs(path); absErr == nil {
+			path = full
+		}
+		return nil, fmt.Errorf("core: there is no %s. kyuu init sets KYUU up, and --config names a file in another place: %w", path, fs.ErrNotExist)
+	}
 	if err != nil {
 		return nil, err
 	}

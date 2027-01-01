@@ -21,6 +21,7 @@ func TestDirectDecoyUseRecordsTheTCPPeerAsVerified(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	notif.wait = rec.Wait
 	srv := httptest.NewServer(rec)
 	defer srv.Close()
 

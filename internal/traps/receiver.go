@@ -259,6 +259,10 @@ func buildIntrusionAlert(trap core.IssuedTrap, ev core.TrapTriggerEvent, intel u
 
 	alertID := "alert_" + core.ComputeFingerprint(safeTrap.ID, safeEv.ID, now.Format(time.RFC3339Nano))[:16]
 	title := fmt.Sprintf("Decoy used · %s", host)
+	checklist := DefaultResponseChecklist()
+	if safeEv.Headers[core.LoginFromServerHeader] != "" { // nobody should block a server of their own
+		checklist = slices.DeleteFunc(checklist, func(step string) bool { return step == "Block source" })
+	}
 
 	return core.IntrusionAlert{
 		ID:                alertID,
@@ -267,7 +271,7 @@ func buildIntrusionAlert(trap core.IssuedTrap, ev core.TrapTriggerEvent, intel u
 		Trap:              safeTrap,
 		Event:             safeEv,
 		IntelBrief:        buildIntelBrief(safeTrap, safeEv, intel),
-		ResponseChecklist: DefaultResponseChecklist(),
+		ResponseChecklist: checklist,
 		CreatedAt:         now,
 	}
 }
@@ -290,6 +294,12 @@ type ReceiverConfig struct {
 	Now                   func() time.Time
 	OnEvent               func(core.TrapTriggerEvent)
 	OnIntrusion           func(core.IntrusionAlert)
+	// Explain gets an alert before the Notifiers do, in the background, and returns what they get.
+	Explain func(context.Context, core.IntrusionAlert) core.IntrusionAlert
+	// OnNotSent hears of the first error of each Notifier about an alert.
+	OnNotSent func(error)
+	// Handled reports whether the owner has dealt with an intrusion since. SendUnsent then leaves it out.
+	Handled func(core.IntrusionAlert) bool
 	// InferenceBaseURL replaces the callback URL as the base URL of per-source LLM keys (without /v1).
 	InferenceBaseURL string
 }
@@ -308,6 +318,12 @@ type Receiver struct {
 
 	inference     http.Handler   // decoy inference service, nil when it does not run in this process
 	inferenceKeys []InferenceKey // keys imported on a host without the trap store
+
+	unstoredMu sync.Mutex
+	unstored   []core.TrapTriggerEvent // the store was busy or its disk full
+
+	repeats repeats
+	alerts  alertSender
 }
 
 // NewReceiver creates a passive canary callback Receiver with all two-tier guardrails active.
@@ -325,6 +341,7 @@ func NewReceiver(cfg ReceiverConfig) (*Receiver, error) {
 	return &Receiver{
 		cfg:      cfg,
 		registry: reg,
+		alerts:   alertSender{ending: make(chan struct{}), over: make(chan struct{}), retries: alertRetries},
 	}, nil
 }
 
@@ -365,6 +382,8 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "Bad Request", http.StatusBadRequest)
 		return
 	}
+	// The store may answer late, and whoever touched the decoy may have hung up by then.
+	req = req.WithContext(context.WithoutCancel(req.Context()))
 	headers := flattenHTTPHeaders(req.Header)
 	now := r.now()
 
@@ -736,6 +755,7 @@ func (r *Receiver) finalizeAndRouteEvent(ctx context.Context, matchedTrap *core.
 // routeEvent records ev and applies strict two-tier routing. A matched per-source external value use
 // is recorded as TrapEventExternalValueUsed (RECON digest intel), never as an intrusion.
 func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap, ev *core.TrapTriggerEvent, now time.Time, ec eventContext) {
+	ctx = context.WithoutCancel(ctx) // whoever touched the decoy may hang up
 	if ev.TriggeredAt.IsZero() {
 		ev.TriggeredAt = now
 	}
@@ -776,9 +796,18 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 		}
 		ev.Headers[core.InferenceEventHeader] = ec.inference
 	}
+	if ec.login != nil {
+		ev.Headers = map[string]string{core.LoginSeenOnHeader: ec.login.SeenOn, core.LoginNoticedHeader: now.UTC().Format(time.RFC3339Nano)}
+		if ec.login.FromServer != "" {
+			ev.Headers[core.LoginFromServerHeader] = ec.login.FromServer
+		}
+	}
 
+	if !r.repeats.keep(*ev) {
+		return
+	}
 	if r.cfg.Store != nil {
-		_ = r.cfg.Store.RecordTrapEvent(ctx, *ev)
+		r.record(ctx, *ev)
 	}
 	if r.cfg.OnEvent != nil {
 		r.cfg.OnEvent(*ev)
@@ -808,6 +837,9 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 
 	alert := buildIntrusionAlert(trapForAlert, *ev, r.collectUseIntel(ctx, trapForAlert, *ev, ec))
 	r.mu.Lock()
+	if len(r.activeIntrusions) == intrusionsKept {
+		r.activeIntrusions = r.activeIntrusions[1:]
+	}
 	r.activeIntrusions = append(r.activeIntrusions, alert)
 	r.mu.Unlock()
 
@@ -815,16 +847,51 @@ func (r *Receiver) routeEvent(ctx context.Context, matchedTrap *core.IssuedTrap,
 		r.cfg.OnIntrusion(alert)
 	}
 
-	if len(r.cfg.Notifiers) > 0 {
-		notifyEv := core.NotificationEvent{
-			Kind:          core.NotifyIntrusionAlert,
-			MinimalDetail: r.cfg.MinimalDetail,
-			Intrusion:     &alert,
+	if (len(r.cfg.Notifiers) > 0 || r.cfg.Explain != nil) && r.repeats.alert(*ev) {
+		r.tell(ctx, alert)
+	}
+}
+
+const (
+	unstoredMax = 1000
+
+	intrusionsKept = 100
+	unstoredRetry  = 2 * time.Second
+)
+
+// record stores ev. While the store takes nothing, because another process writes to it or the disk is full, the event waits
+// in memory.
+func (r *Receiver) record(ctx context.Context, ev core.TrapTriggerEvent) {
+	if err := r.cfg.Store.RecordTrapEvent(ctx, ev); err == nil || !store.Passing(err) {
+		return
+	}
+	r.unstoredMu.Lock()
+	defer r.unstoredMu.Unlock()
+	if len(r.unstored) == unstoredMax {
+		return
+	}
+	r.unstored = append(r.unstored, ev)
+	if len(r.unstored) == 1 {
+		go r.storeLate(ctx)
+	}
+}
+
+func (r *Receiver) storeLate(ctx context.Context) {
+	time.Sleep(unstoredRetry)
+	for {
+		r.unstoredMu.Lock()
+		ev := r.unstored[0]
+		r.unstoredMu.Unlock()
+		if err := r.cfg.Store.RecordTrapEvent(ctx, ev); store.Passing(err) {
+			time.Sleep(unstoredRetry)
+			continue
 		}
-		for _, n := range r.cfg.Notifiers {
-			if n != nil {
-				_ = n.Notify(ctx, notifyEv)
-			}
+		r.unstoredMu.Lock()
+		r.unstored = r.unstored[1:]
+		done := len(r.unstored) == 0
+		r.unstoredMu.Unlock()
+		if done {
+			return
 		}
 	}
 }

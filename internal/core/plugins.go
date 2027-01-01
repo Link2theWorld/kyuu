@@ -125,36 +125,62 @@ const (
 	NotifyEnforcement    NotificationKind = "enforcement"
 	NotifyLiveFinding    NotificationKind = "live_finding" // what the logs show, see Finding.Live
 	NotifyUpkeep         NotificationKind = "upkeep"
+	NotifyDigest         NotificationKind = "digest"
 )
 
-// NotificationEvent wraps an audit summary, immediate intrusion alert, daily recon digest, enforcement notice, live finding or upkeep notice.
+// NotificationEvent wraps an audit summary, immediate intrusion alert, daily recon digest, enforcement notice, live finding, upkeep notice or daily summary.
 type NotificationEvent struct {
 	Kind          NotificationKind `json:"kind"`
 	MinimalDetail bool             `json:"minimal_detail,omitempty"`
 	Language      string           `json:"language,omitempty"` // one of MessageLanguages, English when empty
 	Report        *AuditReport     `json:"report,omitempty"`
+	Rest          []Finding        `json:"-"` // what Report only counts, for an audit whose next message does not name it
 	Intrusion     *IntrusionAlert  `json:"intrusion,omitempty"`
+	Late          bool             `json:"late,omitempty"` // Intrusion is not from the last hour
 	Recon         *ReconDigest     `json:"recon,omitempty"`
 
 	Enforcement *EnforcementNotice `json:"enforcement,omitempty"`
 	Finding     *Finding           `json:"finding,omitempty"` // of NotifyLiveFinding
 	Upkeep      *UpkeepNotice      `json:"upkeep,omitempty"`  // of NotifyUpkeep
+	Digest      *DigestNotice      `json:"digest,omitempty"`  // of NotifyDigest
 }
 
-// UpkeepNotice is about KYUU itself: a new version is out, or KYUU did not run for a while.
+// DigestNotice is a daily summary, in the language that its owner reads on the page.
+type DigestNotice struct {
+	Language string   `json:"language"` // one of MessageLanguages
+	Title    string   `json:"title"`    // with numbers and no names, like Count
+	Text     string   `json:"text,omitempty"`
+	By       string   `json:"by,omitempty"` // the AI that wrote Text
+	Lines    []string `json:"lines"`
+	Count    []string `json:"-"` // Lines for a channel with MinimalDetail
+}
+
+// UpkeepNotice is about KYUU itself: a new version is out, KYUU did not run for a while, or a channel is tried out.
 type UpkeepNotice struct {
 	Release  string    `json:"release,omitempty"` // the new version
 	Security bool      `json:"security,omitempty"`
 	URL      string    `json:"url,omitempty"`
 	From     time.Time `json:"from,omitzero"` // of the pause
 	To       time.Time `json:"to,omitzero"`
-	Why      string    `json:"why,omitempty"` // stopped, crashed or slept
+	Why      string    `json:"why,omitempty"`  // stopped, crashed or slept
+	Test     bool      `json:"test,omitempty"` // the owner tries a channel
 }
 
 // Notifier delivers findings or alerts to external notification/ticketing systems.
 type Notifier interface {
 	ID() string
 	Notify(ctx context.Context, event NotificationEvent) error
+}
+
+// Says returns what n tells about event, and false when that is nothing. Notify returns no error then either. A Notifier
+// with a Narrow method leaves something out.
+func Says(n Notifier, event NotificationEvent) (NotificationEvent, bool) {
+	if some, ok := n.(interface {
+		Narrow(NotificationEvent) (NotificationEvent, bool)
+	}); ok {
+		return some.Narrow(event)
+	}
+	return event, true
 }
 
 // NotifierFunc adapts a plain function into a Notifier plugin.

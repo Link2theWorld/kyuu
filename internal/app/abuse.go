@@ -562,6 +562,9 @@ func byAttacker(ev core.TrapTriggerEvent) bool {
 	if ev.SelfTest || ev.PublicScanner || ev.Kind == core.TrapEventSelfTest || ev.Kind == core.TrapEventPublicLeak {
 		return false
 	}
+	if ev.Headers[core.LoginFromServerHeader] != "" { // it came through another server of the owner
+		return false
+	}
 	_, err := core.ParseAddrOrPrefix(ev.SourceIP)
 	return err == nil
 }
@@ -579,7 +582,7 @@ func trapEventToRecord(ev core.TrapTriggerEvent, trap core.IssuedTrap) abuse.Rec
 	switch {
 	case strings.HasPrefix(route, "/"):
 		rec.Method, rec.Target = cmp.Or(method, "-"), route
-	case strings.HasPrefix(route, "postgres:") || strings.HasPrefix(route, "smtp:"):
+	case strings.HasPrefix(route, "postgres:") || strings.HasPrefix(route, "smtp:") || strings.HasPrefix(route, "ssh:"):
 		proto, _, _ := strings.Cut(route, ":")
 		rec.Target = "unauthorized login attempt (" + proto + ")"
 	case method != "" && strings.HasPrefix(sumPath, "/"):
@@ -588,8 +591,10 @@ func trapEventToRecord(ev core.TrapTriggerEvent, trap core.IssuedTrap) abuse.Rec
 	default:
 		rec.Method, rec.Target = cmp.Or(method, "-"), "/<removed>"
 	}
-	switch ev.Kind {
-	case core.TrapEventIntrusion, core.TrapEventExternalValueUsed:
+	switch {
+	case strings.HasPrefix(route, "ssh:"):
+		rec.Attack = core.AttackSSHLogin
+	case ev.Kind == core.TrapEventIntrusion || ev.Kind == core.TrapEventExternalValueUsed:
 		rec.Attack = core.AttackSecrets
 	default:
 		low := strings.ToLower(rec.Target)
@@ -837,7 +842,11 @@ func (d *abuseDesk) ours(ctx context.Context) ([]netip.Prefix, []string, error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, o := range owners {
+	servers, err := serverOwners(d.store, d.cfg.Targets)(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, o := range append(owners, servers...) {
 		if !o.Removed && o.How != core.SeenVisitors {
 			add(o.Address)
 		}

@@ -63,7 +63,7 @@ type LookResult struct {
 var lookNames = map[string]bool{
 	"processes": true, "process": true, "connections": true, "service": true,
 	"log": true, "file": true, "dir": true, "changed": true, "package": true,
-	"container": true, "logins": true, lookDecoys: true,
+	"container": true, "logins": true, lookDecoys: true, lookTried: true,
 }
 
 // Validate applies the argument rules of kyuu-look.sh so a caller can never turn a look into a command or option.
@@ -93,6 +93,10 @@ func (r LookRequest) Validate() error {
 			if arg[i] < '0' || arg[i] > '9' {
 				return errors.New("target: process look needs a process ID")
 			}
+		}
+	case lookTried:
+		if n, err := strconv.ParseUint(arg, 10, 34); err != nil || strconv.FormatUint(n, 10) != arg {
+			return errors.New("target: tried look needs a time in seconds")
 		}
 	case "file", "dir", "changed":
 		if !strings.HasPrefix(arg, "/") || filepath.Clean(arg) != arg {
@@ -170,6 +174,10 @@ func (c *EphemeralSSHCollector) Look(ctx context.Context, t core.TargetConfig, r
 	if errors.Is(runErr, ErrSSHOutputLimitExceeded) || ctx.Err() != nil {
 		return LookResult{}, cmp.Or(runErr, ctx.Err())
 	}
+	// The arguments are checked above, so a script that explains its use does not know this look yet.
+	if strings.Contains(res.Stderr, "Usage: kyuu-look.sh ") {
+		return LookResult{}, ErrLookNotInstalled
+	}
 	if runErr != nil {
 		return LookResult{}, fmt.Errorf("target: look %s on %s:%d failed: %w%s", req.Look, host, port, runErr, stderrNote(res.Stderr))
 	}
@@ -187,6 +195,7 @@ func runLocalLook(ctx context.Context, req LookRequest) (LookResult, error) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
 	cmd.Stdin = strings.NewReader(scripts.Look)
 	cmd.Env = []string{"PATH=" + lookLocalPATH}
+	cmd.WaitDelay = time.Second // for what the script started, which can hang
 	out, err := cmd.Output()
 	parsed, parseErr := parseLookOutput(req, string(out))
 	if parseErr == nil {
@@ -211,8 +220,11 @@ func parseLookOutput(req LookRequest, raw string) (LookResult, error) {
 	rest := raw
 	foundEnd := false
 	most := lookMaxLines
-	if req.Look == lookDecoys {
+	switch req.Look {
+	case lookDecoys:
 		most = decoysMaxLines
+	case lookTried:
+		most = triedMaxLines
 	}
 	for i := 0; i < most && rest != ""; i++ {
 		var line string

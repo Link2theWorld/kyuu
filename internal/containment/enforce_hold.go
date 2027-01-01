@@ -35,13 +35,19 @@ func (e *Enforcer) HoldChoice() bool { return e.cfg.Hold > 0 || e.cfg.HoldChoice
 
 // Hold returns how long KYUU blocks an attacker while it asks. Zero means that it only asks.
 func (e *Enforcer) Hold(ctx context.Context) (time.Duration, error) {
-	v, err := e.cfg.Store.EnforcementState(ctx, EnforcementStateHold)
+	return StoredHold(ctx, e.cfg.Store, e.cfg.Hold, e.cfg.HoldChoice)
+}
+
+// StoredHold returns the hold that a person chose, or else the one of the configuration. choice says whether a person may
+// switch it on.
+func StoredHold(ctx context.Context, st modeStore, hold time.Duration, choice bool) (time.Duration, error) {
+	v, err := st.EnforcementState(ctx, EnforcementStateHold)
 	switch {
 	case err != nil || v == "off":
 		return 0, err
-	case e.cfg.Hold > 0:
-		return e.cfg.Hold, nil
-	case v == "on" && e.cfg.HoldChoice:
+	case hold > 0:
+		return hold, nil
+	case v == "on" && choice:
 		return core.DefaultEnforcementHold, nil
 	}
 	return 0, nil
@@ -95,6 +101,7 @@ func (e *Enforcer) hold(ctx context.Context, req *core.EnforcementRecord, c Cand
 		return err
 	}
 	rec.Key, rec.Hold, rec.Auto, rec.Actor, rec.Channels = holdKey+c.Key, req.ID, true, e.cfg.Actor, legs
+	rec.Joint = req.Joint
 	rec.Status, rec.ExpiresAt, rec.RuleTTL, rec.Trial = core.EnforcementApplying, timePtr(now.Add(life)), life, &core.EnforcementTrial{}
 	if err := e.ledger(LedgerEnforcementDispatched, rec.Actor, rec, map[string]string{"op": "apply", "channels": strings.Join(legs, ","), "hold": req.ID}); err != nil {
 		return err

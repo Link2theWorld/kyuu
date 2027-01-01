@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrPlaintextSecretInEvidence is returned when raw secret values are detected in Finding.Evidence.
@@ -39,6 +40,9 @@ func (r RiskLevel) Valid() bool {
 		return false
 	}
 }
+
+// Urgent reports whether a finding of this level is one to act on at once.
+func (r RiskLevel) Urgent() bool { return r == RiskIntrusion || r == RiskCritical }
 
 // Weight returns a deterministic numeric ordering for severity tie-breaking.
 func (r RiskLevel) Weight() int {
@@ -370,40 +374,68 @@ var (
 	}
 
 	uriWithCredsPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)(@)`)
+
+	// A password as people write it in Chinese, Japanese and Korean. The first group is there when a word joins the two and
+	// not a colon. Only ASCII is a value: what comes after a question or a remark about a password stays. The last group is a
+	// word before the value, as in "password: root / x".
+	writtenSecretPattern = regexp.MustCompile(`(?i)(?:(?:` + cjkSecretWords + `)\s*[:=]|(?:` + cjkSecretWords +
+		`|password|passwd|secret|api[_ -]?key|access_token|auth_token|private_key|secret_key|db_pass)\s*(?:[：＝]|` +
+		`((?:就|应该|應該|改|换|換|设|設|设置)?(?:是|为|為|成了?)|は|가|는|은)\s*[:：=＝]?))\s*["'“‘「『` + "`" + `]?((?:Bearer\s+|([\w.-]+(?:\s*[:=]\s+|\s*[：＝]\s*|\s+/\s+)["'“‘「『` + "`" + `]?))?[!-~]{4,})`)
+	// Key types, fingerprints, hashes, lengths, paths of files and plain addresses say nothing that is secret. An address with
+	// a query or with a part that could be a key can be one that resets a password.
+	notASecretPattern = regexp.MustCompile(`^(?:SHA256:[A-Za-z0-9+/=]{20,}|ssh-(?:ed25519|rsa)|ed25519|(?i:sha-?(?:256|512)|bcrypt)|\d+[-~]\d+|(?:~|\.{1,2}|/(?:etc|home|root|var|opt|srv|usr|Users))/[\w./-]+|` +
+		`(?:https?://|hxxps?\[://\])[\w.[\]-]+(?::\d+)?(?:/(?:[A-Za-z]?[a-z]{0,14}(?:[-_.][A-Za-z]?[a-z]{0,14})*|[\w.-]{1,5}))*)[,.;)"'*` + "`" + `]*$`)
+	// "Reset the password: sudo passwd root" goes on with a command. The names of the second kind are used as passwords too.
+	commandPattern = regexp.MustCompile(`^(?:(?:sudo|passwd|chpasswd|htpasswd|ssh-keygen|ssh-copy-id|ssh-add|mysqladmin|mysqldump|redis-cli|openssl|kubectl|systemctl)[ \t]+[A-Za-z./~$'"-]|` +
+		`(?:mysql|psql|docker|kyuu|curl)[ \t]+-|docker[ \t]+(?:exec|run|compose)\b|kyuu[ \t]+(?:vault|serve|approve|backup|connect)\b)`)
+	// "The key is GitHub's" names an owner.
+	ownerNamePattern = regexp.MustCompile(`^[A-Za-z]+$`)
+	ownsPattern      = regexp.MustCompile(`^\s*(?:\p{Han}{0,4}的|の|의)`)
 )
+
+const cjkSecretWords = `密码|密碼|口令|密钥|密鑰|金鑰|令牌|パスワード|アクセストークン|API\s?キー|비밀번호|비번|패스워드|암호|액세스\s?토큰|API\s?키`
+
+var safeSecretKeys = map[string]bool{
+	"secret_type":        true,
+	"secret_kind":        true,
+	"secret_hash":        true,
+	"secret_fingerprint": true,
+	"secret_age_days":    true,
+	"secret_var":         true,
+	"secret_key_name":    true,
+	"key_fingerprint":    true,
+	"pubkey_fingerprint": true,
+	"public_key":         true,
+	"ssh_public_key":     true,
+	"fingerprint":        true,
+	"token_id":           true,
+	"decoy_token_id":     true,
+	"token_type":         true,
+	"password_auth":      true,
+	"nopasswd":           true,
+	"has_password":       true,
+	"empty_password":     true,
+}
+
+var safeSecretSuffixes = []string{
+	"_fingerprint", "_hash", "_sha256", "_type", "_kind",
+	"_location", "_path", "_file", "_line", "_age_days",
+	"_name", "_var", "_count", "_enabled", "_id",
+}
+
+var secretKeyWords = []string{
+	"secret", "password", "passwd", "pwd",
+	"private_key", "privkey", "api_key", "apikey",
+	"access_key", "client_secret", "token", "credential",
+	"plaintext", "raw_value",
+}
 
 // isSafeSecretMetadataKey returns true for metadata keys describing a secret without holding its value.
 func isSafeSecretMetadataKey(lowerKey string) bool {
-	safeExact := map[string]bool{
-		"secret_type":        true,
-		"secret_kind":        true,
-		"secret_hash":        true,
-		"secret_fingerprint": true,
-		"secret_age_days":    true,
-		"secret_var":         true,
-		"secret_key_name":    true,
-		"key_fingerprint":    true,
-		"pubkey_fingerprint": true,
-		"public_key":         true,
-		"ssh_public_key":     true,
-		"fingerprint":        true,
-		"token_id":           true,
-		"decoy_token_id":     true,
-		"token_type":         true,
-		"password_auth":      true,
-		"nopasswd":           true,
-		"has_password":       true,
-		"empty_password":     true,
-	}
-	if safeExact[lowerKey] {
+	if safeSecretKeys[lowerKey] {
 		return true
 	}
-	safeSuffixes := []string{
-		"_fingerprint", "_hash", "_sha256", "_type", "_kind",
-		"_location", "_path", "_file", "_line", "_age_days",
-		"_name", "_var", "_count", "_enabled", "_id",
-	}
-	for _, suf := range safeSuffixes {
+	for _, suf := range safeSecretSuffixes {
 		if strings.HasSuffix(lowerKey, suf) {
 			return true
 		}
@@ -417,13 +449,7 @@ func isForbiddenSecretValueKey(key string) bool {
 	if isSafeSecretMetadataKey(lower) {
 		return false
 	}
-	forbiddenTokens := []string{
-		"secret", "password", "passwd", "pwd",
-		"private_key", "privkey", "api_key", "apikey",
-		"access_key", "client_secret", "token", "credential",
-		"plaintext", "raw_value",
-	}
-	for _, tok := range forbiddenTokens {
+	for _, tok := range secretKeyWords {
 		if lower == tok || strings.Contains(lower, tok) {
 			return true
 		}
@@ -436,9 +462,32 @@ func isAlreadyRedacted(s string) bool {
 	return trimmed == "" || strings.HasPrefix(trimmed, "[REDACTED")
 }
 
+// writtenSecrets returns where s has the values that writtenSecretPattern finds.
+func writtenSecrets(s string) (at [][2]int) {
+	if strings.IndexFunc(s, func(r rune) bool { return r >= utf8.RuneSelf }) < 0 { // as nearly every line of a log
+		return nil
+	}
+	for _, m := range writtenSecretPattern.FindAllStringSubmatchIndex(s, -1) {
+		joined, end := m[2] >= 0, m[5]
+		if m[6] >= 0 && (notASecretPattern.MatchString(s[m[7]:end]) || commandPattern.MatchString(s[m[7]:])) { // "Linux: sudo passwd root"
+			end = m[6] + len(strings.TrimRight(s[m[6]:m[7]], " \t\r\n：＝\"'“‘「『`"))
+		}
+		value := s[m[4]:end]
+		if len(value) < 4 || strings.HasPrefix(value, "[REDACTED") || notASecretPattern.MatchString(value) || commandPattern.MatchString(s[m[4]:]) ||
+			joined && (len(value) < 6 || ownerNamePattern.MatchString(value) && ownsPattern.MatchString(s[end:])) {
+			continue
+		}
+		at = append(at, [2]int{m[4], end})
+	}
+	return at
+}
+
 func containsRawSecretPattern(s string) bool {
 	if isAlreadyRedacted(s) {
 		return false
+	}
+	if len(writtenSecrets(s)) > 0 {
+		return true
 	}
 	if m := uriWithCredsPattern.FindStringSubmatch(s); len(m) == 4 && !strings.HasPrefix(m[2], "[REDACTED") {
 		return true
@@ -456,6 +505,9 @@ func shortValueHash(s string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// RedactSecrets takes the passwords and keys out of a text that a person or a program wrote.
+func RedactSecrets(s string) string { return redactSecretPatternsInString(s) }
+
 func redactSecretPatternsInString(s string) string {
 	if isAlreadyRedacted(s) {
 		return s
@@ -467,6 +519,10 @@ func redactSecretPatternsInString(s string) string {
 		}
 		return match
 	})
+	at := writtenSecrets(out)
+	for i := len(at) - 1; i >= 0; i-- { // without a hash, from which a short password could be guessed
+		out = out[:at[i][0]] + "[REDACTED]" + out[at[i][1]:]
+	}
 	for _, re := range secretValuePatterns {
 		if re.MatchString(out) {
 			return "[REDACTED:sha256:" + shortValueHash(s) + "]"

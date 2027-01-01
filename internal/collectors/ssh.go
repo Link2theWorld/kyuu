@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -32,7 +33,7 @@ const (
 	DefaultSSHCollectorCommand = "/usr/local/bin/kyuu-readonly-collect.sh"
 	maxSSHOutputBytes          = 32 << 20 // 32 MiB stdout safety cap
 	// MaxSSHCollection limits one connection. The script takes seconds, and minutes on a slow disk.
-	MaxSSHCollection = 10 * time.Minute
+	MaxSSHCollection = 5 * time.Minute
 )
 
 var (
@@ -165,7 +166,12 @@ func (c *SSHCollector) Collect(ctx context.Context, target core.TargetConfig) ([
 		return nil, fmt.Errorf("collectors: dial ssh %s: %w", addr, err)
 	}
 	// The end of ctx closes the connection, and is then the reason for what fails.
-	why := func(err error) error { return cmp.Or(ctx.Err(), err) }
+	why := func(err error) error {
+		if lost := (*ssh.ExitMissingError)(nil); errors.As(err, &lost) {
+			err = errors.New("connection lost")
+		}
+		return cmp.Or(ctx.Err(), err)
+	}
 	if knownHosts != nil {
 		sshCfg.HostKeyAlgorithms = knownHosts.HostKeyAlgorithms(addr, rawConn.RemoteAddr())
 	}
@@ -267,13 +273,60 @@ func markOwnKey(facts []core.Fact, fingerprint string) {
 func SSHHandshake(ctx context.Context, conn net.Conn, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
 	context.AfterFunc(ctx, func() { _ = conn.Close() })
 	_ = conn.SetDeadline(time.Now().Add(4 * cfg.Timeout))
-	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	heard := &heardConn{Conn: conn}
+	c, chans, reqs, err := ssh.NewClientConn(heard, addr, cfg)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
-	return ssh.NewClient(c, chans, reqs), nil
+	client := ssh.NewClient(c, chans, reqs)
+	go hangUpWhenSilent(client, heard, cfg.Timeout)
+	return client, nil
+}
+
+// heardConn knows when the last byte came.
+type heardConn struct {
+	net.Conn
+	last atomic.Int64
+}
+
+func (c *heardConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+func (c *heardConn) silence() time.Duration { return time.Since(time.Unix(0, c.last.Load())) }
+
+// hangUpWhenSilent closes the connection of a server that is gone, such as after a change of the network. A script can take
+// minutes: sshd answers beside it. On a slow line the answer waits behind the output of the script, which is a sign of life too.
+func hangUpWhenSilent(client *ssh.Client, conn *heardConn, every time.Duration) {
+	over := make(chan struct{})
+	go func() {
+		defer close(over)
+		_ = client.Wait()
+	}()
+	var asked atomic.Bool
+	for {
+		select {
+		case <-over:
+			return
+		case <-time.After(every):
+		}
+		switch silence := conn.silence(); {
+		case silence >= 3*every:
+			_ = client.Close()
+			return
+		case silence >= every && !asked.Swap(true):
+			go func() {
+				_, _, _ = client.SendRequest("keepalive@openssh.com", true, nil)
+				asked.Store(false)
+			}()
+		}
+	}
 }
 
 func (c *SSHCollector) dial(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {

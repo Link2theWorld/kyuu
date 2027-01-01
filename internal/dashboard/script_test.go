@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -69,6 +70,7 @@ const page = {
 globalThis.CSS = { escape: String };
 globalThis.innerWidth = 800;
 globalThis.matchMedia = () => ({ matches: true });
+globalThis.MutationObserver = class { observe() {} };
 globalThis.document = {
   body: { dataset: { locale: '', open: '', missing: '' } },
   documentElement: { dataset: { theme: 'light' } },
@@ -172,6 +174,19 @@ assert.equal(page.page.innerHTML, 'as the person left it');
 `)
 }
 
+// A reload on the page of the blocks used to leave the whole console empty. A page with broken data still leaves the
+// ways to the other pages.
+func TestConsoleIsNeverEmpty(t *testing.T) {
+	blocks := strings.Replace(blockingPage, "'#protection'", "'#protection/blocked'", 1)
+	runScript(t, "const homes = "+missedHomes(t)+blocks+"home = { ...same, actions: [block('a1')], blocking: blocking({ active: 1 }) };"+openPage+showPage+`
+assert.ok(page.page.innerHTML.includes('198.51.100.7'), page.page.innerHTML);
+for (const error of [console.error, console.warn]) console[error.name] = () => {};
+assert.ok((await show({ ...home, blocking: { ...home.blocking, owners: [null] } }, '#protection/owners')).includes(t('notDrawn')));
+for (const other of ['#overview', '#alerts']) assert.ok(page.side.innerHTML.includes(other), 'no way to ' + other);
+assert.ok(!(await show(same, '#alerts')).includes(t('notDrawn')));
+`)
+}
+
 // The reproductions from issue #80: a request ends after one that began later, or after an action.
 func TestLateAnswerDoesNotReplaceNewerData(t *testing.T) {
 	runScript(t, "const homes = "+missedHomes(t)+`;
@@ -187,16 +202,18 @@ const shows = (score, when) => {
   assert.ok(page.page.innerHTML.includes('>' + score + '</span></b>'), 'the score is not ' + score + ' after ' + when);
   assert.ok(!isOffline(), 'the page is offline after ' + when);
 };
-for (const [late, score] of [['score', 80], ['fail', 70]]) {
-  const runs = [refresh(), refresh()];
-  const [older, newer] = waiting.splice(0);
-  newer.score(score);
-  await runs[1];
-  shows(score, 'the newer answer');
-  older[late](90);
-  await runs[0];
-  shows(score, 'a late ' + late);
-}
+// Whoever asks during a request gets the answer to the next one, and there is one for all of them.
+const asked = [refresh(), refresh(), refresh()];
+assert.equal(waiting.length, 1);
+waiting.shift().score(80);
+await asked[0];
+shows(80, 'the first answer');
+await new Promise((go) => { setTimeout(go); });
+assert.equal(waiting.length, 1);
+waiting.shift().score(70);
+await Promise.all(asked);
+shows(70, 'the next answer');
+assert.equal(waiting.length, 0);
 
 const before = refresh();
 const pressed = press({ engine: 'rules' });
@@ -208,13 +225,13 @@ older.score(90);
 await before;
 shows(60, 'a request from before the action');
 
-// The connection comes back between two requests that began together.
+// The connection comes back.
 const runs = [refresh(), refresh()];
-const [lost, back] = waiting.splice(0);
-lost.fail();
+waiting.shift().fail();
 await runs[0];
 assert.ok(isOffline(), 'the page does not show the lost connection');
-back.score(60);
+await new Promise((go) => { setTimeout(go); });
+waiting.shift().score(60);
 await runs[1];
 shows(60, 'the connection came back');
 `)
@@ -239,9 +256,12 @@ for (const [name, address, shown, never] of [
   ['stopped', '#overview', [t('firstCheckFailed'), 'kyuu audit', t('notChecked'), '0/5'], [t('heroSafe'), t('noAlerts'), t('ok'), '/ 100']],
   ['stopped', '#assets', [t('w:no_results')], [t('ok')]],
   ['never', '#overview', [t('heroMissed', { n: 2 }), t('w:no_results'), 'kyuu audit', t('notChecked'), '0/2'], [t('heroSafe'), t('noAlerts'), t('ok'), t('seeWhy'), '/ 100']],
-  ['unread', '#overview', [t('heroSafe'), t('unreadOn', { n: 1 })], [t('missed'), t('partly')]],
+  ['never', '#intrusions', [t('notWatching')], [t('decoysUnused'), 'lead c12 good']],
+  ['missed', '#intrusions', [t('notWatching')], [t('decoysUnused'), 'lead c12 good']],
+  ['unread', '#intrusions', [t('notWatching')], [t('decoysUnused'), 'lead c12 good']],
+  ['unread', '#overview', [t('noAlerts'), t('notWatching'), t('partly'), t('unreadOn', { n: 1 })], [t('missed'), t('heroSafe'), t('ok') + '<']],
   ['unread', '#assets', [t('unread') + ' 1'], [t('missed')]],
-  ['unread', '#assets/web-1', [t('unread'), t('ok')], [t('missed')]],
+  ['unread', '#assets/web-1', [t('unread'), t('partly')], [t('missed'), t('ok') + '<']],
   ['unread', '#assets/web-1/unread', [t('u:firewall')], ['intel sync']],
   ['lookup', '#assets/web-1/unread', [t('u:advisories'), t('lookUp'), 'kyuu intel sync --inventory'], [t('u:other')]],
 ]) {
@@ -303,19 +323,21 @@ assert.ok(!text.includes('kyuu init') && !text.includes(t('noServers')), text);
 `)
 }
 
-// The score is an average. It does not call a server strong that has something to fix now.
+// The score is an average of what was checked. It is not strong with something to fix now, or with an area that was not checked.
 func TestScoreIsNotStrongWithAnUrgentProblem(t *testing.T) {
 	runScript(t, "const homes = "+missedHomes(t)+`;
 let home = homes.unread;
 const hash = '#overview';
 `+openPage+showPage+`
-const fine = { ...homes.unread, score: 95 };
+const fine = { ...homes.unread, score: 95, laws: [95, 95, 95, 95, 95, 95] };
 assert.ok((await show(fine, '#overview')).includes(t('scoreHigh')));
 assert.ok((await show(fine, '#protection')).includes(t('scoreHigh')));
 const urgent = { ...fine, alerts: homes.urgent.alerts };
 assert.equal(urgent.alerts[0].u, 'now');
 const intruded = { ...fine, intrusions: [{ id: 'i1', count: 1, host: 'web-1', ip: '192.0.2.1', cc: '', at: '2026-06-01T10:00:00Z', decoy: 'dEnv', file: '.env', steps: [false, false, false, false] }] };
-for (const d of [urgent, intruded]) {
+const half = { ...fine, laws: [95, 95, null, null, null, 95] };
+assert.ok((await show(half, '#overview')).includes(t('checked', { n: 3 })));
+for (const d of [urgent, intruded, half]) {
   assert.ok(!(await show(d, '#overview')).includes(t('scoreHigh')));
   assert.ok(!(await show(d, '#protection')).includes(t('scoreHigh')));
 }

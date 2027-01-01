@@ -155,9 +155,10 @@ type FirewallHotDeployRequest struct {
 	AnomalyID    string         `json:"anomaly_id,omitempty"`
 	Actor        string         `json:"actor,omitempty"`
 	ModeOverride Mode           `json:"mode_override,omitempty"`
-	// Deed and Ask are those of a Candidate.
-	Deed core.Deed      `json:"deed,omitempty"`
-	Ask  core.AskReason `json:"ask,omitempty"`
+	// Deed, Ask and Began are those of a Candidate.
+	Deed  core.Deed      `json:"deed,omitempty"`
+	Ask   core.AskReason `json:"ask,omitempty"`
+	Began string         `json:"began,omitempty"`
 }
 
 // FirewallHotDeployResult reports the structured outcome of HotDeployFirewallRule.
@@ -849,7 +850,7 @@ func (c *HotDeployController) HotDeployFirewallRule(ctx context.Context, req Fir
 	}
 
 	cand, err := buildFirewallCandidate(req)
-	cand.Deed, cand.Ask = req.Deed, req.Ask
+	cand.Deed, cand.Ask, cand.Began = req.Deed, req.Ask, req.Began
 	if err != nil {
 		return FirewallHotDeployResult{
 			TargetID:      req.TargetID,
@@ -1494,7 +1495,7 @@ func (c *HotDeployController) owners(ctx context.Context) ([]core.Owner, error) 
 func spareOwners(norm cloudflare.WAFRuleSpec, expr string, guard cloudflare.WAFRuleGuard, owners []core.Owner) (cloudflare.WAFRuleSpec, string, []string) {
 	var spared []string
 	for _, o := range owners {
-		if o.Removed || o.How == core.SeenVisitors || o.Guess() || len(spared) == MaxEnforceAllows || len(norm.Predicate.SourceCIDRs) > 0 {
+		if o.Removed || o.How == core.SeenVisitors || o.How == core.OwnerServer || o.Guess() || len(spared) == MaxEnforceAllows || len(norm.Predicate.SourceCIDRs) > 0 {
 			continue
 		}
 		next, _, err := cloudflare.ValidateWAFRuleSpec(norm, guardFor(guard, []string{o.Address}))

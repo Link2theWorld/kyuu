@@ -71,6 +71,7 @@ type dashboardChatConfig struct {
 	// Enforcer keeps the working mode. kyuu serve has it without EnforceRT too. The default is that of EnforceRT.
 	Enforcer *containment.Enforcer
 	Publish  func(dashboard.StreamEvent)
+	Explain  func()        // has the AI explain what an audit found
 	Abuse    *abuseService // nil without reports
 	// Home returns the data the console pages draw, so answers match what the person sees.
 	Home       func(context.Context) (dashboard.HomeResponse, error)
@@ -122,6 +123,7 @@ type dashboardChat struct {
 	saveErr  error
 	saveMu   sync.Mutex
 	flushMu  sync.Mutex
+	blockMu  sync.Mutex    // two clicks make one request
 	news     chan struct{} // see watch
 	unwatch  func()
 }
@@ -584,6 +586,12 @@ func (c *dashboardChat) IntrusionSteps() map[string]dashboard.IntrusionProgress 
 		out[id] = p
 	}
 	return out
+}
+
+// handled reports whether all response steps are done since alert.
+func (c *dashboardChat) handled(alert core.IntrusionAlert) bool {
+	_, _, id, ok := dashboard.DecoyUse(alert.Event, alert.Trap)
+	return ok && !slices.Contains(c.IntrusionSteps()[id].Steps(alert.Event.TriggeredAt), false)
 }
 
 // SetIntrusionStep marks one response step. What was done to a server or against an address counts for every attack of

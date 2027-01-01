@@ -85,6 +85,10 @@ type liveProblem struct {
 
 	changed     bool // since saved
 	saved, told time.Time
+
+	untold *core.Finding // no channel took the notification about it
+	tried  time.Time
+	wait   time.Duration // from tried to the next attempt
 }
 
 func (p *liveProblem) add(n anomaly.Notice, times int) {
@@ -405,6 +409,11 @@ func (b *liveBoard) round(ctx context.Context, last bool) {
 	b.assign(ctx, news)
 
 	now := b.now()
+	for _, p := range b.problems {
+		if p.untold != nil && !p.changed && now.Sub(p.tried) >= p.wait {
+			b.notify(ctx, p, *p.untold)
+		}
+	}
 	due := make(map[string]*liveProblem)
 	var changed []core.Finding
 	for _, p := range b.problems {
@@ -427,15 +436,28 @@ func (b *liveBoard) round(ctx context.Context, last bool) {
 	for _, f := range saved {
 		p := due[f.Fingerprint]
 		p.changed, p.saved = false, now
-		if f.Status.IsSuppressed() || !p.told.IsZero() && now.Sub(p.told) < tellAgainAfter {
+		if f.Status.IsSuppressed() {
+			p.untold = nil
 			continue
 		}
-		p.told = now
-		err := b.tell(ctx, f)
-		if err == nil {
-			err = b.st.MarkFindingNotified(ctx, f.Fingerprint)
+		if p.untold == nil && (p.told.IsZero() || now.Sub(p.told) >= tellAgainAfter) || p.untold != nil && now.Sub(p.tried) >= p.wait {
+			b.notify(ctx, p, f)
 		}
-		if err != nil && !errors.Is(err, errNobodyToTell) {
+	}
+}
+
+// notify tells the owner about p. When no channel took it, later rounds try again, at longer and longer intervals.
+func (b *liveBoard) notify(ctx context.Context, p *liveProblem, f core.Finding) {
+	now := b.now()
+	err := b.tell(ctx, f)
+	if err != nil && !errors.Is(err, errNobodyToTell) {
+		p.untold, p.tried, p.wait = &f, now, min(max(2*p.wait, saveLiveEvery), time.Hour)
+		b.report(ctx, err)
+		return
+	}
+	p.untold, p.told, p.wait = nil, now, 0
+	if err == nil {
+		if err := b.st.MarkFindingNotified(ctx, f.Fingerprint); err != nil {
 			b.report(ctx, err)
 		}
 	}

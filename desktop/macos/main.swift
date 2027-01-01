@@ -98,25 +98,46 @@ final class Server {
     }
     // The console writes it when somebody connects a server.
     var connect: URL { folder.appendingPathComponent(".kyuu/connect.sh") }
+    // The same for a server that somebody has removed.
+    var cleanup: URL { folder.appendingPathComponent(".kyuu/remove.sh") }
+    // And for decoys, to place them or to take them away.
+    var decoys: URL { folder.appendingPathComponent(".kyuu/decoys.sh") }
     // The console reads them there, see sites.go.
     var pictures: URL { folder.appendingPathComponent(".kyuu/pictures") }
     var log: URL { folder.appendingPathComponent("kyuu.log") }
+    // The log of the run before this one, which may say why it ended.
+    var previousLog: URL { folder.appendingPathComponent("kyuu-previous.log") }
+    // On a full disk the log stays empty.
+    var diskFull: Bool {
+        let probe = folder.appendingPathComponent(".kyuu-space")
+        defer { try? FileManager.default.removeItem(at: probe) }
+        do { try Data(count: 1 << 16).write(to: probe) } catch { return (error as? CocoaError)?.code == .fileWriteOutOfSpace }
+        return false
+    }
     // The page keeps its language and the finished levels per address, so the port stays the same where it can.
     let port: Int
-    var page: URL { URL(string: "http://127.0.0.1:\(port)/")! }
+    // Where the console answers. When decoys call this address from the internet, KYUU gives the console another port and
+    // sends the first request there.
+    var page: URL
     private let shell = Process()
     private let input = Pipe()
 
     // A restart keeps its port; isFree allows binding one that is still in TIME_WAIT.
     init(_ shows: Shows, port: Int? = nil) {
         self.shows = shows
-        self.port = port ?? (47878...47887).first(where: Self.isFree) ?? 47878
+        let own = port ?? (47878...47887).first(where: Self.isFree) ?? 47878
+        self.port = own
+        page = URL(string: "http://127.0.0.1:\(own)/")!
     }
 
     func start(ended: @escaping () -> Void) throws {
         // That of kyuu demo is public.
         let passphrase = shows == .sample ? "kyuu-demo-ephemeral-passphrase" : try vaultPassphrase()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        if FileManager.default.fileExists(atPath: log.path) {
+            try? FileManager.default.removeItem(at: previousLog)
+            try? FileManager.default.moveItem(at: log, to: previousLog)
+        }
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
         let output = try FileHandle(forWritingTo: log)
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -264,6 +285,40 @@ final class Handle: NSView {
     }
 }
 
+// What the app reads of /api/v1/home. It shows none of the text there.
+struct Home: Decodable {
+    struct Thing: Decodable {
+        let id: String
+        var u: String? // of an alert: now, soon or later
+        var incident: String? // of an intrusion
+        var handled: Bool? // of an incident
+    }
+
+    let servers, alerts, intrusions, incidents: [Thing]
+}
+
+// What there is to tell about the servers, once each.
+struct News {
+    var seen: [String: Date]? // nil before the first look: what is there then is not new
+
+    // Returns the places in the console that are new: intrusions/<id> and alerts/<id>.
+    mutating func take(_ home: Home, at now: Date) -> [String] {
+        let handled = Set(home.incidents.filter { $0.handled == true }.map(\.id))
+        let open = home.intrusions.filter { !handled.contains($0.incident ?? "") }.map { "intrusions/" + $0.id }
+        let places = (open + home.alerts.filter { $0.u == "now" }.map { "alerts/" + $0.id }).filter(News.isPlace)
+        let known = seen
+        // An alert that is gone for a moment is no news when it comes back.
+        var next = (known ?? [:]).filter { now.timeIntervalSince($0.value) < 86400 }
+        for place in places where now.timeIntervalSince(next[place] ?? .distantPast) > 3600 { next[place] = now }
+        seen = next
+        return known == nil ? [] : places.filter { known?[$0] == nil }
+    }
+
+    static func isPlace(_ text: String) -> Bool {
+        text.range(of: "^(intrusions|alerts)(/[A-Za-z0-9_-]{1,64})?$", options: .regularExpression) != nil
+    }
+}
+
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler, NSMenuItemValidation, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private var server = Server(UserDefaults.standard.string(forKey: "shows").flatMap(Shows.init) ?? .mine)
     // Nothing else keeps a download alive.
@@ -292,7 +347,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     private var helperRunning = false
     private var starting = false
     private var notifiedStopped = false
-    private var lastFlags: (String, String)?
+    private var lastFlags: [String: String]?
+    private var news = News(seen: UserDefaults.standard.dictionary(forKey: "told") as? [String: Date])
+    private var mayNotify = false // asked for since the app started
+    private var wanted: String? // a place in the console, for the next page that loads
     private var window: NSWindow!
     private var statusItem: NSStatusItem?
     private var awake: NSObjectProtocol? // without a window the system would slow KYUU down
@@ -307,9 +365,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         return status == .enabled || status == .requiresApproval
     }
 
-    private func flags() -> (String, String) {
-        let bg = backgroundChoice == true ? "on" : (backgroundChoice == false ? "off" : "ask")
-        return (bg, loginOn ? "on" : "off")
+    private var notices: Bool { UserDefaults.standard.object(forKey: "notices") as? Bool ?? true }
+
+    private func flags() -> [String: String] {
+        ["background": backgroundChoice == true ? "on" : (backgroundChoice == false ? "off" : "ask"),
+         "login": loginOn ? "on" : "off", "notices": notices ? "on" : "off"]
     }
 
     func applicationDidFinishLaunching(_: Notification) {
@@ -357,6 +417,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         }
         updateStatusItem()
         start()
+        Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.lookForNews() }
     }
 
     private func start() {
@@ -423,14 +484,28 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         case "background-off": setBackground(false); return
         case "login-on": setLogin(true); return
         case "login-off": setLogin(false); return
+        case "notices-on": setNotices(true); return
+        case "notices-off": setNotices(false); return
+        case "folder": if server.shows == .mine { chooseFolder() }; return
         default: break
         }
         if let shows = Shows(rawValue: text) { return show(shows) }
         let words = text.split(separator: " ").map(String.init)
         if words.first == "pictures", server.shows == .mine { return camera.take(Array(words.dropFirst()), to: server.pictures) }
-        guard text == "terminal", FileManager.default.fileExists(atPath: server.connect.path),
+        guard let script = ["terminal": server.connect, "cleanup": server.cleanup, "decoys": server.decoys][text], FileManager.default.fileExists(atPath: script.path),
               let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else { return }
-        NSWorkspace.shared.open([server.connect], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+        NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    // The source code of a site. The page gets the path in its form, and the person still has to send that.
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.beginSheetModal(for: window) { [weak self] in
+            guard $0 == .OK, let path = panel.url?.path, let json = try? JSONEncoder().encode(path), let text = String(data: json, encoding: .utf8) else { return }
+            self?.web.evaluateJavaScript("document.dispatchEvent(new CustomEvent('kyuufolder', { detail: \(text) }))", completionHandler: nil)
+        }
     }
 
     // The first start makes the sample data, which takes a few seconds.
@@ -439,7 +514,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         URLSession.shared.dataTask(with: URLRequest(url: server.page, timeoutInterval: 2)) { [weak self] _, answer, _ in
             DispatchQueue.main.async { [weak self] in
                 guard let self, gen == self.generation, !self.terminating else { return }
-                if (answer as? HTTPURLResponse)?.statusCode == 200 {
+                // 401 is the page to sign in, once the person has set a token.
+                if let answer = answer as? HTTPURLResponse, [200, 401].contains(answer.statusCode) {
+                    if let at = answer.url, at.host == "127.0.0.1" { self.server.page = at }
                     self.helperRunning = true
                     self.starting = false
                     self.updateStatusItem()
@@ -473,7 +550,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         failures += 1
         let old = server
         DispatchQueue.global().async { old.stop() }
-        note.stringValue = say("KYUU 停了，正在重新启动…", "KYUU stopped. Starting it again…")
+        note.stringValue = old.diskFull ? say("磁盘满了。腾出空间后，KYUU 会自己启动。", "The disk is full. KYUU starts again once there is space.")
+            : say("KYUU 停了，正在重新启动…", "KYUU stopped. Starting it again…")
         web.isHidden = true
         note.isHidden = false
         updateStatusItem()
@@ -496,10 +574,60 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    private func postNotice(_ title: String, _ body: String = "") {
+    // Tells about an intrusion, or an alert to act on at once, that the person cannot see in the window.
+    private func lookForNews() {
+        guard server.shows == .mine, helperRunning, !starting, !terminating else { return }
+        let gen = generation
+        URLSession.shared.dataTask(with: URLRequest(url: server.page.appendingPathComponent("api/v1/home"), timeoutInterval: 20)) { [weak self] raw, answer, _ in
+            guard (answer as? HTTPURLResponse)?.statusCode == 200, let raw, let home = try? JSONDecoder().decode(Home.self, from: raw) else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, gen == self.generation, !self.terminating else { return }
+                self.tell(home)
+            }
+        }.resume()
+    }
+
+    private func tell(_ home: Home) {
+        if notices, !mayNotify, !home.servers.isEmpty {
+            mayNotify = true
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
+        }
+        let before = news.seen
+        let places = news.take(home, at: Date())
+        if news.seen != before { UserDefaults.standard.set(news.seen, forKey: "told") }
+        let looking = NSApp.isActive && window.isVisible && !window.isMiniaturized
+        guard notices, !looking else { return }
+        for (part, one, many) in [
+            ("intrusions", say("发现入侵", "Intrusion detected"), say("发现 %d 起入侵", "%d intrusions detected")),
+            ("alerts", say("有一个告警要立即处理", "An alert to fix now"), say("有 %d 个告警要立即处理", "%d alerts to fix now")),
+        ] {
+            let new = places.filter { $0.hasPrefix(part + "/") }
+            guard let first = new.first else { continue }
+            postNotice(new.count == 1 ? one : String(format: many, new.count), say("点开看怎么处理。", "Open KYUU to see what to do."), at: new.count == 1 ? first : part)
+        }
+    }
+
+    // A click on a notice opens the window at the place that it is about.
+    func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        defer { completionHandler() }
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        openWindow()
+        guard let place = response.notification.request.content.userInfo["place"] as? String, News.isPlace(place) else { return }
+        wanted = place
+        if server.shows != .mine { show(.mine) } else if !web.isHidden { goWhereWanted() }
+    }
+
+    private func goWhereWanted() {
+        guard server.shows == .mine, let place = wanted, News.isPlace(place) else { return }
+        wanted = nil
+        web.evaluateJavaScript("location.hash = '\(place)'", completionHandler: nil)
+    }
+
+    private func postNotice(_ title: String, _ body: String = "", at place: String? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        if let place { content.userInfo = ["place": place] }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 
@@ -516,7 +644,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         updateStatusItem()
         let alert = NSAlert()
         alert.messageText = say("KYUU 没有启动成功", "KYUU did not start")
-        alert.informativeText = error?.localizedDescription ?? String((try? String(contentsOf: server.log, encoding: .utf8))?.suffix(600) ?? "")
+        alert.informativeText = server.diskFull ? say("磁盘满了。腾出空间后再打开 KYUU。", "The disk is full. Free some space, then open KYUU again.")
+            : error?.localizedDescription ?? String((try? String(contentsOf: server.log, encoding: .utf8))?.suffix(600) ?? "")
         alert.addButton(withTitle: say("退出", "Quit"))
         alert.runModal()
         NSApp.terminate(nil)
@@ -540,10 +669,21 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         pushSettings()
     }
 
-    private func shellScript() -> String {
-        let (bg, login) = flags()
-        return "document.documentElement.dataset.shell = 'mac'; document.documentElement.dataset.background = '\(bg)'; document.documentElement.dataset.login = '\(login)'"
+    private func setNotices(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: "notices")
+        pushSettings()
+        guard on else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { granted, _ in
+            guard !granted, let settings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else { return }
+            DispatchQueue.main.async { NSWorkspace.shared.open(settings) }
+        }
     }
+
+    private func flagScript() -> String {
+        flags().map { "document.documentElement.dataset.\($0.key) = '\($0.value)'" }.joined(separator: "; ")
+    }
+
+    private func shellScript() -> String { "document.documentElement.dataset.shell = 'mac'; " + flagScript() }
 
     private func updateUserScript() {
         let controller = web.configuration.userContentController
@@ -553,10 +693,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
 
     // Values for the page come only from our own settings, never from a script message.
     private func pushSettings() {
-        let (bg, login) = flags()
-        lastFlags = (bg, login)
+        lastFlags = flags()
         updateUserScript()
-        web.evaluateJavaScript("document.documentElement.dataset.background = '\(bg)'; document.documentElement.dataset.login = '\(login)'; document.dispatchEvent(new Event('kyuushell'))", completionHandler: nil)
+        web.evaluateJavaScript(flagScript() + "; document.dispatchEvent(new Event('kyuushell'))", completionHandler: nil)
     }
 
     private func updateStatusItem() {
@@ -587,11 +726,30 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         loginItem.target = self
         let quitItem = NSMenuItem(title: say("退出 KYUU", "Quit KYUU"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         quitItem.target = NSApp
-        menu.items = [label, openItem, loginItem, quitItem]
+        menu.items = [label, openItem, loginItem, .separator()] + helpItems() + [.separator(), quitItem]
         item.menu = menu
         statusLabel = label
         statusLoginItem = loginItem
         statusItem = item
+    }
+
+    private func helpItems() -> [NSMenuItem] {
+        let items = [
+            NSMenuItem(title: say("打开日志", "Show Logs"), action: #selector(showLogs), keyEquivalent: ""),
+            NSMenuItem(title: say("反馈问题", "Report a Problem"), action: #selector(reportProblem), keyEquivalent: ""),
+        ]
+        for own in items { own.target = self }
+        return items
+    }
+
+    @objc private func showLogs() {
+        let logs = [server.log, server.previousLog].filter { FileManager.default.fileExists(atPath: $0.path) }
+        NSWorkspace.shared.activateFileViewerSelecting(logs.isEmpty ? [server.folder] : logs)
+    }
+
+    // The page is public. Nothing goes along with it.
+    @objc private func reportProblem() {
+        NSWorkspace.shared.open(URL(string: "https://github.com/Link2theWorld/kyuu/issues/new/choose")!)
     }
 
     private func updateStatusMenu() {
@@ -674,8 +832,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool { false }
 
     func applicationDidBecomeActive(_: Notification) {
-        let now = flags()
-        if lastFlags?.0 != now.0 || lastFlags?.1 != now.1 { pushSettings() }
+        if lastFlags != flags() { pushSettings() }
         updateStatusMenu()
     }
 
@@ -696,6 +853,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         web.isHidden = false
         web.underPageBackgroundColor = nil // back to that of the page, and tells the window
         window.makeFirstResponder(web)
+        goWhereWanted()
     }
 
     // The window shows the console only. Everything else opens in the browser or the mail program.
@@ -730,7 +888,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
         completionHandler(file)
     }
 
-    func downloadDidFinish(_ download: WKDownload) { downloads.remove(download) }
+    func downloadDidFinish(_ download: WKDownload) {
+        downloads.remove(download)
+        // Only now there is a backup: whoever closes the panel has none.
+        guard download.originalRequest?.url?.path.hasPrefix("/api/v1/upkeep/backup/") == true else { return }
+        web.evaluateJavaScript("document.dispatchEvent(new Event('kyuusaved'))", completionHandler: nil)
+    }
 
     func webView(_: WKWebView, runOpenPanelWith choice: WKOpenPanelParameters, initiatedByFrame _: WKFrameInfo, completionHandler done: @escaping ([URL]?) -> Void) {
         let panel = NSOpenPanel()
@@ -805,6 +968,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigation
             item(say("最小化", "Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
             item(say("关闭", "Close"), #selector(NSWindow.performClose(_:)), "w"),
         ])
+        add(say("帮助", "Help"), helpItems())
         return bar
     }
 }

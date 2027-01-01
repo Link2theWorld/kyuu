@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -121,6 +122,8 @@ type EnforcerConfig struct {
 	AIApps      AIAppDriver
 	// Sites requests the sites of a server the way a visitor does and returns the HTTP status of each URL, 0 for no answer.
 	Sites func(ctx context.Context, server string) map[string]int
+	// Servers returns the addresses that the servers have themselves, apart from Classifier.TargetAddrs.
+	Servers func(ctx context.Context) ([]core.Owner, error)
 	// OffTargets lists targets whose KYUU chains `off` removes.
 	OffTargets []string
 	DraftDir   string
@@ -158,6 +161,8 @@ type Enforcer struct {
 	unstored atomic.Pointer[string]
 	pause    time.Duration
 	growing  sync.Map // the keys of the lists that this process adds to at the moment
+	// edgeFailed is when this process last told of trouble at Cloudflare, by action. See edgeTrouble.
+	edgeFailed sync.Map
 }
 
 // EnforcementOutcome is the result of processing one candidate.
@@ -261,20 +266,20 @@ func (e *Enforcer) EffectiveMode(ctx context.Context) (Mode, error) {
 	if e.unstored.Load() != nil {
 		return ModeObserve, nil
 	}
-	return runtimeMode(ctx, e.cfg.Store, e.cfg.Mode, e.cfg.Limit)
+	return StoredMode(ctx, e.cfg.Store, e.cfg.Mode, e.cfg.Limit)
 }
 
 // RuntimeMode returns the runtime mode set by Off or SetMode when it is stricter than base, else base.
 func RuntimeMode(ctx context.Context, st modeStore, base Mode) (Mode, error) {
-	return runtimeMode(ctx, st, base, base)
+	return StoredMode(ctx, st, base, base)
 }
 
 type modeStore interface {
 	EnforcementState(ctx context.Context, key string) (string, error)
 }
 
-// runtimeMode returns the mode that a person chose, as long as limit allows it, else base.
-func runtimeMode(ctx context.Context, st modeStore, base, limit Mode) (Mode, error) {
+// StoredMode returns the mode that a person chose, as long as limit allows it, else base.
+func StoredMode(ctx context.Context, st modeStore, base, limit Mode) (Mode, error) {
 	v, err := st.EnforcementState(ctx, EnforcementStateModeOverride)
 	if err != nil {
 		return ModeObserve, err
@@ -328,7 +333,7 @@ func (e *Enforcer) Classify(c Candidate) Decision { return Classify(c, e.cfg.Cla
 
 func (e *Enforcer) legs(c Candidate) []string {
 	var legs []string
-	hostOK := e.cfg.Host != nil && c.TargetID != "" && e.cfg.Host.Available(c.TargetID)
+	hostOK := e.cfg.Host != nil && c.TargetID != "" && !c.NoFirewall && e.cfg.Host.Available(c.TargetID)
 	switch c.Kind {
 	case ActionRestrictServicePort, ActionRateLimitPort, ActionBlockOOBEgress, ActionBlockSources:
 		if hostOK {
@@ -357,6 +362,9 @@ func (e *Enforcer) edgeEnabled() bool { return e.cfg.Edge != nil && e.cfg.Edge.E
 
 // HasChannel reports whether a channel can carry out c now.
 func (e *Enforcer) HasChannel(c Candidate) bool { return len(e.legs(c)) > 0 }
+
+// HostOnly reports whether nothing but the firewall of its server can carry out c.
+func (e *Enforcer) HostOnly(c Candidate) bool { return slices.Equal(e.legs(c), []string{LegHost}) }
 
 func plannedStatus(mode Mode, d Decision, hasLegs bool) core.EnforcementStatus {
 	if d.Verdict == VerdictDeny {
@@ -390,7 +398,8 @@ type step struct {
 }
 
 // wholeClient turns the block of one IPv6 address into one of all that its client can switch to. When one of those is
-// never blocked, such as a server of yours in the same network, only the address that was seen is.
+// never blocked, such as a server of yours in the same network, or belongs to a search engine or to Cloudflare, only the
+// address that was seen is.
 func (e *Enforcer) wholeClient(c Candidate) Candidate {
 	p, ok := c.SourcePrefix()
 	if !ok || !p.IsSingleIP() || p.Addr().Is4() {
@@ -400,7 +409,8 @@ func (e *Enforcer) wholeClient(c Candidate) Candidate {
 	block.Source = core.ClientNetwork(p.Addr()).String()
 	wide := c
 	wide.Block, wide.Key = &block, candidateKey(ActionBlockSource, c.TargetID, block.Source)
-	if e.Classify(wide).Verdict == VerdictDeny {
+	network, _ := wide.SourcePrefix()
+	if _, shared := e.cfg.Classifier.sharedRange(network); shared || e.Classify(wide).Verdict == VerdictDeny {
 		return c
 	}
 	return wide
@@ -417,8 +427,10 @@ func (e *Enforcer) Process(ctx context.Context, cands []Candidate) (EnforcementR
 	seen := make(map[string]bool, len(cands))
 	steps := make([]*step, 0, len(cands))
 	servers := make(map[string][]*step)
+	ctx, tell := e.oneMessage(ctx)
+	defer tell()
 	for _, c := range cands {
-		if c.Source == SourceTrapIntrusion {
+		if c.Source == SourceTrapIntrusion || c.Source == SourceEdgeEvent {
 			c = e.wholeClient(c)
 		}
 		if c.Key == "" || seen[c.Key] {
@@ -490,10 +502,15 @@ func (e *Enforcer) lastWord(ctx context.Context, c Candidate) (*core.Enforcement
 }
 
 func lastWord(recs []core.EnforcementRecord, now time.Time) *core.EnforcementRecord {
+	return lastOf(recs, now, func(r core.EnforcementRecord) bool { return before(r.ExpiresAt, now) })
+}
+
+// lastOf is lastWord with another rule for how long a word holds.
+func lastOf(recs []core.EnforcementRecord, now time.Time, holds func(core.EnforcementRecord) bool) *core.EnforcementRecord {
 	var word *core.EnforcementRecord
 	for _, r := range recs {
 		r = undone(r)
-		if (r.Status == core.EnforcementRolledBack || r.Status == core.EnforcementRejected) && before(r.ExpiresAt, now) &&
+		if (r.Status == core.EnforcementRolledBack || r.Status == core.EnforcementRejected) && holds(r) &&
 			(word == nil || r.UpdatedAt.After(word.UpdatedAt)) {
 			word = &r
 		}
@@ -506,6 +523,28 @@ func lastWord(recs []core.EnforcementRecord, now time.Time) *core.EnforcementRec
 		return nil
 	}
 	return word
+}
+
+// DecidedAtEdge reports whether recs settle what to do about a source that Cloudflare saw at a time: it is blocked there,
+// a request about it waits, a person said no, or a block or a request ended since. What failed is tried again.
+func (e *Enforcer) DecidedAtEdge(recs []core.EnforcementRecord, source netip.Prefix, at time.Time) bool {
+	return slices.ContainsFunc(recs, func(r core.EnforcementRecord) bool {
+		if p, err := core.ParseAddrOrPrefix(r.Subject); err != nil || !p.Overlaps(source) {
+			return false
+		}
+		if r.Open() && slices.Contains(r.Channels, LegEdge) {
+			return true
+		}
+		switch r = undone(r); r.Status {
+		case core.EnforcementPending:
+			return true
+		case core.EnforcementRolledBack, core.EnforcementRejected:
+			return before(r.ExpiresAt, e.now()) || r.UpdatedAt.After(at)
+		case core.EnforcementApplying, core.EnforcementActive, core.EnforcementDrafted, core.EnforcementSimulated, core.EnforcementFailed:
+			return false
+		}
+		return r.UpdatedAt.After(at)
+	})
 }
 
 // undone returns an action as it is once its undo has been carried out.
@@ -531,6 +570,9 @@ func (e *Enforcer) decide(ctx context.Context, mode Mode, c Candidate) (*step, e
 	defer e.mu.Unlock()
 	now := e.now()
 	prev, ok, err := e.latest(ctx, c.Key)
+	if err == nil && ok {
+		err = e.tie(ctx, &prev, c)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -569,8 +611,8 @@ func (e *Enforcer) decide(ctx context.Context, mode Mode, c Candidate) (*step, e
 			return nil, err
 		}
 	case core.EnforcementRejected, core.EnforcementRolledBack, core.EnforcementFailed:
-		if before(prev.ExpiresAt, now) && (prev.Status == core.EnforcementFailed || !c.Deed.Worse(prev.Deed)) {
-			return nil, nil
+		if before(prev.ExpiresAt, now) && (prev.Status == core.EnforcementFailed || !c.Deed.Worse(prev.Deed) && !c.Used.After(prev.UpdatedAt)) {
+			return nil, nil // a new use of a decoy is news, and asksFirst leaves it to a person
 		}
 	case core.EnforcementRefused, core.EnforcementDrafted, core.EnforcementSimulated:
 		if before(prev.ExpiresAt, now) {
@@ -625,10 +667,12 @@ func (e *Enforcer) blockedBefore(ctx context.Context, source string) (int, error
 func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) (*step, error) {
 	same := false
 	if w.waiting != nil {
-		c, same = e.join(*w.waiting, c)
+		if c, same = e.join(*w.waiting, c); same {
+			c.Began = firstNonEmpty(c.Began, w.waiting.Began)
+		}
 	}
 	var err error
-	if c.Ask, err = e.stillAsks(ctx, c.TargetID, c.Deed, c.Ask); err != nil {
+	if c.Ask, err = e.stillAsks(ctx, c.attackOn(), c.Deed, c.Ask); err != nil {
 		return nil, err
 	}
 	now, legs, d := e.now(), e.legs(c), e.Classify(c)
@@ -638,6 +682,12 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 	}
 	rec, err := e.newRecord(c, d, now)
 	if err != nil {
+		return nil, err
+	}
+	if same {
+		rec.Joint, rec.Again = w.waiting.Joint, w.waiting.Again
+	}
+	if rec.Joint, err = e.joint(ctx, rec); err != nil {
 		return nil, err
 	}
 	if byItself && d.Verdict == VerdictExecute {
@@ -674,7 +724,7 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		d = decide(VerdictAsk, askAbout(rec.Owner), "")
 		rec.Status, rec.Verdict, rec.Reason, rec.Rule = core.EnforcementPending, string(d.Verdict), d.Reason, ""
 	}
-	if byItself && (rec.Status == core.EnforcementActive || rec.Status == core.EnforcementPending && (rec.Owner != nil || d.Verdict == VerdictExecute)) {
+	if byItself && (rec.Status == core.EnforcementActive || rec.Status == core.EnforcementPending && (rec.Owner != nil || d.Verdict == VerdictExecute || c.Past)) {
 		why, err := e.asksFirst(ctx, &rec, c, legs)
 		if err != nil {
 			return nil, err
@@ -685,7 +735,14 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		}
 	}
 	if rec.Status == core.EnforcementPending {
-		rec.Channels, rec.ExpiresAt = legs, timePtr(now.Add(e.cfg.ApprovalTTL))
+		if rec.Channels, rec.ExpiresAt = legs, timePtr(now.Add(e.cfg.ApprovalTTL)); !c.Expiring() {
+			rec.RuleTTL = 0
+		}
+	}
+	if rec.Status == core.EnforcementPending && rec.Deed == core.DeedDecoy && byItself && !same && !c.Past {
+		if lately, err := e.askedLately(ctx, &rec, c); err != nil || lately {
+			return nil, err
+		}
 	}
 	tell := true
 	if w.waiting != nil {
@@ -717,8 +774,8 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		if rec.Status == core.EnforcementSimulated {
 			ledger, st.out.Event = LedgerEnforcementSimulated, EventSimulated
 		}
-		if len(legs) == 0 && mode == ModeAuto {
-			rec.Error = "no execution channel"
+		if len(legs) == 0 && adds(mode) {
+			rec.Error = core.NoEnforcementChannel
 		}
 	case core.EnforcementPending:
 		ledger, st.out.Event = LedgerEnforcementQueued, EventQueued
@@ -743,7 +800,9 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		}
 	}
 	if !same {
-		err = e.cfg.Store.PutEnforcementRecord(ctx, rec)
+		if err = e.cfg.Store.PutEnforcementRecord(ctx, rec); err == nil && (rec.Status == core.EnforcementPending || rec.Open()) {
+			err = e.tieUnable(ctx, rec)
+		}
 	} else {
 		taken := *w.waiting
 		if err = e.change(ctx, &taken, func(r *core.EnforcementRecord) { *r = rec }); errors.Is(err, errRecordChanged) {
@@ -779,6 +838,8 @@ func (e *Enforcer) propose(ctx context.Context, mode Mode, c Candidate, w wish) 
 		if tell {
 			e.notify(ctx, rec, core.NoticePending)
 		}
+	case rec.Error == core.NoEnforcementChannel && rec.Deed != "" && byItself && d.Verdict == VerdictExecute:
+		e.notify(ctx, rec, core.NoticeUnable)
 	}
 	return st, e.ledger(ledger, actor, rec, details)
 }
@@ -803,6 +864,7 @@ func (e *Enforcer) newRecord(c Candidate, d Decision, now time.Time) (core.Enfor
 		SourceRef: c.SourceRef,
 		Candidate: string(raw),
 		Deed:      c.Deed,
+		Began:     c.Began,
 		CreatedAt: now,
 		UpdatedAt: now,
 	}, nil
@@ -826,10 +888,12 @@ func (e *Enforcer) sameRules(a, b Candidate) bool {
 	return a.Validate() == nil && a.Kind == b.Kind && reflect.DeepEqual(e.hostRequest(none, a, EnforceApply), e.hostRequest(none, b, EnforceApply))
 }
 
-// covers reports whether the stored action puts the rules of next on the same channels.
+// covers reports whether the stored action puts the rules of next on the same channels. One in effect can have let go of its
+// source at Cloudflare since, see letGoAtEdge.
 func (e *Enforcer) covers(rec core.EnforcementRecord, next Candidate) bool {
 	old, err := DecodeCandidate(rec)
-	return err == nil && e.sameRules(old, next) && (next.Block == nil || !next.Block.Edge || old.Block.Edge)
+	return err == nil && e.sameRules(old, next) && (next.Block == nil || !next.Block.Edge ||
+		old.Block.Edge && (!rec.Open() || !e.edgeEnabled() || throughEdge(rec) && !rec.EdgeEnds))
 }
 
 // join returns next with the channels of a waiting request, and whether both are the same action.
@@ -894,7 +958,9 @@ func notPending(err error) error {
 	return err
 }
 
-// Approve executes a pending action after re-checking deny rules and anti-lockout guards.
+// Approve executes a pending action after re-checking deny rules and anti-lockout guards. One that blocks its source on
+// several servers is approved on all of them. The error is nil when that did something on one, and the records of the others
+// say what kept them from it.
 func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel string) (core.EnforcementRecord, error) {
 	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, idOrPrefix)
 	if err != nil {
@@ -903,6 +969,20 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 	if rec.Kind == string(ActionWAFRule) {
 		return e.approveWAF(ctx, rec, actor, channel)
 	}
+	if rec.Status != core.EnforcementPending {
+		return rec, ErrEnforcementNotPending
+	}
+	all, err := e.together(ctx, rec, core.EnforcementPending)
+	if err != nil {
+		return rec, err
+	}
+	if len(all) == 1 {
+		return e.approve(ctx, rec, actor, channel)
+	}
+	return e.approveAll(ctx, all, actor, channel)
+}
+
+func (e *Enforcer) approve(ctx context.Context, rec core.EnforcementRecord, actor, channel string) (core.EnforcementRecord, error) {
 	if rec.Status != core.EnforcementPending {
 		return rec, ErrEnforcementNotPending
 	}
@@ -945,9 +1025,9 @@ func (e *Enforcer) Approve(ctx context.Context, idOrPrefix, actor, channel strin
 		ttl = min(rec.RuleTTL, e.cfg.MaxTTL)
 	}
 	if err := e.change(ctx, &rec, func(r *core.EnforcementRecord) {
-		r.Status, r.Actor, r.Channels, r.Error, r.ExpiresAt, r.RuleTTL, r.Trial, r.Auto = core.EnforcementApplying, actor, legs, "", nil, ttl, nil, false
+		r.Status, r.Actor, r.Channels, r.Error, r.ExpiresAt, r.RuleTTL, r.Trial, r.Auto = core.EnforcementApplying, actor, legs, "", nil, 0, nil, false
 		if c.Expiring() {
-			r.ExpiresAt = timePtr(now.Add(ttl))
+			r.ExpiresAt, r.RuleTTL = timePtr(now.Add(ttl)), ttl
 		}
 	}); err != nil {
 		return rec, notPending(err)
@@ -991,12 +1071,24 @@ func errWAFRulesUnavailable(id string) error {
 	return fmt.Errorf("%w: waf_rule action %s cannot be changed here: this process has no WAF controller", ErrEnforcementInvalid, id)
 }
 
-// Reject closes a pending action. The same action is not proposed again until max_ttl has passed.
+// Reject closes a pending action, on every server that it is about. The same action is not proposed again until max_ttl has
+// passed.
 func (e *Enforcer) Reject(ctx context.Context, idOrPrefix, actor, channel string) (core.EnforcementRecord, error) {
 	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, idOrPrefix)
 	if err != nil {
 		return core.EnforcementRecord{}, err
 	}
+	all, err := e.together(ctx, rec, core.EnforcementPending)
+	if err != nil || len(all) == 1 || rec.Status != core.EnforcementPending {
+		return e.reject(ctx, rec, actor, channel)
+	}
+	done := atOnce(all, func(r core.EnforcementRecord) (core.EnforcementRecord, error) {
+		return e.reject(ctx, r, actor, channel)
+	})
+	return done[0].rec, trouble(done, ErrEnforcementNotPending)
+}
+
+func (e *Enforcer) reject(ctx context.Context, rec core.EnforcementRecord, actor, channel string) (_ core.EnforcementRecord, err error) {
 	if rec.Kind == string(ActionWAFRule) && rec.Status == core.EnforcementApplying && e.cfg.WAFRules != nil {
 		if rec, err = e.cfg.WAFRules.SettleWAFRule(ctx, rec.ID); err != nil {
 			return rec, err
@@ -1016,12 +1108,23 @@ func (e *Enforcer) Reject(ctx context.Context, idOrPrefix, actor, channel string
 const endedManual = "manual"
 
 // Rollback reverts an action now. Until max_ttl has passed, KYUU does not take the same action again by itself. reason is
-// core.EndedMistake when the action was wrong.
+// core.EndedMistake when the action was wrong. When it keeps a client out at Cloudflare, also by the block of another action,
+// all of them let go of that client there: any one would keep it out of every website. On other servers they go on, except
+// for those that belong to this one, see core.EnforcementRecord.Question. When one of these gives no answer, that is the one
+// that Rollback returns.
 func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor, reason string) (core.EnforcementRecord, error) {
 	rec, err := e.cfg.Store.GetEnforcementRecord(ctx, idOrPrefix)
 	if err != nil {
 		return core.EnforcementRecord{}, err
 	}
+	all, err := e.together(ctx, rec, core.EnforcementApplying, core.EnforcementActive)
+	if err != nil || rec.Joint == "" {
+		return e.rollback(ctx, rec, actor, reason) // rather this one than none
+	}
+	return e.rollbackAll(ctx, all, actor, reason)
+}
+
+func (e *Enforcer) rollback(ctx context.Context, rec core.EnforcementRecord, actor, reason string) (core.EnforcementRecord, error) {
 	if !rec.Open() {
 		return rec, ErrEnforcementNotActive
 	}
@@ -1030,10 +1133,17 @@ func (e *Enforcer) Rollback(ctx context.Context, idOrPrefix, actor, reason strin
 	if rec.Kind == string(ActionWAFRule) {
 		return e.rollbackWAF(ctx, rec, actor, why)
 	}
-	err = e.end(ctx, &rec, core.EnforcementUndo{
-		Status: core.EnforcementRolledBack, Actor: actor, Why: why, QuietUntil: timePtr(e.now().Add(e.cfg.MaxTTL)),
-	}, nil)
-	return rec, err
+	undo := core.EnforcementUndo{Status: core.EnforcementRolledBack, Actor: actor, Why: why, QuietUntil: timePtr(e.now().Add(e.cfg.MaxTTL))}
+	source, err := core.ParseAddrOrPrefix(rec.Subject)
+	if rec.Kind != string(ActionBlockSource) || err != nil || !core.OneClient(source) || !throughEdge(rec) {
+		return rec, e.end(ctx, &rec, undo, nil)
+	}
+	others, unstored := e.letGoAtEdge(ctx, rec, source, undo)
+	err = e.end(ctx, &rec, undo, nil)
+	if rec.Undo == nil || !slices.Contains(rec.Channels, LegEdge) || slices.Contains(rec.Undo.Gone, LegEdge) {
+		e.finishAtEdge(ctx, others) // or Cloudflare gives no answer now
+	}
+	return rec, errors.Join(err, unstored)
 }
 
 // On clears the runtime mode set by Off or SetMode and returns to the configured mode.
@@ -1231,9 +1341,14 @@ func (e *Enforcer) ledger(action, actor string, rec core.EnforcementRecord, extr
 }
 
 func (e *Enforcer) notify(ctx context.Context, rec core.EnforcementRecord, event string) {
-	if event != core.NoticeExecuted || ctx.Value(quiet{}) == nil && rec.Hold == "" {
-		e.send(ctx, NoticeOf(event, rec))
+	if event == core.NoticeExecuted && (ctx.Value(quiet{}) != nil || rec.Hold != "") {
+		return
 	}
+	if one, ok := ctx.Value(oneMessageKey{}).(*oneMessage); ok && rec.Joint != "" {
+		one.add(event, rec)
+		return
+	}
+	e.send(ctx, NoticeOf(event, rec))
 }
 
 // NoticeOf says in one notice what actions that belong together are about.
@@ -1257,6 +1372,15 @@ func NoticeOf(event string, recs ...core.EnforcementRecord) core.EnforcementNoti
 			Page:      r.PageRule(),
 			Decoy:     r.ToDecoy(),
 			HeldUntil: r.HeldUntil,
+			AttackOn:  r.AttackOn(),
+		}
+		if r.Joint != "" {
+			ns[i].Question = r.Question()
+		}
+		if r.TargetID != "" && slices.Contains(r.Channels, LegEdge) && !slices.Contains(r.Channels, LegHost) {
+			if ns[i].AtEdge = true; r.Kind == string(ActionBlockSource) && event != core.NoticeUndone { // whoever goes to the server itself still gets in
+				ns[i].Unable = []string{r.TargetID}
+			}
 		}
 		if list := r.Listed(); r.Kind == string(ActionBlockSources) && len(list) > 0 {
 			ns[i].Subject, ns[i].Subjects, ns[i].Count = list[0], list[:min(len(list), core.MaxNoticeSubjects)], len(list)

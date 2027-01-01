@@ -9,6 +9,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/Link2theWorld/kyuu/internal/core"
 )
 
 // UpkeepDesk keeps KYUU itself in order from the Web Console: what it may ask other computers for, who hears when it goes
@@ -22,15 +24,36 @@ type UpkeepDesk interface {
 	CheckReleaseNow(ctx context.Context) error
 	// SetPing tries the address of a monitoring service and keeps it. An empty address ends that.
 	SetPing(ctx context.Context, req PingRequest) error
+	// SetNotify sends a test message to a notification channel and keeps the channel when that arrived. Without a kind it
+	// ends the messages, and the page asks no more.
+	SetNotify(ctx context.Context, req NotifyRequest) error
+	ChooseNotify(only core.NotifyOnly) error
 	// Backup writes an encrypted file, which UpkeepState then names.
 	Backup(ctx context.Context, req BackupRequest) error
 	// BackupFile returns the path of a file that Backup wrote a moment ago, and the name for the person.
 	BackupFile(id string) (path, name string, ok bool)
+	// BackupTaken notes that the person has the file: until then there is no backup.
+	BackupTaken(id string)
 	// OpenBackup reads and checks a file of the person. Nothing changes yet.
 	OpenBackup(ctx context.Context, password string, file io.Reader) error
 	// Restore replaces the data of this KYUU with what OpenBackup read, and KYUU starts again.
 	Restore(ctx context.Context, passphrase, actor string) error
 	DropOpened()
+	// Space adds up what this KYUU takes on the disk.
+	Space(ctx context.Context) (SpaceUse, error)
+	// Clean deletes what SpaceUse.Clean lists and nothing else, or the data from before the restore of that name.
+	Clean(ctx context.Context, before string) (Cleaned, error)
+	// WouldForget counts what Retain would delete, and changes nothing.
+	WouldForget(ctx context.Context, days int) (OldRecords, error)
+	// Retain keeps records for this many days. The older ones go now when sure is true, and it fails without that when
+	// the time gets shorter.
+	Retain(ctx context.Context, days int, sure bool) (OldRecords, error)
+	// SetDigest decides about the daily summary. Nothing goes out for a time that is over.
+	SetDigest(ctx context.Context, req DigestRequest) error
+	// Digests returns the summaries of the last days, and what one would say now.
+	Digests(ctx context.Context) (DigestView, error)
+	// TryDigest has the AI write once about what is new now, for Digests.
+	TryDigest(ctx context.Context) error
 }
 
 // UpkeepChoice is what the person allows KYUU to ask, and how often.
@@ -41,6 +64,17 @@ type UpkeepChoice struct {
 	ExposedEvery *int  `json:"exposed_every"`
 	CompareEvery *int  `json:"compare_every"`
 	Unfixed      *bool `json:"unfixed"` // also report the worst holes that have no update yet
+}
+
+// NotifyRequest names a notification channel. Secret is what lets somebody send there: the address of a webhook or an ntfy
+// topic, the token of a Telegram bot, or the password of a mailbox.
+type NotifyRequest struct {
+	Kind       string `json:"kind"`
+	Secret     string `json:"secret"`
+	To         string `json:"to"`         // the chat, or the e-mail address
+	Server     string `json:"server"`     // of the mailbox, when KYUU cannot find it
+	Lang       string `json:"lang"`       // of the page
+	Passphrase string `json:"passphrase"` // see HomeUpkeep.Passphrase
 }
 
 // PingRequest names the address of a monitoring service, which is a secret.
@@ -78,12 +112,30 @@ type HomeUpkeep struct {
 	PingAt     string `json:"ping_at"`
 	PingFailed bool   `json:"ping_failed"`
 
+	Notify HomeNotify `json:"notify"`
+
 	Pause *HomePause `json:"pause"` // the last time that KYUU did not run
 
-	BackupAt string        `json:"backup_at"` // when the last backup was made
+	BackupAt string        `json:"backup_at"` // when the last backup that the person took was made
 	Backup   *HomeBackup   `json:"backup"`    // it is ready for the person
 	Opened   *OpenedBackup `json:"opened"`    // it waits for the person to agree
 	Restored *HomeRestored `json:"restored"`
+
+	RetentionDays int  `json:"retention_days"`
+	DiskLow       bool `json:"disk_low"`
+
+	Digest HomeDigest `json:"digest"`
+}
+
+// HomeNotify is where the messages of KYUU go. The page never gets the secret of a channel.
+type HomeNotify struct {
+	Ask    bool     `json:"ask"`    // nobody has chosen yet
+	Kind   string   `json:"kind"`   // of the channel that was set on the page, or ""
+	Others []string `json:"others"` // the kinds of the channels in kyuu.yaml, which get everything
+	core.NotifyOnly
+	Minimal bool   `json:"minimal"` // the messages name no server and no address
+	At      string `json:"at"`      // of the last message
+	Failed  bool   `json:"failed"`  // it did not arrive
 }
 
 // HomeRelease is a published version that is newer than this one.
@@ -103,9 +155,11 @@ type HomePause struct {
 
 // HomeBackup is a backup that was just made.
 type HomeBackup struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Size int64  `json:"size"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Size  int64  `json:"size"`
+	Until string `json:"until"` // then it is deleted here
+	Taken bool   `json:"taken"` // the person has it
 }
 
 // OpenedBackup is a backup that would replace the data of this KYUU.
@@ -121,21 +175,31 @@ type HomeRestored struct {
 	At   string `json:"at"`
 	Made string `json:"made"`
 	Kept string `json:"kept"` // the folder with the data from before; empty when the restore failed
+	// The working mode of before, when the backup has a stronger one, and that KYUU still asks before it blocks.
+	Mode      string `json:"mode,omitempty"`
+	AsksFirst bool   `json:"asks_first,omitempty"`
 }
 
 const maxBackupUpload = 8 << 30
 
-// handleAPIUpkeep serves GET /api/v1/upkeep/backup/<id> and POST /api/v1/upkeep/<what>.
+// handleAPIUpkeep serves GET /api/v1/upkeep/backup/<id>, GET /api/v1/upkeep/space, GET /api/v1/upkeep/digests and
+// POST /api/v1/upkeep/<what>.
 func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
 	what := strings.TrimPrefix(r.URL.Path, "/api/v1/upkeep/")
 	desk := s.cfg.Upkeep
-	allowed := desk != nil && s.chatEnabled() && onThisComputer(r)
-	if id, ok := strings.CutPrefix(what, "backup/"); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		if !allowed {
+	allowed := desk != nil && s.chatEnabled() && OnThisComputer(r)
+	id, isBackup := strings.CutPrefix(what, "backup/")
+	if (isBackup || what == "space" || what == "digests") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		switch {
+		case !allowed:
 			s.writeJSONError(w, http.StatusNotFound, "Not found")
-			return
+		case isBackup:
+			s.sendBackup(w, r, id)
+		case what == "digests":
+			s.writeDigests(w, r)
+		default:
+			s.writeSpace(w, r)
 		}
-		s.sendBackup(w, r, id)
 		return
 	}
 	if !s.allowMutation(w, r) {
@@ -177,12 +241,44 @@ func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
 				err = desk.SetPing(r.Context(), req)
 			}
 		}
+	case "notify":
+		var req NotifyRequest
+		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
+			if err = note(map[string]string{"on": choiceText(new(req.Kind != "")), "kind": core.SanitizeUntrustedText(req.Kind, 16)}); err == nil {
+				err = desk.SetNotify(r.Context(), req)
+			}
+		}
+	case "notify/kinds":
+		var req core.NotifyOnly
+		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
+			if err = note(map[string]string{"intrusions": choiceText(&req.Intrusions), "urgent": choiceText(&req.Urgent), "approvals": choiceText(&req.Approvals)}); err == nil {
+				err = desk.ChooseNotify(req)
+			}
+		}
+	case "digest":
+		var req DigestRequest
+		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
+			if err = note(map[string]string{"morning": hourText(req.Morning), "evening": hourText(req.Evening), "send": choiceText(&req.Send), "ai": choiceText(&req.AI)}); err == nil {
+				err = desk.SetDigest(r.Context(), req)
+			}
+		}
+	case "digest/try":
+		if err = note(nil); err == nil {
+			err = desk.TryDigest(r.Context())
+		}
 	case "backup":
 		var req BackupRequest
 		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
 			if err = note(nil); err == nil {
 				err = desk.Backup(r.Context(), req)
 			}
+		}
+	case "taken":
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err = decodeOptionalJSONBody(w, r, &req); err == nil {
+			desk.BackupTaken(req.ID)
 		}
 	case "open":
 		if err = note(nil); err == nil {
@@ -199,6 +295,16 @@ func (s *Server) handleAPIUpkeep(w http.ResponseWriter, r *http.Request) {
 		}
 	case "drop":
 		desk.DropOpened()
+	case "clean", "retention": // these answer more than home
+		if what == "clean" {
+			err = s.cleanUp(w, r, actor)
+		} else {
+			err = s.retain(w, r, actor)
+		}
+		if err != nil {
+			s.writeCodedError(w, http.StatusBadRequest, err)
+		}
+		return
 	default:
 		s.writeJSONError(w, http.StatusNotFound, "Not found")
 		return
@@ -217,6 +323,13 @@ func minutesText(n *int) string {
 		return "unchanged"
 	}
 	return strconv.Itoa(*n)
+}
+
+func hourText(h *int) string {
+	if h == nil {
+		return "off"
+	}
+	return strconv.Itoa(*h) + ":00"
 }
 
 func choiceText(b *bool) string {
@@ -270,5 +383,12 @@ func (s *Server) sendBackup(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
-	http.ServeContent(w, r, "", info.ModTime(), f)
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	if r.Method == http.MethodHead {
+		return
+	}
+	// The window of the Mac app asks where to put the file, and says later that it is there.
+	if n, err := io.Copy(w, f); err == nil && n == info.Size() && !r.URL.Query().Has("asks") {
+		s.cfg.Upkeep.BackupTaken(id)
+	}
 }

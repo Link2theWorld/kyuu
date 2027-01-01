@@ -96,12 +96,20 @@ func FindingSystemPrompt(allowedTemplateIDs []string) string {
 // languageNames are those of core.MessageLanguages for a model.
 var languageNames = map[string]string{"zh-CN": "Simplified Chinese", "ko": "Korean", "ja": "Japanese"}
 
+// Written names a language to write in, with the word that KYUU has for a block. Chinese has several.
+func Written(language string) string {
+	if language == languageNames["zh-CN"] {
+		return language + " (a block is 拦截)"
+	}
+	return language
+}
+
 // IntrusionSystemPrompt builds the hardened system prompt for the <=5-line Attacker Intel Brief. language is that of
 // messages, see notifiers.language.
 func IntrusionSystemPrompt(language string) string {
 	write := ""
 	if name := languageNames[core.MessageLanguage(language)]; name != "" {
-		write = "5. Write the lines in " + name + ".\n"
+		write = "5. Write the lines in " + Written(name) + ".\n"
 	}
 	return fmt.Sprintf(
 		"You are KYUU's read-only intrusion briefing assistant.\n"+

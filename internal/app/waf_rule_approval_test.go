@@ -195,7 +195,7 @@ func TestWAFRuleApproveThenRollback(t *testing.T) {
 		}
 		rec := lab.check(queued.ID, core.EnforcementActive, 1)
 		live, _ := lab.cf.snapshot()
-		if live[0]["expression"] != queued.Receipts["waf.expression"] || live[0]["action"] != queued.Receipts["waf.action"] {
+		if !endsByItself(live[0], queued) || live[0]["action"] != queued.Receipts["waf.action"] {
 			t.Fatalf("live rule %v differs from the queued one %v", live[0], queued.Receipts)
 		}
 		ttl, err := time.ParseDuration(queued.Receipts["waf.ttl"])
@@ -582,7 +582,7 @@ func TestWAFRuleApprovalUsesTheCurrentConfig(t *testing.T) {
 						t.Fatalf("approve the replacement: %v", err)
 					}
 					lab.check(next.ID, core.EnforcementActive, 1)
-					if live, _ := lab.cf.snapshot(); live[0]["expression"] != next.Receipts["waf.expression"] {
+					if live, _ := lab.cf.snapshot(); !endsByItself(live[0], next) {
 						t.Fatalf("live rule %v differs from the replacement", live[0])
 					}
 				case tc.after == core.EnforcementPending:
@@ -928,4 +928,10 @@ func TestWAFRuleApprovalInApproveOnlyMode(t *testing.T) {
 		}
 		lab.check(id, core.EnforcementActive, 1)
 	})
+}
+
+// endsByItself reports whether a live rule is the one of rec, up to its expiry.
+func endsByItself(live map[string]any, rec core.EnforcementRecord) bool {
+	expr, _ := live["expression"].(string)
+	return strings.HasPrefix(expr, "("+rec.Receipts["waf.expression"]+") and http.request.timestamp.sec lt ")
 }

@@ -2,6 +2,7 @@ package containment
 
 import (
 	"net/netip"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -69,27 +70,25 @@ func testClassifierConfig(t *testing.T, rules core.EnforcementRules) ClassifierC
 	if err != nil {
 		t.Fatalf("CompileEnforcementRules: %v", err)
 	}
-	crawler := netip.MustParsePrefix("203.0.113.128/25")
+	crawlers := []netip.Prefix{netip.MustParsePrefix("203.0.113.128/25"), netip.MustParsePrefix("2001:db8:6::100/120")}
 	return ClassifierConfig{
 		Rules:       rs,
 		Guard:       testGuard(),
 		TargetAddrs: []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::10")},
 		SSHPorts:    map[string]int{"web-1": 2222},
 		Shared: func(p netip.Prefix) (string, bool) {
-			if p.Overlaps(crawler) {
-				return "crawler GPTBot", true
-			}
-			return "", false
+			return "crawler GPTBot", slices.ContainsFunc(crawlers, p.Overlaps)
 		},
 	}
 }
 
-// The block of an IPv6 address holds for all that its client can switch to, but never for a server of yours.
+// The block of an IPv6 address holds for all that its client can switch to, but never for a server of yours or a crawler.
 func TestBlockOfAnIPv6Client(t *testing.T) {
 	e := &Enforcer{cfg: EnforcerConfig{Classifier: testClassifierConfig(t, core.EnforcementRules{})}}
 	for source, want := range map[string]string{
 		"2001:db8:5::7": "2001:db8:5::/64",
-		"2001:db8::7":   "2001:db8::7", // next to a server
+		"2001:db8::7":   "2001:db8::7",   // next to a server
+		"2001:db8:6::7": "2001:db8:6::7", // next to a crawler
 		"203.0.113.7":   "203.0.113.7",
 	} {
 		if c := e.wholeClient(blockCand("web-1", source, true, true)); c.Subject() != want || c.Key != candidateKey(ActionBlockSource, "web-1", want) {

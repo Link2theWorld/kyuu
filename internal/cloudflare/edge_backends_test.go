@@ -147,6 +147,10 @@ func TestIPListAddRemoveExpiryAndCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	other, _ := edgeBackendGate(t, srv)
+	if _, err := applyEdgeFixture(t, other, WAFActionBlock, "203.0.113.9", now); !errors.Is(err, ErrSourceListed) {
+		t.Fatalf("an address that is in the list: %v", err)
+	}
 	cfg.Enabled, cfg.IPList.Enabled = false, false // what is there ends without the switches as well
 	restarted, err := NewWAFApprovalGate(cfg, gate.vault, gate.ledger)
 	if err != nil {

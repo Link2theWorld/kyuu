@@ -605,9 +605,11 @@ func FromCloudflareCorrelations(facts []core.Fact) []AnomalyEvent {
 		}
 		sev := core.RiskHigh
 		conf := 82
-		if matchedKind == "canary" {
+		ask := core.AskOutsideDecoy // everything else that was touched is open to anybody
+		if attack, _ := f.Data["attack"].(bool); attack && matchedKind == "canary" {
 			sev = core.RiskCritical
 			conf = 92
+			ask = ""
 		}
 		signals := []string{"cloudflare_edge_correlation", "matched_" + firstNonEmpty(matchedKind, "sensor")}
 		out = append(out, AnomalyEvent{
@@ -629,6 +631,7 @@ func FromCloudflareCorrelations(facts []core.Fact) []AnomalyEvent {
 				"matched_kind":     matchedKind,
 			},
 			RawEventID: f.ID,
+			AskFirst:   ask,
 		})
 	}
 	return out

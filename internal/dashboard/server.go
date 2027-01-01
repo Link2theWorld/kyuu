@@ -46,6 +46,7 @@ type Config struct {
 	Abuse                     AbuseDesk      // nil when this process prepares no reports
 	Servers                   ServerDesk     // nil when this process cannot change its servers
 	Cloudflare                CloudflareDesk // nil when this process cannot connect Cloudflare
+	Sites                     SiteDesk       // nil when this process cannot look at sites
 	Trust                     TrustDesk      // nil when this process cannot change its trusted keys
 	Upkeep                    UpkeepDesk     // nil when this process cannot keep itself in order
 	Sample                    bool           // the servers are those of kyuu demo
@@ -55,6 +56,8 @@ type Config struct {
 	// Coverage says what the last audit read. The default is that of Store, which does not know the servers
 	// in kyuu.yaml that were never audited.
 	Coverage func(context.Context) (core.Coverage, error)
+	// LoginDecoys returns the fake logins on the servers and whether KYUU sees their use, also for a read-only page.
+	LoginDecoys func(context.Context) ([]HomeLoginDecoy, error)
 	// OnUse is called for each request of somebody who signed in, with their address. Behind a proxy it is not known.
 	OnUse func(netip.Addr)
 	// Command returns a KYUU command for the config file of this process, ready to paste into a shell.
@@ -82,6 +85,7 @@ type Server struct {
 	boardCache  *cachedBoard
 	reverseMu   sync.Mutex
 	reverse     map[string]string // the provider of an address, empty until it is known
+	guesses     guesses
 }
 
 // NewServer validates configuration (including strict accent constraints) and constructs a Dashboard Server.
@@ -147,6 +151,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isAsset := strings.HasPrefix(r.URL.Path, "/assets/")
 	applySecurityHeaders(w, isAsset)
 
+	if r.URL.Path == signInPath {
+		s.handleSignIn(w, r)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		if r.Method != http.MethodPost || !isWriteRoute(r.URL.Path) || !s.interactiveEnabled() {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -155,11 +163,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if !s.checkAuthorized(w, r) {
+	// The page to sign in needs the assets. They are the same in every KYUU.
+	ok, wait := s.checkAuthorized(w, r)
+	switch {
+	case wait > 0:
+		s.writeWait(w, wait)
+		return
+	case !ok && !isAsset:
 		s.writeUnauthorized(w, r)
 		return
 	}
-	if addr := directAddr(r); addr.IsValid() && s.cfg.OnUse != nil {
+	if addr := directAddr(r); ok && addr.IsValid() && s.cfg.OnUse != nil {
 		s.cfg.OnUse(addr)
 	}
 
@@ -167,10 +181,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func isWriteRoute(path string) bool {
-	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" || path == "/api/v1/cloudflare" || path == "/api/v1/board" || path == "/api/v1/trust" || path == "/api/v1/labels" {
+	if path == "/api/v1/audits" || path == "/api/v1/chats" || path == "/api/v1/servers" || path == "/api/v1/cloudflare" || path == "/api/v1/sites" || path == "/api/v1/board" || path == "/api/v1/trust" || path == "/api/v1/labels" {
 		return true
 	}
-	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/abuse/", "/api/v1/servers/", "/api/v1/cloudflare/", "/api/v1/upkeep/"} {
+	for _, prefix := range []string{"/api/v1/enforcement/", "/api/v1/missions/", "/api/v1/chats/", "/api/v1/settings/", "/api/v1/intrusions/", "/api/v1/alerts/", "/api/v1/abuse/", "/api/v1/servers/", "/api/v1/cloudflare/", "/api/v1/upkeep/"} {
 		if strings.HasPrefix(path, prefix) {
 			return true
 		}
@@ -189,11 +203,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/chats/", s.handleAPIChats)
 	s.mux.HandleFunc("/api/v1/settings/", s.handleAPISettings)
 	s.mux.HandleFunc("/api/v1/intrusions/", s.handleAPIIntrusionStep)
+	s.mux.HandleFunc("/api/v1/alerts/", s.handleAPIAlerts)
 	s.mux.HandleFunc("/api/v1/abuse/", s.handleAPIAbuse)
 	s.mux.HandleFunc("/api/v1/servers", s.handleAPIServers)
 	s.mux.HandleFunc("/api/v1/servers/", s.handleAPIServers)
 	s.mux.HandleFunc("/api/v1/cloudflare", s.handleAPICloudflare)
 	s.mux.HandleFunc("/api/v1/cloudflare/", s.handleAPICloudflare)
+	s.mux.HandleFunc("/api/v1/sites", s.handleAPISites)
+	s.mux.HandleFunc("/api/v1/sites/", s.handleAPISites)
 	s.mux.HandleFunc("/api/v1/trust", s.handleAPITrust)
 	s.mux.HandleFunc("/api/v1/labels", s.handleAPILabel)
 	s.mux.HandleFunc("/api/v1/pictures/", s.handleAPIPicture)
@@ -234,6 +251,9 @@ func (s *Server) handleAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(data)))
+	if path.Ext(r.URL.Path) == ".png" { // the page draws the logo again while KYUU does not answer
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+	}
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }
 

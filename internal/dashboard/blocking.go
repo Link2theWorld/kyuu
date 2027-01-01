@@ -40,6 +40,12 @@ type HomeBlocking struct {
 	HoldFor    int  `json:"hold_for"`
 	HoldChoice bool `json:"hold_choice"`
 
+	// Servers are those that KYUU has a write channel to, and Edge is whether it may block at Cloudflare.
+	Servers []string `json:"servers"`
+	Edge    bool     `json:"edge"`
+	// Unable is what KYUU would have done in the last days on a server that it can only look at.
+	Unable []EnforcementActionView `json:"unable"`
+
 	Rules   []HomeRules   `json:"rules"`
 	Owners  []HomeOwner   `json:"owners"`
 	Attacks []HomeAttack  `json:"attacks"` // the worst first
@@ -71,8 +77,96 @@ type HomeAllowed struct {
 	Until string `json:"until"`
 }
 
+// ActionServer is one of the servers that a question about an address concerns, and what became of the block there.
+type ActionServer struct {
+	ID      string `json:"id"` // or "edge"
+	Edge    bool   `json:"edge,omitempty"`
+	Host    bool   `json:"host,omitempty"` // the firewall of the server is among what blocks it
+	Status  string `json:"status"`
+	State   string `json:"state,omitempty"`
+	Failure string `json:"failure,omitempty"`
+	Ended   string `json:"ended,omitempty"`
+	Blocked string `json:"blocked,omitempty"` // the Code of what keeps KYUU from blocking there
+}
+
+// joinActions gives the actions of one question the names of the others. One that waits, one in effect and one that is over
+// each stand for those like them. views are those of recs, which come newest first.
+func joinActions(recs []core.EnforcementRecord, views []EnforcementActionView, blocked func(core.EnforcementRecord) string) {
+	questions := make(map[string][]int)
+	for i, r := range recs {
+		if r.Joint != "" && !slices.ContainsFunc(questions[r.Question()], func(k int) bool { return recs[k].TargetID == r.TargetID }) {
+			questions[r.Question()] = append(questions[r.Question()], i)
+		}
+	}
+	for _, all := range questions {
+		if len(all) < 2 {
+			continue
+		}
+		slices.SortFunc(all, func(a, b int) int { // the server with the decoy first
+			return cmp.Or(cmp.Compare(btoi(recs[a].TargetID != recs[a].Began), btoi(recs[b].TargetID != recs[b].Began)), cmp.Compare(recs[a].TargetID, recs[b].TargetID))
+		})
+		servers := make([]ActionServer, len(all))
+		var classes [3][]int
+		for k, i := range all {
+			r, v := recs[i], &views[i]
+			servers[k] = ActionServer{ID: v.TargetID, Edge: v.TargetID == "edge" || slices.Contains(r.Channels, "edge"),
+				Host: v.TargetID != "edge" && (len(r.Channels) == 0 || slices.Contains(r.Channels, "host")), Status: v.Status, State: v.State, Failure: v.Failure, Ended: v.Ended, Blocked: v.ApproveBlocked}
+			class := 2
+			switch {
+			case r.Status == core.EnforcementPending:
+				class = 0
+			case r.Open():
+				class = 1
+			case r.Error == core.NoEnforcementChannel:
+				servers[k].Blocked, servers[k].Failure = blocked(r), ""
+			}
+			classes[class] = append(classes[class], i)
+		}
+		leads := make([]string, 0, len(classes))
+		for _, class := range classes {
+			if len(class) == 0 {
+				continue
+			}
+			never := func(i int) int { return btoi(recs[i].Error == core.NoEnforcementChannel) } // what became of the others says more
+			lead := slices.MinFunc(class, func(a, b int) int {
+				return cmp.Or(cmp.Compare(never(a), never(b)), cmp.Compare(btoi(views[a].ApproveBlocked != ""), btoi(views[b].ApproveBlocked != "")),
+					cmp.Compare(btoi(views[a].Attack != ""), btoi(views[b].Attack != "")), // one that waits for a reason of its own
+					cmp.Compare(btoi(views[a].State != ""), btoi(views[b].State != "")), cmp.Compare(slices.Index(all, a), slices.Index(all, b)))
+			})
+			views[lead].Servers = servers
+			for _, i := range class {
+				if i != lead {
+					views[i].With = views[lead].ID
+				}
+			}
+			leads = append(leads, views[lead].ID)
+		}
+		for _, i := range classes[2] {
+			if len(leads) > 1 {
+				views[i].Servers, views[i].With = nil, leads[0]
+			}
+		}
+	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// questions counts what a person decides one by one.
+func questions(recs []core.EnforcementRecord) int {
+	seen := make(map[string]bool, len(recs))
+	for _, r := range recs {
+		seen[r.Question()] = true
+	}
+	return len(seen)
+}
+
 func homeAttack(a core.WaitingAttack, approved bool, actor string, blocked func(core.EnforcementRecord, string) string) HomeAttack {
-	out := HomeAttack{ID: a.ID, Host: serverID(a.Server), Deed: string(a.Deed), Requests: len(a.Requests), Sources: len(core.SubjectsOf(a.Requests))}
+	out := HomeAttack{ID: a.ID, Host: serverID(a.Server), Deed: string(a.Deed), Requests: questions(a.Requests), Sources: len(core.SubjectsOf(a.Requests))}
 	for _, rec := range a.Requests {
 		out.Unsure = out.Unsure || rec.UnsureServer()
 		if rec.Error != "" {
@@ -84,12 +178,12 @@ func homeAttack(a core.WaitingAttack, approved bool, actor string, blocked func(
 	if blocked == nil {
 		return out
 	}
-	kinds := make(map[string]bool) // what is missing depends on the server, which they share, and on the kind of action
+	kinds := make(map[string]bool) // what is missing depends on the server and on the kind of action
 	for _, rec := range a.Requests {
-		if kinds[rec.Kind] {
+		if kinds[rec.TargetID+" "+rec.Kind] {
 			continue
 		}
-		kinds[rec.Kind] = true
+		kinds[rec.TargetID+" "+rec.Kind] = true
 		if out.Blocked = blocked(rec, actor); out.Blocked == "" {
 			break
 		}
@@ -138,11 +232,14 @@ func timeOrNone(t time.Time) string {
 
 // homeBlocking reads what the running KYUU knows. The mode and the counts of actions are not part of it.
 func homeBlocking(snap DefenseRuntimeSnapshot) HomeBlocking {
-	out := HomeBlocking{Auto: snap.Auto, Wrong: snap.AutoWrong, Rules: make([]HomeRules, 0, len(snap.Checks)), Owners: []HomeOwner{}, Attacks: []HomeAttack{}, Allowed: []HomeAllowed{},
+	out := HomeBlocking{Auto: snap.Auto, Wrong: snap.AutoWrong, Servers: make([]string, 0, len(snap.Hosts)), Unable: []EnforcementActionView{}, Rules: make([]HomeRules, 0, len(snap.Checks)), Owners: []HomeOwner{}, Attacks: []HomeAttack{}, Allowed: []HomeAllowed{},
 		PFSetup: append([]string{}, snap.PFSetup...), PFUndo: append([]string{}, snap.PFUndo...)}
 	out.Hold, out.HoldChoice, out.HoldFor = snap.Hold != "", snap.HoldChoice, int(core.DefaultEnforcementHold/time.Minute)
 	if d, err := core.ParseEnforcementDuration(snap.Hold); err == nil && d > 0 {
 		out.HoldFor = int(d / time.Minute)
+	}
+	for _, id := range snap.Hosts {
+		out.Servers = append(out.Servers, serverID(id))
 	}
 	for _, ck := range snap.Checks {
 		out.Rules = append(out.Rules, HomeRules{
@@ -157,11 +254,29 @@ func homeBlocking(snap DefenseRuntimeSnapshot) HomeBlocking {
 		}
 	}
 	for _, o := range snap.Owners {
-		if !o.Removed {
+		if !o.Removed && o.How != core.OwnerServer { // the servers have a page of their own
 			out.Owners = append(out.Owners, homeOwner(o))
 		}
 	}
 	return out
+}
+
+// unableFor is how long the console shows an attacker that KYUU could not block.
+const unableFor = 7 * 24 * time.Hour
+
+// unableActions returns what KYUU would have done to attackers where nothing could carry it out, the newest first. One
+// about a server where KYUU can block by now is over, and one that KYUU would have asked about is no failure.
+func (s *Server) unableActions(ctx context.Context, able []string, now time.Time) ([]EnforcementActionView, error) {
+	recs, err := s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementDrafted}, Limit: maxListed})
+	out, seen := []EnforcementActionView{}, make(map[string]bool)
+	for _, r := range recs {
+		if r.Error != core.NoEnforcementChannel || r.Deed == "" || r.Verdict != "execute" || now.Sub(r.CreatedAt) > unableFor || seen[r.Key] || slices.Contains(able, serverID(r.TargetID)) {
+			continue
+		}
+		seen[r.Key] = true
+		out = append(out, s.buildEnforcementActionView(r, false))
+	}
+	return out, err
 }
 
 // failureCode names the reason in the error of a check or of an action. The page has copy for it.
@@ -173,6 +288,8 @@ func failureCode(text string) string {
 		return CodeOldScript
 	case strings.Contains(text, "pf does not read the rules of KYUU"):
 		return CodePF
+	case strings.Contains(text, "neither nft nor iptables"):
+		return CodeNoTool
 	case strings.Contains(text, "the journal of sshd"):
 		return "journal"
 	case strings.Contains(text, "ss shows no connections"):
@@ -181,6 +298,8 @@ func failureCode(text string) string {
 		return "flock"
 	case strings.Contains(text, "none of the sources can be blocked"):
 		return "sources"
+	case strings.Contains(text, "as many rules as its plan allows"):
+		return "edge_rules"
 	}
 	return wording.MissReason(text)
 }
@@ -201,7 +320,7 @@ func actionState(rec core.EnforcementRecord) string {
 }
 
 // listActions returns the actions that wait for a person or are open, at most maxListed of each, together with the
-// newest of all, the attacks of all that wait, and how many wait and are open. Without the first two a block disappeared
+// newest of all, the attacks of all that wait, and how many questions wait and are open. Without the first two a block disappeared
 // from the console as soon as enough others came after it.
 func (s *Server) listActions(ctx context.Context) (recs []core.EnforcementRecord, attacks []core.WaitingAttack, waiting, open int, err error) {
 	recs, err = s.cfg.Store.ListEnforcementRecords(ctx, core.EnforcementFilter{Limit: maxListed})
@@ -232,7 +351,7 @@ func (s *Server) listActions(ctx context.Context) (recs []core.EnforcementRecord
 	slices.SortStableFunc(recs, func(a, b core.EnforcementRecord) int {
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(b.ID, a.ID))
 	})
-	return recs, core.WaitingAttacks(pending), len(pending), len(inEffect), nil
+	return recs, core.WaitingAttacks(pending), questions(pending), questions(inEffect), nil
 }
 
 // answerAttack handles POST /api/v1/enforcement/atk_…/approve and /deny. The answer holds when it returns; the servers get

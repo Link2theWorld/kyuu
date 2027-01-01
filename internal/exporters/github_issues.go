@@ -453,11 +453,7 @@ func (c *GitHubIssuesClient) doGitHubJSON(ctx context.Context, token, method, ta
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "kyuu/0.1")
 
-	client := c.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: defaultExportTimeout}
-	}
-	resp, err := client.Do(req)
+	resp, err := core.SameServer(c.HTTPClient, defaultExportTimeout).Do(req)
 	if err != nil {
 		var uerr *url.Error
 		if errors.As(err, &uerr) && uerr.Err != nil {

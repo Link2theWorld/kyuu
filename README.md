@@ -29,7 +29,14 @@
 
 KYUU inspects Linux and Windows servers, VPS instances, Docker hosts, Coolify/Dokploy/Portainer stacks, 1Panel and BT Panel servers, self-hosted AI services, Kubernetes clusters, cloud accounts, identity providers, and Active Directory over **read-only SSH and read-only APIs**. It ranks the N-day vulnerabilities that are actually reachable, finds orphan SSH keys and offboarded users, scores pragmatic Zero Trust across 6 concrete laws, drafts outbound egress allowlists, plants two-tier canary traps, traps automated scanners in an isolated AI tarpit, and seals Ed25519-signed DFIR evidence bundles. With a separate write identity, it blocks exposed AI service ports, out-of-band egress, and addresses that use internal decoys, and disables backdoored Open WebUI tools and LiteLLM keys; every action can be rolled back.
 
-No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go binary + embedded SQLite (`~35 MB` RAM at rest).
+No Elasticsearch. No Kafka. No Neo4j. No host agent required. One static Go binary + embedded SQLite (`~50 MB` RAM at rest).
+
+| | Supported systems |
+|---|---|
+| Computer that runs KYUU | macOS 13 or later, Linux. Windows 10 (2004 or later) and 11 [through WSL](#on-windows) |
+| Servers that KYUU checks | Ubuntu, Debian, Rocky Linux, RHEL, Alpine and other Linux; Windows Server 2019 or later, Windows 10 and 11 ([connected in a terminal](#3b-onboard-windows-hosts-v05), no domain controllers) |
+
+[What leaves your computer](docs/PRIVACY.md) · [Always on, upgrade, backup](docs/UPKEEP.md) · [Uninstall](docs/UNINSTALL.md)
 
 <div align="center">
 
@@ -53,7 +60,7 @@ No Go toolchain required. Release binaries include CycloneDX 1.5 SBOMs, `SHA256S
 
 ```sh
 # Linux (amd64) — swap linux_amd64 for linux_arm64, darwin_arm64, or darwin_amd64
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.14.0/kyuu_v0.14.0_linux_amd64" -o kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0/kyuu_v0.15.0_linux_amd64" -o kyuu
 chmod +x kyuu
 
 # Run the offline 3-host golden lab with a simulated canary intrusion (no servers or Docker needed)
@@ -68,16 +75,16 @@ New to security? Run `./kyuu serve --dashboard` and open <http://127.0.0.1:8787/
 `SHA256SUMS` is signed by KYUU's release workflow. Check the signature, then check the binary against it:
 
 ```sh
-base="https://github.com/Link2theWorld/kyuu/releases/download/v0.14.0"
+base="https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0"
 curl -fL -O "$base/SHA256SUMS" -O "$base/SHA256SUMS.sigstore.json"
 
 cosign verify-blob SHA256SUMS \
   --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.14.0" \
+  --certificate-identity "https://github.com/Link2theWorld/kyuu/.github/workflows/release.yml@refs/tags/v0.15.0" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
 # Use the same platform name as the download; on macOS use `shasum -a 256 -c -`
-grep ' kyuu_v0.14.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
+grep ' kyuu_v0.15.0_linux_amd64$' SHA256SUMS | awk '{print $1"  kyuu"}' | sha256sum -c -
 ```
 
 Both commands must print `Verified OK` and `kyuu: OK`.
@@ -112,7 +119,7 @@ CGO_ENABLED=0 go build -trimpath -o ./bin/kyuu ./cmd/kyuu
 CGO_ENABLED=0 go install github.com/Link2theWorld/kyuu/cmd/kyuu@latest
 
 # Or build the non-root distroless container image
-docker build -t kyuu:v0.14.0 .
+docker build -t kyuu:v0.15.0 .
 
 # Or launch the intentionally misconfigured Docker Compose target lab inside an isolated VM
 ./kyuu demo --docker
@@ -221,7 +228,7 @@ KYUU is designed for operators who want broad defensive coverage from a single b
 
 | Capability | **KYUU** | Wazuh / ELK SIEM | Trivy / Vuls | Lynis | CrowdSec | OpenCanary / Canarytokens |
 |---|---|---|---|---|---|---|
-| **Deployment footprint** | Single Go binary + SQLite (`~35 MB` RAM at rest) | Multi-node indexer + manager + host agents | CLI / CI scanner | Host shell script | Host agent + LAPI | Dedicated honeypot / server |
+| **Deployment footprint** | Single Go binary + SQLite (`~50 MB` RAM at rest) | Multi-node indexer + manager + host agents | CLI / CI scanner | Host shell script | Host agent + LAPI | Dedicated honeypot / server |
 | **Agentless read-only SSH audit** | Yes (forced-command & ephemeral `sh -s`) | Requires host agent | Vuls: Yes · Trivy: Repo/image | Local execution | Requires host agent | No |
 | **Reachable N-day ranking (KEV + EPSS)** | Yes (socket + firewall + proxy + cloud SG) | CVE inventory | Yes (image/OS/repo) | Partial | No | No |
 | **Orphan SSH keys & IdP offboarding cross-audit** | Yes (Host + GitHub/GitLab + Workspace/Entra/Okta) | Custom rules | No | Local checks | No | No |
@@ -285,7 +292,7 @@ flowchart LR
 
 ### Six design red lines
 
-1. **Zero heavy dependencies (SQLite-only):** Pure-Go embedded SQLite (`modernc.org/sqlite`) in WAL mode. The daemon takes about 35 MB of RAM at rest, 85 MB while it reads 200 log lines a second, and up to 190 MB in a flood of 5,000 a second; scan peak stays under 512 MB.
+1. **Zero heavy dependencies (SQLite-only):** Pure-Go embedded SQLite (`modernc.org/sqlite`) in WAL mode. The daemon takes about 50 MB of RAM at rest and 80 MB with a dozen servers, 85 MB while it reads 200 log lines a second, and up to 190 MB in a flood of 5,000 a second; scan peak stays under 512 MB.
 2. **Deterministic-first, optional LLM (`--no-llm` parity):** Vulnerability matching, reachability grading, Zero Trust scoring, DFIR detection, and Top-5 ranking are 100% deterministic. `--no-llm` emits identical findings, fingerprints, remediation commands, and push order.
 3. **Read-only collection, separate write identity:** Collection uses only restricted read-only credentials. Writes go only through the `kyuu-enforce` identity the operator installs on each target, the opt-in Cloudflare WAF token, the admin keys in `enforcement.ai_apps`, and opt-in `--auto-contain` on the host KYUU runs on. Every write has a rollback, firewall rules expire, and each action is appended to the SHA-256 hash-chain Audit Ledger (`.kyuu/audit_ledger.jsonl`) before it runs. Remediation commands, egress allowlists, account lockdowns, and canary deployment bundles remain human-reviewed command blocks, diffs, or scripts.
 4. **Raw data stays local:** Raw files, configs and logs stay out of audits, reports, `kyuu ask` and MCP. An agent in the chat reads single processes, log lines and files, and [source code](docs/FAQ.md#can-the-agents-change-my-servers) after you name a folder; what it reads goes to the AI you chose, with the secrets that KYUU recognises masked. Outbound data passes through two-layer semantic redaction (`IP_PUB_01`, `HOST_01`, `USER_01`, `PATH_01`) with Vault-encrypted local restore.
@@ -447,7 +454,7 @@ Out-of-band blocking matches DNS queries on port 53, the TLS server name on port
 
 The approved Managed Challenge (`kyuu approve`, v0.2) is off by default. It requires a separate minimal-privilege WAF token (distinct from the read-only token), an approver allowlist, and a valid public source IP. The default action is `managed_challenge` with a 7-day expiry. Request, approval, and execution entries are appended to the Audit Ledger before the Cloudflare API is called, and `kyuu serve` revokes expired rules. Direct blocking applies `block` rules through the same gate under the approver `kyuu:enforcement`.
 
-**IP List blocking (optional).** In Cloudflare, create a dedicated, empty custom IP List (e.g. `kyuu_blocked`) and one enabled zone WAF custom rule with action **Block** and expression `ip.src in $kyuu_blocked`. Do not share that list with other zones, rules, or automation. Set `cloudflare.waf.ip_list.enabled: true`, `account_id`, `list_id`, `list_name`, and `token_vault_ref` under `cloudflare.waf.ip_list`. The separate list token needs **Account Filter Lists Edit** and **Zone WAF Read** to verify the backing rule; the existing WAF token retains **Zone WAF Edit** for per-IP challenges. With list mode enabled, approved `block` actions add items; `managed_challenge` retains the per-rule path. Leave list mode off to keep using per-IP WAF rules for both actions. Cloudflare's [plan quotas](https://developers.cloudflare.com/waf/tools/lists/#availability) limit lists and items across the account, and its [Lists API](https://developers.cloudflare.com/waf/tools/lists/lists-api/#rate-limiting-for-lists-api-requests) allows only one in-flight list write per account. KYUU reports errors without falling back to a per-IP block. When the answer to a block is lost, `kyuu serve` looks for the item for 10 minutes and removes it.
+**IP List blocking (optional).** In Cloudflare, create a dedicated, empty custom IP List (e.g. `kyuu_blocked`) and one enabled zone WAF custom rule with action **Block** and expression `ip.src in $kyuu_blocked`. Do not share that list with other zones, rules, or automation. Set `cloudflare.waf.ip_list.enabled: true`, `account_id`, `list_id`, `list_name`, and `token_vault_ref` under `cloudflare.waf.ip_list`. The separate list token needs **Account Filter Lists Edit** and **Zone WAF Read** to verify the backing rule; the existing WAF token retains **Zone WAF Edit** for per-IP challenges. With list mode enabled, approved `block` actions add items; `managed_challenge` retains the per-rule path. Leave list mode off to keep using per-IP WAF rules for both actions. Cloudflare's [plan quotas](https://developers.cloudflare.com/waf/tools/lists/#availability) limit lists and items across the account, and its [Lists API](https://developers.cloudflare.com/waf/tools/lists/lists-api/#rate-limiting-for-lists-api-requests) allows only one in-flight list write per account. A per-IP WAF rule carries its end time and stops by itself; a list item has none, so `kyuu serve` has to run to lift it. KYUU reports errors without falling back to a per-IP block. When the answer to a block is lost, `kyuu serve` looks for the item for 10 minutes and removes it.
 
 **Behaviour rules (optional).** `cloudflare.waf.behavior_rules` proposes rules that match what a request does instead of its address. Off by default; `match_on` is required. `path_and_client` can challenge real visitors who share the pattern, `ja4` needs a Cloudflare Enterprise plan with Bot Management, and `asn` affects every visitor from that network who sends the same path or client. Details in [docs/AGENTIC_DEFENSE.md](docs/AGENTIC_DEFENSE.md#options-with-a-cost-off-by-default).
 
@@ -534,12 +541,12 @@ Run `kyuu ask` with `--json` to check `llm_used`. A true value means KYUU used t
 <details>
 <summary><strong>10-minute production onboarding (read-only SSH host, Windows host, vault, traps, continuous serve)</strong></summary>
 
-KYUU runs on your Mac or Linux computer and connects to the server over SSH. Replace `203.0.113.10` with the address of the server. If you do not log in there as `root`, replace `root` with an account that has `sudo`.
+KYUU runs on your Mac or Linux computer and connects to the server over SSH. On Windows, [start with WSL](#on-windows). Replace `203.0.113.10` with the address of the server. If you do not log in there as `root`, replace `root` with an account that has `sudo`.
 
 ### 1. Download KYUU
 
 ```sh
-curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.14.0/kyuu_v0.14.0_linux_amd64" -o kyuu && chmod +x kyuu
+curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0/kyuu_v0.15.0_linux_amd64" -o kyuu && chmod +x kyuu
 ```
 
 Saves KYUU in the current directory, where the other commands run too. Replace `linux_amd64` with `darwin_arm64` on a Mac with Apple silicon, `darwin_amd64` on an Intel Mac, or `linux_arm64` on ARM Linux.
@@ -554,11 +561,23 @@ Connect a server on the page, or in the terminal with steps 2 to 6.
 
 Open <http://127.0.0.1:8787> in a browser on this computer and choose "Add a server". Enter the address of the server and your login, and set a passphrase for the vault. Keep it: KYUU needs it at the next start.
 
-The page shows one command to run in a terminal on this computer. It logs in with your account and adds the read-only account `kyuu-ro`. At the first login the terminal shows the fingerprint of the server; compare it and type `yes`. Passwords are typed in the terminal only. The first audit then starts by itself.
+The page shows one command to run in a terminal on this computer. It logs in with your account and adds the read-only account `kyuu-ro`. At the first login the terminal shows the fingerprint of the server; compare it and type `yes`. Passwords are typed in the terminal only. The first audit then starts by itself. When the command fails, the page says why and what to do.
 
 ### Connect Cloudflare on the page
 
 On the Assets page, choose "Add" → "Cloudflare". Step 1 opens Cloudflare's token form with the read permissions filled in; KYUU checks the token and lists your active sites. For most tokens Cloudflare does not tell whether they can also write, so take the form as it is filled in. Step 2 (optional) takes a separate blocking token (`Firewall Services: Edit` and `Zone → Zone WAF → Edit`) for one site. Tokens stay in the encrypted vault and never enter `kyuu.yaml` or the audit ledger. Each site appears next to your servers with the attacks that Cloudflare stopped in 24 hours and 7 days. In the chat, ask who attacks the site, or have an address blocked at Cloudflare; blocking works for one site. Once blocking is connected, "Try a block" in the same window blocks an address that nobody uses (`192.0.2.1`), checks that the rule is there, and removes it.
+
+### Place decoys on the page
+
+Open "Intrusions", choose "Place decoys", pick the servers, and type their passwords in the terminal. KYUU puts one file on each server, with a fake login for another one. It adds no account. When somebody tries that login, KYUU alerts you. No public address is needed.
+
+- KYUU reads the login logs every 2 minutes. While the computer sleeps it sees nothing. Afterwards it reads what it missed, up to 14 days.
+- Works on Linux with the systemd journal. The log level of SSH must be INFO or more detailed.
+- Each file holds the address of another server of yours. Leave out servers that must not know of each other.
+- A login by you or by an AI of yours raises the alert too.
+- It finds only people who try the login, and does not replace updates.
+- A file that somebody changed stays on the server when its decoy goes. The page and the terminal name it.
+- Remove the decoys before you go back to an older version.
 
 ### 2. Initialize configuration and encrypted vault
 
@@ -566,7 +585,7 @@ On the Assets page, choose "Add" → "Cloudflare". Step 1 opens Cloudflare's tok
 ./kyuu init
 ```
 
-Enter the address of the server after `Target SSH host` (`203.0.113.10:2222` when SSH uses another port), press Enter at the other questions, and choose a passphrase at `New vault passphrase`, which does not show what you type. KYUU asks for it again at each start unless `KYUU_PASSPHRASE` is set. To add a server later, run `kyuu init` again; the other settings stay.
+Enter the address of the server after `Target SSH host` (`203.0.113.10:2222` when SSH uses another port), press Enter at the other questions, and choose a passphrase for the vault, which the terminal does not show. KYUU asks for it again at each start unless `KYUU_PASSPHRASE` is set. To add a server later, run `kyuu init` again; the other settings stay.
 
 KYUU creates an SSH key pair: the private key goes into the encrypted vault, the public key into `.kyuu/kyuu_ro.pub`. To use a key of your own, enter its path at the key question. At the end, `kyuu init` prints the commands of steps 3 to 5 with your address, port, and public key filled in.
 
@@ -706,16 +725,61 @@ If KYUU runs on another machine, run this on your computer first, with the accou
 ssh -L 8787:127.0.0.1:8787 root@203.0.113.20
 ```
 
+Without a token, the console opens only on the computer of KYUU, at `127.0.0.1` or `localhost`, and through such a tunnel. The account of the tunnel has to be one that can log in to the system, not one with `nologin` as its shell. Before you put anything in front of it that passes on requests, such as nginx, Caddy, frp or a forwarded port, set a token of 16 characters or more. Otherwise strangers can get in.
+
+Set a token as well when other people have accounts on this computer. Without one, any of those accounts can open the same address and see your servers and their problems, and with `--dashboard-interactive` change settings.
+
+```sh
+./kyuu vault set console_token
+```
+
+```yaml
+dashboard:
+    auth_token_vault_ref: console_token
+```
+
+After the next start, every browser signs in with the token, and signs in again when KYUU was restarted. The reverse proxy has to serve HTTPS and pass on the host name and the address of the visitor. Without the address, the wrong guesses of strangers make you wait too:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+}
+```
+
 ### 7. Keep KYUU itself in order
 
-**Settings** in the interactive console looks for new versions, compares the software of your servers with known flaws every day, and makes and restores encrypted backups. Each daily request waits for your choice, and the page says what it sends. The same backup from a terminal:
+**Settings** in the interactive console looks for new versions, compares the software of your servers with known flaws every day, and makes and restores encrypted backups. Each daily request waits for your choice, and the page says what it sends. It can also write a daily summary, and it shows how much of the disk KYUU takes. The same backup from a terminal:
 
 ```sh
 ./kyuu backup create kyuu.backup
 ./kyuu backup restore kyuu.backup   # on another computer, or after a loss; stop kyuu serve first
 ```
 
-See [Keeping KYUU in order](docs/UPKEEP.md).
+[Keeping KYUU in order](docs/UPKEEP.md) also says how KYUU starts by itself and how to upgrade it. To take it off again, see [Remove KYUU](docs/UNINSTALL.md).
+
+### On Windows
+
+KYUU has no Windows version. It runs in WSL, the Linux that comes with Windows.
+
+1. Open PowerShell as administrator and run the command below. Restart when it asks, then open Ubuntu from the Start menu and choose an account and a password:
+
+   ```powershell
+   wsl --install
+   ```
+
+2. Run all other commands in the window of Ubuntu, with [the steps for Linux](#1-download-kyuu).
+3. Open <http://localhost:8787> in the browser of Windows. KYUU stops when the window of Ubuntu is closed.
+
+If the key file for your servers is in Windows, copy it first. Replace `you` with your Windows user name:
+
+```sh
+mkdir -p ~/.ssh && cp /mnt/c/Users/you/.ssh/id_ed25519 ~/.ssh/ && chmod 600 ~/.ssh/id_ed25519
+```
 
 ### 8. Deploy traps and ChatOps
 
@@ -729,6 +793,8 @@ See [Keeping KYUU in order](docs/UPKEEP.md).
 ```
 
 `--callback-url` is the public address of the Worker that the printed command deploys. Without it, the decoys call `kyuu serve` itself at `serve.canary_callback_url`; with neither, no decoys are planned. The address is written into the decoys, so choose a name that does not say what it is.
+
+With a public `serve.canary_callback_url`, with `signing_secret_vault_ref` or a public key for the buttons of Slack or Discord, or with `auto_defense.webhook_enabled`, that port is open to strangers. Without a token, the console leaves it and takes the next free one, `127.0.0.1:8788` for example. The start prints it. `dashboard.listen_addr` sets a fixed one. Change the port of an `ssh -L` tunnel to match.
 
 When the decoys span several hosts, each host gets its own `./trap-bundles/latest/<target-id>/` with its `deploy.sh`, `rollback.sh`, `diff.patch`, and `files/`; `manifest.json` stays at the top level.
 
@@ -846,7 +912,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | `dashboard` | v0.2 | `listen_addr`, `auth_token_vault_ref`, `locale` (`en` / `zh` / `ko` / `ja`; default: browser language), `theme` (`light` [default] / `dark`), `accent`, `accent_style`, `interactive` (default `false`) |
 | `mcp` | v0.3 | `listen_addr`, `bearer_token_vault_ref` |
 | `tarpit` | v0.3 | `listen_addr`, `db_path`, `daily_token_budget`, `per_ip_rpm`, `retention_days`, `fake_console` (`enabled` [default `false`], `accept` [`decoy_credentials` / `weak_passwords`; required], `decoy_credentials_file`) (the isolated container normally uses CLI flags and `KYUU_TARPIT_*` environment variables without `kyuu.yaml`) |
-| `upkeep` | v0.13 | `check_releases`, `compare_advisories` (both off until somebody chooses), `compare_exposed_every` and `compare_every` (how often, daily when missing), `report_unfixed` (also the worst flaws that have no update yet, default `false`), `ping_url_vault_ref` (address of a monitoring service that KYUU calls every 5 minutes) |
+| `upkeep` | v0.13 | `check_releases`, `compare_advisories` (both off until somebody chooses), `compare_exposed_every` and `compare_every` (how often, daily when missing), `report_unfixed` (also the worst flaws that have no update yet, default `false`), `digest` (a daily summary, off when missing: `morning` [`5` to `11`], `evening` [`17` to `23`], `send` [to the channels, default `false`], `ai` [default `false`], `language`), `ping_url_vault_ref` (address of a monitoring service that KYUU calls every 5 minutes) |
 | `offline_facts` | v0.2 | `paths[]` (pre-collected JSON fact snapshots for air-gapped environments or fixtures) |
 | `traps` | v0.5 | `value_kinds` (default `http`; `postgres` and `smtp` are added when a listener host is set), `proxy_routes`, `per_source_values` (default `false`), `decoy_depth` (default `false`, needs `per_source_values`), `protocol_listener` (`public_host`, `postgres_addr`, `smtp_addr`, `postgres_port`, `smtp_port`, `max_conns`, `daily_bytes`), `inference_decoy` (`enabled` [default `false`], `modes` [`openai` / `ollama`; required], `capture` [`metadata` / `full`; required], `listen_addr`, `public_base_url`, `trusted_proxies`, `retention_days` [default `14`], `max_request_bytes`, `daily_bytes`, `max_conns`, `responder` [`builtin` / `llm`], `llm_daily_tokens`, `openai_models`, `ollama_models`) |
 | `ad` | v0.5 | `domains[]` (`id`, `ldap_url`, `start_tls`, `allow_plaintext`, `base_dn`, `bind_dn`, `password_vault_ref`, `ca_cert_path`, `timeout` [default `30s`], `page_size` [default `500`]); `ldap://` needs `start_tls: true` or `allow_plaintext: true` |
@@ -863,7 +929,7 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 - **Notifications & Ticketing:** ntfy, Telegram, Email (SMTP / Resend), Discord, Slack (Webhook + Socket Mode), Generic HMAC Webhook, Microsoft Teams Workflows (Adaptive Cards v1.4), PagerDuty (intrusion-only paging), Linear (auto-sync & auto-close), GitHub Issues, GitLab Issues, Jira Cloud, CrowdSec signal sharing.
 - **Optional LLM Providers (`--no-llm` full parity):** Signed-in Claude Code, Codex or Antigravity CLI, Anthropic Claude, OpenAI, Google Gemini API, DeepSeek, local Ollama, or any OpenAI-compatible/vLLM endpoint (`provider: auto` detects the provider from key format).
 - **External View Modes (opt-in, default `none`):** Local socket/firewall inference by default; opt-in `shodan_internetdb`, self-hosted `external_probe`, or `both`. The same rule applies to other active or third-party checks: `ZT-04` east-west probes, RDAP domain lookups, and version requests to self-hosted AI services (`kyuu defend --enable-version-probe`) stay off until enabled.
-- **Data Retention & Privacy:** 90-day automatic default retention (`storage.retention_days: 90`) for `trap_events`, `redaction_maps`, stale `facts`, and tarpit telemetry to support GDPR and local privacy compliance.
+- **Data Retention & Privacy:** `trap_events`, `redaction_maps`, stale `facts`, daily summaries, and tarpit telemetry are deleted after 90 days by default to support GDPR and local privacy compliance. Change it under **Settings → KYUU itself** (`storage.retention_days`), and for the tarpit with `tarpit.retention_days`.
 
 </details>
 
@@ -881,7 +947,9 @@ All v0.2, v0.3, and v0.5 sections are optional (`omitempty`) and preserve full b
 | [Fixes Tried on Real Systems](docs/FIXES.md) & [Fix Lab](docs/FIXLAB.md) | What became of each fix on Ubuntu, Debian, and Rocky Linux: audit, fix, audit again, restart, undo. One command runs it again |
 | [Checks of Source Code](docs/CODE_CHECKS.md) | Gitleaks, Semgrep, and Trivy in containers without a network: versions, limits, what stays unchecked |
 | [Abuse Reports](docs/ABUSE_REPORTS.md) | `kyuu abuse`: who is reported, what the letters say, and how they leave |
-| [Keeping KYUU in order](docs/UPKEEP.md) | New versions, known flaws, backups, and what tells you when KYUU stops |
+| [Keeping KYUU in order](docs/UPKEEP.md) | New versions, known flaws, backups, upgrades, starting by itself, and what tells you when KYUU stops |
+| [What leaves your computer](docs/PRIVACY.md) & [Remove KYUU](docs/UNINSTALL.md) | What is sent, when, and to whom; taking KYUU off servers and computer |
+| [How a website is found](docs/SITES.md) | What keeps a website out of search results and AI answers, and how Claude Code or Codex changes its source code |
 | [Operator Troubleshooting](docs/TROUBLESHOOTING.md) & [FAQ](docs/FAQ.md) | `kyuu-enforce` rollback, SSH `known_hosts`, Docker proxy, Windows partial collection, MCP vault unlock, and bilingual Q&A |
 | [Demo Lab Guide](demo/README.md) | Offline 3-host golden set, 15-person SaaS team fixture, and isolated Docker Compose lab |
 | [Tarpit Deployment Guide](deploy/tarpit/README.md) | Isolated DMZ container, host firewall rules, daily LLM token caps, and retention |

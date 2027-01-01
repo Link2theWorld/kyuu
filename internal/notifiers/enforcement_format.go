@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/wording"
@@ -18,13 +17,15 @@ func enforcementRisk(n *core.EnforcementNotice) core.RiskLevel {
 	return n.Severity
 }
 
-// noticeMark tells the texts of a title apart: to be decided, done, and undone.
+// noticeMark tells the texts of a title apart: to be decided, done, undone, and not possible.
 func noticeMark(event string) string {
 	switch event {
 	case core.NoticeUndone:
 		return "-"
 	case core.NoticeExecuted:
 		return "+"
+	case core.NoticeUnable:
+		return "!"
 	}
 	return "?"
 }
@@ -32,9 +33,13 @@ func noticeMark(event string) string {
 var portNumber = regexp.MustCompile(`[:/](\d+)`)
 
 func enforcementTitle(l wording.Lang, n *core.EnforcementNotice) string {
-	v := wording.Vars{"kind": n.Kind, "host": n.TargetID, "where": ""}
-	if n.TargetID != "" {
-		v["where"] = " on " + n.TargetID
+	on := n.Place()
+	if len(n.Servers) > 1 {
+		on = l.List(n.Servers)
+	}
+	v := wording.Vars{"kind": n.Kind, "host": on, "where": ""}
+	if on != "" {
+		v["where"] = " on " + on
 	} else {
 		v["host"] = "Cloudflare" // where there is no server to name
 	}
@@ -86,6 +91,9 @@ func firstOf(l wording.Lang, n *core.EnforcementNotice) string {
 func enforcementStory(l wording.Lang, n *core.EnforcementNotice) []string {
 	if n.Event == core.NoticeUndone {
 		return []string{l.Say("why", wording.Vars{"reason": undoneWhy(l, n)})}
+	}
+	if n.Event == core.NoticeUnable {
+		return []string{l.Say("onlyLooks", nil), l.Say("turnOn", nil)}
 	}
 	if l != wording.English {
 		what := l.Blocking("d:"+string(n.Deed), nil)
@@ -179,12 +187,10 @@ func ownerSign(l wording.Lang, o *core.Owner, whose bool) string {
 		of = l.Blocking("y:"+string(reason), nil)
 	}
 	if o.How == core.OwnerByKey || o.How == core.OwnerByConsole || o.How == core.SeenVisitors { // as in blocking.js
-		seen = l.Blocking("lastSeen", wording.Vars{"time": noticeTime(o.LastSeen)})
+		seen = l.Blocking("lastSeen", wording.Vars{"time": core.ClockTime(o.LastSeen)})
 	}
 	return wording.Join(of, l.Blocking("h:"+o.How, wording.Vars{"server": o.Server}), o.Account, seen)
 }
-
-func noticeTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }
 
 func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, minimal bool, labelFn RiskLabelFunc) {
 	if minimal || n == nil {
@@ -206,6 +212,9 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 	if n.Count > 1 && (n.Kind == "block_source" || n.Kind == "block_sources") {
 		field("addresses", firstOf(l, n))
 	}
+	if len(n.Unable) > 0 {
+		field("notOn", l.List(n.Unable))
+	}
 	if why := core.AskReason(n.Reason).String(); why != "" && n.Event == core.NoticePending {
 		joint := ": "
 		if l != wording.English {
@@ -224,7 +233,7 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 	}
 	until := "until"
 	switch id := n.AnswerID(); {
-	case n.Event == core.NoticeUndone:
+	case n.Event == core.NoticeUndone, n.Event == core.NoticeUnable:
 		until = ""
 		command("list", "kyuu enforce list")
 	case n.Event == core.NoticeExecuted:
@@ -242,6 +251,9 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 		command("list", "kyuu enforce list --pending")
 	default:
 		until = "waitsUntil"
+		if n.OnPage {
+			out.SummaryLines = append(out.SummaryLines, l.Say("onPage", nil))
+		}
 		command("approve", "kyuu enforce approve "+id)
 		command("deny", "kyuu enforce deny "+id)
 		if n.Attack != "" && n.Attack != id {
@@ -251,10 +263,10 @@ func formatEnforcement(out *RenderedNotification, n *core.EnforcementNotice, min
 		}
 	}
 	if n.Event == core.NoticePending && n.HeldUntil != nil {
-		field("heldUntil", noticeTime(*n.HeldUntil))
+		field("heldUntil", core.ClockTime(*n.HeldUntil))
 	}
 	if until != "" && n.ExpiresAt != nil && !n.ExpiresAt.IsZero() {
-		field(until, noticeTime(*n.ExpiresAt))
+		field(until, core.ClockTime(*n.ExpiresAt))
 	}
 	out.ActionsLine = strings.Join(out.ShowCommands, " · ")
 
@@ -298,6 +310,8 @@ func formatMinimalEnforcement(out *RenderedNotification, n *core.EnforcementNoti
 	switch n.Event {
 	case core.NoticeUndone:
 		title, cmd = "undone", "kyuu enforce list"
+	case core.NoticeUnable:
+		title, cmd = "unable", "kyuu enforce list"
 	case core.NoticeExecuted:
 		title, cmd = "applied", "kyuu enforce list --active"
 	default:

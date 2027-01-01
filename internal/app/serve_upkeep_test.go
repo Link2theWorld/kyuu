@@ -17,6 +17,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/upkeep"
 )
 
 func (s *servedConsole) upkeep(what, contentType string, body io.Reader) (int, dashboard.HomeUpkeep, string) {
@@ -95,7 +96,7 @@ func TestConsoleBacksUpAndRestores(t *testing.T) {
 		t.Fatalf("backup with a short password = %d %s", code, why)
 	}
 	code, up, _ := s.upkeep("backup", "application/json", jsonBody(t, map[string]string{"password": backupTestPassword}))
-	if code != http.StatusOK || up.Backup == nil {
+	if code != http.StatusOK || up.Backup == nil || up.BackupAt != "" {
 		t.Fatalf("backup = %d, %+v", code, up)
 	}
 	resp, err := http.Get(s.url + "/api/v1/upkeep/backup/" + up.Backup.ID)
@@ -107,6 +108,7 @@ func TestConsoleBacksUpAndRestores(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK || int64(len(file)) != up.Backup.Size {
 		t.Fatalf("GET the backup = %d, %d bytes, %v", resp.StatusCode, len(file), err)
 	}
+	s.wait("a backup that counts, once somebody took it", func() bool { return s.upkeepNow().BackupAt != "" })
 
 	setSecret("from after")
 	kind, body := backupForm(t, "another password", file)
@@ -124,8 +126,12 @@ func TestConsoleBacksUpAndRestores(t *testing.T) {
 		t.Fatalf("restore = %d %s", code, why)
 	}
 	s.openedAgain(2)
-	if up := s.upkeepNow(); up == nil || up.Restored == nil || up.Restored.Kept == "" {
-		t.Fatalf("after the restore: %+v\n%s", up, s.out)
+	now := s.upkeepNow() // the page answers a moment before KYUU has read its notes
+	for end := time.Now().Add(10 * time.Second); (now == nil || now.Restored == nil) && time.Now().Before(end); now = s.upkeepNow() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if now == nil || now.Restored == nil || now.Restored.Kept == "" {
+		t.Fatalf("after the restore: %+v\n%s", now, s.out)
 	}
 	vault, err := security.OpenVault(cfg.Storage.VaultPath, g.Passphrase)
 	if err != nil {
@@ -215,5 +221,65 @@ func TestComparePaces(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// A computer that wakes for seconds in its sleep, or that has no network yet, starts no audit: it would report every server
+// as lost.
+func TestAuditAfterSleepWaits(t *testing.T) {
+	start := time.Date(2026, 12, 30, 3, 0, 0, 0, time.UTC)
+	slept := func(at time.Time) *upkeep.Pause {
+		return &upkeep.Pause{From: at.Add(-time.Hour), To: at, Why: upkeep.Slept}
+	}
+	online := false
+	var w wakeUps
+	beat := func(at time.Time, p *upkeep.Pause) bool { return w.settled(at, p, func() bool { return online }) }
+	at := start
+	for range 4 { // it falls asleep again before the next beat
+		if beat(at, slept(at)) {
+			t.Fatal("an audit began as the computer woke")
+		}
+		at = at.Add(time.Hour)
+	}
+	beat(at, slept(at))
+	if beat(at.Add(time.Minute), nil) {
+		t.Error("an audit began without a network")
+	}
+	online = true
+	if !beat(at.Add(2*time.Minute), nil) {
+		t.Error("no audit after the network came back")
+	}
+	if beat(at.Add(3*time.Minute), nil) {
+		t.Error("a second audit for the same sleep")
+	}
+	online = false
+	at = at.Add(time.Hour)
+	beat(at, slept(at))
+	for m := range 4 {
+		beat(at.Add(time.Duration(m)*time.Minute), nil)
+	}
+	if beat(at.Add(4*time.Minute), nil) || !beat(at.Add(5*time.Minute), nil) {
+		t.Error("servers that do not answer for five minutes are not looked at")
+	}
+
+	// The audit that is due at an interval waits too, and follows. A short sleep without one due is followed by none.
+	online = true
+	at = at.Add(6 * time.Minute)
+	if beat(at, nil); !w.mayAudit(at.Add(30 * time.Second)) {
+		t.Error("no audit while the computer is in use")
+	}
+	at = at.Add(4 * time.Minute) // too short for a pause
+	if w.mayAudit(at) || beat(at.Add(20*time.Second), nil) || w.mayAudit(at.Add(30*time.Second)) || !beat(at.Add(80*time.Second), nil) {
+		t.Error("an audit that was due as the computer woke did not wait, or was lost")
+	}
+	at = at.Add(6 * time.Minute)
+	if beat(at, nil) || beat(at.Add(time.Minute), nil) || !w.mayAudit(at.Add(time.Minute)) {
+		t.Error("an audit that nobody waits for, or a wait without end")
+	}
+	at = at.Add(5 * time.Minute)
+	beat(at, nil)
+	back := at.Add(-24 * time.Hour) // the clock was wrong as the computer woke
+	if w.mayAudit(at) || beat(back, nil) || !beat(back.Add(time.Minute), nil) {
+		t.Error("a clock that went back keeps the audits waiting")
 	}
 }

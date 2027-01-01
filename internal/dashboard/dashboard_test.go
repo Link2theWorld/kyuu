@@ -3,6 +3,7 @@ package dashboard_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -23,7 +24,7 @@ var fixedNow = time.Date(2026, 12, 8, 14, 0, 0, 0, time.UTC)
 
 func newLoopbackRequest(method, target string) *http.Request {
 	req := httptest.NewRequest(method, target, nil)
-	req.RemoteAddr = "127.0.0.1:54321"
+	req.RemoteAddr, req.Host = "127.0.0.1:54321", "127.0.0.1:8787"
 	return req
 }
 
@@ -421,8 +422,8 @@ func TestAuthMiddlewareLoopbackVaultBearerAndSessionCookie(t *testing.T) {
 	}
 
 	// Direct IPv6 loopback -> 200
-	ipv6Req := httptest.NewRequest(http.MethodGet, "/api/v1/overview", nil)
-	ipv6Req.RemoteAddr = "[::1]:54321"
+	ipv6Req := newLoopbackRequest(http.MethodGet, "/api/v1/overview")
+	ipv6Req.RemoteAddr, ipv6Req.Host = "[::1]:54321", "localhost:8787"
 	rec = httptest.NewRecorder()
 	loopbackSrv.ServeHTTP(rec, ipv6Req)
 	if rec.Code != http.StatusOK {
@@ -438,13 +439,24 @@ func TestAuthMiddlewareLoopbackVaultBearerAndSessionCookie(t *testing.T) {
 		t.Fatalf("non-loopback unauthenticated request expected 401, got %d", rec.Code)
 	}
 
-	// Reverse-proxy X-Forwarded-For over loopback without token -> 401 (prevents proxy bypass)
-	proxiedReq := newLoopbackRequest(http.MethodGet, "/api/v1/overview")
-	proxiedReq.Header.Set("X-Forwarded-For", "198.51.100.88")
-	rec = httptest.NewRecorder()
-	loopbackSrv.ServeHTTP(rec, proxiedReq)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("X-Forwarded-For over loopback without token expected 401, got %d", rec.Code)
+	// Whoever comes through a reverse proxy, or from a page that gave its own name the address 127.0.0.1, is not the owner.
+	for name, change := range map[string]func(*http.Request){
+		"X-Forwarded-For":  func(r *http.Request) { r.Header.Set("X-Forwarded-For", "198.51.100.88") },
+		"X-Forwarded-Host": func(r *http.Request) { r.Header.Set("X-Forwarded-Host", "kyuu.example.com") },
+		"Via":              func(r *http.Request) { r.Header.Set("Via", "1.1 proxy") },
+		"True-Client-IP":   func(r *http.Request) { r.Header.Set("True-Client-IP", "198.51.100.88") },
+		"nginx default":    func(r *http.Request) { r.Proto, r.ProtoMinor = "HTTP/1.0", 0 },
+		"rebound name":     func(r *http.Request) { r.Host = "evil.example:8787" },
+	} {
+		for _, path := range []string{"/", "/levels", "/api/v1/home", "/api/v1/stream"} {
+			req := newLoopbackRequest(http.MethodGet, path)
+			change(req)
+			rec = httptest.NewRecorder()
+			loopbackSrv.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "app.js") {
+				t.Errorf("%s: GET %s = %d, want 401", name, path, rec.Code)
+			}
+		}
 	}
 
 	// 2. Vault-backed Bearer + session cookie authentication.
@@ -580,6 +592,131 @@ func TestConsoleTellsWhereItIsUsed(t *testing.T) {
 		if got := strings.Join(used, ","); got != tc.want {
 			t.Errorf("%+v: %q", tc, got)
 		}
+	}
+}
+
+// Strangers who try tokens have to wait. That neither keeps the owner out, nor ends a session.
+func TestSigningIn(t *testing.T) {
+	st, _, _ := seedTestStore(t)
+	const token = "kyuu-dash-token-9f8e7d6c5b4a"
+	now := fixedNow
+	srv, err := dashboard.NewServer(dashboard.Config{Store: st, AuthToken: token, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(req *http.Request) *http.Response {
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		return rec.Result()
+	}
+	signIn := func(token, client string) *http.Response {
+		req := postConsole("/api/v1/session", `{"token":"`+token+`"}`)
+		if client != "" { // through a proxy
+			req.RemoteAddr = "[::1]:40000"
+			req.Host = "kyuu.example.com"
+			req.Header.Set("Origin", "https://kyuu.example.com")
+			req.Header.Set("X-Forwarded-For", client)
+			req.Header.Set("X-Forwarded-Proto", "https")
+		}
+		return send(req)
+	}
+	opens := func(value string) int {
+		req := newLoopbackRequest(http.MethodGet, "/api/v1/home")
+		req.AddCookie(&http.Cookie{Name: dashboard.SessionCookieName, Value: value})
+		return send(req).StatusCode
+	}
+
+	other := postConsole("/api/v1/session", `{"token":"`+token+`"}`)
+	other.Header.Set("Origin", "https://evil.example")
+	if res := send(other); res.StatusCode != http.StatusForbidden || len(res.Cookies()) != 0 {
+		t.Errorf("from another site: %d", res.StatusCode)
+	}
+	res := signIn(token, "198.51.100.7")
+	if res.StatusCode != http.StatusOK || len(res.Cookies()) != 1 {
+		t.Fatalf("with the token: %d %v", res.StatusCode, res.Cookies())
+	}
+	session := res.Cookies()[0]
+	if !session.HttpOnly || !session.Secure || session.SameSite != http.SameSiteStrictMode || strings.Contains(session.Value, token) {
+		t.Errorf("cookie: %+v", session)
+	}
+	if opens(session.Value) != http.StatusOK || opens(token) != http.StatusUnauthorized {
+		t.Error("a session has to open the console, the token in a cookie not")
+	}
+
+	// Strangers who go on for hours, as many as there are, and one with a whole IPv6 network.
+	for i := range 3000 {
+		signIn(fmt.Sprint("guess", i), fmt.Sprintf("198.51.100.%d", i%20))
+		signIn(fmt.Sprint("guess", i), fmt.Sprintf("2001:db8:7:%x::1", i))
+		now = now.Add(5 * time.Second)
+	}
+	for _, client := range []string{"203.0.113.9", "2001:db8:8::9", ""} {
+		if res := signIn(token, client); res.StatusCode != http.StatusOK {
+			t.Errorf("the guesses of strangers keep the owner at %q out: %d", client, res.StatusCode)
+		}
+	}
+	if opens(session.Value) != http.StatusOK {
+		t.Error("the guesses of strangers end a session")
+	}
+	// Whoever guesses waits, also with the token: otherwise the wait would tell which guess was right.
+	header := newLoopbackRequest(http.MethodGet, "/api/v1/home")
+	header.RemoteAddr = "[2001:db8:7:ffff::1]:5000"
+	header.Header.Set("X-Forwarded-For", "2001:db8:7:ffff::2")
+	header.Header.Set("Authorization", "Bearer "+token)
+	for i, res := range []*http.Response{signIn(token, "198.51.100.19"), signIn(token, "2001:db8:7:ffff::1")} {
+		if res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") == "" {
+			t.Errorf("guesser %d has no wait: %d", i, res.StatusCode)
+		}
+	}
+	// A header makes nobody somebody else: not from the internet, and not behind a proxy that passes on what it gets.
+	for i := range 20 {
+		header.Header.Set("Authorization", fmt.Sprint("Bearer guess", i))
+		header.Header.Set("X-Forwarded-For", fmt.Sprintf("192.0.2.%d", i))
+		send(header)
+	}
+	if res := send(header); res.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("made-up addresses from the internet: %d", res.StatusCode)
+	}
+	tried := 0
+	for i := range 5000 {
+		if signIn(fmt.Sprint("guess", i), fmt.Sprintf("192.0.%d.%d", i/250, i%250)).StatusCode != http.StatusTooManyRequests {
+			tried++
+		}
+	}
+	if tried > 1100 {
+		t.Errorf("made-up addresses behind a proxy: %d guesses", tried)
+	}
+	// One stranger who goes on after a thousand addresses, or behind a proxy that names nobody, does not keep the owner out.
+	now = now.Add(time.Minute)
+	for stranger, owner := range map[string]string{"198.51.100.7": "203.0.113.9", "unknown": "unknown"} {
+		refused := 0
+		for i := range 600 {
+			now = now.Add(100 * time.Millisecond)
+			signIn(fmt.Sprint("more", i), stranger)
+			if signIn(token, owner).StatusCode != http.StatusOK {
+				refused++
+			}
+		}
+		if refused > 0 {
+			t.Errorf("a stranger at %q keeps the owner out %d times of 600", stranger, refused)
+		}
+	}
+	tried = 0
+	for i := range 6000 {
+		now = now.Add(10 * time.Millisecond)
+		if signIn(fmt.Sprint("fast", i), "unknown").StatusCode != http.StatusTooManyRequests {
+			tried++
+		}
+	}
+	if tried < 900 || tried > 1100 {
+		t.Errorf("visitors that nobody tells apart: %d guesses in a minute", tried)
+	}
+	now = now.Add(16 * time.Minute)
+	for i := range 50 {
+		signIn(fmt.Sprint("slip", i), "")
+	}
+	now = now.Add(time.Minute)
+	if signIn(token, "").StatusCode != http.StatusOK || signIn(token, "203.0.113.9").StatusCode != http.StatusOK {
+		t.Error("still waiting after a minute")
 	}
 }
 

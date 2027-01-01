@@ -19,7 +19,7 @@ const cloudflareEdgeMigrationVersion = 1050
 
 const (
 	maxEdgeKeysPerHour = 64
-	edgeSeenRetain     = 8 * 24 * time.Hour
+	edgeSeenRetain     = 48 * time.Hour // KYUU asks for the last 24 hours at most
 )
 
 func init() {
@@ -73,6 +73,7 @@ type CloudflareZoneStatus struct {
 	LastReadAt time.Time
 	LastError  string
 	LastWhy    string
+	Since      time.Time // start of the records that are still kept; of a batch, the start of the time it covers
 	UpdatedAt  time.Time
 }
 
@@ -168,6 +169,11 @@ func (s *Store) RecordCloudflareEdgeBatch(ctx context.Context, zone CloudflareZo
 		return d
 	}
 
+	// An hour that was read without events is not one that nobody read.
+	getDelta(readAt)
+	if !zone.Since.IsZero() {
+		getDelta(zone.Since)
+	}
 	for _, ev := range events {
 		if ev.At.IsZero() {
 			continue
@@ -292,8 +298,9 @@ ON CONFLICT(zone_id) DO UPDATE SET
 // ListCloudflareZones returns all stored Cloudflare zones sorted by name then zone ID.
 func (s *Store) ListCloudflareZones(ctx context.Context) ([]CloudflareZoneStatus, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT zone_id, zone_name, plan, last_read_at, last_error, last_why, updated_at
-FROM cloudflare_zones
+SELECT zone_id, zone_name, plan, last_read_at, last_error, last_why, updated_at,
+       COALESCE((SELECT MIN(hour_utc) FROM cloudflare_edge_hours h WHERE h.zone_id = z.zone_id), '')
+FROM cloudflare_zones z
 ORDER BY zone_name ASC, zone_id ASC`)
 	if err != nil {
 		return nil, err
@@ -303,14 +310,15 @@ ORDER BY zone_name ASC, zone_id ASC`)
 	var out []CloudflareZoneStatus
 	for rows.Next() {
 		var (
-			z                   CloudflareZoneStatus
-			lastReadRaw, updRaw string
+			z                             CloudflareZoneStatus
+			lastReadRaw, updRaw, sinceRaw string
 		)
-		if err := rows.Scan(&z.ZoneID, &z.ZoneName, &z.Plan, &lastReadRaw, &z.LastError, &z.LastWhy, &updRaw); err != nil {
+		if err := rows.Scan(&z.ZoneID, &z.ZoneName, &z.Plan, &lastReadRaw, &z.LastError, &z.LastWhy, &updRaw, &sinceRaw); err != nil {
 			return nil, err
 		}
 		z.LastReadAt, _ = parseTime(lastReadRaw)
 		z.UpdatedAt, _ = parseTime(updRaw)
+		z.Since, _ = parseTime(sinceRaw)
 		out = append(out, z)
 	}
 	return out, rows.Err()

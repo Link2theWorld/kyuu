@@ -158,7 +158,7 @@ func (s *Store) UpsertRunFindings(ctx context.Context, observed []core.Finding, 
 			if f.TicketURL == "" {
 				f.TicketURL = prev.TicketURL
 			}
-			if f.AIExplanation == "" {
+			if f.AIExplanation == "" && !run.Recalled {
 				f.AIExplanation = prev.AIExplanation
 			}
 
@@ -236,6 +236,17 @@ func (s *Store) UpsertRunFindings(ctx context.Context, observed []core.Finding, 
 		return nil, err
 	}
 	return core.RankFindings(result), nil
+}
+
+// SetExplanation stores what an AI said about f, and the plan that it chose, unless another run has seen the finding since.
+func (s *Store) SetExplanation(ctx context.Context, f core.Finding) error {
+	plan, err := json.Marshal(f.Remediation)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE findings SET ai_explanation = ?, remediation_json = ? WHERE fingerprint = ? AND last_seen_at = ?`,
+		f.AIExplanation, string(plan), f.Fingerprint, formatTime(f.LastSeenAt))
+	return err
 }
 
 // MarkFindingNotified transitions an active finding ('new' or 'regressed') to 'notified'.

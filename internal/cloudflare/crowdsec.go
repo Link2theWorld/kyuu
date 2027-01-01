@@ -336,10 +336,7 @@ func (c *CrowdSecClient) resolveAuthToken(ctx context.Context) (string, error) {
 }
 
 func (c *CrowdSecClient) httpClient() *http.Client {
-	if c.cfg.HTTPClient != nil {
-		return c.cfg.HTTPClient
-	}
-	return &http.Client{Timeout: 10 * time.Second}
+	return core.SameServer(c.cfg.HTTPClient, 10*time.Second)
 }
 
 func sanitizeScenarioName(raw string) string {

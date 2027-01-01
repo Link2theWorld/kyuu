@@ -204,15 +204,11 @@ func RunTrapInferenceListen(ctx context.Context, g GlobalOptions, opts TrapInfer
 		_, _ = fmt.Fprintln(g.stdout(), line)
 	}
 	receiver, err := traps.NewReceiver(traps.ReceiverConfig{
-		Store:    st,
-		Registry: reg,
-		Notifiers: []core.Notifier{&intrusionEnrichingNotifier{
-			explainer: explainer,
-			renderer:  NewRenderer(g, false),
-			out:       writeOut,
-			inner:     reg.Notifiers(),
-			nowFn:     g.Now,
-		}},
+		Store:            st,
+		Registry:         reg,
+		Notifiers:        reg.Notifiers(),
+		Explain:          (&intrusionExplainer{explainer: explainer, renderer: NewRenderer(g, false), out: writeOut, nowFn: g.Now, ending: ctx.Done()}).explain,
+		OnNotSent:        func(err error) { writeOut(notSentLine(err)) },
 		MinimalDetail:    cfg.Notifiers.MinimalDetail,
 		HMACSecret:       hmacSecret,
 		Now:              g.Now,
@@ -221,6 +217,7 @@ func RunTrapInferenceListen(ctx context.Context, g GlobalOptions, opts TrapInfer
 	if err != nil {
 		return err
 	}
+	defer sendAlerts(receiver)
 	if len(imported) > 0 {
 		if err := receiver.SetInferenceKeys(imported); err != nil {
 			return err
@@ -248,6 +245,9 @@ func RunTrapInferenceListen(ctx context.Context, g GlobalOptions, opts TrapInfer
 	if cfg.EnforcementEnabled() {
 		writeOut(" Direct blocking · not applied to these requests · set traps.inference_decoy.listen_addr and run kyuu serve")
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go sendUnsent(ctx, receiver)
 	return svc.Serve(ctx, ln)
 }
 

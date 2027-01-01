@@ -17,6 +17,36 @@ type HomeMiss struct {
 	Why  string `json:"why"`
 }
 
+// HomeGap says why a part of a server was not read. The page has copy for Why under "g:". About is a system.
+type HomeGap struct {
+	Part  string `json:"part"`
+	Why   string `json:"why"`
+	About string `json:"about,omitempty"`
+}
+
+// gapOf reads the reason of an unread part. ok is false for one that the page has no copy for.
+func gapOf(text string) (_ HomeGap, ok bool) {
+	part, why, _ := strings.Cut(text, ": ")
+	g := HomeGap{Part: wording.UnreadPart(text)}
+	switch {
+	case strings.HasPrefix(why, "needs root"):
+		g.Why = "root"
+	case strings.Contains(why, "kyuu-target-init.sh"):
+		g.Why = "older"
+	case part == core.AdvisoriesPart && strings.HasPrefix(why, "none for "):
+		about, _, ended := strings.Cut(strings.TrimPrefix(why, "none for "), " since ")
+		g.Why, g.About = "no_data", escapeUntrustedField(about, 80)
+		if ended {
+			g.Why = "ended"
+		} else if strings.Contains(about, "the programs of this host") {
+			g.Why, g.About = "no_system", ""
+		}
+	case part == core.AdvisoriesPart && strings.HasPrefix(why, "not compared with"):
+		g.Why = "pending"
+	}
+	return g, g.Why != ""
+}
+
 // addMissed notes what the last audit did not read: on the servers, and in Missed for other sources.
 func (h *HomeResponse) addMissed(cov core.Coverage, facts []core.Fact) {
 	server := func(target string) *HomeServer {
@@ -32,9 +62,12 @@ func (h *HomeResponse) addMissed(cov core.Coverage, facts []core.Fact) {
 		why := wording.MissReason(f.Error)
 		switch f.Kind {
 		case core.SourceKindAudit:
-			h.Audit = AuditFailed
+			h.Audit, h.AuditWhy = AuditFailed, why
 		case core.SourceKindTarget:
-			server(f.ID).Why = why
+			s := server(f.ID)
+			if s.Why = why; why == "unreachable" {
+				s.How = wording.Unreached(f.Error)
+			}
 		case core.SourceKindTrust:
 			h.Missed = append(h.Missed, HomeMiss{Kind: f.Kind, ID: "GitHub", Why: why})
 		default:
@@ -48,6 +81,9 @@ func (h *HomeResponse) addMissed(cov core.Coverage, facts []core.Fact) {
 		s, part := server(u.TargetID), wording.UnreadPart(u.Part)
 		if !slices.Contains(s.Unread, part) {
 			s.Unread = append(s.Unread, part)
+		}
+		if g, ok := gapOf(u.Part); ok && !slices.Contains(s.Gaps, g) {
+			s.Gaps = append(s.Gaps, g)
 		}
 		s.Setup = s.Setup || setupReads(u.Part) && slices.ContainsFunc(facts, func(f core.Fact) bool {
 			return f.TargetID == u.TargetID && f.Kind == "host.meta" && f.Collector == "ssh"

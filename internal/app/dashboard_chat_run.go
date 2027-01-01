@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/target"
 	"github.com/Link2theWorld/kyuu/internal/toolbridge"
 	"github.com/Link2theWorld/kyuu/internal/traps"
+	"github.com/Link2theWorld/kyuu/internal/wording"
 )
 
 const (
@@ -65,6 +67,7 @@ type chatRun struct {
 	level    llm.Level         // of the work
 	engine   string            // the key of the picks
 	judged   bool              // the question is whether something is safe
+	undone   bool              // a person undid or refused what KYUU would do, so it does not ask again
 }
 
 /* ---------- Writing to the conversation ---------- */
@@ -262,7 +265,11 @@ func (r *chatRun) start(ctx context.Context, topic string) (err error) {
 		err = r.alert(ctx, home, id)
 	case "":
 	default:
-		r.say(copyText("lHelp"), "")
+		key := "lHelp"
+		if r.ai == nil {
+			key = "lHelpNoAI"
+		}
+		r.say(copyText(key), "")
 	}
 	if answer != "" {
 		r.tell(answer, "")
@@ -294,7 +301,7 @@ func (r *chatRun) aiFailed(err error) {
 // the page shows.
 func (r *chatRun) route(ctx context.Context, home dashboard.HomeResponse) (topic string, work chatWork, answer string) {
 	if r.ai == nil {
-		return guessTopic(r.text, home, r.about()), guessWork(r.text, home), ""
+		return guessTopic(r.text, home, r.about(home)), guessWork(r.text, home), ""
 	}
 	r.thinks(llm.LevelRoute)
 	// The model that sorts the message is a small one, unless the AI has only one.
@@ -307,7 +314,7 @@ func (r *chatRun) route(ctx context.Context, home dashboard.HomeResponse) (topic
 			return "", work, ""
 		}
 		r.aiFailed(err)
-		return guessTopic(r.text, home, r.about()), guessWork(r.text, home), ""
+		return guessTopic(r.text, home, r.about(home)), guessWork(r.text, home), ""
 	}
 	r.usedAI, r.level = true, d.Level
 	if small && (llm.Judges(d.Answer) || d.Topic == dashboard.ChatTopicTop || d.Topic == dashboard.ChatTopicIntrusion) {
@@ -333,7 +340,7 @@ func (r *chatRun) route(ctx context.Context, home dashboard.HomeResponse) (topic
 		work = guessWork(r.text, home)
 	}
 	topic = d.Topic
-	if _, open := openIntrusion(home, r.about()); topic == dashboard.ChatTopicIntrusion && d.ID == "" && !open && r.canLook() {
+	if _, open := openIntrusion(home, r.about(home)); topic == dashboard.ChatTopicIntrusion && d.ID == "" && !open && r.canLook() {
 		// No decoy was used, but that does not say that nobody is in.
 		topic = dashboard.ChatTopicCheck
 		if len(work.tasks) == 0 {
@@ -357,10 +364,11 @@ var (
 	intrusionWords = regexp.MustCompile(`(?i)入侵|被黑|黑客|攻击|intru|hack|breach|br(?:oke|oken|eak)[ -]?in|attack|compromis|침입|해킹|공격|侵入|ハッキング|攻撃`)
 	fixWords       = regexp.MustCompile(`(?i)修|处理|解决|搞定|\bfix|repair|resolve|handle|고치|고칠|고쳐|수정|처리|해결|直し|直せ|対応|対処`)
 	checkWords     = regexp.MustCompile(`(?i)检查|扫描|体检|巡检|查一下|看一下|看看|check|scan|audit|inspect|점검|검사|스캔|확인|点検|確認|チェック|スキャン|調べ`)
+	safeWords      = regexp.MustCompile(`(?i)安全|有问题吗|有没有问题|\bsafe|secur|\bok\b|안전|문제|大丈夫|問題`)
 	findingIDText  = regexp.MustCompile(`\b[0-9a-f]{8}\b`)
 )
 
-// guessTopic reads a message without AI.
+// guessTopic reads a message without AI. about is the incident that the conversation is about, if any.
 func guessTopic(text string, home dashboard.HomeResponse, about string) string {
 	for _, id := range findingIDText.FindAllString(strings.ToLower(text), -1) {
 		for _, a := range home.Alerts {
@@ -371,16 +379,27 @@ func guessTopic(text string, home dashboard.HomeResponse, about string) string {
 	}
 	switch {
 	case intrusionWords.MatchString(text):
-		if x, ok := openIntrusion(home, about); ok && fixWords.MatchString(text) {
+		if !fixWords.MatchString(text) {
+			return dashboard.ChatTopicIntrusion
+		}
+		if about != "" {
+			return dashboard.ChatTopicIncident + ":" + about
+		}
+		if x, ok := openIntrusion(home, ""); ok {
 			return dashboard.ChatTopicIntrusion + ":" + x.ID
 		}
 		return dashboard.ChatTopicIntrusion
 	case topWords.MatchString(text):
 		return dashboard.ChatTopicTop
 	case fixWords.MatchString(text):
+		if about != "" { // the conversation is about that incident, also when it is dealt with
+			return dashboard.ChatTopicIncident + ":" + about
+		}
 		return dashboard.ChatTopicFix
 	case checkWords.MatchString(text), len(guessRoles(text)) > 0:
 		return dashboard.ChatTopicCheck
+	case safeWords.MatchString(text): // the worst that is known, or that nothing is
+		return dashboard.ChatTopicTop
 	default:
 		return "help"
 	}
@@ -410,12 +429,12 @@ func alertHasAccount(rule string) bool {
 	}
 }
 
-var chatDecoys = map[string]string{"dEnv": "settings file with a key", "dDoc": "document", "dWeb": "web address", "dKey": "cloud key"}
+var chatDecoys = map[string]string{"dEnv": "settings file with a key", "dDoc": "document", "dWeb": "web address", "dKey": "cloud key", "dLogin": "fake login"}
 
 // chatTime writes a time the way the person reads it.
 func chatTime(at string) string {
 	if when, err := time.Parse(time.RFC3339, at); err == nil {
-		return when.Local().Format("2006-01-02 15:04 MST")
+		return core.ClockTime(when)
 	}
 	return at
 }
@@ -427,9 +446,9 @@ func (r *chatRun) facts(home dashboard.HomeResponse) llm.ChatFacts {
 		for _, done := range x.Steps {
 			handled = handled && done
 		}
-		out.Intrusions = append(out.Intrusions, llm.ChatIntrusion{ID: x.ID, Incident: x.Incident, Host: x.Host, IP: x.IP, At: chatTime(x.At), Handled: handled})
+		out.Intrusions = append(out.Intrusions, llm.ChatIntrusion{ID: x.ID, Incident: x.Incident, Host: x.Host, IP: x.IP, At: chatTime(x.At), Handled: handled, TriedOn: x.SeenOn, FromServer: x.FromServer})
 	}
-	out.About = r.about()
+	out.About = r.about(home)
 	for _, in := range home.Incidents {
 		if len(in.Intrusions) > 1 {
 			out.Incidents = append(out.Incidents, llm.ChatIncident{ID: in.ID, Linked: in.Why})
@@ -562,7 +581,7 @@ func (r *chatRun) conclude(ctx context.Context, home dashboard.HomeResponse, mor
 /* ---------- Topics ---------- */
 
 func (r *chatRun) top(home dashboard.HomeResponse) {
-	x, open := openIntrusion(home, r.about())
+	x, open := openIntrusion(home, r.about(home))
 	switch {
 	case open:
 		r.sayIntrusion(x, home)
@@ -576,7 +595,7 @@ func (r *chatRun) top(home dashboard.HomeResponse) {
 }
 
 func (r *chatRun) intrusions(home dashboard.HomeResponse) {
-	if x, ok := openIntrusion(home, r.about()); ok {
+	if x, ok := openIntrusion(home, r.about(home)); ok {
 		r.sayIntrusion(x, home)
 		return
 	}
@@ -725,16 +744,26 @@ func (r *chatRun) send(ctx context.Context, home dashboard.HomeResponse, work ch
 	}
 	var evidence *chatForensics
 	var provider agents.ForensicsProvider
+	var noEvidence *dashboard.ChatText
 	from := ""
 	if work.server == "" {
 		spec.ExpandedHosts = serverIDs(home)
 	} else {
 		var reachable bool
-		if spec, reachable = chatTargetSpec(r.c.cfg.Config, work.server, work.server); reachable && work.has(agents.RoleForensics) {
+		spec, reachable = chatTargetSpec(r.c.cfg.Config, work.server, work.server)
+		from = spec.TargetID
+		switch {
+		case !reachable || !work.has(agents.RoleForensics):
+		case onlyChecks(spec):
+			noEvidence = copyText("uNoSealHere", "host", work.server)
+			if r.ai == nil { // the AI has other ways to look at the server
+				r.say(noEvidence, "")
+				work = work.without(agents.RoleForensics)
+			}
+		default:
 			evidence = &chatForensics{V4ForensicsProvider: r.c.forensics()}
 			provider = evidence
 		}
-		from = spec.TargetID
 	}
 	facts, err := r.c.cfg.Store.ListFacts(ctx, from, "")
 	if err != nil {
@@ -747,7 +776,7 @@ func (r *chatRun) send(ctx context.Context, home dashboard.HomeResponse, work ch
 	}
 	facts = slices.DeleteFunc(facts, func(f core.Fact) bool { return slices.Contains(gone, f.TargetID) })
 	results := homeResults(seen)
-	results["forensics"] = func() *dashboard.ChatText { return evidence.traces() }
+	results["forensics"] = func() *dashboard.ChatText { return cmp.Or(noEvidence, evidence.traces()) }
 	if look := work.without(agents.RoleResponse); len(look.tasks) > 0 {
 		report, err := r.mission(ctx, agents.MissionRequest{InitialMode: agents.ModePostureDefense, Tasks: look.tasks}, spec, facts, provider, results)
 		if err != nil {
@@ -837,7 +866,10 @@ func (c *dashboardChat) audit(ctx context.Context) error {
 	}
 	g := c.cfg.Global
 	g.Stdout, g.Stderr, g.NonInteractive = io.Discard, io.Discard, true
-	_, err := RunAuditWithConfig(ctx, g, c.cfg.Config, AuditOptions{NoNotify: true, Quiet: true})
+	_, err := RunAuditWithConfig(ctx, g, c.cfg.Config, AuditOptions{NoNotify: true, Quiet: true, Unexplained: true})
+	if c.cfg.Explain != nil {
+		c.cfg.Explain()
+	}
 	var partial *PartialAuditError
 	if errors.As(err, &partial) {
 		return nil
@@ -887,7 +919,7 @@ func (r *chatRun) respond(ctx context.Context, home dashboard.HomeResponse, atta
 		actions = append(actions, done...)
 	}
 	if len(actions) > 0 {
-		r.report("response", copyText("uActs", "n", strconv.Itoa(len(actions))))
+		r.report("response", copyText("uActs", "n", strconv.Itoa(len(oneForEach(actions)))))
 	} else {
 		r.agent("response", dashboard.ChatAgentDone, "")
 	}
@@ -899,6 +931,8 @@ func (r *chatRun) respond(ctx context.Context, home dashboard.HomeResponse, atta
 		r.say(copyText("lActed", "host", strings.Join(hosts, ", ")), "intrusions")
 	case !home.Blocking.Enabled || home.Blocking.Mode == string(containment.ModeObserve):
 		r.say(copyText("lNoAct"), "intrusions")
+	case r.undone:
+		r.say(copyText("lUndone"), "intrusions")
 	default:
 		r.say(copyText("lByHand"), "intrusions")
 	}
@@ -910,7 +944,7 @@ func (r *chatRun) respond(ctx context.Context, home dashboard.HomeResponse, atta
 // respondOn handles the attacks on one server and returns the blocks.
 func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, host string, attacks []dashboard.HomeIntrusion, work chatWork) ([]core.EnforcementRecord, error) {
 	st := r.c.cfg.Store
-	alerts, events, err := r.decoyUses(ctx, attacks)
+	alerts, events, err := r.c.decoyUses(ctx, attacks)
 	if err != nil || len(alerts) == 0 {
 		return nil, err
 	}
@@ -922,23 +956,36 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 	}
 
 	for _, x := range attacks[:min(len(attacks), maxToldAttacks)] {
-		lure := "uLure"
-		if x.Decoy == "dEnv" {
-			lure = "uDecoy"
+		text := copyText("uLure", "ip", x.IP)
+		switch {
+		case x.FromServer != "":
+			text = attackText("iFirst", x)
+		case x.SeenOn != "":
+			text = copyText("uLogin", "ip", x.IP, "host", x.Host, "on", x.SeenOn)
+		case x.Decoy == "dEnv":
+			text = copyText("uDecoy", "ip", x.IP, "file", x.File)
 		}
-		r.say(copyText(lure, "ip", x.IP, "file", x.File), "")
+		r.say(text, "")
 	}
 
 	// Evidence comes before any block. The accounts of the server matter once somebody was on it.
 	need := chatWork{server: spec.TargetID, tasks: []agents.SpecialistTask{{Agent: agents.RoleForensics}}}
 	seen := onServer(home, host)
+	var noEvidence *dashboard.ChatText
+	if reachable && onlyChecks(spec) {
+		noEvidence = copyText("uNoSealHere", "host", host)
+		r.say(noEvidence, "")
+	}
 	if len(facts) > 0 && seen.Checked > 0 {
 		need.tasks = append(need.tasks, agents.SpecialistTask{Agent: agents.RoleIdentity})
 	}
 	need.add(work.tasks)
+	if noEvidence != nil && (r.ai == nil || !work.has(agents.RoleForensics)) { // the AI has other ways to look at the server
+		need = need.without(agents.RoleForensics)
+	}
 	var evidence *chatForensics
 	var provider agents.ForensicsProvider
-	if reachable {
+	if reachable && noEvidence == nil {
 		evidence = &chatForensics{V4ForensicsProvider: r.c.forensics()}
 		provider = evidence
 	}
@@ -947,20 +994,22 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 		if evidence != nil && evidence.captured.Load() && evidence.sealed.Load() {
 			return copyText("uSealed")
 		}
-		return copyText("uNoSeal")
+		return cmp.Or(noEvidence, evidence.none())
 	}
-	report, err := r.mission(ctx, agents.MissionRequest{
-		InitialMode:   agents.ModeEmergencyIR,
-		InitialAlerts: alerts,
-		TrapEvents:    events,
-		Tasks:         need.tasks,
-	}, spec, facts, provider, results)
-	if err != nil {
-		return nil, err
-	}
-	found, err := r.keepEvidence(ctx, report)
-	if err != nil {
-		return nil, err
+	var found []core.Finding
+	if len(need.tasks) > 0 {
+		report, err := r.mission(ctx, agents.MissionRequest{
+			InitialMode:   agents.ModeEmergencyIR,
+			InitialAlerts: alerts,
+			TrapEvents:    events,
+			Tasks:         need.tasks,
+		}, spec, facts, provider, results)
+		if err != nil {
+			return nil, err
+		}
+		if found, err = r.keepEvidence(ctx, report); err != nil {
+			return nil, err
+		}
 	}
 
 	r.team(nil, "response")
@@ -969,24 +1018,17 @@ func (r *chatRun) respondOn(ctx context.Context, home dashboard.HomeResponse, ho
 	if rt == nil {
 		return nil, nil
 	}
-	cc := rt.candidateContext(ctx)
-	var cands []containment.Candidate
-	blocked := make(map[string]bool)
-	for _, alert := range alerts { // newest first, so each address goes by its latest use
-		if _, _, id, _ := dashboard.DecoyUse(alert.Event, alert.Trap); !blocked[id] {
-			blocked[id] = true
-			if c, ok := containment.CandidateFromIntrusion(alert, cc); ok {
-				cands = append(cands, c)
-			}
-		}
+	cands, err := r.c.blocksFor(ctx, alerts)
+	if err != nil {
+		return nil, err
 	}
-	cands = append(cands, containment.CandidatesFromFindings(attributeForensicFindings(r.c.cfg.Config.Targets, spec.TargetID, host, found), cc)...)
+	cands = append(cands, containment.CandidatesFromFindings(attributeForensicFindings(r.c.cfg.Config.Targets, spec.TargetID, host, found), rt.candidateContext(ctx))...)
 	return r.enforce(ctx, cands)
 }
 
 // decoyUses returns every use that belongs to the intrusions, newest first.
-func (r *chatRun) decoyUses(ctx context.Context, attacks []dashboard.HomeIntrusion) ([]core.IntrusionAlert, []core.TrapTriggerEvent, error) {
-	st := r.c.cfg.Store
+func (c *dashboardChat) decoyUses(ctx context.Context, attacks []dashboard.HomeIntrusion) ([]core.IntrusionAlert, []core.TrapTriggerEvent, error) {
+	st := c.cfg.Store
 	decoys, err := st.ListTraps(ctx, "", false)
 	if err != nil {
 		return nil, nil, err
@@ -1034,41 +1076,41 @@ func (r *chatRun) fix(ctx context.Context, home dashboard.HomeResponse) error {
 	if err != nil {
 		return err
 	}
-	manual := make([]dashboard.HomeAlert, 0, maxManualFixes)
-	fixes := 0
+	var manual, others []dashboard.HomeAlert // others have no command, and the page says what to do instead
 	for _, a := range home.Alerts {
-		if len(a.Commands) == 0 {
-			continue
-		}
-		fixes++
-		if len(manual) < maxManualFixes {
+		if len(a.Commands) > 0 {
 			manual = append(manual, a)
+		} else {
+			others = append(others, a)
 		}
 	}
-	if len(actions) > 0 {
+	switch fixes := len(manual); {
+	case len(actions) > 0:
 		r.report("response", copyText("uActs", "n", strconv.Itoa(len(actions))))
-	} else {
+	case fixes > 0:
 		r.report("response", copyText("uPlan", "n", strconv.Itoa(fixes)))
+	default:
+		r.agent("response", dashboard.ChatAgentDone, "")
 	}
 	pending, active := countActions(actions)
+	rest := "lManual"
 	switch {
 	case pending > 0:
 		r.say(copyText("lAsk"), "")
 	case active > 0:
 		r.say(copyText("lBlocked"), "protection")
 	default:
-		r.say(copyText("lNothing"), "")
+		rest = "lNothing"
 	}
 	r.showActions(actions)
-	if len(manual) > 0 {
-		r.say(copyText("lManual"), "")
-		for i, a := range manual {
-			link := ""
-			if i == len(manual)-1 {
-				link = "alerts"
-			}
-			r.sayAlert(a, link)
+	r.say(copyText(rest), "")
+	manual = append(manual, others...)
+	for i, a := range manual[:min(len(manual), maxManualFixes)] {
+		link := ""
+		if i == min(len(manual), maxManualFixes)-1 {
+			link = "alerts"
 		}
+		r.sayAlert(a, link)
 	}
 	r.sayMissed(home)
 	r.explain(ctx, r.reload(ctx, home))
@@ -1113,8 +1155,10 @@ func (r *chatRun) alert(ctx context.Context, home dashboard.HomeResponse, id str
 			r.say(copyText("lBlocked"), "protection")
 		}
 		r.showActions(actions)
+	} else if len(a.Commands) > 0 {
+		r.report("response", copyText("uPlan", "n", "1"))
 	} else {
-		r.report("response", copyText("uPlan", "n", strconv.Itoa(min(1, len(a.Commands)))))
+		r.agent("response", dashboard.ChatAgentDone, "")
 	}
 	if len(a.Commands) > 0 {
 		r.post(dashboard.ChatMessage{Kind: dashboard.ChatKindLead, Text: copyText("lFix", "host", a.Host), Alert: a.ID})
@@ -1165,13 +1209,15 @@ func (r *chatRun) enforce(ctx context.Context, cands []containment.Candidate) ([
 		switch rec := recs[0]; {
 		case rec.Status == core.EnforcementPending, rec.Open(), fresh[rec.ID]:
 			out = append(out, rec)
+		case rec.Status == core.EnforcementRolledBack, rec.Status == core.EnforcementRejected:
+			r.undone = true
 		}
 	}
 	return out, nil
 }
 
 func countActions(recs []core.EnforcementRecord) (pending, active int) {
-	for _, rec := range recs {
+	for _, rec := range oneForEach(recs) {
 		switch rec.Status {
 		case core.EnforcementPending:
 			pending++
@@ -1182,7 +1228,25 @@ func countActions(recs []core.EnforcementRecord) (pending, active int) {
 	return pending, active
 }
 
+// oneForEach leaves one action of each question: the one that waits for an answer, or else the one in effect.
+func oneForEach(recs []core.EnforcementRecord) []core.EnforcementRecord {
+	rank := func(r core.EnforcementRecord) int {
+		return slices.Index([]core.EnforcementStatus{core.EnforcementApplying, core.EnforcementActive, core.EnforcementPending}, r.Status)
+	}
+	var out []core.EnforcementRecord
+	for _, rec := range recs {
+		i := slices.IndexFunc(out, func(r core.EnforcementRecord) bool { return r.Question() == rec.Question() })
+		if i < 0 {
+			out = append(out, rec)
+		} else if rank(rec) > rank(out[i]) {
+			out[i] = rec
+		}
+	}
+	return out
+}
+
 func (r *chatRun) showActions(recs []core.EnforcementRecord) {
+	recs = oneForEach(recs)
 	r.edit(func(ch *dashboard.Chat) {
 		known := make(map[string]bool, len(ch.Actions))
 		for _, id := range ch.Actions {
@@ -1299,7 +1363,7 @@ func (r *chatRun) mission(
 		defer func() { _ = r.code.Close(); r.code = nil }()
 	}
 	var lookProv agents.LookProvider
-	if lp := newLookProvider(cfg.Config, cfg.Ledger, V4ProviderOptions{Vault: cfg.Vault, HTTPClient: cfg.Global.HTTPClient}, clock); lp != nil {
+	if lp := newLookProvider(cfg.Config, cfg.Ledger, V4ProviderOptions{Store: cfg.Store, Vault: cfg.Vault, HTTPClient: cfg.Global.HTTPClient}, clock); lp != nil {
 		lookProv = lp
 	}
 	orchestra := agents.OrchestratorConfig{
@@ -1339,11 +1403,15 @@ func (r *chatRun) mission(
 	if err != nil {
 		return nil, err
 	}
-	// An agent that gave up leaves no completion event.
+	// An agent that gave up leaves no completion event. The one for evidence knows why.
 	r.edit(func(ch *dashboard.Chat) {
 		for role, a := range ch.Agents {
 			if role != chatRoleLead && a.State == dashboard.ChatAgentWork && results[role] != nil {
 				a.State = dashboard.ChatAgentFail
+				if role == string(agents.RoleForensics) {
+					a.Text = results[role]()
+					r.c.addLocked(ch, dashboard.ChatMessage{Kind: dashboard.ChatKindUpdate, Role: role, Text: a.Text})
+				}
 				ch.Agents[role] = a
 			}
 		}
@@ -1386,13 +1454,24 @@ type chatForensics struct {
 	*V4ForensicsProvider
 	captured, sealed, partly atomic.Bool
 	found                    atomic.Int32
+	why                      atomic.Value // why nothing was read, as a name of wording.MissReason
+}
+
+// none says that there is no evidence, and why.
+func (p *chatForensics) none() *dashboard.ChatText {
+	if p != nil {
+		if why, ok := p.why.Load().(string); ok && why != "other" {
+			return copyText("uNoSealWhy", "code", why)
+		}
+	}
+	return copyText("uNoSeal")
 }
 
 // traces says what the evidence shows when nobody had reported an intrusion.
 func (p *chatForensics) traces() *dashboard.ChatText {
 	switch {
 	case p == nil || !p.captured.Load():
-		return copyText("uNoSeal")
+		return p.none()
 	case p.found.Load() > 0:
 		return copyText("uTraces", "n", strconv.Itoa(int(p.found.Load())))
 	case p.partly.Load():
@@ -1412,11 +1491,13 @@ func (p *chatForensics) AnalyzeSnapshot(ctx context.Context, snap agents.Forensi
 
 func (p *chatForensics) CaptureSnapshot(ctx context.Context, spec agents.TargetSpec) (agents.ForensicSnapshotSummary, error) {
 	snap, err := p.V4ForensicsProvider.CaptureSnapshot(ctx, spec)
-	if err == nil {
-		p.captured.Store(true)
-		p.partly.Store(len(snap.Unread) > 0)
+	if err != nil {
+		p.why.Store(wording.MissReason(err.Error()))
+		return snap, err
 	}
-	return snap, err
+	p.captured.Store(true)
+	p.partly.Store(len(snap.Unread) > 0)
+	return snap, nil
 }
 
 func (p *chatForensics) SealEvidenceBundle(ctx context.Context, req agents.SealBundleRequest) (agents.ForensicBundleSummary, error) {
@@ -1448,6 +1529,12 @@ func chatForensicsDir(cfg *core.Config) string {
 		base = filepath.Dir(db)
 	}
 	return filepath.Join(base, "forensics")
+}
+
+// onlyChecks reports whether the login of KYUU on a server runs its checks and nothing else, like the account that kyuu init
+// and the page set up. No evidence comes that way.
+func onlyChecks(spec agents.TargetSpec) bool {
+	return spec.Kind == agents.TargetKindSSH && (spec.SSHUser == "" || spec.SSHUser == collectors.DefaultSSHCollectorUser)
 }
 
 // chatTargetSpec finds the configured server behind a decoy. ok is false when KYUU has no way to read it.

@@ -26,6 +26,8 @@ const (
 	PluginIDProxyRoute = "trap.proxy_route"
 	// PluginIDAWSCanary issues optional dedicated-account AWS IAM CloudTrail or Thinkst Canarytokens traps.
 	PluginIDAWSCanary = "trap.aws_canary"
+	// PluginIDLogin marks a fake login for another server, which the Web Console places. No plugin of this package issues it.
+	PluginIDLogin = "trap.login"
 )
 
 // RegisterAll registers all built-in Module 5 two-tier TrapPlugin implementations into reg.

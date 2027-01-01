@@ -1,20 +1,24 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
+	"github.com/Link2theWorld/kyuu/internal/llm"
 	"github.com/Link2theWorld/kyuu/internal/nday"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
@@ -40,10 +44,18 @@ type upkeeper struct {
 	tell    func(context.Context, core.UpkeepNotice) error
 	say     func(string)
 	changed func()
-	desk    *setupDesk       // nil on a page that changes nothing
-	feeds   IntelSyncOptions // other places to ask, for the tests
+	own     *ownChannel
+	desk    *setupDesk                      // nil on a page that changes nothing
+	setups  func(before time.Time) []string // see serverDesk.unused, nil without one
+	feeds   IntelSyncOptions                // other places to ask, for the tests
+
+	auditEvery time.Duration
+	channels   func() []core.Notifier // that messages go to now
+	digestOf   func(ctx context.Context, since, until time.Time, open []string) (dashboard.DigestFacts, []string, error)
+	digestAI   func() (llm.Client, core.LLMConfig, error) // nil without a console that has a chat
 
 	alive *upkeep.Alive
+	woke  wakeUps
 	wake  chan struct{}
 	wg    sync.WaitGroup
 
@@ -59,6 +71,20 @@ type upkeeper struct {
 	pingFailed   bool
 	backup       *madeBackup
 	opened       *openedBackup
+	days         int  // that records stay
+	diskLow      bool // almost nothing is left
+	held         bool // see hold
+	filesAt      time.Time
+	space        dashboard.SpaceUse
+	spaceAt      time.Time
+	digesting    bool
+	newest       *store.Digest
+	trying       bool
+	tried        *dashboard.DigestTry
+
+	// Only the one who digests looks at these.
+	digestDone  time.Time // a slot
+	digestAsked time.Time // for an audit
 }
 
 type madeBackup struct {
@@ -75,7 +101,9 @@ type upkeepNotes struct {
 	ComparedAt    time.Time               `json:"compared_at,omitzero"` // all programs
 	ExposedAt     time.Time               `json:"exposed_at,omitzero"`  // at least those that strangers reach
 	CompareFailed bool                    `json:"compare_failed,omitempty"`
-	Pause         *upkeep.Pause           `json:"pause,omitempty"`
+	Pause         *upkeep.Pause           `json:"pause,omitempty"`    // the last one
+	Pauses        []upkeep.Pause          `json:"pauses,omitempty"`   // of the last days, for the summaries
+	DigestOn      time.Time               `json:"digest_on,omitzero"` // when the summaries were turned on
 	BackupAt      time.Time               `json:"backup_at,omitzero"`
 	Restored      *dashboard.HomeRestored `json:"restored,omitempty"`
 }
@@ -127,21 +155,26 @@ func (u *upkeeper) start(ctx context.Context, vault *security.Vault) {
 	}
 	u.alive = alive
 	u.wg.Go(func() {
+		u.digestsBegin(ctx)
 		u.paused(ctx, pause)
 		minute := time.NewTicker(time.Minute)
 		defer minute.Stop()
 		for {
-			if u.alive != nil {
-				pause, err := u.alive.Beat(u.g.nowUTC())
-				if err != nil {
-					u.failed(err)
-				}
-				u.paused(ctx, pause)
+			now := u.g.nowUTC()
+			pause, err := u.alive.Beat(now)
+			if err != nil {
+				u.failed(err)
+			}
+			u.paused(ctx, pause)
+			if u.woke.settled(now, pause, func() bool { return serverAnswers(ctx, u.cfg.Targets) }) {
+				u.audits.refresh() // its ticker slept too
 			}
 			u.sendPing(ctx)
 			u.checkRelease(ctx, false)
 			u.compare(ctx)
 			u.dropOldBackup()
+			u.digest(ctx)
+			u.watchDisk()
 			select {
 			case <-ctx.Done():
 				return
@@ -152,12 +185,89 @@ func (u *upkeeper) start(ctx context.Context, vault *security.Vault) {
 	})
 }
 
+// wakeUps tells a computer that is in use again from one that wakes for some seconds in its sleep, or that has no network
+// yet. An audit at such a time reads nothing and reports every server as lost.
+type wakeUps struct {
+	mu   sync.Mutex
+	beat time.Time // the last one
+	at   time.Time // of the last wake-up, until it is dealt with
+	owed bool      // an audit follows then
+}
+
+const (
+	wakeGap     = 2 * time.Minute  // between two beats: the computer slept, if only for a short time
+	wakeSettles = 50 * time.Second // less than a beat
+	wakeGivesUp = 5 * time.Minute  // servers that do not answer by then are news
+)
+
+// settled is called at every beat, and is true when an audit that waited for the end of a sleep can begin. online reports
+// whether a server can be reached.
+func (w *wakeUps) settled(now time.Time, p *upkeep.Pause, online func() bool) bool {
+	now = now.Round(0)
+	w.mu.Lock()
+	if p != nil && p.Why == upkeep.Slept {
+		w.at, w.owed = now, true
+	} else if w.slept(now) || now.Before(w.at) { // or the clock went back
+		w.at = now
+	}
+	w.beat = now
+	at := w.at
+	w.mu.Unlock()
+	if at.IsZero() || now.Sub(at) < wakeSettles || now.Sub(at) < wakeGivesUp && !online() {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	owed := w.owed
+	w.at, w.owed = time.Time{}, false
+	return owed
+}
+
+func (w *wakeUps) slept(now time.Time) bool { return !w.beat.IsZero() && now.Sub(w.beat) >= wakeGap }
+
+// mayAudit reports whether an audit that nobody asked for can begin now. If not, settled is true for it soon.
+func (w *wakeUps) mayAudit(now time.Time) bool {
+	now = now.Round(0)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.at.IsZero() && w.slept(now) {
+		w.at = now
+	}
+	w.owed = w.owed || !w.at.IsZero()
+	return w.at.IsZero()
+}
+
+// serverAnswers reports whether one of the first servers takes a connection. Without a server to call there is nothing to wait for.
+func serverAnswers(ctx context.Context, targets []core.TargetConfig) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	calls := 0
+	done := make(chan bool, len(targets))
+	for _, t := range targets {
+		if t.Type != core.TargetTypeSSH || strings.TrimSpace(t.Host) == "" || calls == 5 {
+			continue
+		}
+		calls++
+		go func() {
+			conn, err := new(net.Dialer).DialContext(ctx, "tcp", net.JoinHostPort(t.Host, strconv.Itoa(cmp.Or(t.SSHPort, 22))))
+			if err == nil {
+				_ = conn.Close()
+			}
+			done <- err == nil
+		}()
+	}
+	for range calls {
+		if <-done {
+			return true
+		}
+	}
+	return calls == 0
+}
+
 // stop waits for the work to end, after its ctx is done.
 func (u *upkeeper) stop() {
 	u.wg.Wait()
-	if u.alive != nil {
-		_ = u.alive.Stop(u.g.nowUTC())
-	}
+	_ = u.alive.Stop(u.g.nowUTC())
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.backup != nil {
@@ -195,10 +305,16 @@ func (u *upkeeper) note(change func(*upkeepNotes)) {
 // paused remembers that nobody watched the servers for a while. The owner knows of the times when they ended KYUU or closed
 // their computer; a message is for the others.
 func (u *upkeeper) paused(ctx context.Context, p *upkeep.Pause) {
-	if p == nil || !hasAuditSources(u.cfg) {
+	if p == nil {
 		return
 	}
-	u.note(func(n *upkeepNotes) { n.Pause = p })
+	if err := u.st.ClockJumped(ctx, u.retention(u.cfg), p.From, p.To); err != nil {
+		u.failed(err)
+	}
+	if !hasAuditSources(u.cfg) {
+		return
+	}
+	u.note(func(n *upkeepNotes) { n.addPause(*p) })
 	if p.Why != upkeep.Crashed {
 		return
 	}
@@ -302,7 +418,7 @@ func (u *upkeeper) compare(ctx context.Context) {
 			}
 		})
 		// The next audit follows soon anyway. News about a program that strangers reach does not wait for it.
-		if !failed && (all || rep.OSVNew > 0 || rep.KernelScores > 0 || !rep.KEVNotModified) {
+		if !failed && (all || rep.OSVNew > 0 || rep.KernelScores > 0 || !rep.KEVNotModified) && u.woke.mayAudit(u.g.nowUTC()) {
 			u.audits.Request()
 		}
 	})
@@ -351,10 +467,15 @@ func (u *upkeeper) sendPing(ctx context.Context) {
 
 func (u *upkeeper) dropOldBackup() {
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.backup != nil && u.g.nowUTC().Sub(u.backup.at) >= backupWaits {
-		_ = os.Remove(u.backup.path)
+	old := u.backup
+	due := old != nil && u.g.nowUTC().Sub(old.at) >= backupWaits
+	if due {
+		_ = os.Remove(old.path)
 		u.backup = nil
+	}
+	u.mu.Unlock()
+	if due {
+		u.changed()
 	}
 }
 
@@ -373,6 +494,20 @@ func timeText(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
+// coverage is that of results, by what the owner chose on the page since KYUU began.
+func (u *upkeeper) coverage(results resultStore) func(context.Context) (core.Coverage, error) {
+	if u == nil {
+		return results.Coverage
+	}
+	return func(ctx context.Context) (core.Coverage, error) {
+		cfg := *results.cfg
+		u.mu.Lock()
+		cfg.Upkeep = u.choice
+		u.mu.Unlock()
+		return resultStore{results.Store, &cfg}.Coverage(ctx)
+	}
+}
+
 // UpkeepState implements dashboard.UpkeepDesk.
 func (u *upkeeper) UpkeepState() dashboard.HomeUpkeep {
 	now := u.g.nowUTC()
@@ -386,7 +521,12 @@ func (u *upkeeper) UpkeepState() dashboard.HomeUpkeep {
 		Compare: u.choice.CompareAdvisories, Comparing: u.comparing, ComparedAt: timeText(n.ComparedAt), CompareFailed: n.CompareFailed,
 		CompareEvery: int(pace.Minutes()), ExposedAt: timeText(n.ExposedAt), ExposedEvery: int(exposedPace.Minutes()), Unfixed: u.choice.ReportUnfixed,
 		Ping: u.ping != "", PingAt: timeText(u.pinged), PingFailed: u.pingFailed,
+		Notify:   u.notifyState(),
 		BackupAt: timeText(n.BackupAt),
+
+		RetentionDays: u.days, DiskLow: u.diskLow,
+
+		Digest: u.digestState(now),
 	}
 	if u.desk != nil {
 		out.Passphrase = u.desk.key.asks(u.cfg.Storage.VaultPath)
@@ -412,19 +552,7 @@ func (u *upkeeper) UpkeepState() dashboard.HomeUpkeep {
 	return out
 }
 
-// config returns cfg with what the owner chose since serve began. u is nil when nobody can choose.
-func (u *upkeeper) config(cfg *core.Config) *core.Config {
-	if u == nil {
-		return cfg
-	}
-	now := *cfg
-	u.mu.Lock()
-	now.Upkeep = u.choice
-	u.mu.Unlock()
-	return &now
-}
-
-// change writes the section of kyuu.yaml. serve goes on, and its next audit gets the choice from config.
+// change writes the section of kyuu.yaml. serve goes on, and its next audit gets the choice from audit.
 func (u *upkeeper) change(edit func(*core.Config) error) error {
 	u.desk.mu.Lock()
 	defer u.desk.mu.Unlock()
@@ -558,6 +686,11 @@ func codedBackupError(err error) error {
 
 // Backup implements dashboard.UpkeepDesk.
 func (u *upkeeper) Backup(ctx context.Context, req dashboard.BackupRequest) error {
+	release, err := u.hold()
+	if err != nil {
+		return err
+	}
+	defer release()
 	var vault *security.Vault
 	if _, err := os.Stat(u.cfg.Storage.VaultPath); err == nil {
 		if vault, err = u.desk.key.open(u.cfg, req.Passphrase, false); err != nil {
@@ -581,7 +714,7 @@ func (u *upkeeper) Backup(ctx context.Context, req dashboard.BackupRequest) erro
 	if err != nil {
 		return err
 	}
-	made.HomeBackup = dashboard.HomeBackup{ID: id, Name: "KYUU-" + made.at.Local().Format("2006-01-02") + ".kyuubackup", Size: info.Size()}
+	made.HomeBackup = dashboard.HomeBackup{ID: id, Name: "KYUU-" + made.at.Local().Format("2006-01-02") + ".kyuubackup", Size: info.Size(), Until: timeText(made.at.Add(backupWaits))}
 	u.mu.Lock()
 	old := u.backup
 	u.backup = made
@@ -589,7 +722,7 @@ func (u *upkeeper) Backup(ctx context.Context, req dashboard.BackupRequest) erro
 	if old != nil {
 		_ = os.Remove(old.path)
 	}
-	u.note(func(n *upkeepNotes) { n.BackupAt = made.at })
+	u.changed()
 	return nil
 }
 
@@ -603,8 +736,27 @@ func (u *upkeeper) BackupFile(id string) (path, name string, ok bool) {
 	return u.backup.path, u.backup.Name, true
 }
 
+// BackupTaken implements dashboard.UpkeepDesk.
+func (u *upkeeper) BackupTaken(id string) {
+	u.mu.Lock()
+	b := u.backup
+	taken := b != nil && b.ID == id && !b.Taken
+	if taken {
+		b.Taken = true
+	}
+	u.mu.Unlock()
+	if taken {
+		u.note(func(n *upkeepNotes) { n.BackupAt = b.at })
+	}
+}
+
 // OpenBackup implements dashboard.UpkeepDesk.
 func (u *upkeeper) OpenBackup(ctx context.Context, password string, file io.Reader) error {
+	release, err := u.hold()
+	if err != nil {
+		return err
+	}
+	defer release()
 	b, err := openBackup(ctx, u.cfg, password, file)
 	if err != nil {
 		return codedBackupError(err)
@@ -630,7 +782,16 @@ func (u *upkeeper) DropOpened() {
 }
 
 // Restore implements dashboard.UpkeepDesk. The data changes after serve has ended, see RunServe.
-func (u *upkeeper) Restore(ctx context.Context, passphrase, actor string) error {
+func (u *upkeeper) Restore(ctx context.Context, passphrase, actor string) (err error) {
+	release, err := u.hold()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil { // otherwise nothing else begins before serve ends
+			release()
+		}
+	}()
 	if err := blocksActive(ctx, u.st, u.cfg); err != nil {
 		return codedBackupError(err)
 	}
@@ -665,10 +826,10 @@ type restore struct {
 }
 
 // install returns the config to go on with: that of the backup, or cfg when nothing changed.
-func (r *restore) install(g GlobalOptions, cfg *core.Config, load func(GlobalOptions) (*core.Config, error)) *core.Config {
+func (r *restore) install(ctx context.Context, g GlobalOptions, cfg *core.Config, load func(GlobalOptions) (*core.Config, error)) *core.Config {
 	var err error
 	r.before = cfg
-	if r.kept, r.undo, err = r.b.install(g, cfg, g.Passphrase); err != nil {
+	if r.kept, r.undo, err = r.b.install(ctx, g, cfg, g.Passphrase); err != nil {
 		r.end(g, err)
 		return cfg
 	}
@@ -697,7 +858,10 @@ func (r *restore) end(g GlobalOptions, err error) {
 		_, _ = fmt.Fprintln(g.stdout(), " KYUU backup · restored · the data from before is in "+r.kept)
 	}
 	notes := readUpkeepNotes(r.before)
-	notes.Restored = &dashboard.HomeRestored{At: timeText(g.nowUTC()), Made: timeText(r.b.Made), Kept: r.kept}
+	if r.kept != "" {
+		notes.digestsFrom(g.nowUTC())
+	}
+	notes.Restored = &dashboard.HomeRestored{At: timeText(g.nowUTC()), Made: timeText(r.b.Made), Kept: r.kept, Mode: r.b.mode, AsksFirst: r.b.asksFirst}
 	if err = errors.Join(err, notes.save(r.before)); err != nil {
 		_, _ = fmt.Fprintln(g.stdout(), " KYUU backup · "+core.SanitizeUntrustedText(err.Error(), 240))
 	}

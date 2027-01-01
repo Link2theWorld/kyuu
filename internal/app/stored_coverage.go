@@ -9,7 +9,7 @@ import (
 )
 
 // resultStore answers from the stored results of the hosts in cfg. Its coverage counts a host without
-// results as a failed source.
+// results as a failed source, and leaves out what the owner has not turned on.
 type resultStore struct {
 	*store.Store
 	cfg *core.Config
@@ -20,11 +20,15 @@ func (s resultStore) Coverage(ctx context.Context) (core.Coverage, error) {
 	if err != nil {
 		return cov, err
 	}
-	facts, err := s.ListFacts(ctx, "", "")
+	ids, err := s.FactTargets(ctx)
 	if err != nil {
 		return cov, err
 	}
-	return cov.WithTargets(s.cfg.Targets, facts), nil
+	facts := make([]core.Fact, len(ids))
+	for i, id := range ids {
+		facts[i].TargetID = id
+	}
+	return cov.WithTargets(s.cfg.Targets, facts).Chosen(s.cfg.Upkeep), nil
 }
 
 // coverageError is the error of a command whose answer comes from stored results.

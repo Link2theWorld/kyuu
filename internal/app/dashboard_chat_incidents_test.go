@@ -68,4 +68,10 @@ func TestChatsFollowIncidents(t *testing.T) {
 	check("all dealt with", "incident:b archived iFirst iMerged iFirst", "incident:a archived iFirst iJoined iJoinedMany")
 	sort(attack("a", "a"), attack("d", "a", done...), attack("c", "a", done...))
 	check("they come back", "incident:a iFirst iJoined iJoinedMany iAgain", "incident:b archived iFirst iMerged iFirst")
+	own := attack("e", "e")
+	own.SeenOn, own.FromServer = "db", "paris"
+	sort(own)
+	if text := c.state.Chats[0].Messages[0].Text; text.Key != "iFirstOwn" || text.Vars["from"] != "paris" || text.Vars["on"] != "db" || text.Vars["ip"] != "" {
+		t.Errorf("the address of a server of the owner: %+v", text)
+	}
 }

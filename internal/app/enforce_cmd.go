@@ -201,12 +201,32 @@ func runEnforceRecordOp(g GlobalOptions, rt *enforcementRuntime, opts EnforceOpt
 		if err := writeIndentedJSON(g.stdout(), rec); err != nil {
 			return &rec, err
 		}
-	} else if opErr == nil {
-		_, _ = fmt.Fprintf(g.stdout(), " %s %s · %s %s · %s\n", verb, rec.ID, rec.Kind, rec.Subject, renderEnforceState(rec))
 	} else {
-		_, _ = fmt.Fprint(g.stdout(), pfHelp(opErr.Error()))
+		if opErr == nil {
+			_, _ = fmt.Fprintf(g.stdout(), " %s %s · %s %s · %s\n", verb, rec.ID, rec.Kind, rec.Subject, renderEnforceState(rec))
+		} else {
+			_, _ = fmt.Fprint(g.stdout(), pfHelp(opErr.Error()))
+		}
+		if rec.Joint != "" {
+			printServers(g, rt, rec)
+		}
 	}
 	return &rec, opErr
+}
+
+// printServers says what became of an answer on each of the servers that it is about.
+func printServers(g GlobalOptions, rt *enforcementRuntime, rec core.EnforcementRecord) {
+	recs, err := rt.store.ListEnforcementRecords(context.Background(), core.EnforcementFilter{Kind: rec.Kind, Subject: rec.Subject})
+	if err != nil {
+		return
+	}
+	seen := make(map[string]bool)
+	for _, r := range recs {
+		if r.Question() == rec.Question() && r.Hold == "" && !seen[r.TargetID] {
+			seen[r.TargetID] = true
+			_, _ = fmt.Fprintf(g.stdout(), "   %s · %s · %s\n", r.TargetID, r.ID, renderEnforceState(r))
+		}
+	}
 }
 
 // pfHelp lists what to run in the terminal of a Mac when that is why KYUU does not block there.
@@ -713,5 +733,5 @@ func formatEnforceTime(t *time.Time) string {
 	if t == nil {
 		return "-"
 	}
-	return t.UTC().Format("2006-01-02 15:04 UTC")
+	return core.ClockTime(*t)
 }

@@ -1,5 +1,6 @@
 // Blocking: how the rules on the servers compare with the records, what a card says about an action, and the addresses
 // that KYUU does not block by itself.
+import { showDialog } from './dialog.js';
 import { COPY_KEYS, fill, nameOf } from './i18n.js';
 import { html, put } from './html.js';
 import { icon } from './icons.js';
@@ -13,18 +14,19 @@ const T = {
   codeUse: ['用这个文件夹', 'Use this folder', '이 폴더 사용', 'このフォルダーを使う'],
   codeDrop: ['不再读', 'Stop reading it', '그만 읽기', '読むのをやめる'],
   // Records and rules
-  same: ['账本 {ledger} 条，真实 {rules} 条，相差 {differ}', '{ledger} in the records, {rules} on the servers, difference {differ}', '기록 {ledger}건, 서버 {rules}건, 차이 {differ}', '記録 {ledger} 件、サーバー {rules} 件、差 {differ}'],
+  same: ['读到的规则和 KYUU 的记录一致', 'The rules that were read match the records of KYUU', '읽은 규칙이 KYUU의 기록과 일치함', '読み取ったルールは KYUU の記録と一致'],
   comparedAt: ['{time}核对', 'Compared {time}', '{time} 대조', '{time}に照合'],
   readLast: ['上次读到是{time}', 'Last read {time}', '마지막으로 읽은 때: {time}', '最後に読み取り: {time}'],
   neverRead: ['还没读到过', 'Not read yet', '아직 읽지 못함', 'まだ読み取れていません'],
-  apart: ['相差 {n}', 'Difference {n}', '차이 {n}', '差 {n}'],
+  apart: ['{n} 条规则和 KYUU 的记录不一致', '{n} rule{s} not as in the records of KYUU', '규칙 {n}건이 KYUU의 기록과 다름', '{n} 件のルールが KYUU の記録と不一致'],
   auto: ['近 30 天自动拦截 {n} 次，错了 {m} 次', '{n} automatic blocks in 30 days, {m} wrong', '최근 30일 자동 차단 {n}회, 잘못된 차단 {m}회', '過去 30 日の自動ブロック {n} 回、誤り {m} 回'],
 
   // Why something could not be done on a server. Other reasons use the copy under "w:".
   'f:journal': ['读不到登录记录', 'The login records cannot be read', '로그인 기록을 읽을 수 없음', 'ログイン記録を読み取れません'],
   'f:ss': ['看不到现在谁登录着', 'Who is logged in now cannot be read', '지금 누가 로그인해 있는지 읽을 수 없음', '今ログインしている人を読み取れません'],
   'f:flock': ['服务器缺少 flock 命令，装上 util-linux', 'The command flock is missing on the server. Install util-linux', '서버에 flock 명령이 없습니다. util-linux를 설치하세요', 'サーバーに flock コマンドがありません。util-linux をインストールしてください'],
-  'f:sources': ['名单里的地址都不能封', 'None of the addresses in the list can be blocked', '목록의 주소를 모두 차단할 수 없음', 'リストのアドレスはどれもブロックできません'],
+  'f:sources': ['名单里的地址都不能拦', 'None of the addresses in the list can be blocked', '목록의 주소를 모두 차단할 수 없음', 'リストのアドレスはどれもブロックできません'],
+  'f:edge_rules': ['Cloudflare 套餐的规则用完了，删掉几条再试', 'The site has used all rules of its Cloudflare plan. Delete some, then try again', 'Cloudflare 요금제의 규칙을 모두 사용했습니다. 몇 개를 삭제한 뒤 다시 시도하세요', 'Cloudflare プランのルールを使い切っています。いくつか削除してからやり直します'],
   'f:other': ['运行 kyuu enforce status 看原因', 'Run kyuu enforce status for the reason', 'kyuu enforce status를 실행해 원인 확인', 'kyuu enforce status を実行して原因を確認'],
 
   // The firewall of a Mac that does not read the rules
@@ -42,20 +44,21 @@ const T = {
   'n:logins': ['谁正登录着', 'who is logged in', '로그인 중인 사람', 'ログイン中の人'],
 
   // A short block while a person decides
-  hold: ['先封 {n} 分钟再问', 'Block for {n} minutes, then ask', '{n}분 먼저 차단하고 확인', '{n} 分ブロックしてから確認'],
-  holdCost: ['看准的攻击先封，同时问你。认错的话，对方有一阵打不开网站。', 'Clear attacks are blocked while KYUU asks you. If it is wrong, that visitor cannot open the site for a while.', '확실한 공격은 먼저 차단하고 물어봅니다. 잘못 짚으면 그 방문자는 잠시 사이트를 열 수 없습니다.', '明らかな攻撃は先にブロックして確認します。誤りの場合、その訪問者はしばらくサイトを開けません。'],
+  hold: ['先拦 {n} 分钟再问', 'Block for {n} minutes, then ask', '{n}분 먼저 차단하고 확인', '{n} 分ブロックしてから確認'],
+  holdCost: ['看准的攻击先拦，同时问你。认错的话，对方有一阵打不开网站。', 'Clear attacks are blocked while KYUU asks you. If it is wrong, that visitor cannot open the site for a while.', '확실한 공격은 먼저 차단하고 물어봅니다. 잘못 짚으면 그 방문자는 잠시 사이트를 열 수 없습니다.', '明らかな攻撃は先にブロックして確認します。誤りの場合、その訪問者はしばらくサイトを開けません。'],
   on: ['开', 'On', '켬', 'オン'],
   off: ['关', 'Off', '끔', 'オフ'],
-  held: ['已经先封着，{time}自动解除', 'Blocked for now. It lifts {time}', '우선 차단됨, {time} 자동 해제', '先にブロック中、{time}に自動解除'],
-  holding: ['等你决定时先封着', 'Blocked while you decide', '결정하는 동안 차단 중', '決定を待つ間ブロック中'],
+  held: ['已经先拦着，{time}自动解除', 'Blocked for now. It lifts {time}', '우선 차단됨, {time} 자동 해제', '先にブロック中、{time}に自動解除'],
+  holding: ['等你决定时先拦着', 'Blocked while you decide', '결정하는 동안 차단 중', '決定を待つ間ブロック中'],
 
   // A client that sees the decoy site
   decoyCost: ['认错的话，这位访客看到的是假内容，直到解除。', 'If it is wrong, that visitor sees made-up pages until it ends.', '잘못 짚으면 그 방문자는 해제될 때까지 가짜 내용을 봅니다.', '誤りの場合、その訪問者には解除まで偽の内容が表示されます。'],
 
   // Why an action was wrong
-  'e:mistake': ['封错了，已撤回', 'Blocked by mistake, undone', '잘못 차단하여 되돌림', '誤ったブロックのため取り消し'],
+  'e:mistake': ['拦错了，已撤回', 'Blocked by mistake, undone', '잘못 차단하여 되돌림', '誤ったブロックのため取り消し'],
   'e:owner': ['是你的地址，已撤回', 'Your address, undone', '내 주소여서 되돌림', 'あなたのアドレスのため取り消し'],
   'e:worse': ['服务器或网站打不开了，已撤回', 'The server or a site stopped answering, undone', '서버나 사이트가 응답하지 않아 되돌림', 'サーバーかサイトが応答しなくなったため取り消し'],
+  stays: ['服务器已移除，拦截留到到期', 'Server removed, the block stays until it expires', '서버는 제거됨, 차단은 만료될 때까지 유지', 'サーバーは取り除き済み、ブロックは期限まで残ります'],
 
   // What a source did, see core.Deed. It is said of one address and of several alike
   'd:got_in': ['攻击之后登录成功了', 'Attacked, then signed in', '공격한 뒤 로그인함', '攻撃した後、ログインしました'],
@@ -68,20 +71,26 @@ const T = {
   'd:probes': ['找过漏洞', 'Looked for weak spots', '취약점을 찾음', '弱点を探しました'],
   'd:flood': ['同一时间发来大量请求', 'Came with a flood of requests', '한꺼번에 많은 요청을 보냄', '大量のリクエストを一斉に送ってきました'],
   // What a block does not undo, and what to think of before it
-  'l:got_in': ['封锁后它仍然登录着：让这个账号退出登录，再换掉密码和密钥', 'It stays signed in after a block. Sign the account out, and replace its password and keys', '차단해도 로그인은 유지됩니다. 계정을 로그아웃시키고 비밀번호와 키를 바꾸세요', 'ブロックしてもログインは続きます。アカウントをログアウトさせ、パスワードとキーを変えてください'],
-  'l:secrets_taken': ['封锁后文件仍在它手里：换掉里面的密码和密钥', 'It keeps the files after a block. Replace the passwords and keys in them', '차단해도 파일은 상대에게 남습니다. 안에 있는 비밀번호와 키를 바꾸세요', 'ブロックしてもファイルは相手の手元に残ります。中のパスワードとキーを交換してください'],
+  'l:got_in': ['拦截后它仍然登录着：让这个账号退出登录，再换掉密码和密钥', 'It stays signed in after a block. Sign the account out, and replace its password and keys', '차단해도 로그인은 유지됩니다. 계정을 로그아웃시키고 비밀번호와 키를 바꾸세요', 'ブロックしてもログインは続きます。アカウントをログアウトさせ、パスワードとキーを変えてください'],
+  'l:secrets_taken': ['拦截后文件仍在它手里：换掉里面的密码和密钥', 'It keeps the files after a block. Replace the passwords and keys in them', '차단해도 파일은 상대에게 남습니다. 안에 있는 비밀번호와 키를 바꾸세요', 'ブロックしてもファイルは相手の手元に残ります。中のパスワードとキーを交換してください'],
   'l:flood': ['如果你刚发了会有很多人打开的链接，先别批准', 'Do not approve this if you just shared a link that many people open', '방금 많은 사람이 여는 링크를 공유했다면 승인하지 마세요', '多くの人が開くリンクを共有した直後なら、承認しないでください'],
 
+  // An address that is blocked on several servers: what is different on one of them
+  'o:host': ['{host} 上拦不了，KYUU 在那里只能看', 'Not on {host}: KYUU can only look there', '{host}에서는 차단 불가: KYUU가 보기만 할 수 있음', '{host} ではブロック不可：KYUU は見るだけです'],
+  'o:no_channel': ['{host} 上拦不了', 'KYUU cannot block on {host}', '{host}에서는 차단할 수 없음', '{host} ではブロックできません'],
+  'o:past': ['只拦经过 Cloudflare 的访问，直接连 {host} 的不拦', 'Only what comes through Cloudflare is blocked, not connections to {host} itself', 'Cloudflare를 거치는 접속만 차단하고, {host}에 직접 연결하는 접속은 차단하지 않음', 'Cloudflare 経由のアクセスだけをブロックし、{host} への直接の接続はブロックしません'],
+  'o:failed': ['{host} 上没拦成：{why}', 'Not blocked on {host}: {why}', '{host}에서 차단하지 못함: {why}', '{host} でブロックできず：{why}'],
+
   // An attack from many addresses
-  many: ['封锁攻击 {host} 的 {n} 个地址', 'Block {n} addresses that attack {host}', '{host}을(를) 공격하는 주소 {n}개 차단', '{host} を攻撃する {n} 個のアドレスをブロック'],
-  later: ['批准后，24 小时内做同样事情的新地址也会直接封锁', 'If approved, new addresses that do the same are blocked too for 24 hours', '승인하면 24시간 동안 같은 행동을 하는 새 주소도 바로 차단합니다', '承認すると、24 時間は同じことをする新しいアドレスも直接ブロックします'],
-  working: ['正在封锁', 'Blocking them now', '차단하는 중', 'ブロックしています'],
+  many: ['拦截攻击 {host} 的 {n} 个地址', 'Block {n} addresses that attack {host}', '{host}을(를) 공격하는 주소 {n}개 차단', '{host} を攻撃する {n} 個のアドレスをブロック'],
+  later: ['批准后，24 小时内做同样事情的新地址也会直接拦截', 'If approved, new addresses that do the same are blocked too for 24 hours', '승인하면 24시간 동안 같은 행동을 하는 새 주소도 바로 차단합니다', '承認すると、24 時間は同じことをする新しいアドレスも直接ブロックします'],
+  working: ['正在拦截', 'Blocking them now', '차단하는 중', 'ブロックしています'],
   approveAll: ['全部批准', 'Approve all', '모두 승인', 'すべて承認'],
   denyAll: ['全部拒绝', 'Reject all', '모두 거부', 'すべて却下'],
   showAll: ['查看地址', 'Show the addresses', '주소 보기', 'アドレスを見る'],
   hideAll: ['收起', 'Hide', '접기', '閉じる'],
   report: ['举报', 'Report', '신고', '通報'],
-  allowed: ['正在封锁攻击 {host} 的新地址', 'New addresses that attack {host} are blocked', '{host}을(를) 공격하는 새 주소를 차단하는 중', '{host} を攻撃する新しいアドレスをブロック中'],
+  allowed: ['正在拦截攻击 {host} 的新地址', 'New addresses that attack {host} are blocked', '{host}을(를) 공격하는 새 주소를 차단하는 중', '{host} を攻撃する新しいアドレスをブロック中'],
   endsAt: ['{time}结束', 'Ends {time}', '{time} 종료', '{time}に終了'],
   stop: ['停止', 'Stop', '중지', '停止'],
 
@@ -96,7 +105,7 @@ const T = {
   'y:by_hand': ['手动执行', 'Started by a person', '사람이 직접 실행함', '人が実行しました'],
   'y:owner_address': ['这是你的地址', 'This is your address', '내 주소', 'あなたのアドレスです'],
   'y:visitors_address': ['很多访客共用这个地址', 'Many visitors share this address', '여러 방문자가 함께 쓰는 주소', '多くの訪問者が共用するアドレスです'],
-  'y:undone_before': ['上次拦截被撤回了', 'The last block was undone', '지난번 차단은 되돌려짐', '前回のブロックは取り消されました'],
+  'y:undone_before': ['上次的拦截被拒绝或撤回了', 'The last block was refused or undone', '지난번 차단은 거절되었거나 되돌려짐', '前回のブロックは拒否または取り消されました'],
   'y:worse_before': ['上次拦截后，服务器或网站打不开', 'After the last block the server or a site did not answer', '지난번 차단 뒤 서버나 사이트가 응답하지 않음', '前回のブロック後、サーバーかサイトが応答しませんでした'],
   'y:logins_unread': ['读不到这台服务器的登录记录', 'KYUU could not read who signs in to the server', '이 서버의 로그인 기록을 읽을 수 없음', 'このサーバーのログイン記録を読み取れません'],
   'y:unsure_server': ['日志没写是哪台服务器', 'The log does not say which server it is about', '로그에 어느 서버인지 적혀 있지 않음', 'ログにどのサーバーか書かれていません'],
@@ -132,6 +141,7 @@ const T = {
   shared: ['很多访客共用的地址', 'Addresses that many visitors share', '여러 방문자가 함께 쓰는 주소', '多くの訪問者が共用するアドレス'],
   'h:key': ['用钥匙登录过 {server}', 'Logged in to {server} with a key', '{server}에 키로 로그인함', '{server} に鍵でログイン'],
   'h:console': ['用过这个控制台', 'Used this console', '이 콘솔을 사용함', 'このコンソールを使用'],
+  'h:server': ['你的服务器 {server}', 'Your server {server}', '내 서버 {server}', '自分のサーバー {server}'],
   'h:hand': ['手动添加', 'Added by hand', '직접 추가함', '手動で追加'],
   'h:password': ['正用密码登录着 {server}', 'Logged in to {server} now, with a password', '{server}에 비밀번호로 로그인 중', '{server} にパスワードでログイン中'],
   'h:login': ['正登录着 {server}', 'Logged in to {server} now', '{server}에 로그인 중', '{server} にログイン中'],
@@ -145,27 +155,30 @@ const T = {
 
   // Undo
   undoWhy: ['为什么撤回？', 'Why undo it?', '되돌리는 이유는?', '取り消す理由は？'],
-  mistake: ['封错了', 'Blocked by mistake', '잘못 차단함', '誤ったブロック'],
+  mistake: ['拦错了', 'Blocked by mistake', '잘못 차단함', '誤ったブロック'],
   noNeed: ['不再需要', 'No longer needed', '더 이상 필요 없음', 'もう不要'],
 };
 const say = (t, key, v) => fill(T[key][t.at], v);
 // Copy for a name that the server sends, or nothing.
 const about = (t, kind, name, v) => (T[`${kind}:${name}`] ? say(t, `${kind}:${name}`, v) : '');
-const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : code === 'pf' ? t('pfUnread') : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
+export const deed = (t, a) => about(t, 'd', a.deed);
+export const failure = (t, code, host) => (code === 'old_script' ? t('oldScript', { host }) : code === 'no_tool' ? t('noTool', { host }) : code === 'pf' ? t('pfUnread') : about(t, 'f', code) || (COPY_KEYS.includes(`w:${code}`) ? t(`w:${code}`) : say(t, 'f:other')));
 const join = (list) => list.filter(Boolean).join(' · ').replace(/[。.] · /g, ' · ');
+// These say themselves what is about which server.
+const WHOLE = ['old_script', 'no_tool'];
 
 /* ---------- Records and rules ---------- */
 // The numbers are those of the servers that were read. The others are named: nobody knows what is on them.
 export function comparison(t, { rules }, when) {
   const read = rules.filter((r) => r.read);
-  const sum = (k) => read.reduce((n, r) => n + r[k], 0);
+  const differ = read.reduce((n, r) => n + r.differ, 0);
   const rows = rules.filter((r) => !r.read || r.why || r.logins === 'old_script').map((r) => html`<li class="row"><i class="dot miss"></i><span class="grow"><b>${nameOf(r.id)}</b><span class="sub">${join([
     r.read && r.differ && say(t, 'apart', { n: r.differ }),
     (r.why || r.logins === 'old_script') && failure(t, r.why || r.logins, r.id),
     !r.read && (r.at ? say(t, 'readLast', { time: when(r.at) }) : say(t, 'neverRead')),
   ])}</span></span></li>`);
   const oldest = read.map((r) => r.at).sort()[0];
-  return html`${oldest ? html`<p class="hint">${say(t, 'same', { ledger: sum('ledger'), rules: sum('rules'), differ: sum('differ') })} <span class="muted">· ${say(t, 'comparedAt', { time: when(oldest) })}</span></p>` : ''}${rows.length ? html`<ul class="rows">${rows}</ul>` : ''}`;
+  return html`${oldest ? html`<p class="hint">${differ ? say(t, 'apart', { n: differ }) : say(t, 'same')} <span class="muted">· ${say(t, 'comparedAt', { time: when(oldest) })}</span></p>` : ''}${rows.length ? html`<ul class="rows">${rows}</ul>` : ''}`;
 }
 // The commands for a Mac whose firewall does not read the rules, until something works there.
 export function firewall(t, d, command, undo) {
@@ -191,18 +204,18 @@ export const because = (t, a) => {
   const deed = about(t, 'd', a.deed);
   if (a.owner && a.owner.how !== 'visitors') return join([say(t, GUESS.includes(a.owner.how) ? 'y:maybe_owner' : 'y:owner_address'), sign(t, a.owner), deed]);
   const tried = a.status === 'pending' && a.failure && failure(t, a.failure, a.target_id);
-  return join([tried, deed, a.owner ? say(t, 'y:visitors_address') : !(deed && LESS.includes(a.reason)) && about(t, 'y', a.reason)]);
+  return join([tried, deed, a.owner ? say(t, 'y:visitors_address') : !(deed && LESS.includes(a.reason) || a.status === 'pending' && a.reason === 'by_hand') && about(t, 'y', a.reason)]);
 };
 // The requests of a page: each attack with several of them or with a list that grows, and the others one by one.
 export function requests(d) {
   const attacks = d.blocking.attacks.filter((k) => k.requests > 1 || k.sources > 1 || k.deed === 'flood');
-  const pending = d.actions.filter((a) => a.status === 'pending');
+  const pending = d.actions.filter((a) => a.status === 'pending' && !a.with);
   const alone = pending.filter((a) => !attacks.some((k) => k.id === a.attack));
   return { attacks, alone, count: attacks.length + d.blocking.waiting - attacks.reduce((n, k) => n + k.requests, 0) };
 }
 // One attack, which one answer decides.
 export function attack(t, d, k, { open, card, reason }) {
-  const rows = d.actions.filter((a) => a.status === 'pending' && a.attack === k.id);
+  const rows = d.actions.filter((a) => a.status === 'pending' && a.attack === k.id && !a.with);
   const more = k.requests - rows.length;
   return html`<div class="need"><span class="pill soon">${t('sAsk')}</span><b>${say(t, 'many', { host: k.host, n: k.sources })}</b><span>${about(t, 'd', k.deed)}</span>
     ${T[`l:${k.deed}`] ? html`<p>${say(t, `l:${k.deed}`)}</p>` : ''}${k.unsure ? html`<p>${say(t, 'y:unsure_server')}</p>` : ''}<p>${k.working ? say(t, 'working') : k.failure ? failure(t, k.failure, k.host) : k.blocked ? reason(k.blocked, { target_id: k.host }) : say(t, 'later')}</p>
@@ -211,9 +224,25 @@ export function attack(t, d, k, { open, card, reason }) {
 }
 // The attacks whose new sources are blocked because the person said so.
 export const allowed = (t, d, when) => d.blocking.allowed.map((k) => html`<div class="did">${icon('protection', 22)}<span><b>${say(t, 'allowed', { host: k.host })}</b><small>${about(t, 'd', k.deed)}</small><small>${say(t, 'endsAt', { time: when(k.until) })}</small></span>${d.interactive && d.abuse ? html`<button data-report-event="attack:${k.id}">${say(t, 'report')}</button>` : ''}${d.interactive ? html`<button data-verb="deny" data-id="${k.id}">${say(t, 'stop')}</button>` : ''}</div>`);
-export const ending = (t, a) => about(t, 'e', a.ended);
+export const ending = (t, a) => (a.ended === 'removed' && a.failure ? say(t, 'stays') : about(t, 'e', a.ended));
 // An open action that no server has confirmed, or whose end none has.
 export const unsettled = (a) => a.state === 'undoing' || a.state === 'unsure';
+// The servers that the title of a card names, and a line about each of the others that the same question is about.
+const LIVE = ['active', 'applying'];
+const alike = (a) => (s) => (a.status === 'pending' ? s.status === 'pending' && !s.blocked === !a.approve_blocked : LIVE.includes(a.status) ? LIVE.includes(s.status) && (s.state || '') === (a.state || '') : s.status === a.status);
+const single = (a, by = a.channel ? a.channel.split(',') : ['host']) => ({ id: a.target_id, status: a.status, state: a.state, blocked: a.approve_blocked, edge: a.target_id === 'edge' || by.includes('edge'), host: a.target_id !== 'edge' && by.includes('host') });
+const places = (a) => (a.servers ? a.servers.filter(alike(a)) : [single(a)]);
+export const placeNames = (a) => [...new Set(places(a).flatMap((s) => [s.host && nameOf(s.id), s.edge && 'Cloudflare']))].filter(Boolean).join(' + ') || nameOf(a.target_id);
+// Where only Cloudflare blocks, whoever goes to the server itself still gets in.
+const pastEdge = (a, s) => a.kind === 'block_source' && !a.decoy && s.id !== 'edge' && s.edge && !s.host && !s.blocked && (s.status === 'pending' || LIVE.includes(s.status));
+export const elsewhere = (t, a, { reason, ended }) => (a.servers || [single(a)]).filter((s) => a.servers && !alike(a)(s) || pastEdge(a, s)).map((s) => {
+  const host = s.id === 'edge' ? 'Cloudflare' : nameOf(s.id);
+  const line = (text) => ({ id: s.id, text });
+  if (alike(a)(s)) return { ...line(say(t, 'o:past', { host })), looks: true };
+  if (s.blocked) return { ...line(T[`o:${s.blocked}`] ? say(t, `o:${s.blocked}`, { host }) : reason(s.blocked, { target_id: s.id })), looks: s.blocked === 'host' };
+  if (s.status === 'failed') return line(WHOLE.includes(s.failure) ? failure(t, s.failure, s.id) : say(t, 'o:failed', { host, why: failure(t, s.failure, s.id) }));
+  return line(join([host, s.status === 'pending' ? t('sAsk') : LIVE.includes(s.status) ? join([s.state ? say(t, s.state) : t('blocked'), unsettled(s) && s.failure && failure(t, s.failure, s.id)]) : ended(s)]));
+});
 export function lines(t, a, when) {
   const state = a.state
     ? join([say(t, a.state), unsettled(a) && a.failure && failure(t, a.failure, a.target_id)])
@@ -256,12 +285,12 @@ export function owners(t, d, head, when) {
 }
 
 /* ---------- Questions ---------- */
-// Asks in the dialog. The answer is the value of the button, or '' when the person leaves.
+// Asks in the dialog. The answer is the value of the button, or '' when the person leaves. A second Enter must not
+// answer a question that the first one asked, so the focus begins at the way out.
 export function ask(box, title, buttons, field = '') {
-  put(box, html`<form method="dialog"><h2>${title}</h2>${field}<div>${buttons.map(([value, label]) => html`<button class="btn${value ? '' : ' quiet'}" value="${value}">${label}</button>`)}</div></form>`);
+  put(box, html`<form method="dialog"><h2>${title}</h2>${field}<div>${buttons.map(([value, label]) => html`<button class="btn${value ? '' : ' quiet'}" value="${value}"${value || field ? '' : ' autofocus'}>${label}</button>`)}</div></form>`);
   box.returnValue = '';
-  box.showModal();
-  return new Promise((done) => { box.onclose = () => done(box.returnValue); });
+  return new Promise((done) => { showDialog(box, () => done(box.returnValue)); });
 }
 // What to send for a change of the list, or nothing.
 export async function askOwner(t, box, address) {

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard/assets"
@@ -26,6 +27,14 @@ const (
 
 // Langs lists them in the order of the tables.
 var Langs = []Lang{Chinese, English, Korean, Japanese}
+
+// Every returns what f says in each of them, as a row of the tables.
+func Every(f func(Lang) string) (row [4]string) {
+	for _, l := range Langs {
+		row[l] = f(l)
+	}
+	return row
+}
 
 // Of returns the language that notifiers.language names, and English for anything else.
 func Of(tag string) Lang {
@@ -101,7 +110,12 @@ func (l Lang) Note(n core.PlanNote) string {
 	if row == "" {
 		return n.Text
 	}
-	return fill(row, func(name string) string { return n.Args[name] })
+	return fill(row, func(name string) string {
+		if at, err := time.Parse(time.RFC3339, n.Args[name]); err == nil && name == "time" {
+			return core.ClockTime(at)
+		}
+		return n.Args[name]
+	})
 }
 
 func (l Lang) from(file, name, key string, v Vars) string {

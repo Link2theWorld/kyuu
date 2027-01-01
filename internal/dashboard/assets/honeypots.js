@@ -1,5 +1,5 @@
 // What attackers did on the honeypots of the person. An attack on a honeypot is what it is for, so nothing here alarms.
-import { areas, badge, fact, mini } from './charts.js';
+import { areas, badge, fact, mini, ranked, spoken } from './charts.js';
 import { fill, nameOf } from './i18n.js';
 import { html } from './html.js';
 import { icon } from './icons.js';
@@ -28,6 +28,7 @@ const T = {
   login: ['想登录或注册', 'Tried to sign in or sign up', '로그인이나 가입 시도', 'ログインや登録を試行'],
   admin: ['找管理页面', 'Looked for admin pages', '관리 페이지 찾기', '管理画面を探索'],
   scan: ['扫描', 'Scanned', '스캔', 'スキャン'],
+  rest: ['其他 {n} 类', '{n} more kinds', '그 외 {n}가지', 'ほか {n} 種類'],
   wanted: ['他们想干什么', 'What they were after', '무엇을 노렸나', '何が狙いか'],
   sources: ['{n} 个地址', '{n} source{s}', '주소 {n}개', '{n} 個のアドレス'],
   also: ['还有', 'Also', '그 외', 'ほかに'],
@@ -68,11 +69,30 @@ const did = (t, s) => inOneLine(t, deeds(t, s).slice(0, NAMED)) || s.samples[0] 
 const SIGN = { commands: 'code', bait: 'key', reads: 'file', files: 'folder', tools: 'wrench', infer: 'spark', models: 'chat', secrets: 'lock', login: 'person', admin: 'gauge', scan: 'globe' };
 const PAGE = '#intrusions/honeypots';
 const known = (h) => h.did.filter((x) => T[x.key]);
+// The same deeds in as few words as an area has room for.
+const SHORT = {
+  commands: ['运行命令', 'Run commands', '명령 실행', 'コマンド実行'],
+  bait: ['用假钥匙', 'Use fake keys', '가짜 키 사용', '偽の鍵を使用'],
+  reads: ['偷看文件', 'Read files', '파일 읽기', 'ファイル閲覧'],
+  files: ['上传下载', 'Move files', '파일 전송', 'ファイル送受信'],
+  tools: ['用工具', 'Use tools', '도구 사용', 'ツール使用'],
+  infer: ['蹭用 AI', 'Use AI models', 'AI 모델 사용', 'AI モデル利用'],
+  models: ['找 AI 模型', 'Find AI models', 'AI 모델 찾기', 'AI モデル探し'],
+  secrets: ['找密码和密钥', 'Find passwords', '비밀번호 찾기', 'パスワード探し'],
+  login: ['登录或注册', 'Sign in', '로그인 시도', 'ログイン'],
+  admin: ['找管理页面', 'Find admin pages', '관리 페이지 찾기', '管理画面探し'],
+  scan: ['扫描', 'Scan', '스캔', 'スキャン'],
+};
+const ROOM = 0.045; // the share of the map in which a name fits
 function wanted(t, h) {
   const all = known(h);
   if (!all.length) return '';
-  const items = all.map((x) => ({ size: x.sources, name: say(t, x.key), count: number(t, x.sources), note: say(t, 'sources', { n: number(t, x.sources) }), icon: SIGN[x.key], href: `${PAGE}/${x.key}` }));
-  return html`<div><h3>${say(t, 'wanted')}</h3>${areas(items, innerWidth < 760 ? 1.1 : 2)}</div>`;
+  const items = all.map((x) => ({ size: x.sources, name: (SHORT[x.key] || T[x.key])[t.at], count: number(t, x.sources), note: say(t, 'sources', { n: number(t, x.sources) }), icon: SIGN[x.key], href: `${PAGE}/${x.key}` }));
+  const total = items.reduce((n, x) => n + x.size, 0);
+  const small = items.filter((x) => x.size < total * ROOM);
+  const map = small.length < 2 ? items : [...items.filter((x) => !small.includes(x)),
+    { size: small.reduce((n, x) => n + x.size, 0), name: say(t, 'rest', { n: small.length }), count: '', note: small.map((x) => `${x.name} ${x.count}`).join('\n'), icon: 'list', href: PAGE }];
+  return html`<div><h3>${say(t, 'wanted')}</h3>${innerWidth < 760 ? ranked(items) : areas(map.sort((a, b) => b.size - a.size), 2)}</div>`;
 }
 
 function sourceRow(t, s) {
@@ -88,7 +108,7 @@ function hours(t, h) {
   const start = +new Date(h.from);
   const at = time(t);
   const edge = time(t, { weekday: 'short' });
-  return html`<div class="cols">${h.hours.map((n, i) => html`<div class="col" data-tip="${`${at(start + i * 36e5)}\n${t('times', { n: number(t, n) })}`}"><i data-h="${(n / max) * 88}"></i></div>`)}</div>
+  return html`<div class="cols" role="img" aria-label="${spoken(t, h.hours, (i) => at(start + i * 36e5))}">${h.hours.map((n, i) => html`<div class="col" data-tip="${`${at(start + i * 36e5)}\n${t('times', { n: number(t, n) })}`}"><i data-h="${(n / max) * 88}"></i></div>`)}</div>
     <div class="axis"><span>${edge(start)}</span><span>${edge(h.read)}</span></div>`;
 }
 
@@ -121,6 +141,7 @@ function useRow(t, x) {
   return html`<li class="row">${badge(FOR[what[0]] || 'key', 'probe', 20)}<span class="grow"><b>${inOneLine(t, what.map((f) => say(t, f))) || say(t, 'keys')}</b><span class="sub">${x.ip} · ${x.servers.map(nameOf).join(comma(t))}</span></span><span class="sub">${t('times', { n: number(t, x.count) })}<br>${at(x.last)}</span></li>`;
 }
 
+export const honeypotsName = (t) => say(t, 'honeypots');
 // The section on the page about intrusions. It is empty when no server has honeypots.
 export function honeypots(t, d, { head, when }) {
   const h = d.honeypots;

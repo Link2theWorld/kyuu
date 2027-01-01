@@ -45,6 +45,9 @@ type cliClient struct {
 	model    string
 }
 
+// cliWaitDelay is how long KYUU waits for the output after the end of a CLI: what it started can hold that open for ever.
+const cliWaitDelay = 2 * time.Second
+
 func newCLIClient(provider, binary, model string) (*cliClient, error) {
 	path, err := exec.LookPath(binary)
 	if err != nil || !filepath.IsAbs(path) {
@@ -185,8 +188,9 @@ func (c *cliClient) request(req CompletionRequest, codexLimits []string) ([]stri
 
 // Preserve local client sign-in locations, never KYUU_PASSPHRASE, deployment
 // credentials, API keys or a parent agent's session identifiers.
+// What the person wrote down for their own work with Claude Code is not meant for the runs of KYUU.
 func cliEnvironment() []string {
-	env := []string{"NO_COLOR=1"}
+	env := []string{"NO_COLOR=1", "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"}
 	for _, name := range []string{
 		"HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "SHELL", "TMPDIR", "TMP", "TEMP",
 		"SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATHEXT",
@@ -317,7 +321,7 @@ func (c *cliClient) Complete(ctx context.Context, req CompletionRequest) (Comple
 	cmd := exec.CommandContext(ctx, c.path, args...)
 	cmd.Dir, cmd.Env = dir, env
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(input), &output
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = cliWaitDelay
 	// Don't echo errors, prompts or authentication links from the child.
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {

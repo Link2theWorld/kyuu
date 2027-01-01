@@ -116,7 +116,7 @@ func decisionOutcome(l wording.Lang, id string, res EnforcementDecisionResult) s
 			parts = append(parts, l.Say("nWaiting", wording.Vars{"n": res.Left}))
 		}
 		if res.ExpiresAt != nil {
-			until = l.Say("holdsUntil", wording.Vars{"time": decisionTime(*res.ExpiresAt)})
+			until = l.Say("holdsUntil", wording.Vars{"time": core.ClockTime(*res.ExpiresAt)})
 		}
 		return wording.Join(l.List(parts), until)
 	}
@@ -126,9 +126,7 @@ func decisionOutcome(l wording.Lang, id string, res EnforcementDecisionResult) s
 func decisionStatus(l wording.Lang, status string, expires *time.Time) string {
 	text := firstNonEmpty(l.Say("st:"+status, nil), status)
 	if expires != nil && status == string(core.EnforcementActive) {
-		return wording.Join(text, l.Say("endsAt", wording.Vars{"time": decisionTime(*expires)}))
+		return wording.Join(text, l.Say("endsAt", wording.Vars{"time": core.ClockTime(*expires)}))
 	}
 	return text
 }
-
-func decisionTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") }

@@ -43,8 +43,9 @@ type Mailer struct {
 	Helo string // the name of this computer, for the networks
 	Sign *Signer
 
+	Dial func(ctx context.Context, network, address string) (net.Conn, error) // instead of a net.Dialer
+
 	// For tests.
-	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 	MX     func(ctx context.Context, domain string) ([]*net.MX, error)
 	Lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 	TXT    func(ctx context.Context, name string) ([]string, error)
@@ -101,6 +102,12 @@ func (s *Mailer) Send(ctx context.Context, m Mail) (string, error) {
 	return "", errors.Join(failed...)
 }
 
+// Submit hands msg, a whole letter with its headers, to the mail provider of the user.
+func (s *Mailer) Submit(ctx context.Context, to []string, msg []byte) error {
+	_, err := s.submit(ctx, to, msg)
+	return err
+}
+
 // submit hands the letter to the mail provider of the user.
 func (s *Mailer) submit(ctx context.Context, to []string, msg []byte) (string, error) {
 	c, err := s.provider(ctx)
@@ -109,6 +116,39 @@ func (s *Mailer) submit(ctx context.Context, to []string, msg []byte) (string, e
 	}
 	defer func() { _ = c.Close() }()
 	return transfer(c, s.From.Address, to, msg)
+}
+
+// Relay is Submit for a mail server on this computer, or for one that wants no password. It need not speak TLS.
+func (s *Mailer) Relay(ctx context.Context, to []string, msg []byte) error {
+	host, _, err := net.SplitHostPort(s.Server)
+	if err != nil {
+		return err
+	}
+	conn, err := s.dial(ctx, s.Server)
+	if err != nil {
+		return err
+	}
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		_ = conn.Close()
+		return reply(err)
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.Hello("localhost"); err != nil {
+		return reply(err)
+	}
+	if ok, _ := c.Extension("STARTTLS"); ok {
+		if err := c.StartTLS(s.tls(host)); err != nil {
+			return reply(err)
+		}
+	}
+	if s.Password != "" {
+		if err := c.Auth(smtp.PlainAuth("", s.User, s.Password, host)); err != nil {
+			return fmt.Errorf("sign in to %s: %w", host, reply(err))
+		}
+	}
+	_, err = transfer(c, s.From.Address, to, msg)
+	return err
 }
 
 // provider signs in to the mail provider.

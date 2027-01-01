@@ -115,7 +115,7 @@ func TestDiscordApproval(t *testing.T) {
 	logged("chatops.mutation.rejected", "discord:100009")
 
 	<-srv.Click(attack, "批准", "100001")
-	says(attack, 0, "已批准", "封锁了 3 个", "<@100001>")
+	says(attack, 0, "已批准", "拦截了 3 个", "<@100001>")
 	rules(3)
 	logged(containment.LedgerAttackApproved, "discord:100001")
 

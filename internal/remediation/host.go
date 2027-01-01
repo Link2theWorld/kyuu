@@ -26,6 +26,7 @@ type Host struct {
 	SSHDError  string    // what sshd says about settings that it does not accept
 	Tunnels    []HostTunnel
 	Networks   []HostNetwork
+	Addresses  []netip.Addr // those of its interfaces
 	Sockets    []HostSocket
 	Accounts   []HostAccount
 	Containers []HostContainer
@@ -42,6 +43,8 @@ type Host struct {
 	OldCollector bool
 	// SudoersDir is true when a file zz-kyuu-<user> in /etc/sudoers.d overrules every other rule of sudo.
 	SudoersDir bool
+	// Owner is the account that the person logs in with, or "" when KYUU does not know it.
+	Owner string
 	// UnknownKeys holds the fingerprints of the SSH keys that nobody registered. They are no way in for an administrator.
 	UnknownKeys []string
 	// Started tells when programs started, by process number, in ticks since the start of the server. Numbers are used again.
@@ -257,7 +260,7 @@ func Hosts(facts []core.Fact) map[string]*Host {
 			h.SudoersDir = factBool(f, "sudoers_dir")
 		case "host.network":
 			h := at(f)
-			h.Login, h.Networks = factStr(f, "login_address"), networksFromFact(f)
+			h.Login, h.Networks, h.Addresses = factStr(f, "login_address"), networksFromFact(f), addressesFromFact(f)
 			h.Address = cmp.Or(factStr(f, "address"), h.Address)
 		case "host.firewall":
 			at(f).Firewall = HostFirewall{
@@ -467,6 +470,17 @@ func networksFromFact(f core.Fact) []HostNetwork {
 		}
 		if n := (HostNetwork{Interface: name, Prefix: p.Masked()}); !slices.Contains(out, n) {
 			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func addressesFromFact(f core.Fact) []netip.Addr {
+	var out []netip.Addr
+	for _, a := range factList(f, "addresses") {
+		_, addr, _ := strings.Cut(a, " ")
+		if p, err := netip.ParsePrefix(addr); err == nil {
+			out = append(out, p.Addr().Unmap())
 		}
 	}
 	return out

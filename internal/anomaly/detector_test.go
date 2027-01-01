@@ -251,15 +251,22 @@ func TestFromFindingsAndCloudflareCorrelations(t *testing.T) {
 				"matched_kind":     "canary",
 				"edge_event_id":    "ray-1",
 				"matched_event_id": "trig-1",
+				"attack":           true,
 			},
 		},
+		{ID: "cf-fact-2", Kind: "cloudflare.security_event_correlation", CollectedAt: now, Data: map[string]any{
+			"source_ip": "203.0.113.72", "zone_id": "zone-abc", "matched_kind": "canary",
+		}},
 	}
 	cfAnoms := FromCloudflareCorrelations(cfFacts)
-	if len(cfAnoms) != 1 {
-		t.Fatalf("expected 1 CF correlation anomaly, got %d", len(cfAnoms))
+	if len(cfAnoms) != 2 {
+		t.Fatalf("expected 2 CF correlation anomalies, got %d", len(cfAnoms))
 	}
-	if cfAnoms[0].ZoneID != "zone-abc" || cfAnoms[0].Severity != core.RiskCritical {
+	if cfAnoms[0].ZoneID != "zone-abc" || cfAnoms[0].Severity != core.RiskCritical || cfAnoms[0].AskFirst != "" {
 		t.Fatalf("unexpected CF correlation anomaly: %+v", cfAnoms[0])
+	}
+	if cfAnoms[1].AskFirst != core.AskOutsideDecoy {
+		t.Fatalf("a decoy that anybody can find is reason enough: %+v", cfAnoms[1])
 	}
 }
 

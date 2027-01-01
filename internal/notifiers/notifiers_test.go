@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/abuse"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/security"
 )
@@ -520,6 +522,52 @@ func TestEmailResendAndRealMockSMTP(t *testing.T) {
 	}
 }
 
+// A mail server took the letter and says nothing any more. It may have arrived, and KYUU can end. It gets the letter once more
+// and not with every check.
+func TestMailWithoutAnAnswer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	end := make(chan struct{}, 1)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.WriteString(conn, "220 localhost\r\n")
+			for lines := bufio.NewScanner(conn); lines.Scan(); {
+				switch line := lines.Text(); {
+				case line == "DATA":
+					_, _ = io.WriteString(conn, "354 go\r\n")
+				case line == ".":
+					end <- struct{}{}
+				case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "MAIL"), strings.HasPrefix(line, "RCPT"):
+					_, _ = io.WriteString(conn, "250 ok\r\n")
+				}
+			}
+		}
+	}()
+	send := func(to, title string) error {
+		n := &EmailNotifier{Provider: "smtp", Endpoint: ln.Addr().String(), From: "kyuu@example.com", To: []string{to + "@example.com"}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() { <-end; cancel() }()
+		return n.Notify(ctx, core.NotificationEvent{Kind: core.NotifyDigest, Digest: &core.DigestNotice{Language: "en", Title: title}})
+	}
+	for i, try := range []struct {
+		to, title string
+		unsure    bool
+	}{{"owner", "Summary", true}, {"team", "Summary", true}, {"owner", "Another", true},
+		{"owner", "Summary", false}, {"team", "Summary", false}, {"owner", "Another", false}} {
+		if err := send(try.to, try.title); errors.Is(err, abuse.ErrUnsure) != try.unsure || !try.unsure && err != nil {
+			t.Errorf("letter %d, %s to %s: %v", i, try.title, try.to, err)
+		}
+	}
+}
+
 // readMail returns the subject and the text of a mail as a mail program shows them.
 func readMail(t *testing.T, raw string) (subject, body string) {
 	t.Helper()
@@ -784,6 +832,7 @@ func TestMinimalDetailZeroLeakageAcrossAllChannels(t *testing.T) {
 		{Kind: core.NotifyAuditSummary, Report: report},
 		{Kind: core.NotifyIntrusionAlert, Intrusion: sampleIntrusionAlert()},
 		{Kind: core.NotifyReconDigest, Recon: sampleReconDigest()},
+		{Kind: core.NotifyIntrusionAlert, Intrusion: sampleIntrusionAlert(), Late: true},
 	}
 
 	for _, ev := range events {
@@ -792,9 +841,10 @@ func TestMinimalDetailZeroLeakageAcrossAllChannels(t *testing.T) {
 		}
 	}
 
-	if len(capturedPayloads) != 15 {
-		t.Fatalf("captured payloads = %d, want 15 (5 channels x 3 events)", len(capturedPayloads))
+	if len(capturedPayloads) != 20 {
+		t.Fatalf("captured payloads = %d, want 20 (5 channels x 4 events)", len(capturedPayloads))
 	}
+	used := sampleIntrusionAlert().Event.TriggeredAt.UTC().Format("2006-01-02 15:04 MST")
 
 	forbiddenLeaks := []string{
 		"host-01",
@@ -828,6 +878,9 @@ func TestMinimalDetailZeroLeakageAcrossAllChannels(t *testing.T) {
 		}
 		if !strings.Contains(p, "View details locally: kyuu show ") {
 			t.Fatalf("MinimalDetail payload #%d missing 'View details locally: kyuu show <id>':\n%s", i, p)
+		}
+		if late := i >= 15; strings.Contains(p, used) != late {
+			t.Errorf("MinimalDetail payload #%d: late %t, the time of use has to be there only then:\n%s", i, late, p)
 		}
 		if i < 5 {
 			auditPayloadsChecked++

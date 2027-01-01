@@ -102,7 +102,7 @@ const T = {
   mailUser: ['用户名（与邮箱相同就留空）', 'Username (empty if same as e-mail)', '사용자 이름 (이메일과 같으면 비워 둠)', 'ユーザー名（メールと同じなら空欄）'],
   helo: ['这台电脑的域名', 'Hostname of this computer', '이 컴퓨터의 도메인 이름', 'このコンピューターのホスト名'],
   selector: ['DKIM 选择器', 'DKIM selector', 'DKIM 선택자', 'DKIM セレクター'],
-  newPass: ['给 KYUU 设一个口令', 'Choose a passphrase for KYUU', 'KYUU 암호 정하기', 'KYUU のパスフレーズを決める'],
+  newPass: ['给 KYUU 设一个口令（至少 10 个字符）', 'Choose a passphrase for KYUU (at least 10 characters)', 'KYUU 암호 정하기 (10자 이상)', 'KYUU のパスフレーズを決める（10 文字以上）'],
   samePass: ['再输一遍', 'The same passphrase again', '암호 다시 입력', 'もう一度入力'],
   oldPass: ['KYUU 的口令', 'Passphrase of KYUU', 'KYUU 암호', 'KYUU のパスフレーズ'],
   differ: ['两次输入的口令不一样', 'The two passphrases differ', '두 암호가 서로 다릅니다', '2 つのパスフレーズが一致しません'],
@@ -112,7 +112,7 @@ const T = {
   testOK: ['测试通过，没有寄出任何信。', 'Check passed. Nothing was sent.', '확인 완료. 메일은 보내지 않았습니다.', '確認できました。メールは送信していません。'],
   sendLetter: ['寄一封给自己', 'Send one to yourself', '내게 한 통 보내기', '自分に 1 通送る'],
   letterSent: ['寄出了，去 {address} 看看', 'Sent. Look in {address}', '{address}로 보냈습니다. 받은편지함을 확인하세요', '{address}に送りました。受信トレイを確認してください'],
-  port25Blocked: ['这台电脑的 25 端口被封锁，无法直接寄信。', 'Port 25 on this computer is blocked.', '이 컴퓨터의 25번 포트가 막혀 있습니다.', 'このコンピューターの 25 番ポートは遮断されています。'],
+  port25Blocked: ['这台电脑的 25 端口连不出去，无法直接寄信。', 'Port 25 on this computer is blocked.', '이 컴퓨터의 25번 포트가 막혀 있습니다.', 'このコンピューターの 25 番ポートは遮断されています。'],
   useMailbox: ['改用我的邮箱', 'Use my mailbox instead', '내 메일함으로 전환', '自分のメールを使う'],
   dnsRecord: ['需要添加的 DNS TXT 记录 · {part}', 'DNS TXT record to add · {part}', '추가할 DNS TXT 레코드 · {part}', '追加する DNS TXT レコード · {part}'],
   'c:sign_in': ['登录邮箱', 'Sign-in', '로그인', 'サインイン'],
@@ -289,7 +289,8 @@ function recordedEvents(t, d) {
     seen.add(id);
     out.push({ id, label });
   };
-  for (const x of d.intrusions || []) {
+  const others = (list) => (list || []).filter((x) => !x.from_server); // nobody reports a server of their own
+  for (const x of others(d.intrusions)) {
     push(`intrusion:${x.id}`, `${nameOf(x.host)} · ${x.ip} · ${fmtTime(t, x.at)}`);
   }
   for (const inc of d.incidents || []) {
@@ -303,7 +304,7 @@ function recordedEvents(t, d) {
   for (const k of d.blocking?.allowed || []) {
     push(`attack:${k.id}`, nameOf(k.host));
   }
-  for (const e of d.events || []) {
+  for (const e of others(d.events)) {
     if (e.id) push(`trap:${e.id}`, `${e.ip} · ${e.path} · ${fmtTime(t, e.at)}`);
   }
   return out;

@@ -111,7 +111,7 @@ func WaitingAttacks(recs []EnforcementRecord) []WaitingAttack {
 		}
 		i := slices.IndexFunc(out, func(a WaitingAttack) bool { return a.ID == r.Attack() })
 		if i < 0 {
-			i, out = len(out), append(out, WaitingAttack{ID: r.Attack(), Server: r.TargetID, Deed: r.Deed})
+			i, out = len(out), append(out, WaitingAttack{ID: r.Attack(), Server: r.AttackOn(), Deed: r.Deed})
 		}
 		out[i].Requests = append(out[i].Requests, r)
 	}

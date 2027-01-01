@@ -68,6 +68,8 @@ type Run struct {
 	Keep func(f core.Finding, seen time.Time) bool
 	// Dropped reports that this run did not look for an unseen finding any more, so that nobody fixed it. It can be nil.
 	Dropped func(core.Finding) bool
+	// Recalled reports that the findings come with what an AI said about the same facts. What it said about others goes.
+	Recalled bool
 }
 
 // Gap is a part of a target that the runs of one kind have not read since a time. Since is zero for a part that
@@ -142,9 +144,33 @@ func (s *Store) TrackUnread(ctx context.Context, kind string, targets []string, 
 	return out, tx.Commit()
 }
 
+// LastRead says when KYUU last read each server. The time of a fact is another one: that of its last change.
+func (s *Store) LastRead(ctx context.Context) (map[string]time.Time, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT target_id, updated_at FROM facts WHERE kind = 'host.meta' AND json_extract(data_json, '$.' || ?) IS NULL`, core.HostMetaUnreached)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		if at, err := parseTime(raw); err == nil && at.After(out[id]) {
+			out[id] = at
+		}
+	}
+	return out, rows.Err()
+}
+
 // FactTargets lists the targets that have stored facts.
 func (s *Store) FactTargets(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT target_id FROM facts ORDER BY target_id`)
+	return s.targets(ctx, `SELECT DISTINCT target_id FROM facts ORDER BY target_id`)
+}
+
+func (s *Store) targets(ctx context.Context, query string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -158,6 +184,24 @@ func (s *Store) FactTargets(ctx context.Context) ([]string, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// KnownTargets lists the targets that anything in the store is about, also those that kyuu.yaml no longer names.
+func (s *Store) KnownTargets(ctx context.Context) ([]string, error) {
+	return s.targets(ctx, `
+SELECT target_id FROM facts
+UNION SELECT asset_host FROM findings
+UNION SELECT target_id FROM login_history
+UNION SELECT target_id FROM traps
+UNION SELECT host FROM trap_events
+UNION SELECT target_id FROM enforcement_actions
+UNION SELECT substr(key, 7) FROM enforcement_state WHERE substr(key, 1, 6) = 'check:'
+UNION SELECT server FROM honeypots
+UNION SELECT target_id FROM unread_parts
+UNION SELECT target_id FROM uncovered_targets
+UNION SELECT target_id FROM stale_targets
+UNION SELECT id FROM failed_sources
+UNION SELECT asset FROM asset_labels WHERE kind = 'server'`)
 }
 
 // SetUncovered records the targets that have stored results and that the audits do not look at, such as a server that

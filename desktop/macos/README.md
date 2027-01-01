@@ -37,8 +37,8 @@ KYUU_NOTARY_PROFILE=kyuu-release \
 After the release is published, at its tag:
 
 ```sh
-./desktop/macos/release.sh v0.14.0            # makes and checks dist/KYUU-0.14.0-mac.dmg
-./desktop/macos/release.sh v0.14.0 --upload   # and adds it to the release
+./desktop/macos/release.sh v0.15.0            # makes and checks dist/KYUU-0.15.0-mac.dmg
+./desktop/macos/release.sh v0.15.0 --upload   # and adds it to the release
 ```
 
 The app then holds the `kyuu` programs of that release, checked against its `SHA256SUMS`. The certificate stays on the Mac of the maintainer; no build server has it.
@@ -59,8 +59,12 @@ A link with `download` from the console or a `blob:` URL opens a save panel thro
 
 For the sites at Cloudflare, the console asks the app for a picture of the home page once a day. The app opens `https://<site>/` in a web view of its own, out of sight and without the cookies of anything else, and saves `.kyuu/pictures/<site>.jpg` next to the other data. In a browser, the console shows the pictures that are there and takes none.
 
+## Notifications
+
+While its window is not in front, the app tells about an intrusion and about new alerts to fix now, once each. It asks `/api/v1/home` of its own helper every 30 s and reads only IDs from the answer: the words of a notification are fixed in `main.swift`. A click opens the window at that intrusion or alert. The switch is in the console under Settings, Notifications.
+
 ## Background protection
 
 On the first close of the own-servers window (not sample data) KYUU asks whether to keep protecting: then it stays in the menu bar without a Dock icon, and can also start at login. Cmd-Q, Quit or choosing not to keep protecting stops the helper and quits.
 If the helper stops after the page has run, KYUU restarts it on the same port after 2 s, 10 s, 60 s and then every 5 minutes (the count resets after 10 minutes of uptime), without an alert; the first start only alerts and quits when a window is open.
-A notification reports three failures in a row (or a failed first start with no window) and once when protection is back, and the open page gets `dataset.background`, `dataset.login` and a `kyuushell` event when these settings change.
+A notification reports three failures in a row (or a failed first start with no window) and once when protection is back, and the open page gets `dataset.background`, `dataset.login`, `dataset.notices` and a `kyuushell` event when these settings change.

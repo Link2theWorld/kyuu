@@ -246,6 +246,23 @@ func TestRedactTextNetworkIdentifierEdgeCases(t *testing.T) {
 		}
 	})
 
+	for input, want := range map[string]string{
+		"帮我看/www/wwwroot/shop/.env有没有泄露":               "帮我看PATH_01有没有泄露",
+		"root:/volume1/web/商城/.env":                    "root:PATH_01",
+		`C:\Program Files\Shop\web.config changed`:     "PATH_01 changed",
+		"看看example.com有没有问题":                           "看看DOMAIN_01有没有问题",
+		"商城.中国 münchen.de blog.acme.md":                "DOMAIN_01 DOMAIN_02 DOMAIN_03",
+		"第1步.重启nginx，用compose.yml，看kyuu-look.sh 1.2.3": "第1步.重启nginx，用compose.yml，看kyuu-look.sh 1.2.3",
+	} {
+		t.Run(input, func(t *testing.T) {
+			r := llm.NewRedactor()
+			got := r.RedactText(input)
+			if got != want || r.Restore(got) != input {
+				t.Errorf("%q becomes %q, want %q", input, got, want)
+			}
+		})
+	}
+
 	t.Run("dotted numeric prerelease version stays verbatim", func(t *testing.T) {
 		r := llm.NewRedactor()
 		input := "package version 1.2.3.4-rc1 installed"

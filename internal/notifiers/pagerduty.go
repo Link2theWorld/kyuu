@@ -40,9 +40,13 @@ func (n *PagerDutyNotifier) ID() string {
 	return "pagerduty"
 }
 
+// Narrow is for core.Says. CRITICAL RULE: Only internal canary intrusion alerts wake on-call engineers.
+func (n *PagerDutyNotifier) Narrow(ev core.NotificationEvent) (core.NotificationEvent, bool) {
+	return ev, EffectiveKind(ev) == core.NotifyIntrusionAlert && ev.Intrusion != nil
+}
+
 func (n *PagerDutyNotifier) Notify(ctx context.Context, ev core.NotificationEvent) error {
-	// CRITICAL RULE: Only internal canary intrusion alerts wake on-call engineers.
-	if EffectiveKind(ev) != core.NotifyIntrusionAlert || ev.Intrusion == nil {
+	if _, wanted := n.Narrow(ev); !wanted {
 		return nil
 	}
 	routingKey, err := ResolveVaultSecret(n.Vault, n.SecretVaultRef)

@@ -145,7 +145,7 @@ func (a actions) run(ctx context.Context, p press) (string, error) {
 		if exp.IsZero() {
 			exp = expiresAt
 		}
-		return l.Say("edgeDone", wording.Vars{"mode": mode, "x": srcIP, "date": exp.UTC().Format("2006-01-02")}), nil
+		return l.Say("edgeDone", wording.Vars{"mode": mode, "x": srcIP, "date": exp.Local().Format("2006-01-02")}), nil
 
 	case SlackActionAllowlist:
 		findingID, ttl, err := a.parseAllowlistValue(p.value)
@@ -174,7 +174,7 @@ func (a actions) run(ctx context.Context, p press) (string, error) {
 		if exp.IsZero() {
 			exp = expiresAt
 		}
-		return l.Say("allowDone", wording.Vars{"id": firstNonEmpty(res.FindingID, findingID), "date": exp.UTC().Format("2006-01-02")}), nil
+		return l.Say("allowDone", wording.Vars{"id": firstNonEmpty(res.FindingID, findingID), "date": exp.Local().Format("2006-01-02")}), nil
 
 	case notifiers.ActionEnforceApprove, notifiers.ActionEnforceDeny:
 		return a.decide(ctx, p)

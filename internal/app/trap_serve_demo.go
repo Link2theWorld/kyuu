@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/anomaly"
@@ -35,6 +36,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/notifiers"
 	"github.com/Link2theWorld/kyuu/internal/secrets"
 	"github.com/Link2theWorld/kyuu/internal/security"
+	"github.com/Link2theWorld/kyuu/internal/seo"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/traps"
 	"github.com/Link2theWorld/kyuu/internal/ui"
@@ -157,7 +159,7 @@ func RunTrapPlan(ctx context.Context, g GlobalOptions, opts TrapPlanOptions) (*T
 		_ = st.Close()
 		// A round that missed some sources stored the rest.
 		var partial *PartialAuditError
-		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true}); err != nil && !errors.As(err, &partial) {
+		if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{NoNotify: true, Quiet: true, Unexplained: true}); err != nil && !errors.As(err, &partial) {
 			return nil, err
 		}
 		st, err = store.Open(cfg.Storage.DBPath)
@@ -468,6 +470,11 @@ func RunTrapTest(ctx context.Context, g GlobalOptions, opts TrapTestOptions) ([]
 		}
 		targetTraps = active
 	}
+	// Nobody calls KYUU about a fake login of the page.
+	targetTraps = slices.DeleteFunc(targetTraps, func(t core.IssuedTrap) bool { return t.PluginID == traps.PluginIDLogin })
+	if len(targetTraps) == 0 {
+		return nil, errors.New("app: these decoys are tested on the page of " + g.commandLine("serve") + ", with Test")
+	}
 
 	explicitURL := strings.TrimSpace(opts.CallbackURL)
 	var localSrv *httptest.Server
@@ -653,45 +660,53 @@ func canaryHMACSecret(cfg *core.Config, vault *security.Vault) ([]byte, error) {
 	return []byte(strings.TrimSpace(val)), nil
 }
 
-type intrusionEnrichingNotifier struct {
-	mu        sync.Mutex
+// intrusionExplainer has the AI explain an intrusion, and prints it, before the channels get the alert.
+type intrusionExplainer struct {
 	explainer *llm.Explainer
 	renderer  *ui.Renderer
 	out       func(string)
-	inner     []core.Notifier
 	nowFn     func() time.Time
+	ending    <-chan struct{} // closed when KYUU ends: alerts wait for no AI then
 }
 
-func (n *intrusionEnrichingNotifier) ID() string { return "app.intrusion_pipeline" }
+// explainBeforeAlert is how long an alert waits for the AI.
+const explainBeforeAlert = 30 * time.Second
 
-func (n *intrusionEnrichingNotifier) Notify(ctx context.Context, ev core.NotificationEvent) error {
-	if ev.Kind == core.NotifyIntrusionAlert && ev.Intrusion != nil {
-		now := time.Now().UTC()
-		if n.nowFn != nil {
-			now = n.nowFn().UTC()
-		}
-		alert := *ev.Intrusion
-		if n.explainer != nil && n.explainer.Enabled() {
-			enriched, _ := n.explainer.ExplainIntrusion(ctx, alert, now)
-			alert = enriched
-		}
-		ev.Intrusion = &alert
-		if n.renderer != nil && n.out != nil {
-			rendered := n.renderer.RenderIntrusionAlert(alert)
-			n.mu.Lock()
-			n.out(rendered)
-			n.mu.Unlock()
-		}
+func (n *intrusionExplainer) explain(ctx context.Context, alert core.IntrusionAlert) core.IntrusionAlert {
+	now := time.Now().UTC()
+	if n.nowFn != nil {
+		now = n.nowFn().UTC()
 	}
-	var errs []error
-	for _, target := range n.inner {
-		if target != nil {
-			if err := target.Notify(ctx, ev); err != nil {
-				errs = append(errs, err)
+	if n.explainer != nil && n.explainer.Enabled() {
+		aiCtx, cancel := context.WithTimeout(ctx, explainBeforeAlert)
+		explained := make(chan struct{})
+		go func() {
+			select {
+			case <-n.ending: // nil in a test: this waits for the other
+				cancel()
+			case <-explained:
 			}
-		}
+		}()
+		alert, _ = n.explainer.ExplainIntrusion(aiCtx, alert, now)
+		close(explained)
+		cancel()
 	}
-	return errors.Join(errs...)
+	n.out(n.renderer.RenderIntrusionAlert(alert))
+	return alert
+}
+
+// notSentLine says that a message did not get through.
+func notSentLine(err error) string {
+	return " KYUU · notification not sent · " + core.SanitizeUntrustedText(err.Error(), 240)
+}
+
+// listenError says what to do when another program has the address. That is mostly KYUU itself.
+func listenError(what, addr, flag string, err error) error {
+	err = fmt.Errorf("app: %s %s: %w", what, addr, err)
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		return err
+	}
+	return fmt.Errorf("%w. KYUU may already run: open http://%s, or choose another address with %s", err, addr, flag)
 }
 
 // RunServe serves until ctx is done. When kyuu.yaml names other servers or trusted login keys, it starts again with
@@ -725,7 +740,7 @@ func RunServe(ctx context.Context, g GlobalOptions, opts ServeOptions) error {
 		case run.next != nil:
 			cfg, g.Passphrase, read = run.next.cfg, run.next.passphrase, run.next.read
 			if r := run.next.restore; r != nil {
-				if cfg = r.install(g, cfg, load); r.undo != nil {
+				if cfg = r.install(ctx, g, cfg, load); r.undo != nil {
 					restored = r
 				}
 			}
@@ -766,8 +781,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 
 	release, err := holdState(cfg, false)
-	if err != nil {
+	if errors.Is(err, errServeRuns) {
 		return errors.New("app: a backup is being restored into this data")
+	}
+	if err != nil {
+		return store.OnFullDisk(upkeepDir(cfg), err)
 	}
 	defer release()
 	st, err := store.Open(cfg.Storage.DBPath)
@@ -776,11 +794,12 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 	defer st.Close()
 
-	reg, cleanupIntel, err := BuildRegistry(cfg, vault, g.HTTPClient, g.ExtraPlugins)
+	reg, cleanupIntel, err := BuildRegistry(withoutOwnChannel(cfg), vault, g.HTTPClient, g.ExtraPlugins)
 	if err != nil {
 		return err
 	}
 	defer cleanupIntel()
+	own := newOwnChannel(g, cfg, envFallbackSecretGetter{vault: vault})
 
 	var explainer *llm.Explainer
 	if cfg.LLM.Enabled() {
@@ -806,15 +825,18 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		_, _ = fmt.Fprintln(g.stdout(), line)
 	}
 
-	pipelineNotifier := &intrusionEnrichingNotifier{
-		explainer: explainer,
-		renderer:  renderer,
-		out:       writeOut,
-		inner:     reg.Notifiers(),
-		nowFn:     g.Now,
-	}
+	notSent := func(err error) { writeOut(notSentLine(err)) }
 
-	if _, err := st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC()); err != nil {
+	var keeper *upkeeper
+	prune := func() error {
+		days := keeper.retention(cfg)
+		if ahead, err := st.ClockAhead(ctx, days, g.nowUTC()); err != nil || ahead {
+			return err
+		}
+		_, err := st.PruneRetention(ctx, days, g.nowUTC())
+		return err
+	}
+	if err := prune(); err != nil && !store.Passing(err) { // a full disk is no reason to watch nothing
 		return err
 	}
 
@@ -826,15 +848,20 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	// checkRT compares the servers with the records. The actions of `kyuu enforce apply` need that without any
 	// enforcement in kyuu.yaml too.
-	blocks := newBlockBoard(g.nowUTC, reg.Notifiers(), cfg.Notifiers.MinimalDetail, func(err error) {
+	blocks := newBlockBoard(g.nowUTC, append(slices.Clip(reg.Notifiers()), own), cfg.Notifiers.MinimalDetail, func(err error) {
 		writeOut(" KYUU enforce · notification not sent · " + core.SanitizeUntrustedText(err.Error(), 240))
 	})
+	blocks.onPage = (opts.Dashboard || firstNonEmpty(opts.DashboardAddr, cfg.Dashboard.ListenAddr) != "") && (opts.DashboardInteractive || cfg.Dashboard.Interactive)
 	enforceOpts := enforcementOptions{Vault: vault, Ledger: ledger, Notify: blocks.add, Host: opts.EnforcementChannel}
 	checkRT, err := newEnforcementRuntime(g, cfg, enforceOpts)
 	if err != nil {
 		return err
 	}
 	defer checkRT.Close()
+	if checkRT.crawlers != nil {
+		writeOut(" KYUU enforce · KYUU_TARPIT_CRAWLER_RANGES is not in use · " + core.SanitizeUntrustedText(checkRT.crawlers.Error(), 200))
+	}
+	blocks.store = checkRT.store // --once closes st before the audit
 	blocks.start(ctx, checkRT.enforcer)
 	defer blocks.close() // after everything that acts has stopped
 
@@ -1004,11 +1031,19 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			TellLive: func(ctx context.Context, f core.Finding) error {
 				writeOut(liveFindingLine(f))
 				publishDashEvent(dashboard.StreamEvent{Kind: "info", Target: f.Asset.Host, Severity: string(f.Severity), Summary: f.Title})
-				if len(reg.Notifiers()) == 0 {
+				to := own.with(reg.Notifiers())
+				if len(to) == 0 {
 					return errNobodyToTell
 				}
-				disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
-				return disp.Dispatch(ctx, core.NotificationEvent{Kind: core.NotifyLiveFinding, MinimalDetail: cfg.Notifiers.MinimalDetail, Finding: &f})
+				disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: to}
+				sent, err := disp.Deliver(ctx, core.NotificationEvent{Kind: core.NotifyLiveFinding, MinimalDetail: cfg.Notifiers.MinimalDetail, Finding: &f})
+				if len(sent) == 0 {
+					return cmp.Or(err, errNobodyToTell)
+				}
+				if err != nil {
+					notSent(err)
+				}
+				return nil
 			},
 			OnWakeCompleted: func(rec anomaly.WakeRecord) {
 				publishDashEvent(dashboard.StreamEvent{
@@ -1068,6 +1103,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 					"plugin_id": alert.Trap.PluginID,
 				},
 			})
+			if !blocksLogin(alert, g.nowUTC()) {
+				return
+			}
 			if enforceRT != nil {
 				enforceWG.Add(1)
 				go func() {
@@ -1084,10 +1122,15 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 	}
 
+	loginsPlaced := make(chan struct{}, 1)
+	handled := func(core.IntrusionAlert) bool { return false }
 	receiver, err := traps.NewReceiver(traps.ReceiverConfig{
 		Store:         st,
 		Registry:      reg,
-		Notifiers:     []core.Notifier{pipelineNotifier},
+		Notifiers:     append(slices.Clip(reg.Notifiers()), own),
+		Explain:       (&intrusionExplainer{explainer: explainer, renderer: renderer, out: writeOut, nowFn: g.Now, ending: ctx.Done()}).explain,
+		OnNotSent:     notSent,
+		Handled:       func(alert core.IntrusionAlert) bool { return handled(alert) },
 		MinimalDetail: cfg.Notifiers.MinimalDetail,
 		HMACSecret:    hmacSecret,
 		Now:           g.Now,
@@ -1101,7 +1144,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 
 	// The decoy inference service shares the receiver too. Its captures expire also after it is turned off.
-	if err := purgeInferenceCaptures(ctx, cfg, st, g.nowUTC()); err != nil {
+	if err := purgeInferenceCaptures(ctx, cfg, st, g.nowUTC()); err != nil && !store.Passing(err) {
 		return err
 	}
 	inferenceAddr := cfg.Traps.InferenceDecoy.ServeAddr()
@@ -1160,7 +1203,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		return err
 	}
 	var wafSwept time.Time
-	sweepWAF := func() {
+	sweepWAF := func(ctx context.Context) {
 		now := g.nowUTC()
 		_, err := revokeExpiredWAFRules(ctx, cfg, wafGate, now)
 		if wafGate.CanRemove() && now.Sub(wafSwept) >= time.Hour {
@@ -1168,14 +1211,19 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			_, sweepErr := wafGate.RemoveForgotten(ctx, now)
 			err = errors.Join(err, sweepErr)
 		}
-		if err != nil {
+		if err != nil && ctx.Err() == nil {
 			_, _ = fmt.Fprintf(g.stderr(), "Cloudflare expiry: %v\n", err)
 		}
 	}
-	sweepWAF()
 
 	auditCtx, stopAudit := context.WithCancel(ctx)
-	defer stopAudit()
+	explains := &lateExplainer{ctx: auditCtx, ai: explainer, st: st, now: g.nowUTC, changed: func() {
+		publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Findings explained"})
+	}}
+	defer func() {
+		stopAudit()
+		explains.wait()
+	}()
 	var cfWG sync.WaitGroup
 	var cfRefresh *cloudflareRefresher
 	if cfg.Cloudflare.Enabled {
@@ -1191,15 +1239,19 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		}
 	}
 	hasSources := hasAuditSources(cfg)
-	var keeper *upkeeper
+	var outage auditOutage
 	audits := &serveAudits{ctx: auditCtx, now: g.nowUTC, done: make(chan error, 1), run: func(ctx context.Context) error {
 		if !hasSources {
 			return nil
 		}
-		report, err := RunAuditWithConfig(ctx, g, keeper.config(cfg), AuditOptions{OnlyNew: true, Quiet: true})
+		auditG, auditCfg := keeper.audit(g, cfg)
+		report, err := RunAuditWithConfig(ctx, auditG, auditCfg, AuditOptions{OnlyNew: true, Quiet: true, NotSent: notSent, Unexplained: true, CountTold: true})
 		if err != nil && report == nil && ctx.Err() == nil {
 			disp := &notifiers.Dispatcher{MinimalDetail: cfg.Notifiers.MinimalDetail, Notifiers: reg.Notifiers()}
-			err = errors.Join(err, recordStoppedAudit(ctx, st, disp, g.nowUTC(), err))
+			noted, more := outage.record(ctx, st, disp, g.nowUTC(), err)
+			err = stoppedAudit{errors.Join(err, more), noted}
+		} else if report != nil {
+			outage.told = false
 		}
 		// Refresh Cloudflare attack aggregates alongside audits; a failure never fails the audit.
 		cfRefresh.refresh(ctx, true)
@@ -1207,7 +1259,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}}
 	var locked atomic.Bool // the terminal asks for the passphrase of a vault
 	if !opts.Once && !isSample(cfg) {
-		keeper = &upkeeper{g: g, cfg: cfg, st: st, audits: audits, choice: cfg.Upkeep, wake: make(chan struct{}, 1), say: writeOut, tell: func(ctx context.Context, n core.UpkeepNotice) error {
+		keeper = &upkeeper{g: g, cfg: cfg, st: st, audits: audits, own: own, choice: cfg.Upkeep, days: cfg.Storage.RetentionDays, wake: make(chan struct{}, 1), say: writeOut, tell: func(ctx context.Context, n core.UpkeepNotice) error {
 			if len(reg.Notifiers()) == 0 {
 				return nil
 			}
@@ -1215,7 +1267,8 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			return disp.Dispatch(ctx, core.NotificationEvent{Kind: core.NotifyUpkeep, MinimalDetail: cfg.Notifiers.MinimalDetail, Upkeep: &n})
 		}, changed: func() {
 			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "KYUU itself changed"})
-		}}
+		}, auditEvery: intervalDur, channels: func() []core.Notifier { return own.with(reg.Notifiers()) }}
+		defer keeper.keep(cfg)
 	}
 	var consoleAudits dashboard.Audits // stays nil without sources: the console then offers no audit
 	if hasSources {
@@ -1243,6 +1296,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			AutoDefSvc:  autoDefSvc,
 			Interactive: dashboardInteractive,
 			Publish:     publishDashEvent,
+			Explain:     explains.start,
 		})
 		defer dashConsole.Close()
 
@@ -1260,6 +1314,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				EnforceRT: ownerRT,
 				Enforcer:  checkRT.enforcer,
 				Publish:   publishDashEvent,
+				Explain:   explains.start,
 				Abuse:     abuseSvc,
 				Home:      func(ctx context.Context) (dashboard.HomeResponse, error) { return builtDash.Home(ctx) },
 			})
@@ -1268,6 +1323,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			}
 			defer dashChat.Close()
 			chat = dashChat
+			handled = dashChat.handled
 			abuseSvc.writer = func() AbuseWriter {
 				ai, _, err := dashChat.lead("")
 				dashChat.dropSession("")
@@ -1276,13 +1332,43 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				}
 				return NewAbuseWriter(ai.Client)
 			}
+			if keeper != nil {
+				keeper.digestAI = func() (llm.Client, core.LLMConfig, error) {
+					ai, limits, err := dashChat.lead("")
+					dashChat.dropSession("")
+					if err != nil || ai == nil {
+						return nil, limits, err
+					}
+					return ai.Client, limits, nil
+				}
+			}
 		}
 		var (
 			servers dashboard.ServerDesk
 			cfDesk  dashboard.CloudflareDesk
 			trust   dashboard.TrustDesk
 			upkeeps dashboard.UpkeepDesk
+			sites   dashboard.SiteDesk
 		)
+		if dashboardInteractive {
+			desk := &siteDesk{ctx: ctx, st: st, ledger: ledger, dir: sitesDir(cfg), now: g.nowUTC,
+				check: func(ctx context.Context, site string) (*seo.Report, error) { return seo.Check(ctx, site, nil) },
+				coder: func(engine string) (llm.Client, error) {
+					if c, ok := chat.(*dashboardChat); ok {
+						return c.coder(engine)
+					}
+					return nil, nil
+				},
+				changed: func() { publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Sites changed"}) },
+			}
+			if isSample(cfg) {
+				desk.sample()
+			} else if err := desk.load(ctx); err != nil {
+				return err
+			}
+			defer desk.Close()
+			sites = desk
+		}
 		if dashboardInteractive && !isSample(cfg) {
 			shared := &setupDesk{key: abuseSvc.key, g: g, cfg: cfg, st: st, load: run.watch.load, say: writeOut, restart: func(c *serveConfig) {
 				select {
@@ -1299,9 +1385,19 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				upkeeps = keeper
 			}
 			if runtime.GOOS != "windows" { // its ssh cannot share a login
-				desk := &serverDesk{setupDesk: shared}
+				desk := &serverDesk{setupDesk: shared, enforcer: checkRT.enforcer, placed: func() {
+					select {
+					case loginsPlaced <- struct{}{}:
+					default:
+					}
+				}}
+				desk.resume()
+				desk.resumeDecoys(ctx)
 				go desk.watch(ctx)
 				servers = desk
+				if keeper != nil {
+					keeper.setups = desk.unused
+				}
 			}
 		}
 
@@ -1323,12 +1419,14 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			Audits:            consoleAudits,
 			Abuse:             abuseSvc,
 			Servers:           servers,
+			LoginDecoys:       loginDecoys(st, cfg, g.nowUTC),
 			Cloudflare:        cfDesk,
+			Sites:             sites,
 			Trust:             trust,
 			Upkeep:            upkeeps,
 			Sample:            isSample(cfg),
 			Locked:            locked.Load,
-			Coverage:          autoDefSvc.coverage(resultStore{st, cfg}.Coverage),
+			Coverage:          autoDefSvc.coverage(keeper.coverage(resultStore{st, cfg})),
 			OnUse:             noteConsoleUse(ctx, st, g.nowUTC),
 			Command:           g.commandLine,
 			Reverse:           net.DefaultResolver.LookupAddr,
@@ -1339,6 +1437,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		})
 		if dErr != nil {
 			return dErr
+		}
+		if keeper != nil {
+			keeper.digestOf = builtDash.Digest
 		}
 		dashMu.Lock()
 		dashSrv = builtDash
@@ -1365,6 +1466,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 
 	if opts.Once {
+		sweepWAF(ctx)
 		if strings.TrimSpace(cfg.Serve.ListenAddr) != "" {
 			ln, err := net.Listen("tcp", cfg.Serve.ListenAddr)
 			if err != nil {
@@ -1403,7 +1505,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		var partialErr *PartialAuditError
 		if hasAuditSources(cfg) {
 			_ = st.Close()
-			if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true}); err != nil && !errors.As(err, &partialErr) {
+			if _, err := RunAuditWithConfig(ctx, g, cfg, AuditOptions{OnlyNew: true, NotSent: notSent}); err != nil && !errors.As(err, &partialErr) {
 				return err
 			}
 			st, err = store.Open(cfg.Storage.DBPath)
@@ -1428,7 +1530,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	ln, err := net.Listen("tcp", cfg.Serve.ListenAddr)
 	if err != nil {
-		return fmt.Errorf("app: listen on %s: %w", cfg.Serve.ListenAddr, err)
+		return listenError("listen on", cfg.Serve.ListenAddr, "--listen", err)
 	}
 	var decoys decoyListeners
 	if decoyListener != nil {
@@ -1471,8 +1573,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 
 	if opts.FlushRecon {
 		if err := flushRecon(true); err != nil {
-			_ = ln.Close()
-			return err
+			writeOut(" KYUU serve · error · " + core.SanitizeUntrustedText(err.Error(), 240))
 		}
 	}
 
@@ -1485,11 +1586,28 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	}
 
 	separateDashboard := enableDashboard && dashboardAddr != "" && dashboardAddr != cfg.Serve.ListenAddr
+	var dLn net.Listener
+	if separateDashboard {
+		if dLn, err = net.Listen("tcp", dashboardAddr); err != nil {
+			_ = ln.Close()
+			return listenError("listen dashboard on", dashboardAddr, "--dashboard-addr", err)
+		}
+	} else if enableDashboard && strangersCall(cfg, chatRuntime != nil, webhookOptIn) && strings.TrimSpace(cfg.Dashboard.AuthTokenVaultRef) == "" {
+		if dLn, err = listenBeside(ln.Addr()); err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("app: the console needs a port that nobody calls from the internet, set dashboard.listen_addr: %w", err)
+		}
+		separateDashboard = true
+	}
 	primaryHandler := buildServeHTTPHandler(receiver, dashSrv, !separateDashboard, chatRuntime, autoDefSvc)
+	if separateDashboard && strangersCall(cfg, chatRuntime != nil, webhookOptIn) && isLoopbackRemoteAddr(dLn.Addr().String()) {
+		primaryHandler = leadToConsole(dLn.Addr().String(), primaryHandler)
+	}
 
 	httpSrv := &http.Server{
 		Handler:           primaryHandler,
 		ReadHeaderTimeout: 10 * time.Second,
+		ConnContext:       dashboard.ConnContext,
 	}
 	errCh := make(chan error, 4)
 	go func() {
@@ -1505,6 +1623,15 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	defer stopDecoys()
 	decoys.serve(decoyCtx, &decoyWG, decoyListener, errCh)
 	serveInferenceDecoy(decoyCtx, &decoyWG, inferenceSvc, inferenceLn, errCh)
+	if !isSample(cfg) {
+		logins := &loginWatch{g: g, targets: cfg.Targets, st: st, receiver: receiver, logins: newLoginReader(g, vault), say: writeOut, placed: loginsPlaced, changed: func() {
+			publishDashEvent(dashboard.StreamEvent{Kind: "info", Summary: "Decoys changed"})
+		}, renew: func() (loginReader, bool) {
+			vault, err := abuseSvc.key.open(cfg, "", false)
+			return newLoginReader(g, vault), err == nil
+		}}
+		decoyWG.Go(func() { logins.run(decoyCtx) })
+	}
 
 	var dashHTTPSrv *http.Server
 	var activeDashAddr string
@@ -1512,15 +1639,11 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		activeDashAddr = boundAddr
 		httpSrv.RegisterOnShutdown(dashSrv.CloseStreams)
 		if separateDashboard {
-			dLn, dErr := net.Listen("tcp", dashboardAddr)
-			if dErr != nil {
-				_ = ln.Close()
-				return fmt.Errorf("app: listen dashboard on %s: %w", dashboardAddr, dErr)
-			}
 			activeDashAddr = dLn.Addr().String()
 			dashHTTPSrv = &http.Server{
 				Handler:           dashSrv.Handler(),
 				ReadHeaderTimeout: 10 * time.Second,
+				ConnContext:       dashboard.ConnContext,
 			}
 			go func() {
 				if dServeErr := dashHTTPSrv.Serve(dLn); dServeErr != nil && !errors.Is(dServeErr, http.ErrServerClosed) {
@@ -1539,7 +1662,9 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		} else {
 			writeOut(fmt.Sprintf(" KYUU dashboard · http://%s", activeDashAddr))
 		}
-		if !hasSources {
+		if !hasSources && blocks.onPage {
+			writeOut(" KYUU serve · no servers yet · open the page to connect one")
+		} else if !hasSources {
 			writeOut(" KYUU serve · no servers yet · " + g.commandLine("init") + " connects one")
 		}
 	}
@@ -1577,8 +1702,6 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 	defer cfTicker.Stop()
 	dailyTicker := time.NewTicker(24 * time.Hour)
 	defer dailyTicker.Stop()
-	wafExpiryTicker := time.NewTicker(time.Minute)
-	defer wafExpiryTicker.Stop()
 
 	// The servers are read beside this loop, one round at a time: one that does not answer holds up nothing else.
 	sweepCtx, stopSweeps := context.WithCancel(ctx)
@@ -1633,6 +1756,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		case audited <- struct{}{}:
 		default:
 		}
+		explains.start()
 		if keeper != nil {
 			keeper.audited(ctx)
 		}
@@ -1642,6 +1766,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		stopAudit()
+		stopDecoys()
 		if autoDefSvc != nil {
 			_ = autoDefSvc.Stop(shutCtx)
 		}
@@ -1650,12 +1775,39 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				_ = srv.Close()
 			}
 		}
+		sent := make(chan struct{})
+		go func() {
+			decoyWG.Wait() // an open login is on record, and an alert, once it is over
+			receiver.Close()
+			close(sent)
+		}()
+		select {
+		case <-sent:
+		case <-shutCtx.Done():
+		}
 		audits.wait(shutCtx)
 		cfWG.Wait()
 	}
 
 	run.ready(boundAddr, activeDashAddr)
+	go sendUnsent(ctx, receiver)
 	audits.start()
+	cfWG.Go(func() { _ = st.DropEdgeEvents(auditCtx) })
+	cfWG.Go(func() { // Cloudflare can answer late, or never: neither the console nor an audit waits for it
+		minute := time.NewTicker(time.Minute)
+		defer minute.Stop()
+		for {
+			sweepWAF(auditCtx)
+			select {
+			case <-auditCtx.Done():
+				return
+			case <-minute.C:
+			}
+			if autoDefSvc != nil {
+				_ = autoDefSvc.ExpireWAF(auditCtx)
+			}
+		}
+	})
 	if keeper != nil {
 		keeper.start(ctx, vault)
 		defer func() {
@@ -1687,47 +1839,59 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 			shutdownAll()
 			return sErr
 		case <-auditTicker.C:
-			audits.start()
+			if keeper == nil || keeper.woke.mayAudit(g.nowUTC()) {
+				audits.start()
+			}
 		case <-cfTicker.C:
 			if cfRefresh != nil {
 				cfWG.Go(func() { cfRefresh.refresh(auditCtx, false) })
 			}
 		case err := <-audits.done:
-			audits.finish()
+			audits.finish(err)
 			if ctx.Err() == nil {
 				finishAudit(err)
 			}
-		case <-wafExpiryTicker.C:
-			sweepWAF()
-			if autoDefSvc != nil {
-				_ = autoDefSvc.ExpireWAF(ctx)
-			}
 		case <-dailyTicker.C:
-			_, _ = st.PruneRetention(ctx, cfg.Storage.RetentionDays, g.nowUTC())
+			_ = prune()
+			cfWG.Go(func() { _ = st.DropEdgeEvents(auditCtx) })
 			_ = purgeInferenceCaptures(ctx, cfg, st, g.nowUTC())
 			_ = flushRecon(false)
 		}
 	}
 }
 
-// recordStoppedAudit records that an audit stopped with err, and sends one message per outage. The store still has the
-// results of an earlier audit, which must not pass for those of this one.
-func recordStoppedAudit(ctx context.Context, st *store.Store, disp *notifiers.Dispatcher, now time.Time, err error) error {
+// auditOutage records that audits stopped, and sends one message per outage.
+type auditOutage struct {
+	told bool // while the store takes no notes, as on a full disk
+}
+
+// record keeps that an audit stopped with err. The store still has the results of an earlier audit, which must not pass for
+// those of this one. noted reports whether the store took that.
+func (o *auditOutage) record(ctx context.Context, st *store.Store, disp *notifiers.Dispatcher, now time.Time, err error) (noted bool, _ error) {
 	stopped := []core.SourceFailure{core.NewSourceFailure(core.SourceKindAudit, "", "", err)}
-	if err := st.ReplaceFailedSources(ctx, stopped, nil); err != nil {
-		return err
+	due, storeErr := false, st.ReplaceFailedSources(ctx, stopped, nil)
+	if storeErr == nil {
+		due, storeErr = st.FailedSourcesToNotify(ctx)
 	}
-	if due, err := st.FailedSourcesToNotify(ctx); err != nil || !due || len(disp.Notifiers) == 0 {
-		return err
+	if storeErr != nil {
+		due = !o.told
 	}
-	if err := disp.Dispatch(ctx, core.NotificationEvent{
+	noted = storeErr == nil
+	if !due || len(disp.Notifiers) == 0 {
+		return noted, storeErr
+	}
+	sent, err := disp.Deliver(ctx, core.NotificationEvent{
 		Kind:          core.NotifyAuditSummary,
 		MinimalDetail: disp.MinimalDetail,
 		Report:        &core.AuditReport{GeneratedAt: now, FailedSources: stopped},
-	}); err != nil {
-		return err
+	})
+	if len(sent) > 0 {
+		o.told = true
+		if noted {
+			storeErr = st.MarkFailedSourcesNotified(ctx)
+		}
 	}
-	return st.MarkFailedSourcesNotified(ctx)
+	return noted, errors.Join(storeErr, err)
 }
 
 // serveAuditErrorLines renders an audit error for the serve log: one line per failed
@@ -1746,6 +1910,50 @@ func serveAuditErrorLines(err error) []string {
 
 func serveSourceFailedLine(f core.SourceFailure) string {
 	return " KYUU serve · source failed · " + ui.SanitizeCopy(f.Label()) + " · " + ui.SanitizeCopy(core.SourceErrorText(f.Error))
+}
+
+// strangersCall reports whether decoys on servers, the buttons of Slack and Discord, or programs that report anomalies call
+// kyuu serve itself. A proxy or a forwarded port then leads from the internet to its address, and it can make every visitor
+// look like somebody on this computer.
+func strangersCall(cfg *core.Config, chat, anomalies bool) bool {
+	d := cfg.ChatOps.Discord
+	if anomalies || chat && cmp.Or(cfg.ChatOps.Slack.SigningSecretVaultRef, d.PublicKeyHex, d.PublicKeyVaultRef) != "" {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(cfg.Serve.CanaryCallbackURL))
+	return err == nil && u.Hostname() != "" && !isLoopbackRemoteAddr(u.Hostname()) && !strings.EqualFold(u.Hostname(), "localhost")
+}
+
+// listenBeside takes the first free port after that of addr, on this computer only.
+func listenBeside(addr net.Addr) (net.Listener, error) {
+	_, port, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return nil, err
+	}
+	first, err := strconv.Atoi(port)
+	if err != nil {
+		return nil, err
+	}
+	var ln net.Listener
+	for n := first + 1; n <= first+10; n++ {
+		if ln, err = net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(n))); err == nil {
+			return ln, nil
+		}
+	}
+	return nil, err
+}
+
+// leadToConsole sends the browser of this computer on to the console, which had this address before it got its own.
+func leadToConsole(console string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Path == "/" || r.URL.Path == "/levels" || strings.HasPrefix(r.URL.Path, "/findings/")
+		if page && r.Method == http.MethodGet && dashboard.OnThisComputer(r) {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, "http://"+console+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func buildServeHTTPHandler(receiver http.Handler, dashSrv *dashboard.Server, mountDashboard bool, chatRuntime *chatopsRuntime, autoDefSvc *AutoDefenseService) http.Handler {

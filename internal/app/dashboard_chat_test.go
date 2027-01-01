@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Link2theWorld/kyuu/internal/agents"
+	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/core"
 	"github.com/Link2theWorld/kyuu/internal/dashboard"
 	"github.com/Link2theWorld/kyuu/internal/llm"
@@ -321,7 +323,7 @@ func TestDashboardChatSaysWhatItCannotKnow(t *testing.T) {
 		},
 		"check stopped with an alert": {
 			home: dashboard.HomeResponse{Audit: dashboard.AuditFailed, Alerts: []dashboard.HomeAlert{alert}},
-			top:  words{"lTop", "lFailed"}, intrusion: words{"lFailed"}, plan: words{"lNothing", "lFailed"},
+			top:  words{"lTop", "lFailed"}, intrusion: words{"lFailed"}, plan: words{"lNothing", "lTop", "lFailed"},
 		},
 		"nothing read": {
 			home: dashboard.HomeResponse{Servers: []dashboard.HomeServer{missed}},
@@ -333,7 +335,7 @@ func TestDashboardChatSaysWhatItCannotKnow(t *testing.T) {
 		},
 		"one server missed, one alert": {
 			home: dashboard.HomeResponse{Checked: 1, Servers: []dashboard.HomeServer{read, missed}, Alerts: []dashboard.HomeAlert{alert}},
-			top:  words{"lTop", "uMissed"}, intrusion: words{"lNoIntr", "uMissed"}, check: words{"lFound", "uMissed"}, plan: words{"lNothing", "uMissed"},
+			top:  words{"lTop", "uMissed"}, intrusion: words{"lNoIntr", "uMissed"}, check: words{"lFound", "uMissed"}, plan: words{"lNothing", "lTop", "uMissed"},
 		},
 		"another source missed": {
 			home: dashboard.HomeResponse{Checked: 1, Servers: []dashboard.HomeServer{read}, Missed: []dashboard.HomeMiss{source}},
@@ -364,8 +366,21 @@ func TestDashboardChatSaysWhatItCannotKnow(t *testing.T) {
 	}
 }
 
+// The use is over, so also KYUU that blocks by itself asks, and a known address is not called unverified.
 func TestDashboardChatIntrusionWaitsForApproval(t *testing.T) {
-	e := newChatTestEnv(t, core.EnforcementModeApproveOnly, nil)
+	for mode, verified := range map[string]bool{core.EnforcementModeApproveOnly: false, core.EnforcementModeAuto: true} {
+		t.Run(mode, func(t *testing.T) { chatIntrusionWaits(t, mode, verified) })
+	}
+}
+
+func chatIntrusionWaits(t *testing.T, mode string, verified bool) {
+	e := newChatTestEnv(t, mode, nil)
+	if verified {
+		if err := e.st.RecordTrapEvent(context.Background(), core.TrapTriggerEvent{ID: "ev-2", TrapID: "trap-1", TokenID: "tok-1", Tier: core.TrapTierInternal, Kind: core.TrapEventIntrusion,
+			Host: chatTestHost, SourceIP: chatTestAttacker, SourceVerified: true, TriggeredAt: time.Date(2026, 12, 20, 9, 30, 0, 0, time.UTC)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	id := e.home(t).Intrusions[0].ID
 	topic := dashboard.ChatTopicIntrusion + ":" + id
 
@@ -381,6 +396,9 @@ func TestDashboardChatIntrusionWaitsForApproval(t *testing.T) {
 	if len(home.Actions) != 1 || home.Actions[0].ID != ch.Actions[0] || home.Actions[0].Status != string(core.EnforcementPending) {
 		t.Fatalf("home actions = %+v", home.Actions)
 	}
+	if unsure := home.Actions[0].Reason == string(core.AskUnconfirmed); unsure == verified {
+		t.Errorf("verified %v and the reason is %q", verified, home.Actions[0].Reason)
+	}
 
 	// Asking again shows the same action instead of queueing a second one.
 	if again := e.ask(t, "再看一下", topic); !slices.Equal(again.Actions, ch.Actions) {
@@ -393,6 +411,30 @@ func TestDashboardChatIntrusionWaitsForApproval(t *testing.T) {
 		t.Errorf("approval sent %v, want one block", e.host.reqs)
 	}
 	wantSaid(t, e.ask(t, "现在呢", topic), "lActed")
+	if _, err := e.enf.enforcer.Rollback(context.Background(), ch.Actions[0], "tester", "dashboard"); err != nil {
+		t.Fatal(err)
+	}
+	wantSaid(t, e.ask(t, "再处理一下", topic), "lUndone")
+}
+
+// The account that only runs the checks gets no agent for evidence. Another login that fails to collect it still says so.
+func TestDashboardChatEvidenceByLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SSH_AUTH_SOCK", "")
+	for user, want := range map[string]string{"": "uNoSealHere", collectors.DefaultSSHCollectorUser: "uNoSealHere", "admin": "uNoSeal"} {
+		e := newChatTestEnv(t, core.EnforcementModeApproveOnly, func(c *dashboardChatConfig) {
+			c.Config.Targets = []core.TargetConfig{{ID: chatTestHost, Type: core.TargetTypeSSH, Host: "127.0.0.1", SSHPort: 1, SSHUser: user}}
+		})
+		ch := e.ask(t, "帮我处理", dashboard.ChatTopicIntrusion+":"+e.home(t).Intrusions[0].ID)
+		agent, sent := ch.Agents[string(agents.RoleForensics)]
+		if failed := want == "uNoSeal"; sent != failed || failed && agent.State != dashboard.ChatAgentFail {
+			t.Errorf("login %q: the agent for evidence is %+v (sent %v)", user, agent, sent)
+		}
+		if !slices.ContainsFunc(said(ch), func(k string) bool { return k == want || want == "uNoSeal" && k == "uNoSealWhy" }) {
+			t.Errorf("login %q: the chat says %v, want %s", user, said(ch), want)
+		}
+		wantSaid(t, ch, "uActs", "lAsk")
+	}
 }
 
 func TestDashboardChatReportsUnavailableBlocking(t *testing.T) {
@@ -410,7 +452,7 @@ func TestDashboardChatFixTopAndAlert(t *testing.T) {
 	short := e.alert.ShortID()
 
 	ch := e.ask(t, "能修的先修", dashboard.ChatTopicFix)
-	wantSaid(t, ch, "uPlan", "lNothing", "lManual")
+	wantSaid(t, ch, "uPlan", "lNothing", "lTop")
 	if last := ch.Messages[len(ch.Messages)-1]; last.Alert != short || last.Link != "alerts" {
 		t.Errorf("last message = %+v, want the alert with its commands", last)
 	}
@@ -444,6 +486,15 @@ func TestGuessTopicInEveryLanguage(t *testing.T) {
 		for _, text := range texts {
 			if got := guessTopic(text, home, ""); got != strings.TrimSpace(topic) {
 				t.Errorf("guessTopic(%q) = %q, want %q", text, got, topic)
+			}
+		}
+	}
+	home.Intrusions = []dashboard.HomeIntrusion{{ID: "use-2", Incident: "inc-2", Steps: make([]bool, 4)}, {ID: "use-1", Incident: "inc-1", Steps: make([]bool, 4)}}
+	for _, handled := range []bool{false, true} {
+		home.Intrusions[1].Steps = []bool{handled, handled, handled, handled}
+		for _, text := range []string{"再处理一下", "把这次入侵处理掉", "handle it"} {
+			if got := guessTopic(text, home, "inc-1"); got != dashboard.ChatTopicIncident+":inc-1" { // and not the other one
+				t.Errorf("%q in the conversation about an incident, handled %v: %q", text, handled, got)
 			}
 		}
 	}

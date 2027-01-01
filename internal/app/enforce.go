@@ -21,6 +21,7 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/target"
 	"github.com/Link2theWorld/kyuu/internal/tarpit"
+	"github.com/Link2theWorld/kyuu/internal/traps"
 )
 
 // EnforcementAIAppDriverFactory builds the Open WebUI / LiteLLM driver for enforcement.ai_apps. backupDir
@@ -68,6 +69,8 @@ type enforcementRuntime struct {
 	edge       bool
 	aiApps     bool
 	missing    []error // what was left out with Removing
+	crawlers   error   // why the operator's own list of crawlers is not in use
+	now        func() time.Time
 }
 
 // enforcementGuard returns the limits of every action and the networks that keep access to a port KYUU closes or limits.
@@ -155,6 +158,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		oob:        &oobDirectory{m: matcher},
 		defaultTTL: defTTL,
 		edge:       cfg.Cloudflare.WAF.Enabled,
+		now:        g.nowUTC,
 	}
 	fail := func(err error) (*enforcementRuntime, error) {
 		_ = st.Close()
@@ -214,7 +218,8 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 	for _, t := range cfg.Targets {
 		targetIDs = append(targetIDs, t.ID)
 	}
-	crawlers := loadEnforcementCrawlerRanges()
+	crawlers, err := crawlerNetworks()
+	rt.crawlers = err
 	var wafRules containment.WAFRuleActions
 	if !opts.ReadOnly {
 		wafRules = newWAFRuleActions(g, cfg, opts, st, ledger, opts.Host)
@@ -226,12 +231,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 			Guard:       guard,
 			TargetAddrs: enforcementTargetAddrs(cfg.Targets),
 			SSHPorts:    enforcementSSHPorts(cfg.Targets),
-			Shared: func(p netip.Prefix) (string, bool) {
-				if name, ok := crawlers.Overlapping(p); ok {
-					return "crawler " + name, true
-				}
-				return "", false
-			},
+			Shared:      crawlers,
 		},
 		AllowCIDRs:  allow,
 		DefaultTTL:  defTTL,
@@ -243,6 +243,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		Edge:        edge,
 		AIApps:      aiApps,
 		Sites:       siteCheck{st, cfg.Targets, g.HTTPClient, nil}.request,
+		Servers:     serverOwners(st, cfg.Targets),
 		OffTargets:  targetIDs,
 		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
 		Actor:       enforcementActor,
@@ -290,7 +291,9 @@ func (r *enforcementRuntime) candidateContext(ctx context.Context) containment.C
 	approved = append(approved, r.cfg.Serve.CanaryCallbackURL, r.cfg.Traps.ProtocolListener.PublicHost)
 	if traps, err := r.store.ListTraps(ctx, "", true); err == nil {
 		for _, t := range traps {
-			approved = append(approved, t.CallbackURL)
+			if t.CallbackURL != "" { // a fake login reports to nobody
+				approved = append(approved, t.CallbackURL)
+			}
 		}
 	}
 	return containment.CandidateContext{
@@ -327,13 +330,31 @@ func (r *enforcementRuntime) processFindings(ctx context.Context, findings []cor
 	return r.enforcer.Process(ctx, containment.CandidatesFromFindings(findings, r.candidateContext(ctx)))
 }
 
+// without marks the blocks on servers that said that they have no firewall tool: nobody is asked about those.
+func (r *enforcementRuntime) without(ctx context.Context, cands []containment.Candidate) []containment.Candidate {
+	for i, c := range cands {
+		if c.Began != "" && c.TargetID != "" && r.enforcer.NoFirewall(ctx, c.TargetID) {
+			cands[i].NoFirewall = true
+		}
+	}
+	return cands
+}
+
 // processIntrusion handles one decoy event.
 func (r *enforcementRuntime) processIntrusion(ctx context.Context, alert core.IntrusionAlert) (containment.EnforcementReport, error) {
-	c, ok := containment.CandidateFromIntrusion(alert, r.candidateContext(ctx))
-	if !ok {
-		return containment.EnforcementReport{}, nil
+	cands := r.without(ctx, containment.CandidatesFromIntrusion(alert, r.candidateContext(ctx)))
+	if len(cands) > 0 && alert.Trap.PluginID != traps.PluginIDLogin {
+		at := alert.Event.TriggeredAt
+		before, err := r.store.ListTrapEvents(ctx, store.TrapEventFilter{TrapID: alert.Trap.ID, Since: at.Add(-containment.OneUse), Until: at, Brief: true})
+		if err == nil && slices.ContainsFunc(before, func(ev core.TrapTriggerEvent) bool {
+			return ev.SourceIP == alert.Event.SourceIP && ev.ID != alert.Event.ID
+		}) {
+			for i := range cands {
+				cands[i].Used = time.Time{}
+			}
+		}
 	}
-	return r.enforcer.Process(ctx, []containment.Candidate{c})
+	return r.enforcer.Process(ctx, cands)
 }
 
 // sweep expires due actions, then processes the active findings of the latest audit. Port and egress
@@ -347,10 +368,55 @@ func (r *enforcementRuntime) sweep(ctx context.Context) (containment.Enforcement
 	if err != nil {
 		return expired, err
 	}
-	rep, err := r.processFindings(ctx, findings)
+	atEdge, err := r.edgeCandidates(ctx)
+	if err != nil {
+		return expired, err
+	}
+	rep, err := r.enforcer.Process(ctx, append(containment.CandidatesFromFindings(findings, r.candidateContext(ctx)), atEdge...))
 	rep.Outcomes = append(expired.Outcomes, rep.Outcomes...)
 	rep.Errors = append(expired.Errors, rep.Errors...)
 	return rep, err
+}
+
+// edgeEventCounts is how long after an attack that Cloudflare saw its source can still be blocked there.
+const edgeEventCounts = 24 * time.Hour
+
+// edgeCandidates turns what the last audit read from Cloudflare into blocks there: the addresses that Cloudflare saw at the
+// site it blocks for, and that used an internal decoy of KYUU within minutes of it. An address of KYUU, of a server, of
+// Cloudflare, of a private network or of a search engine is left out, and one that was decided on does not come back.
+func (r *enforcementRuntime) edgeCandidates(ctx context.Context) ([]containment.Candidate, error) {
+	if !r.edge {
+		return nil, nil
+	}
+	facts, err := r.store.ListFacts(ctx, "", cloudflareCorrelationKind)
+	if err != nil || len(facts) == 0 {
+		return nil, err
+	}
+	before, err := r.store.ListEnforcementRecords(ctx, core.EnforcementFilter{Kind: string(containment.ActionBlockSource)})
+	if err != nil {
+		return nil, err
+	}
+	var out []containment.Candidate
+	for _, f := range facts {
+		at := edgeFactTime(f)
+		if attack, _ := f.Data[cloudflareCorrelationAttack].(bool); !attack {
+			continue
+		}
+		if at.Before(r.now().Add(-edgeEventCounts)) || edgeFactString(f, "zone_id") != strings.TrimSpace(r.cfg.Cloudflare.WAF.ZoneID) {
+			continue
+		}
+		c, ok := containment.CandidateFromEdge(edgeFactString(f, "source_ip"), f.ID)
+		if !ok {
+			continue
+		}
+		if d := r.enforcer.Classify(c); d.Verdict == containment.VerdictDeny || d.Reason == string(core.AskSharedRange) {
+			continue
+		}
+		if source, _ := c.SourcePrefix(); !r.enforcer.DecidedAtEdge(before, source, at) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 // sweepInterval is how often serve renews and expires actions: a quarter of default_ttl, 1m to 1h.
@@ -412,16 +478,24 @@ func enforcementSSHPorts(targets []core.TargetConfig) map[string]int {
 	return out
 }
 
-func loadEnforcementCrawlerRanges() *tarpit.CrawlerRanges {
-	path := strings.TrimSpace(os.Getenv(tarpit.EnvTarpitCrawlerRanges))
-	if path == "" {
-		return nil
+// crawlerNetworks finds the networks of crawlers, about which KYUU asks before it blocks: those of the large search
+// engines, and those that KYUU_TARPIT_CRAWLER_RANGES names. With an error the first still count.
+func crawlerNetworks() (containment.SharedRangeFunc, error) {
+	known, err := []*tarpit.CrawlerRanges{tarpit.SearchCrawlerRanges()}, error(nil)
+	if path := strings.TrimSpace(os.Getenv(tarpit.EnvTarpitCrawlerRanges)); path != "" {
+		var more *tarpit.CrawlerRanges
+		if more, err = tarpit.LoadCrawlerRanges(path); err == nil {
+			known = append(known, more)
+		}
 	}
-	r, err := tarpit.LoadCrawlerRanges(path)
-	if err != nil {
-		return nil
-	}
-	return r
+	return func(p netip.Prefix) (string, bool) {
+		for _, r := range known {
+			if name, ok := r.Overlapping(p); ok {
+				return "crawler " + name, true
+			}
+		}
+		return "", false
+	}, err
 }
 
 // newEnforcementEdge builds the Cloudflare edge leg. Its gate accepts the enforcement approver in addition to
@@ -703,7 +777,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 			besideKYUU = append(besideKYUU, t.ID)
 		}
 	}
-	crawlers := loadEnforcementCrawlerRanges()
+	crawlers, _ := crawlerNetworks() // the runtime of kyuu serve says what is wrong with the file
 	targetAddrs := enforcementTargetAddrs(cfg.Targets)
 
 	enforcer, err := containment.NewEnforcer(containment.EnforcerConfig{
@@ -713,12 +787,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 			Guard:       guard,
 			TargetAddrs: targetAddrs,
 			SSHPorts:    enforcementSSHPorts(cfg.Targets),
-			Shared: func(p netip.Prefix) (string, bool) {
-				if name, ok := crawlers.Overlapping(p); ok {
-					return "crawler " + name, true
-				}
-				return "", false
-			},
+			Shared:      crawlers,
 		},
 		AllowCIDRs:  allow,
 		DefaultTTL:  defTTL,
@@ -729,6 +798,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		Host:        host,
 		Edge:        edgeDriver,
 		Sites:       siteCheck{st, cfg.Targets, g.HTTPClient, nil}.request,
+		Servers:     serverOwners(st, cfg.Targets),
 		OffTargets:  targetIDs,
 		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
 		Actor:       cloudflare.AutoDefenseApproverID, // KYUU itself. Whoever types a command is the actor of the request.
