@@ -33,6 +33,8 @@ type IntelSyncOptions struct {
 	OSVAPI  string
 	KEVURL  string
 	EPSSAPI string
+	// FedoraAPI is where the updates of Fedora come from, for servers that run it.
+	FedoraAPI string
 }
 
 // StateIntelDir returns the writable directory for synced feeds: `.kyuu/intel`, shared by every target state
@@ -136,10 +138,14 @@ func RunIntelSync(ctx context.Context, g GlobalOptions, opts IntelSyncOptions) (
 		OSVAPI:     opts.OSVAPI,
 		KEVURL:     opts.KEVURL,
 		EPSSAPI:    opts.EPSSAPI,
+		FedoraAPI:  opts.FedoraAPI,
 		Packages:   pkgs,
 		Part:       opts.Exposed,
 		Unfixed:    cfg.Upkeep.ReportUnfixed,
-		Now:        g.nowUTC,
+		FirstFedora: func(release string) {
+			_, _ = fmt.Fprintf(g.stdout(), "Fedora %s · fetching all its security updates, about 3 minutes the first time\n", release)
+		},
+		Now: g.nowUTC,
 	})
 	if err != nil && rep.Dir == "" {
 		return nil, err
@@ -259,6 +265,9 @@ func renderIntelSync(w io.Writer, rep nday.SyncReport, inventory bool) {
 		osv += fmt.Sprintf(" · %d withdrawn", rep.OSVWithdrawn)
 	}
 	feedLine("OSV", osv)
+	if len(rep.Fedora) > 0 {
+		feedLine("Fedora", fmt.Sprintf("release %s · %d security updates", strings.Join(rep.Fedora, ", "), rep.FedoraUpdates))
+	}
 	if len(rep.OSVUnknown) > 0 {
 		_, _ = fmt.Fprintf(w, "         no advisories for %s\n", strings.Join(rep.OSVUnknown, ", "))
 	}
@@ -293,8 +302,14 @@ func renderIntelStatus(w io.Writer, fr nday.Freshness, now time.Time) {
 	for _, f := range fr.FailedSources {
 		failed[f.ID] = f.Error
 	}
-	for _, name := range []string{"osv", "kev", "epss"} {
+	for _, name := range []string{"osv", "fedora", "kev", "epss"} {
 		label := strings.ToUpper(name)
+		if name == "fedora" {
+			if _, ok := byName[name]; !ok && failed[name] == "" {
+				continue // no server runs it
+			}
+			label = "Fedora"
+		}
 		if msg := failed[name]; msg != "" {
 			_, _ = fmt.Fprintf(w, "  %-6s not read · %s · kyuu intel sync\n", label, msg)
 			continue

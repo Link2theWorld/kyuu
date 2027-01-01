@@ -24,7 +24,7 @@ func TestOnboarding(t *testing.T) {
 			laptop := h.laptopTerminal()
 			laptop.answers = map[*regexp.Regexp]string{
 				regexp.MustCompile(`Target SSH host [^\n]*: `): h.v4,
-				regexp.MustCompile(`(SSH private key|GitHub username|ntfy topic|Discord webhook|LLM API key|Ollama base|External view mode)[^\n]*: `): "",
+				regexp.MustCompile(`(KYUU account|SSH private key|GitHub username|ntfy topic|Discord webhook|Language of messages|LLM API key|Ollama base|External view mode)[^\n]*: `): "",
 			}
 			// The lab has no internet, so nobody has read the advisories.
 			read := func(out string) bool {

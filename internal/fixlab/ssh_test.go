@@ -71,7 +71,6 @@ func init() {
 	const reload = "\nsystemctl reload ssh 2>/dev/null || systemctl reload sshd\n"
 	keysOnly(setup{name: "defaults", about: "sshd as installed"})
 	keysOnly(setup{name: "cloud-init", about: "PasswordAuthentication yes in 50-cloud-init.conf", variant: "sshd_config.d",
-		skip: map[string]string{"rocky-8": "sshd of Rocky Linux 8 reads no sshd_config.d"},
 		make: func(h *host) {
 			h.root(`echo 'PasswordAuthentication yes' > /etc/ssh/sshd_config.d/50-cloud-init.conf
 				useradd -m -s /bin/bash web && echo 'web:lab-only-web' | chpasswd` + reload)

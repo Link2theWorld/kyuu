@@ -1393,6 +1393,7 @@ func serve(ctx context.Context, g GlobalOptions, cfg *core.Config, opts ServeOpt
 				}}
 				desk.resume()
 				desk.resumeDecoys(ctx)
+				desk.resumeBring()
 				go desk.watch(ctx)
 				servers = desk
 				if keeper != nil {

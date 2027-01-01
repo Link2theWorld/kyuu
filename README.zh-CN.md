@@ -37,9 +37,9 @@
 | | 支持的系统 |
 |---|---|
 | 运行 KYUU 的电脑 | macOS 13 或更新，Linux。Windows 10（2004 或更新）和 11 用 [WSL](#在-windows-上用) |
-| 被检查的服务器 | Ubuntu、Debian、Rocky Linux、RHEL、Alpine 等 Linux；Windows Server 2019 或更新、Windows 10 和 11（在[命令行里接入](README.md#3b-onboard-windows-hosts-v05)，不支持域控制器） |
+| 被检查的服务器 | Ubuntu、Debian、Fedora（修复命令都在上面试过）和其他 Linux；Windows Server 2019 或更新、Windows 10 和 11（在[命令行里接入](README.md#3b-onboard-windows-hosts-v05)，不支持域控制器） |
 
-修复命令在 Ubuntu 22.04、24.04、26.04，Debian 12、13 和 Rocky Linux 8、9、10 上[逐条试过](docs/FIXES.md)。
+修复命令在 Ubuntu 22.04、24.04、26.04，Debian 12、13 和 Fedora 45 上[逐条试过](docs/FIXES.md)。
 
 <details>
 <summary>给懂安全的人：完整能力</summary>
@@ -152,6 +152,10 @@ curl -fL "https://github.com/Link2theWorld/kyuu/releases/download/v0.15.0/kyuu_v
 
 页面会给出一条命令，在这台电脑的终端里运行。它用你的账号登录服务器，新建只读账号 `kyuu-ro`；第一次登录时终端会显示服务器的指纹，核对后输入 `yes`。密码只在终端里输入。运行完，第一次体检自动开始；没接上时，页面会写明原因和怎么办。
 
+### 已经有好几台服务器，或者装了 fail2ban
+
+在「资产」页点「搬家」，或者运行 `./kyuu move`。KYUU 读 `~/.ssh/config`，一条命令接入你选的全部服务器，再问你要不要接手 fail2ban，整个过程可以撤回。习惯用键盘的，在右上角切到「敲命令」。见 [docs/MOVE.md](docs/MOVE.md)。
+
 ### 在页面上接入 Cloudflare
 
 在「资产」页点「添加」→「Cloudflare」。第 1 步打开填好只读权限的 Cloudflare 令牌页面；KYUU 会验证令牌并列出站点。多数令牌能不能修改，Cloudflare 不会告诉 KYUU，所以请照填好的权限创建，不要多勾。第 2 步（可选）为单个站点填入独立的拦截令牌（勾选 `Firewall Services: Edit` 与 `Zone → Zone WAF → Edit`）。令牌只存在加密保险箱里，不写入 `kyuu.yaml` 或审计账本。接好后，每个站点会出现在「资产」页，显示 24 小时和 7 天拦下的攻击。在对话里可以问谁在攻击网站，也可以让它在 Cloudflare 上拦截地址；拦截只能用于一个站点。接好拦截后，再打开这个窗口点「试一下拦截」：KYUU 拦一个没有人用的地址（`192.0.2.1`），确认规则生效，再撤掉。
@@ -232,7 +236,7 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 ./kyuu intel sync --inventory && ./kyuu audit
 ```
 
-查服务器上的软件有哪些已知漏洞，再体检一次。前一条命令会把系统版本、软件包的名字和版本发给 osv.dev。
+查服务器上的软件有哪些已知漏洞，再体检一次。前一条命令会把系统版本、软件包的名字和版本发给 osv.dev；服务器用 Fedora 时，还会把版本号发给 fedoraproject.org。
 
 ### 6. 打开控制台
 
@@ -426,7 +430,7 @@ KYUU 并非要取代 CI 镜像扫描器或边缘拦截器，它可以与 **Crowd
 - **自建 AI 服务**：`ZT-02` 覆盖暴露的 LLM 网关、聊天界面、模型服务与 MCP Inspector，并从容器环境读取 Open WebUI、LiteLLM 与 MCP Inspector 的部分设置（如 `ENABLE_SIGNUP`、`WEBUI_AUTH`、`DANGEROUSLY_OMIT_AUTH`）。
 - **应用的密码文件**：检查 `.env` 与 Compose 文件，不论应用部署在哪个目录。只有属主和用到它的程序能读的文件不报告。报告的是：服务器上每个账号都能读的文件、被 git 仓库收录且仓库在别处有副本的文件、nginx、Apache 或 Caddy 会交给访客的文件，以及用说明书里的默认密码运行的容器。采集脚本只输出键名、属主与权限，不输出值；其他账号读不到的文件，只有 git 仓库里有相同版本时才会打开。
 - **凭证文件**：检查 Claude Code、Codex、MCP 客户端与云 CLI 的凭证文件，以及 LiteLLM 网关 `config.yaml` 中的明文或默认主密钥；键名、文件权限、属主、存在时长与指纹在主机上计算。较早上线的主机需要重新运行 `kyuu-target-init.sh` 安装新版采集脚本。
-- **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。加上 `--inventory`，再查体检时读到的软件包，系统版本、软件包的名字和版本会发给 OSV；不加时，软件包只和自带的少量公告比对。哪台服务器的哪些软件还没比对、哪些系统没有公告（如乌班图 20.04、CentOS 9），体检会列在「没读到」里。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
+- **漏洞情报**：`kyuu intel sync` 更新 CISA KEV、自建 AI 组件（LiteLLM、Open WebUI、vLLM、Ollama、MCP Inspector）的 OSV 公告与 EPSS 分数。加上 `--inventory`，再查体检时读到的软件包，系统版本、软件包的名字和版本会发给 OSV；有服务器用 Fedora 时，还会向 Fedora 官方取这个版本的安全更新，只发版本号，第一次要几分钟；不加时，软件包只和自带的少量公告比对。哪台服务器的哪些软件还没比对、哪些系统没有公告（如乌班图 20.04、CentOS 9），体检会列在「没读到」里。自建 AI 服务的版本取自容器镜像标签；L0 侦察时取自 LiteLLM 的版本响应头，或在启用 `--enable-version-probe` 后请求其版本接口。
 - **带外出站**：在连接、DNS 与代理日志中识别 `webhook.site`、`*.trycloudflare.com`、`oast.fun` 等带外回连服务；除非显式豁免，生成的出站白名单不放行这些服务。
 - **本机 nginx 或 Caddy 的规则**（默认关闭）：在 `enforcement.local_waf` 里启用，并让每个站点读取规则目录：nginx 在 `server` 块里写 `include /etc/nginx/kyuu-waf.d/*.conf;`，Caddy 在站点块里写 `import /etc/caddy/kyuu-waf.d/*.caddy`。代理读不到或无法匹配的规则，KYUU 不写。被拦的地址收到 429，并写明多久后解除。设置见 [Local nginx or Caddy](README.md#local-nginx-or-caddy)。
 - **举报攻击来源**：`kyuu abuse` 从日志里整理证据，查到对方机房的举报邮箱，给每家写好一封信。你看过、点头后才寄出，用自己的邮箱或服务器的 25 端口。在控制台“防护”页可以选某一天、某段时间或某条事件来整理和寄出，也可以在对话里说一声让 AI 整理，发信邮箱在页面上就能设置。设置见 [docs/ABUSE_REPORTS.md](docs/ABUSE_REPORTS.md)。
@@ -519,7 +523,8 @@ kyuu ask "列出高危问题" --provider antigravity
 - 系统架构文档：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 代码检查：[docs/CODE_CHECKS.md](docs/CODE_CHECKS.md)，在断网容器里跑 Gitleaks、Semgrep、Trivy，写明版本和查不到的东西
 - 网站怎么被搜到：[docs/SITES.md](docs/SITES.md)，查搜索引擎和 AI 看不到什么，让 Claude Code 或 Codex 改源代码
-- 修复对照表：[docs/FIXES.md](docs/FIXES.md)，每条修复在 Ubuntu、Debian、Rocky Linux 上的实测结果；[docs/FIXLAB.md](docs/FIXLAB.md) 说明怎么重跑
+- 搬家和操作习惯：[docs/MOVE.md](docs/MOVE.md)，一次接入 `~/.ssh/config` 里的服务器、接手 fail2ban、全程用键盘
+- 修复对照表：[docs/FIXES.md](docs/FIXES.md)，每条修复在 Ubuntu、Debian、Fedora 上的实测结果；[docs/FIXLAB.md](docs/FIXLAB.md) 说明怎么重跑
 - `<100 行 Go` 插件开发指南：[docs/PLUGIN_GUIDE.md](docs/PLUGIN_GUIDE.md)
 - 贡献指南（无 CLA）：[CONTRIBUTING.md](CONTRIBUTING.md)
 

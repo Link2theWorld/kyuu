@@ -6,6 +6,7 @@ import { stopped } from './cloudflare.js';
 import { canBlock, guardButton, guardHint, reach, reachText, unable, unableName } from './guard.js';
 import { html } from './html.js';
 import { icon } from './icons.js';
+import { bans } from './move.js';
 import { auditButton, command, undo, unsure } from './page.js';
 import { SITES } from './sites.js';
 
@@ -76,7 +77,7 @@ function first(k) {
   return html`<div class="grid">${asks.count ? html`<section class="card c12">${k.head('list', t('waiting'), 'protection/waiting', html`<b class="go-end num">${asks.count}</b>`)}<div class="acts">${asks.shown}</div>${k.more(asks.rest, 'protection/waiting')}</section>` : ''}${unable(k, FEW)}
     <section class="card c12 shield"><div class="laws">${[0, 1, 2].map((i) => area(k, i))}</div>${ring(k, middle)}<div class="laws">${[3, 4, 5].map((i) => area(k, i))}</div></section>
     ${k.gapLine(true)}
-    <section class="card c12">${k.head('protection', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs modes">${k.modes().map(mode)}</div>${d.blocking.mode === 'observe' || canBlock(d) || !d.servers.length ? html`<p class="muted hint">${t(k.modeSub())}</p>` : ''}${hold(t, d)}${k.modeHint()}${reach(t, d)}</section>
+    <section class="card c12">${k.head('protection', t('blocking'), '', d.interactive ? '' : html`<span class="pill go-end">${t('readOnly')}</span>`)}<div class="segs modes">${k.modes().map(mode)}</div>${d.blocking.mode === 'observe' || canBlock(d) || !d.servers.length ? html`<p class="muted hint">${t(k.modeSub())}</p>` : ''}${hold(t, d)}${k.modeHint()}${reach(t, d)}</section>${bans(t, d, k.head)}
     <div class="facts-grid c12">${others.map(fact)}</div></div>`;
 }
 

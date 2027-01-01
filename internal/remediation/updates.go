@@ -28,7 +28,7 @@ func renderUpgradePackage(h *Host, f core.Finding, params map[string]string) cor
 	for _, unit := range units {
 		switch {
 		case !unitParam.MatchString(unit):
-		case keepsRunning.MatchString(unit) && !slices.Contains(pkgs, containerEngines[unit]),
+		case keepsRunning.MatchString(unit) && !slices.ContainsFunc(containerEngines[unit], func(p string) bool { return slices.Contains(pkgs, p) }),
 			unit == "auditd.service" && h.Family() == "rhel": // systemctl may not stop it
 			later = append(later, strings.TrimSuffix(unit, ".service"))
 		default:
@@ -188,7 +188,7 @@ var (
 		`wpa_supplicant|dhc|tailscaled|wg-|openvpn|strongswan|ipsec|zerotier|cloudflared|firewalld|ufw|nftables|docker|containerd|crio|podman|lxc|libvirt|virt|k3s|kubelet|rc-local)`)
 	// containerEngines are the packages whose own update restarts such a service all the same. The docker command of the
 	// new version does not speak with an old Docker.
-	containerEngines = map[string]string{"docker.service": "docker.io", "containerd.service": "containerd"}
+	containerEngines = map[string][]string{"docker.service": {"docker.io", "moby-engine"}, "containerd.service": {"containerd"}} // moby-engine is that of Fedora
 )
 
 // aptUpgrade installs the newest version of the packages, and fails when it is older than the fixed one. A source that

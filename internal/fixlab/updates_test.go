@@ -53,11 +53,11 @@ func init() {
 			h.root("sed -i '/PermitRotLogin/d' /etc/ssh/sshd_config")
 		},
 	})
-	outdated("nginx", loaded("nginx", "/usr/sbin/nginx"), setup{
-		name: "nginx", about: "nginx with a changed nginx.conf (Rocky Linux 8: module stream 1.24)",
+	outdated("nginx", loaded("nginx", "bin/nginx"), setup{
+		name: "nginx", about: "nginx with a changed nginx.conf",
 		make: changedNginx, works: shop,
 	})
-	outdated("nginx", loaded("nginx", "/usr/sbin/nginx"), setup{
+	outdated("nginx", loaded("nginx", "bin/nginx"), setup{
 		name: "no-security-source", about: "nginx, package sources without the security updates",
 		skip: map[string]string{"dnf": "Red Hat systems have their updates in the sources that every package comes from"},
 		make: func(h *host) {
@@ -91,7 +91,7 @@ func init() {
 				echo 'excludepkgs=openssl*' >> /etc/dnf/dnf.conf
 				printf '[gone]\nname=Gone\nbaseurl=file:///opt/gone\ngpgcheck=0\n' > /etc/yum.repos.d/gone.repo
 				printf '[Unit]\nRefuseManualStop=yes\n[Service]\nEnvironment=LD_PRELOAD=%s\nExecStart=/usr/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n' \
-					"$(rpm -ql openssl-libs | grep -m 1 '/libcrypto\.so\.[13.]*$')" > /etc/systemd/system/auditd.service
+					"$(rpm -ql openssl-libs | grep -m 1 '/libcrypto\.so\.[134.]*$')" > /etc/systemd/system/auditd.service
 				systemctl enable -q --now auditd`)
 		},
 		works:    shop,
@@ -106,8 +106,7 @@ func init() {
 		},
 	})
 	outdated("early", loaded("sshd", "/libcrypto.so"), setup{
-		name: "early-release", about: "OpenSSL with the OpenSSH of an early release (Rocky Linux 8.5, 9.3), sshd rejects its settings after the first try", asset: "ssl",
-		skip: map[string]string{"rocky-10": "The update of OpenSSL in Rocky Linux 10.0 brings OpenSSH along"},
+		name: "early-release", about: "OpenSSL with the OpenSSH of an early release, sshd rejects its settings after the first try", asset: "ssl",
 		make: func(h *host) {
 			changedNginx(h)
 			h.root("systemctl restart " + h.sshUnit())
@@ -119,17 +118,8 @@ func init() {
 			if h.apt() {
 				h.root(`echo 'DPkg::Post-Invoke { "echo NoSuchOption yes >> /etc/ssh/sshd_config"; };' > ` + hook)
 			} else {
-				hook = "/usr/lib/python3*/site-packages/dnf-plugins/lab.py"
-				h.root(`cat > "$(echo /usr/lib/python3*/site-packages/dnf-plugins)/lab.py" <<'EOF'
-import dnf
-
-class Lab(dnf.Plugin):
-    name = "lab"
-
-    def transaction(self):
-        with open("/etc/ssh/sshd_config", "a") as f:
-            f.write("NoSuchOption yes\n")
-EOF`)
+				hook = "/etc/dnf/libdnf5-plugins/actions.d/lab.actions"
+				h.root(`echo 'post_transaction::::/bin/sh -c echo\ NoSuchOption\ yes\ >>/etc/ssh/sshd_config' > ` + hook)
 			}
 			running := h.root("systemctl show -p MainPID --value nginx")
 			out, status := h.terminal().typeCommand(plan.Commands[0])
@@ -173,7 +163,7 @@ EOF`)
 	}
 	outdated("", loaded("sshd", "/sshd"), setup{
 		name: "openssh-unfixed", about: "OpenSSH, up to date, with a hole that attackers use and nobody has fixed yet, on a server that accepts passwords",
-		skip:     map[string]string{"dnf": "Rocky Linux publishes a hole together with the fixed version"},
+		skip:     map[string]string{"dnf": "Fedora publishes a hole together with the fixed version"},
 		make:     func(h *host) { fixed(h, "") },
 		withheld: "no_fix_yet",
 		resolve: func(h *host, _ core.PlanNote) {
@@ -204,12 +194,16 @@ EOF`)
 		},
 	})
 	outdated("glibc", loaded("nginx", "/libc[.-]"), setup{
-		name: "glibc", about: "The C library, which every program uses", make: changedNginx, works: shop, after: restartServer,
+		name: "glibc", about: "The C library, which every program uses", skip: map[string]string{"fedora-45": "The C library of Fedora 45 has had no security update yet"}, make: changedNginx, works: shop, after: restartServer,
 	})
 	outdated("docker", loaded("docker", "/dockerd"), setup{
-		name: "docker", about: "Docker of the distribution, a container that does not start by itself", variant: "apt-containers",
-		skip: map[string]string{"dnf": "Red Hat systems have no Docker of their own"},
+		name: "docker", about: "Docker of the distribution, a container that does not start by itself", variant: "-containers",
+		skip: map[string]string{"dnf": "Red Hat systems have no Docker of their own", "fedora-45": ""},
 		base: func(h *host) {
+			if !h.apt() {
+				h.root("rpm -e --nodeps docker-ce docker-ce-cli containerd.io docker-compose-plugin && rpm -i --nodeps --quiet /opt/old/docker/*.rpm")
+				return
+			}
 			h.root("apt-get purge -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin >/dev/null")
 		},
 		make: func(h *host) {
@@ -364,22 +358,16 @@ func (h *host) updates() {
 // old puts the old version of a program in the place of the one that the image has. "early" stands for OpenSSL and OpenSSH.
 func (h *host) old(program string) {
 	h.t.Helper()
-	if program == "early" {
-		if h.apt() {
-			h.old("openssl")
-			h.old("openssh")
-			return
-		}
-		h.root("rpm -e --nodeps openssl-fips-provider 2>/dev/null || true") // a package of its own since 9.6
+	if program == "early" { // the release itself is early enough
+		h.old("openssl")
+		h.old("openssh")
+		return
 	}
 	if h.apt() {
 		h.root("DEBIAN_FRONTEND=noninteractive dpkg -i /opt/old/" + program + "/*.deb >/dev/null")
 	} else {
-		// curl of the image asks for the OpenSSL that it was built with.
-		h.root("rpm -U --force --nodeps --quiet /opt/old/" + program + "/*.rpm")
-		if h.sys.ID == "rocky-8" && program == "nginx" {
-			h.root(`printf '[nginx]\nname=nginx\nstream=1.24\nprofiles=\nstate=enabled\n' > /etc/dnf/modules.d/nginx.module`)
-		}
+		// curl of the image asks for the OpenSSL that it was built with. Nobody signed the kernel of the lab.
+		h.root("rpm -U --force --nodeps --nosignature --quiet /opt/old/" + program + "/*.rpm")
 	}
 	if program == "kernel" {
 		// Containers run the kernel of their host. This one runs the newest that was installed when it started.

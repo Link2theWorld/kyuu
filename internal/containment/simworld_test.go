@@ -52,6 +52,8 @@ type simServer struct {
 	noJournal, oldScript bool
 	// wholeLists: the server only takes whole lists, like one with iptables and without ipset.
 	wholeLists bool
+	// fail2ban is what it says about the one there.
+	fail2ban string
 }
 
 type simLogin struct {
@@ -92,7 +94,7 @@ func (w *simWorld) listFrom(s *simServer, old map[string]time.Time, req EnforceR
 		list = make(map[string]time.Time)
 	}
 	_, lines, _ := strings.Cut(sent, "\nsources=")
-	for _, line := range strings.Split(lines, "\n")[1:len(req.Sources)+1] {
+	for _, line := range strings.Split(lines, "\n")[1 : len(req.Sources)+1] {
 		source, left, _ := strings.Cut(line, " ")
 		secs, err := strconv.Atoi(left)
 		if err != nil {
@@ -295,6 +297,13 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, sent 
 		delete(s.rules, req.ID)
 	case EnforceOff:
 		s.rules = make(map[string]*simRules)
+		if s.fail2ban != "" {
+			s.fail2ban = Fail2banFree
+		}
+	case EnforceFail2banOff:
+		s.fail2ban, rc.Fail2ban = Fail2banStopped, Fail2banStopped
+	case EnforceFail2banOn:
+		s.fail2ban, rc.Fail2ban = Fail2banFree, Fail2banFree
 	default:
 		if req.Op == EnforceLogins {
 			rc.LoginsRead.Open, rc.LoginsRead.Log = true, !s.noJournal
@@ -305,7 +314,7 @@ func (w *simWorld) answer(target string, s *simServer, req EnforceRequest, sent 
 				}
 			}
 		}
-		rc.Active = make(map[string]int)
+		rc.Active, rc.Fail2ban = make(map[string]int), s.fail2ban
 		for _, id := range slices.Sorted(maps.Keys(s.rules)) {
 			r := s.rules[id]
 			rc.Active[id] = r.have

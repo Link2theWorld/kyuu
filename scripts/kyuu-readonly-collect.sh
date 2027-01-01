@@ -1880,6 +1880,7 @@ emit_updates() {
         fi
     fi
     sed -n 's/^[[:space:]]*\([^#[:space:]!][^[:space:]]*\).*/locked\t\1/p' /etc/dnf/plugins/versionlock.list 2>/dev/null || true
+    sed -n 's/^[[:space:]]*name[[:space:]]*=[[:space:]]*"\([^"]*\)".*/locked\t\1/p' /etc/dnf/versionlock.toml 2>/dev/null || true # dnf5
     sed -n 's/^[[:space:]]*exclude\(pkgs\)\{0,1\}[[:space:]]*=//p' /etc/dnf/dnf.conf 2>/dev/null |
         tr ', ' '\n\n' | sed -n 's/^..*/locked\t&/p' || true
 }
@@ -2943,6 +2944,20 @@ is_root() {
     [ "$(id -u 2>/dev/null || echo 1)" = "0" ]
 }
 
+# emit_fail2ban: what a running fail2ban watches, and the addresses that it never blocks. Only root can ask it.
+emit_fail2ban() {
+    command -v fail2ban-client >/dev/null 2>&1 && is_root || return 0
+    ef_run=""
+    if timeout 5 true >/dev/null 2>&1; then ef_run="timeout 10"; fi
+    # shellcheck disable=SC2086
+    ef_jails=$($ef_run fail2ban-client status 2>/dev/null </dev/null | sed -n 's/^.*Jail list:[[:space:]]*//p' | tr -d ',') || ef_jails=""
+    for ef_jail in $(printf '%s\n' "$ef_jails" | tr ' ' '\n' | grep -E '^[A-Za-z0-9_.-]{1,64}$' | head -n 50); do
+        echo "jail|$ef_jail"
+        # shellcheck disable=SC2086
+        $ef_run fail2ban-client get "$ef_jail" ignoreip 2>/dev/null </dev/null | sed -n 's/^[|`]- //p'
+    done | awk '/^jail\|/ { print; next } $1 ~ /^[A-Za-z0-9.:\/_-]+$/ && length($1) <= 253 && !seen[$1]++ && ++n <= 500 { print "ignore|" $1 }'
+}
+
 # Privileged read-only helper mode invoked strictly via /etc/sudoers.d/kyuu-ro
 # with zero user-controlled parameters.
 if [ "$MODE" = "protected" ]; then
@@ -2966,6 +2981,7 @@ if [ "$MODE" = "protected" ]; then
     section PROTECTED_ACCOUNTS emit_accounts
     section PROTECTED_LASTLOG emit_lastlog
     section PROTECTED_DECOY_LOGS emit_decoy_logs
+    section PROTECTED_BANS emit_fail2ban
     exit 0
 fi
 
@@ -3054,6 +3070,7 @@ emit_live_sections() {
         section SECTION:web_servers fixture_section web_servers.txt
         section SECTION:programs fixture_section programs.txt
         section SECTION:accounts fixture_section accounts.txt
+        section SECTION:fail2ban fixture_section fail2ban.txt
         if [ -r "${ROOT_PREFIX}/network/tunnels.txt" ]; then
             section SECTION:tunnels fixture_section tunnels.txt
         else
@@ -3093,6 +3110,7 @@ emit_live_sections() {
         section SECTION:programs emit_programs
     fi
     section SECTION:accounts either ACCOUNTS emit_accounts
+    section SECTION:fail2ban either BANS emit_fail2ban
     section SECTION:tunnels emit_tunnels
 }
 

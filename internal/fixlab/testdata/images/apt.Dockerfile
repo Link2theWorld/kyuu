@@ -82,5 +82,13 @@ RUN mkdir /opt/repo && cd /opt/repo && apt-get download -qq nftables $(dpkg -l '
       printf 'Filename: ./%s\nSize: %s\nSHA256: %s\n\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"; done > Packages \
  && rm -rf /etc/apt/sources.list /etc/apt/sources.list.d/* /var/lib/apt/lists/* \
  && echo 'deb [trusted=yes] file:/opt/repo ./' > /etc/apt/sources.list && apt-get update -qq && apt-get install -qq --reinstall sudo nftables
+# What some servers had before KYUU. A case installs it.
+RUN . /etc/os-release && case "$ID" in \
+      debian) at=http://deb.debian.org/debian parts=main ;; \
+      *) at=$([ "$(dpkg --print-architecture)" = amd64 ] && echo http://archive.ubuntu.com/ubuntu || echo http://ports.ubuntu.com/ubuntu-ports) parts="main universe" ;; \
+    esac && for suite in "$VERSION_CODENAME" "$VERSION_CODENAME-updates"; do echo "deb $at $suite $parts"; done > /tmp/more.list && mkdir -p /tmp/lists/partial /opt/fail2ban/partial \
+ && more() { apt-get -qq -o Acquire::Retries=5 -o Dir::Etc::SourceList=/tmp/more.list -o Dir::Etc::SourceParts=/dev/null -o Dir::State::Lists=/tmp/lists "$@"; } \
+ && more update && more install -y --no-install-recommends --download-only -o Dir::Cache::archives=/opt/fail2ban fail2ban python3-systemd \
+ && rm -r /tmp/more.list /tmp/lists && ls /opt/fail2ban/fail2ban_*.deb
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

@@ -28,9 +28,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "DFIR-02/contain-service-shell-breakout": {
@@ -40,9 +38,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "DFIR-03/remove-ld-preload-hook": {
@@ -52,9 +48,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "DFIR-04/quarantine-persistence-artifact": {
@@ -64,9 +58,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "file": [
       "Ubuntu 22.04",
@@ -74,9 +66,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "login script": [
       "Ubuntu 22.04",
@@ -84,9 +74,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "service": [
       "Ubuntu 22.04",
@@ -94,9 +82,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "service line": [
       "Ubuntu 22.04",
@@ -104,9 +90,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "DFIR-05/quarantine-and-rebuild-tampered-container": {
@@ -116,9 +100,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "DFIR-06/sever-c2-egress-and-quarantine-binary": {
@@ -128,9 +110,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "pause": [
       "Ubuntu 22.04",
@@ -138,9 +118,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "pause+nft": [
       "Ubuntu 22.04",
@@ -148,9 +126,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "DFIR-15/preserve-and-remove-web-script": {
@@ -160,9 +136,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "DFIR-16/preserve-and-trace-probe-artifact": {
@@ -172,9 +146,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "files": [
       "Ubuntu 22.04",
@@ -182,9 +154,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "DFIR-19/capture-disguised-process": {
@@ -194,9 +164,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "EGRESS-02/block-anomalous-egress": {
@@ -206,9 +174,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "FIX-01/keep-change": {
@@ -218,9 +184,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ID-01/remove-orphan-ssh-key": {
@@ -230,9 +194,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ID-02/revoke-nopasswd-sudo": {
@@ -242,9 +204,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "sudoers.d": [
       "Ubuntu 22.04",
@@ -252,9 +212,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ID-03/disable-legacy-account": {
@@ -264,9 +222,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "IDP-02/revoke-offboarded-credentials": {
@@ -356,14 +312,13 @@
       "Debian 13"
     ],
     "dnf": [
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
+    ],
+    "dnf-containers": [
+      "Fedora 45"
     ],
     "dnf-kernel": [
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "NDAY-02/upgrade-dependency": {
@@ -373,9 +328,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "npm": [
       "Ubuntu 22.04",
@@ -383,9 +336,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "pip": [
       "Ubuntu 22.04",
@@ -393,9 +344,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "pnpm": [
       "Ubuntu 22.04",
@@ -403,9 +352,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "yarn": [
       "Ubuntu 22.04",
@@ -413,9 +360,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ORG-01/enforce-org-2fa": {
@@ -433,16 +378,14 @@
   },
   "PROXY-01/nginx-ssl-reject-handshake": {
     "certificate": [
-      "Ubuntu 22.04",
-      "Rocky Linux 8"
+      "Ubuntu 22.04"
     ],
     "reject": [
       "Ubuntu 24.04",
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "reject_container": [
       "Ubuntu 22.04",
@@ -450,9 +393,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "PROXY-02/hide-version": {
@@ -462,17 +403,13 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nginx": [
       "Ubuntu 22.04",
       "Ubuntu 24.04",
       "Debian 12",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nginx_container": [
       "Ubuntu 22.04",
@@ -480,9 +417,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nginx_line": [
       "Ubuntu 22.04",
@@ -490,9 +425,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "PROXY-03/visitor-address": {
@@ -502,9 +435,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "apache_cloudflare": [
       "Ubuntu 22.04",
@@ -512,9 +443,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "caddy": [
       "Ubuntu 22.04",
@@ -522,9 +451,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "caddy_cloudflare": [
       "Ubuntu 22.04",
@@ -532,9 +459,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nginx": [
       "Ubuntu 22.04",
@@ -542,9 +467,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nginx_cloudflare": [
       "Ubuntu 22.04",
@@ -552,9 +475,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ZT-01/compose-secret-rotate": {
@@ -564,9 +485,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "group": [
       "Ubuntu 22.04",
@@ -574,9 +493,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ZT-01/env-token-rotate": {
@@ -586,9 +503,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "mode": [
       "Ubuntu 22.04",
@@ -596,9 +511,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "platform": [
       "Ubuntu 22.04",
@@ -606,9 +519,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ZT-01/secret-on-website": {
@@ -618,9 +529,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "caddy": [
       "Ubuntu 22.04",
@@ -628,9 +537,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "caddy_container": [
       "Ubuntu 22.04",
@@ -638,9 +545,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nginx": [
       "Ubuntu 22.04",
@@ -648,9 +553,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nginx_container": [
       "Ubuntu 22.04",
@@ -658,9 +561,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ZT-02/ai-service-settings": {
@@ -670,9 +571,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "mcp-inspector": [
       "Ubuntu 22.04",
@@ -680,9 +579,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "open-webui-login": [
       "Ubuntu 22.04",
@@ -690,9 +587,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "open-webui-signup": [
       "Ubuntu 22.04",
@@ -700,16 +595,12 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ZT-02/close-port": {
     "firewalld": [
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nft": [
       "Ubuntu 22.04",
@@ -717,9 +608,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "ufw": [
       "Ubuntu 22.04",
@@ -736,9 +625,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "caddy": [
       "Ubuntu 22.04",
@@ -746,9 +633,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "caddy_container": [
       "Ubuntu 22.04",
@@ -756,9 +641,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nginx": [
       "Ubuntu 22.04",
@@ -766,9 +649,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nginx_container": [
       "Ubuntu 22.04",
@@ -776,9 +657,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nginx_container_all": [
       "Ubuntu 22.04",
@@ -786,9 +665,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ZT-02/ssh-keys-only": {
@@ -798,9 +675,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "sshd_config.d": [
       "Ubuntu 22.04",
@@ -808,15 +683,12 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ZT-02/ssh-restrict-tailscale": {
     "firewalld": [
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "nft": [
       "Ubuntu 22.04",
@@ -824,9 +696,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ],
     "ufw": [
       "Ubuntu 22.04",
@@ -843,9 +713,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   },
   "ZT-06/container-least-privilege": {
@@ -855,9 +723,7 @@
       "Ubuntu 26.04",
       "Debian 12",
       "Debian 13",
-      "Rocky Linux 8",
-      "Rocky Linux 9",
-      "Rocky Linux 10"
+      "Fedora 45"
     ]
   }
 }

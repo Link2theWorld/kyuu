@@ -1155,7 +1155,7 @@ func registrableDomain(dom string) string {
 
 func isWellKnownEstablishedDomain(regDom string) bool {
 	established := map[string]bool{
-		"debian.org": true, "ubuntu.com": true, "alpinelinux.org": true, "rockylinux.org": true,
+		"debian.org": true, "ubuntu.com": true, "alpinelinux.org": true, "rockylinux.org": true, "fedoraproject.org": true,
 		"docker.io": true, "docker.com": true, "github.com": true, "githubusercontent.com": true,
 		"cloudflare.com": true, "cloudflarestorage.com": true, "amazonaws.com": true, "googleapis.com": true,
 		"windows.net": true, "digitaloceanspaces.com": true, "backblazeb2.com": true,

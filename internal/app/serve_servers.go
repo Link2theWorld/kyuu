@@ -138,6 +138,9 @@ type serverDesk struct {
 
 	decoys *pendingDecoys
 	placed func() // tells loginWatch of a server with new scripts
+	bring  *pendingBring
+
+	terminal *moveTerminal // set while kyuu move runs, and not kyuu serve
 
 	waysAt   time.Time // of what waysNow keeps
 	wayList  []dashboard.DecoyWay
@@ -194,6 +197,12 @@ func (d *serverDesk) ServerSetup() dashboard.ServerSetup {
 		p.Servers = slices.Clone(p.Servers)
 		out.Decoys = &p
 	}
+	if d.bring != nil && !d.bring.past(d.g.nowUTC()) {
+		p := d.bring.PendingBring
+		p.Servers = slices.Clone(p.Servers)
+		out.Bring = &p
+	}
+	out.Fail2ban, out.Never = d.fail2ban(context.Background())
 	return out
 }
 
@@ -321,6 +330,9 @@ func enforceKeyName(id string) string {
 
 // home is the directory of the scripts that a person runs. Their commands also work in another directory.
 func (d *serverDesk) home() (string, error) {
+	if d.terminal != nil {
+		return d.terminal.dir, nil
+	}
 	return filepath.Abs(filepath.Dir(d.cfg.Storage.VaultPath))
 }
 
@@ -337,7 +349,7 @@ const (
 )
 
 // setupName is the name of what a command for servers works with. It has the attempt.
-var setupName = regexp.MustCompile(`^(?:connect-([0-9a-f]{16})\.done(?:\.(?:new|why|state))?|decoys-([0-9a-f]{16}))$`)
+var setupName = regexp.MustCompile(`^(?:connect-([0-9a-f]{16})\.done(?:\.(?:new|why|state))?|(?:decoys|bring)-([0-9a-f]{16}))$`)
 
 // setupFiles lists the files of the commands for servers by their attempt.
 func setupFiles(home string) map[string][]string {
@@ -361,7 +373,7 @@ func (d *serverDesk) unused(before time.Time) (out []string) {
 		return nil
 	}
 	for attempt, paths := range setupFiles(home) {
-		if d.pending != nil && d.pending.Attempt == attempt || d.decoys != nil && d.decoys.Attempt == attempt {
+		if d.pending != nil && d.pending.Attempt == attempt || d.decoys != nil && d.decoys.Attempt == attempt || d.bring != nil && d.bring.Attempt == attempt {
 			continue
 		}
 		for _, path := range paths {
@@ -519,23 +531,29 @@ func connectScript(p *pendingServer, key sshKey, scripts, lang string) string {
 // setupScript runs kyuu-target-init.sh on a server with the rights of the person.
 type setupScript struct {
 	does             string // for whoever reads the script
+	alias            string // the name of the server in the SSH settings of the person. These then say how to get there
 	host             string
 	port             int
 	login, keyFile   string
 	done             string // see pendingServer.done
 	begin, end, fail string // what it says
 	files            []string
-	run              string // on the server
-	tidy             string // what else it does after a failure
-	stays            string // what it says in place of end when an old file is still there, see kyuu-target-init.sh
+	only             []string // in place of files and of kyuu-target-init.sh
+	run              string   // on the server
+	tidy             string   // what else it does after a failure
+	stays            string   // what it says in place of end when an old file is still there, see kyuu-target-init.sh
 }
 
 // text returns the script. All its steps share one login. The first step opens it and reads the host keys, which KYUU
 // trusts because the person trusted this login.
 func (c setupScript) text(scripts string) string {
-	login, copyTo := c.login+"@"+c.host, c.login+"@"+c.host+":"
+	login, copyTo, port := c.login+"@"+c.host, c.login+"@"+c.host+":", strconv.Itoa(c.port)
 	if strings.Contains(c.host, ":") {
 		copyTo = c.login + "@[" + c.host + "]:"
+	}
+	sshPort, scpPort := "-p "+port, "-P "+port
+	if c.alias != "" {
+		login, copyTo, sshPort, scpPort = c.alias, c.alias+":", "-T", "-q"
 	}
 	files, run := "", shellArg(c.run)
 	last := `mv "$done.new" "$done"
@@ -547,7 +565,11 @@ printf '\n%s\n' ` + shellArg(c.end)
 mv "$done.new" "$done"
 if [ -z "${stays:-}" ]; then printf '\n%s\n' ` + shellArg(c.end) + `; else printf '\n%s\n' ` + shellArg(c.stays) + `; fi`
 	}
-	for _, file := range append([]string{filepath.Join(scripts, targetInitScriptName), filepath.Join(scripts, collectScriptName)}, c.files...) {
+	copied := c.only
+	if copied == nil {
+		copied = append([]string{filepath.Join(scripts, targetInitScriptName), filepath.Join(scripts, collectScriptName)}, c.files...)
+	}
+	for _, file := range copied {
 		files += shellArg(file) + " "
 	}
 	return fmt.Sprintf(`#!/bin/sh
@@ -576,24 +598,27 @@ printf '%%s\n' %[5]s
 # 1. Log in and read the identity of the server. What ssh says goes to the terminal, and into a file for end.
 mkfifo "$link/words"
 tee "$link/said" < "$link/words" >&2 &
-ssh -p %[6]d %[7]s -o ControlMaster=yes -o ControlPersist=300 -o ConnectTimeout=20 %[3]s 'cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null || true' 2> "$link/words" > "$done.new"
+ssh %[6]s %[7]s -o ControlMaster=yes -o ControlPersist=300 -o ConnectTimeout=20 %[3]s 'cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null || true' 2> "$link/words" > "$done.new"
 # 2. Copy the scripts to the server.
 step=copy
-scp -q -P %[6]d %[7]s %[8]s%[9]s
+scp -q %[14]s %[7]s %[8]s%[9]s
 # 3. Run the first of them there. It adds the account. The copies then go.
 step=setup
-ssh -t -p %[6]d %[7]s %[3]s %[10]s
-ssh -p %[6]d %[7]s %[3]s %[12]s || true
+ssh %[6]s -t %[7]s %[3]s %[10]s
+ssh %[6]s %[7]s %[3]s %[12]s || true
 
 %[11]s
 `,
 		c.does, shellArg(c.done), shellArg(login), shellArg(c.fail), shellArg(c.begin),
-		c.port, c.with(), files, shellArg(copyTo), run, last, shellArg(c.removal()), c.tidy)
+		sshPort, c.with(), files, shellArg(copyTo), run, last, shellArg(c.removal()), c.tidy, scpPort)
 }
 
 // with returns the options with which ssh shares the login.
 func (c setupScript) with() string {
 	with := `-o ControlPath="$link/ssh"`
+	if c.alias != "" {
+		with += " -o RemoteCommand=none -o ClearAllForwardings=yes"
+	}
 	if c.keyFile != "" {
 		with += " -o IdentitiesOnly=yes -i " + shellArg(c.keyFile)
 	}
@@ -603,7 +628,7 @@ func (c setupScript) with() string {
 // removal returns the command that takes the copies off the server.
 func (c setupScript) removal() string {
 	copies := []string{targetInitScriptName, collectScriptName, lookScriptName, enforceScriptName, fileListName}
-	for _, file := range c.files {
+	for _, file := range append(slices.Clone(c.files), c.only...) {
 		copies = appendUniqueString(copies, filepath.Base(file))
 	}
 	return "rm -f " + strings.Join(copies, " ")
@@ -651,6 +676,9 @@ func (d *serverDesk) watch(ctx context.Context) {
 		}
 		if d.decoys != nil && ctx.Err() == nil {
 			d.lookDecoys(ctx)
+		}
+		if d.bring != nil && ctx.Err() == nil {
+			d.lookBring(ctx)
 		}
 		d.mu.Unlock()
 	}
@@ -873,6 +901,9 @@ func (d *serverDesk) dropAbout(ctx context.Context, t core.TargetConfig) error {
 	if d.pending != nil && (d.pending.Block == t.ID || d.pending.is(t)) {
 		d.drop()
 	}
+	if p := d.bring; p != nil && !p.complete() && slices.ContainsFunc(p.Jobs, func(j bringJob) bool { return j.is(t) }) {
+		d.dropBring()
+	}
 	if d.decoys == nil {
 		return nil
 	}
@@ -883,65 +914,92 @@ func (d *serverDesk) dropAbout(ctx context.Context, t core.TargetConfig) error {
 	return nil
 }
 
-func (d *serverDesk) RemoveServer(ctx context.Context, req dashboard.ServerRemoval) (dashboard.ServerCleanup, error) {
-	var cleanup dashboard.ServerCleanup
-	file := d.g.configFile()
-	find := func() (*core.Config, int, error) {
-		cfg, err := core.LoadConfig(file)
-		if err != nil {
-			return nil, 0, err
+func (d *serverDesk) RemoveServer(ctx context.Context, req dashboard.ServerRemoval) (cleanup dashboard.ServerCleanup, err error) {
+	return cleanup, d.forget(ctx, []dashboard.ServerRemoval{req}, func(cfg *core.Config, gone []leaving) error {
+		if isWindowsTarget(gone[0].target) {
+			return nil
 		}
-		at := slices.IndexFunc(cfg.Targets, func(t core.TargetConfig) bool { return t.Type == core.TargetTypeSSH && t.ID == req.ID })
-		if at < 0 {
-			return nil, 0, fmt.Errorf("app: no server %q", req.ID)
+		cleanup, err = writeCleanup(cfg, gone[0].target, gone[0].way, removeDecoys(gone[0].decoys), req.Lang)
+		return err
+	})
+}
+
+// leaving is a server that KYUU is about to forget.
+type leaving struct {
+	target core.TargetConfig
+	way    dashboard.DecoyLogin // how the person logs in there, as far as KYUU knows
+	decoys []core.LoginDecoy
+}
+
+// forget removes servers from kyuu.yaml. write writes the commands that take KYUU off them.
+func (d *serverDesk) forget(ctx context.Context, reqs []dashboard.ServerRemoval, write func(*core.Config, []leaving) error) error {
+	file := d.g.configFile()
+	find := func() (cfg *core.Config, at []int, err error) {
+		if cfg, err = core.LoadConfig(file); err != nil {
+			return nil, nil, err
+		}
+		for _, req := range reqs {
+			i := slices.IndexFunc(cfg.Targets, func(t core.TargetConfig) bool { return t.Type == core.TargetTypeSSH && t.ID == req.ID })
+			if i < 0 {
+				return nil, nil, fmt.Errorf("app: no server %q", req.ID)
+			}
+			at = append(at, i)
 		}
 		return cfg, at, nil
 	}
 	if _, _, err := find(); err != nil {
-		return cleanup, err
+		return err
 	}
 	// Without the lock: the server may take a while to answer, and the page needs the lock.
-	if err := d.leave(ctx, req); err != nil {
-		return cleanup, err
+	for _, req := range reqs {
+		if err := d.leave(ctx, req); err != nil {
+			return err
+		}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	cfg, at, err := find()
 	if err != nil {
-		return cleanup, err
-	}
-	if err := d.dropAbout(ctx, cfg.Targets[at]); err != nil {
-		return cleanup, err
+		return err
 	}
 	all, err := d.st.LoginDecoys(ctx)
 	if err != nil {
-		return cleanup, err
+		return err
 	}
-	decoys := decoysOn(all, req.ID, d.g.nowUTC())
-	if !isWindowsTarget(cfg.Targets[at]) {
-		ways, _, err := d.waysNow(ctx)
-		if err != nil {
-			return cleanup, err
-		}
-		way := dashboard.DecoyLogin{Login: "root"}
-		if i := slices.IndexFunc(ways, func(w dashboard.DecoyWay) bool { return w.ID == req.ID && w.Sure }); i >= 0 {
-			way = ways[i].DecoyLogin
-		}
-		if cleanup, err = writeCleanup(cfg, cfg.Targets[at], way, removeDecoys(decoys), req.Lang); err != nil {
-			return cleanup, err
-		}
+	ways, _, err := d.waysNow(ctx)
+	if err != nil {
+		return err
 	}
-	cfg.Targets = slices.Delete(cfg.Targets, at, at+1)
+	var gone []leaving
+	for _, i := range at {
+		t := cfg.Targets[i]
+		if err := d.dropAbout(ctx, t); err != nil {
+			return err
+		}
+		l := leaving{target: t, way: dashboard.DecoyLogin{Login: "root"}, decoys: decoysOn(all, t.ID, d.g.nowUTC())}
+		if i := slices.IndexFunc(ways, func(w dashboard.DecoyWay) bool { return w.ID == t.ID && w.Sure }); i >= 0 {
+			l.way = ways[i].DecoyLogin
+		}
+		gone = append(gone, l)
+	}
+	if err := write(cfg, gone); err != nil {
+		return err
+	}
+	cfg.Targets = slices.DeleteFunc(cfg.Targets, func(t core.TargetConfig) bool {
+		return slices.ContainsFunc(gone, func(l leaving) bool { return l.target.ID == t.ID })
+	})
 	if err := core.SaveConfig(file, cfg); err != nil {
-		return cleanup, err
+		return err
 	}
-	if err := d.forgetDecoys(ctx, req.ID, decoys); err != nil {
-		return cleanup, err
+	for _, l := range gone {
+		if err := d.forgetDecoys(ctx, l.target.ID, l.decoys); err != nil {
+			return err
+		}
 	}
 	if err := d.clearUnusedAuditState(ctx, cfg); err != nil {
-		return cleanup, err
+		return err
 	}
-	return cleanup, d.restartWithConfig()
+	return d.restartWithConfig()
 }
 
 // leave ends what KYUU does on a server that is to be removed. While the server answers, the person undoes the blocks first.
@@ -957,7 +1015,7 @@ func (d *serverDesk) leave(ctx context.Context, req dashboard.ServerRemoval) err
 	})
 	locked := d.key.asks(d.cfg.Storage.VaultPath) != "" // then KYUU cannot tell whether the server answers
 	if !blocks || req.Anyway && !locked {
-		if err := d.enforcer.Leave(ctx, req.ID, "dashboard"); err != nil {
+		if err := d.enforcer.Leave(ctx, req.ID, d.actor()); err != nil {
 			return &dashboard.CodedError{Code: dashboard.CodeHasBlocks, Err: err}
 		}
 		return nil
@@ -992,6 +1050,13 @@ var cleanupCopy = map[string][7]string{
 	"ja": {"%s にログインするアカウント（Enter だけで %s）:", "自分の鍵ファイル（パスワードでログインするなら Enter）:", "アカウント名ではありません。", "片付きました。サーバーに KYUU のものは残っていません。", "片付けが終わっていません。理由は上に出ています。直してから、このコマンドをもう一度実行します。", "KYUU のアカウントとスクリプトは消えました。上の Kept で始まる行のものは、サーバーに残っています。", "自分の鍵ファイル（Enter だけで %s）:"},
 }
 
+func cleanupSays(lang string) [7]string {
+	if say, ok := cleanupCopy[lang]; ok {
+		return say
+	}
+	return cleanupCopy["en"]
+}
+
 // writeCleanup writes the script that takes off a server what KYUU put on it, and returns the command that runs it. first are
 // commands for the server that go before kyuu-target-remove.sh, see removeDecoys. The Mac app opens remove.sh in a terminal,
 // which leads there.
@@ -1023,10 +1088,7 @@ func cleanupOnServer(first string) string {
 // cleanupScript logs in to t with the rights of the person, and runs kyuu-target-remove.sh there. It offers the account and
 // the key file in way.
 func cleanupScript(t core.TargetConfig, way dashboard.DecoyLogin, first, lang string) string {
-	say, ok := cleanupCopy[lang]
-	if !ok {
-		say = cleanupCopy["en"]
-	}
+	say := cleanupSays(lang)
 	key := say[1]
 	if way.KeyFile != "" {
 		key = fmt.Sprintf(say[6], way.KeyFile)

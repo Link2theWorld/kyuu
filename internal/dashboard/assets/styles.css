@@ -152,6 +152,26 @@ svg { display: block; flex: none; }
 
 .main { min-width: 0; padding: 0 28px 110px; }
 .main > * { max-width: 1180px; margin-inline: auto; }
+.line { position: sticky; z-index: 15; top: 10px; display: flex; align-items: center; gap: 10px; min-height: 52px; margin-bottom: 18px; padding: 6px 8px 6px 18px; border-radius: 99px; background: var(--card); box-shadow: 0 6px 22px rgb(27 39 56 / 12%); }
+.line[hidden] { display: none; }
+.line label { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; }
+.line label b { color: var(--accent); }
+.line input { flex: 1; min-width: 0; min-height: 40px; border: 0; background: none; color: inherit; font-size: 15px; outline: none; }
+.line:focus-within { box-shadow: 0 0 0 2.5px var(--accent), 0 6px 22px rgb(27 39 56 / 12%); }
+.line .same { min-width: 0; max-width: 46%; }
+.line .same button { display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 36px; padding: 0 14px; border-radius: 99px; background: var(--block); color: var(--muted); font-size: 13px; }
+.line .same button:hover { background: var(--inset); color: var(--ink); }
+.line .same svg { flex: none; }
+.line .same span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.line .hits:empty, .line .told:empty { display: none; }
+.line .hits { position: absolute; top: 60px; left: 0; right: 0; max-height: min(60vh, 460px); padding: 8px; overflow-y: auto; border-radius: 22px; background: var(--card); box-shadow: 0 16px 44px rgb(27 39 56 / 22%); }
+.line .hits button { display: flex; align-items: baseline; gap: 16px; width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 12px; text-align: left; }
+.line .hits button b { flex: none; min-width: 108px; font-weight: 600; }
+.line .hits button span { min-width: 0; color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.line .hits :is(button:hover, [aria-selected="true"]) { background: var(--hover); }
+.line .hits p { padding: 10px 12px 6px; color: var(--muted); font-size: 13px; }
+.line .told { flex: none; max-width: 40%; padding-right: 10px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.line .told .bad { color: var(--on-warn-soft); font-weight: 600; }
 .top { display: flex; align-items: center; gap: 10px; padding: 26px 0 20px; }
 .top h1 { margin-right: auto; font-size: 28px; line-height: 1.2; font-weight: 700; }
 .round, .top .pick > button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; min-width: 40px; border-radius: 99px; background: color-mix(in srgb, var(--card) 72%, transparent); }
@@ -708,6 +728,18 @@ dialog :is(.bait, .every) [type="checkbox"] { width: 18px; height: 18px; min-hei
 .bait .btn { background: var(--inset); }
 .bait > div { flex-basis: 100%; display: grid; gap: 12px; padding: 4px 6px 8px 0; }
 dialog .bait.off > label { color: var(--muted); cursor: default; }
+.bait > label:only-child { padding-right: 8px; }
+dialog h3 { font-size: 15px; font-weight: 700; }
+dialog textarea { width: 100%; margin-top: 8px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--r-block); background: var(--block); color: inherit; font-size: 14px; line-height: 1.6; resize: vertical; }
+.picks { display: grid; gap: 8px; }
+dialog .way { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border-radius: var(--r-block); background: var(--block); font-size: 15px; font-weight: 400; cursor: pointer; }
+.way:not(.off):hover { background: var(--inset); }
+.way:has(:checked) { box-shadow: 0 0 0 2.5px var(--accent); }
+.way b { display: block; font-weight: 600; }
+.way small { font-size: 13px; color: var(--muted); }
+dialog .way.off { color: var(--muted); cursor: default; }
+dialog .way input { width: 20px; height: 20px; min-height: 0; margin: 0; padding: 0; flex: none; accent-color: var(--accent); }
+dialog .btn:disabled { opacity: .45; }
 dialog ul.chips { margin-top: 16px; }
 .row > .acts-line { flex: none; }
 .row b > .pill { margin-left: 6px; vertical-align: 1px; }
@@ -1096,6 +1128,7 @@ dialog:has(> form.wide) { width: min(780px, calc(100vw - 32px)); max-width: none
 /* The Mac app has the buttons of the window over the page. */
 @media (min-width: 761px) { [data-shell="mac"] .side { padding-top: 50px; } }
 @media (max-width: 760px) { [data-shell="mac"] .top { padding-top: 38px; } }
+@media (max-width: 760px) { .top .to-habit, .line .same { display: none; } .line { top: 6px; flex-wrap: wrap; } .line .told { max-width: none; flex-basis: 100%; } }
 [data-shell="mac"] .g-top { padding-top: 38px; }
 
 @media (prefers-reduced-motion: reduce) {

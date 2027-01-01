@@ -45,6 +45,7 @@ var enforceCases = []struct {
 	{"container-port", twoContainers, closesTheRightPort},
 	{"container-source", withIptables, keepsSourcesOutOfContainers},
 	{"stop", nil, stopsAtOnce},
+	{"fail2ban", withFail2ban, takesThePlaceOfFail2ban},
 }
 
 // TestEnforce lets KYUU change the firewall of real servers. The owner of each has set up the firewall that comes with
@@ -78,7 +79,7 @@ func TestEnforce(t *testing.T) {
 // firewallOf returns how the owner of a system sets its own firewall up, and the command that loads the rules again.
 func firewallOf(sys System) (setUp func(h *host), reload string) {
 	switch {
-	case sys.file == "dnf.Dockerfile":
+	case sys.family() == "dnf":
 		return firewalld("--add-service=http", "--add-port=8080-8081/tcp"), "firewall-cmd -q --reload"
 	case strings.HasPrefix(sys.ID, "ubuntu"):
 		return ufw("allow OpenSSH", "allow 80/tcp", "allow 8080:8081/tcp"), "ufw reload"
@@ -798,4 +799,83 @@ func stopsAtOnce(h *host) {
 	}
 	h.apply("--kind block_source --source " + strangerV4 + " --ttl " + ttl)
 	h.wantReach("switched on again", onlyV6)
+}
+
+// withFail2ban installs the fail2ban of the distribution. It adds its own rules with the first address that it blocks.
+func withFail2ban(h *host) {
+	h.root(`
+		if command -v dpkg >/dev/null; then dpkg -i /opt/fail2ban/*.deb; else rpm -i --nosignature /opt/fail2ban/*.rpm; fi >/dev/null 2>&1
+		printf '[DEFAULT]\nbackend = systemd\nbantime = 1h\nignoreip = 127.0.0.1/8 198.51.100.7\n[sshd]\nenabled = true\n' > /etc/fail2ban/jail.local
+		systemctl enable -q fail2ban && systemctl restart fail2ban
+		for i in $(seq 40); do ! fail2ban-client ping >/dev/null 2>&1 || break; sleep 0.5; done`)
+	h.touchFail2ban()
+	h.root("systemctl restart fail2ban") // with iptables its chain then comes after INPUT, as after every later start
+	h.touchFail2ban()
+}
+
+func (h *host) touchFail2ban() {
+	h.t.Helper()
+	h.root("for i in $(seq 40); do ! fail2ban-client status sshd >/dev/null 2>&1 || break; sleep 0.5; done; fail2ban-client set sshd banip 198.51.100.250 >/dev/null; fail2ban-client unban --all >/dev/null")
+}
+
+// fail2ban waits until kyuu says state about the fail2ban of the server, and until that agrees.
+func (h *host) fail2ban(state, service string) {
+	h.t.Helper()
+	var said string
+	for start := time.Now(); time.Since(start) < 100*time.Second; time.Sleep(2 * time.Second) {
+		var rep struct {
+			Fail2ban []struct {
+				State string `json:"state"`
+			} `json:"fail2ban"`
+		}
+		h.kyuuJSON("move", &rep)
+		if said = fmt.Sprint(rep.Fail2ban); len(rep.Fail2ban) == 1 && rep.Fail2ban[0].State == state {
+			if got := strings.Join(strings.Fields(h.root("systemctl is-active fail2ban || true; systemctl is-enabled fail2ban || true")), " "); got != service {
+				h.t.Fatalf("kyuu says %s, and fail2ban is %s, want %s", state, got, service)
+			}
+			return
+		}
+	}
+	h.t.Fatalf("kyuu says %s about fail2ban, want %s", said, state)
+}
+
+// KYUU takes the place of fail2ban only where the owner lets it, and only while it can block. The emergency stop and the
+// owner each bring fail2ban back, with the addresses that it blocked.
+func takesThePlaceOfFail2ban(h *host) {
+	const on, off, not22 = "active enabled", "inactive disabled", "v4:80 v6:22 v6:80"
+	h.root("fail2ban-client set sshd banip " + strangerV4)
+	h.wantReach("blocked by fail2ban", not22)
+	h.serve("")
+	h.fail2ban("on", on)
+	if out, err := h.enforce("op=fail2ban_off"); err == nil || !strings.Contains(out, "error=not_allowed\n") {
+		h.t.Fatalf("KYUU stops fail2ban without leave: %v\n%s", err, out)
+	}
+	h.root(fmt.Sprintf(`cd /root && sh kyuu-target-init.sh --pubkey '%s' --enforce --enforce-pubkey '%s' --replace-fail2ban >/dev/null`,
+		h.lab.publicKey(h.t, "ro"), h.lab.publicKey(h.t, h.work+"/enforce")))
+	h.root("systemctl is-active -q fail2ban")
+	if _, err := h.kyuu("enforce apply --target web --mode auto --allow-firewall-hot-deploy --confirmed --kind rate_limit_port --port 80 --ttl " + ttl); err != nil { // kyuu reads the firewall again
+		h.t.Fatal(err)
+	}
+	h.fail2ban("free", on)
+	if out, err := h.kyuu("move --fail2ban replace web"); err != nil {
+		h.t.Fatalf("%v\n%s", err, out)
+	}
+	h.fail2ban("kyuu", off)
+	h.wantReach("without fail2ban", all)
+	h.apply("--kind block_source --source " + strangerV4 + " --ttl " + ttl)
+	h.wantReach("blocked by KYUU", onlyV6)
+	_, _ = h.kyuu("enforce off") // the other server does not answer
+	h.fail2ban("free", on)
+	h.waitReach("fail2ban to block the stranger again", 30*time.Second, not22)
+	if out, err := h.kyuu("enforce on"); err != nil {
+		h.t.Fatalf("%v\n%s", err, out)
+	}
+	h.fail2ban("kyuu", off)
+	if out, err := h.kyuu("move --fail2ban return web"); err != nil {
+		h.t.Fatalf("%v\n%s", err, out)
+	}
+	h.fail2ban("free", on)
+	h.waitReach("fail2ban to block the stranger once more", 30*time.Second, not22) // it reads its addresses after the start
+	h.touchFail2ban()
+	h.waitReach("the end of the block", 30*time.Second, all)
 }

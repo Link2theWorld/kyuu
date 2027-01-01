@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Run it as root. The blocks of KYUU end first, then its accounts and files go. It changes no other rule of the firewall,
-# no other account and no setting of SSH. What you changed with the commands of KYUU stays, and so do sudo and util-linux.
-# When a step fails it stops and says so. Running it again does no harm.
+# no other account and no setting of SSH. A fail2ban that KYUU stopped starts again. What you changed with the commands of
+# KYUU stays, and so do sudo and util-linux. When a step fails it stops and says so. Running it again does no harm.
 
 set -u
 umask 077
@@ -36,6 +36,10 @@ end_blocks() {
 end_blocks
 rm -f /etc/sudoers.d/kyuu-enforce
 end_blocks
+if grep -q '^stopped' /etc/kyuu/fail2ban 2>/dev/null; then
+    echo "Kept: fail2ban is off, because it did not start again. systemctl status fail2ban says why."
+    kept=1 # for the command that the page shows
+fi
 
 # field NAME NUMBER: a field of the account in /etc/passwd.
 field() { awk -F: -v u="$1" -v n="$2" '$1 == u { print $n; exit }' /etc/passwd; }
@@ -66,7 +70,7 @@ for user in kyuu-ro kyuu-enforce; do
 done
 
 # 3. Remove the scripts, the list of honeypot logs and the proxy for Docker.
-rm -f /usr/local/bin/kyuu-readonly-collect.sh /usr/local/bin/kyuu-look.sh "$ENFORCE" /run/kyuu-enforce.lock /etc/kyuu/decoy-logs
+rm -f /usr/local/bin/kyuu-readonly-collect.sh /usr/local/bin/kyuu-look.sh "$ENFORCE" /run/kyuu-enforce.lock /etc/kyuu/decoy-logs /etc/kyuu/fail2ban
 rmdir /etc/kyuu 2>/dev/null
 if command -v docker >/dev/null 2>&1 && docker container inspect "$DOCKER_PROXY" >/dev/null 2>&1; then
     docker rm -f "$DOCKER_PROXY" >/dev/null || stop "the container $DOCKER_PROXY could not be removed"
@@ -79,6 +83,6 @@ fi
 
 if [ -d /var/lib/kyuu-evidence ]; then
     echo "Kept: /var/lib/kyuu-evidence, the files that you put aside after an intrusion."
-    kept=1 # for the command that the page shows
+    kept=1
 fi
 echo "KYUU is gone from this server."

@@ -14,7 +14,7 @@ import (
 
 func init() {
 	const old = "its nginx is older than 1.19.4"
-	tooOld, newer := map[string]string{"rocky-8": old, "ubuntu-22.04": old}, map[string]string{}
+	tooOld, newer := map[string]string{"ubuntu-22.04": old}, map[string]string{}
 	for _, sys := range Systems {
 		if tooOld[sys.ID] == "" {
 			newer[sys.ID] = "its nginx knows ssl_reject_handshake"

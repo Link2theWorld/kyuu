@@ -123,6 +123,12 @@ func TestUpgradePackage(t *testing.T) {
 			want:     []string{"apt-get install", "sudo systemctl daemon-reload &&\n", "sudo systemctl try-restart docker.service"},
 			variant:  "apt-containers", before: "no_undo,containers_stop", after: "containers_start",
 		},
+		"Docker of Fedora": {
+			facts:    append(rocky, hostFact("container.runtime", "app", map[string]any{"name": "app", "engine": "docker"})),
+			evidence: map[string]any{"manager": "rpm", "packages": []string{"docker-cli", "moby-engine"}, "services": []string{"docker.service"}},
+			want:     []string{"sudo systemctl daemon-reload &&\n", "sudo systemctl try-restart docker.service"},
+			variant:  "dnf-containers", before: "no_undo,containers_stop", after: "second_login,containers_start",
+		},
 		"Docker without a container": {
 			facts: debian, evidence: map[string]any{"packages": []string{"docker.io"}, "services": []string{"docker.service"}},
 			want: []string{"sudo systemctl try-restart docker.service"}, variant: "apt", before: "no_undo,services_restart",

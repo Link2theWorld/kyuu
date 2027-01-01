@@ -35,7 +35,7 @@ var (
 	keepChoices = []int{30, 90, 180, 365}
 	stampName   = regexp.MustCompile(`^\d{8}-\d{6}$`)
 	// The demos, which another KYUU may run right now, are not among them.
-	tempFolders = []string{"kyuu-inference-", "kyuu-bridge-", "kyuu-abuse-", "kyuu-ai-db-", "kyuu-ai-export-"}
+	tempFolders = []string{"kyuu-inference-", "kyuu-bridge-", "kyuu-abuse-", "kyuu-ai-db-", "kyuu-ai-export-", moveDirPrefix}
 	errAtWork   = &dashboard.CodedError{Code: dashboard.CodeBusy, Err: errors.New("app: KYUU still works on its files")}
 )
 
@@ -112,7 +112,7 @@ func (u *upkeeper) ownFiles(sites []store.SiteCheck) map[string][]string {
 		"logs":     {filepath.Join(conf, "kyuu.log"), filepath.Join(conf, previousLog)},
 		"temp":     upkeep.Forgotten(os.TempDir(), time.Now().Add(upkeepDay), append([]string{"kyuu-code-"}, tempFolders...)...),
 	}
-	for _, name := range []string{connectScriptName, pendingFileName, decoysScriptName, decoysFileName} {
+	for _, name := range []string{connectScriptName, pendingFileName, decoysScriptName, decoysFileName, bringScriptName, bringFileName} {
 		files["temp"] = append(files["temp"], filepath.Join(home, name))
 	}
 	for _, paths := range setupFiles(home) {

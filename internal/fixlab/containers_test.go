@@ -44,7 +44,7 @@ func init() {
 	})
 	rights(setup{name: "podman-service", about: "Podman container of a system service (Quadlet), with --privileged", skip: map[string]string{"apt": "Debian and Ubuntu use Docker"},
 		asset: ":container:builder", attack: readsTheDisk("podman", "builder"),
-		works:    onHost(`exec 3<>/dev/tcp/$HOST/6379; echo PING >&3; read -r -t 5 answer <&3; [ "${answer%?}" = +PONG ]`), // Rocky Linux 10 has no redis-cli
+		works:    onHost(`exec 3<>/dev/tcp/$HOST/6379; echo PING >&3; read -r -t 5 answer <&3; [ "${answer%?}" = +PONG ]`), // the host has no redis-cli
 		withheld: "by_service", settles: true, resolve: func(h *host, n core.PlanNote) {
 			h.root("sed -i '/--privileged/d' " + n.Args["file"])
 			h.terminal().typeCommand(n.Args["command"])
@@ -182,7 +182,7 @@ func shopWorks(h *host) error {
 // wireGuardContainer is a VPN in a container. The laptop reaches the host, and a page that shares the network of the
 // VPN, only through it.
 func wireGuardContainer(h *host) {
-	// Docker 26 of Rocky Linux 8 starts all containers at once, and gives up on the page when the VPN is not up yet.
+	// Some versions of Docker start all containers at once, and give up on the page when the VPN is not up yet.
 	h.root(`mkdir -p /etc/systemd/system/docker.service.d && cat > /etc/systemd/system/docker.service.d/page.conf <<'EOF'
 [Service]
 ExecStartPost=-/usr/bin/docker start vpn-page-1

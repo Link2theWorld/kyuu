@@ -176,6 +176,7 @@ func BuildCapabilitiesManifest(g GlobalOptions) CapabilitiesManifest {
 			{Name: "approve", JSONSupported: true, Mutating: true, Summary: "Execute human-approved time-bounded Cloudflare WAF IP mitigation"},
 			{Name: "ci", JSONSupported: true, Summary: "Run pre-merge repository security gate or emit CycloneDX 1.5 SBOM"},
 			{Name: "init", JSONSupported: true, Mutating: true, Summary: "Initialize kyuu.yaml, encrypted vault, and read-only target scripts"},
+			{Name: "move", JSONSupported: true, Mutating: true, Summary: "List the servers in ~/.ssh/config, connect them, and take over what fail2ban does there"},
 			{Name: "demo", JSONSupported: true, Summary: "Run deterministic offline golden walkthrough or team showcase"},
 			{Name: "serve", JSONSupported: true, Mutating: true, Summary: "Run continuous delta audit daemon, canary receiver, log tailers, and Web Console"},
 			{Name: "mcp", Summary: "Run strictly read-only, placeholder-redacted MCP JSON-RPC 2.0 server"},

@@ -20,7 +20,8 @@ type setup struct {
 	template string
 	name     string
 	about    string // for the table: "Redis package, ufw"
-	// skip says why the setup does not exist on a system, by system ID or by its recipe: "apt", "dnf".
+	// skip says why the setup does not exist on a system, by system ID or by its family: "apt", "dnf". A system with an
+	// empty reason has it, unlike the others of its family.
 	skip    map[string]string
 	private bool // the host has a second interface in a private network
 	cloud   bool // the host has only a private address, to which its provider translates the public one
@@ -35,7 +36,7 @@ type setup struct {
 	// The finding that kyuu must report, by the start of its rule and by a part of the asset ID.
 	rule  string
 	asset string
-	// variant is the way the plan must fix the host. withheld is the code of the note that it must give in place of
+	// variant is the way the plan must fix the host, or the end of it. withheld is the code of the note that it must give in place of
 	// commands, and resolve does what the note asks for, after which the plan has to have them, or the problem is
 	// gone when settles is set.
 	variant  string
@@ -88,9 +89,9 @@ func TestFixes(t *testing.T) {
 				picked = true
 				r := &run{T: t, setup: s, result: Result{Template: s.template, Setup: s.name, About: s.about, System: sys.ID}}
 				defer r.finish()
-				why := s.skip[sys.ID]
-				if why == "" {
-					why = s.skip[strings.TrimSuffix(sys.file, ".Dockerfile")]
+				why, ok := s.skip[sys.ID]
+				if !ok {
+					why = s.skip[sys.family()]
 				}
 				if why != "" {
 					r.result.Status, r.result.Detail = NotApplicable, why
@@ -235,7 +236,7 @@ func (r *run) try(l *lab, sys System) {
 		plan = ours.Remediation
 	}
 	r.result.Variant, r.result.Commands, r.result.Confirm, r.result.Undo = plan.Variant, plan.Commands, plan.Confirm, plan.Undo
-	if len(plan.Commands) == 0 || r.variant != "" && plan.Variant != r.variant && !oldVersion() {
+	if len(plan.Commands) == 0 || !strings.HasSuffix(plan.Variant, r.variant) && !oldVersion() {
 		r.fatalf("want commands of the variant %q, got %+v", r.variant, plan)
 	}
 	r.result.writtenFor(ours, r.h.facts())

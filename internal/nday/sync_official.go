@@ -121,23 +121,29 @@ type OfficialSyncOptions struct {
 	OSVAPI     string
 	KEVURL     string
 	EPSSAPI    string
+	FedoraAPI  string
 	// Packages are queried against OSV. Callers add inventory packages only on explicit user opt-in.
 	Packages []PackageRef
 	// Part says that Packages are some of those of an earlier sync. The other ones keep what that sync found.
 	Part bool
 	// Unfixed also follows the worst holes that have no update yet, see core.UpkeepConfig.ReportUnfixed.
 	Unfixed bool
-	Now     func() time.Time
+	// FirstFedora hears of each release of Fedora whose updates are fetched for the first time, which takes minutes.
+	FirstFedora func(release string)
+	Now         func() time.Time
 }
 
 // SyncReport summarizes one SyncOfficial run.
 type SyncReport struct {
 	Dir             string
 	OSVPackages     int
-	OSVUnknown      []string // systems that OSV has no advisories for
+	OSVUnknown      []string // systems that nobody has advisories for
 	OSVRecords      int
 	OSVNew          int // of OSVRecords, those that are new or changed
 	OSVWithdrawn    int
+	Fedora          []string // releases whose updates were asked for
+	FedoraUpdates   int      // security updates at hand
+	FedoraNew       int
 	KEVEntries      int
 	KEVNotModified  bool
 	KEVReleased     string
@@ -203,6 +209,12 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 
 	// 2. OSV advisories for the requested packages.
 	pkgs := dedupePackages(opts.Packages)
+	for _, p := range pkgs {
+		if release := fedoraRelease(p.Ecosystem); release != "" && !slices.Contains(rep.Fedora, release) {
+			rep.Fedora = append(rep.Fedora, release)
+		}
+	}
+	pkgs = slices.DeleteFunc(pkgs, func(p PackageRef) bool { return fedoraRelease(p.Ecosystem) != "" })
 	rep.OSVPackages = len(pkgs)
 	osvAPI := strings.TrimRight(firstNonBlank(opts.OSVAPI, DefaultOSVAPI), "/")
 	osvPath, atHand := filepath.Join(outDir, "osv_sync.json"), map[string]string{}
@@ -239,6 +251,33 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 		}
 	}
 
+	// 3. The security updates of Fedora, which OSV does not have.
+	if len(rep.Fedora) > 0 {
+		api := firstNonBlank(opts.FedoraAPI, DefaultFedoraAPI)
+		path := filepath.Join(outDir, "fedora_sync.json")
+		for _, release := range rep.Fedora {
+			if readFedora(path).CompleteTo[release].IsZero() && opts.FirstFedora != nil {
+				opts.FirstFedora(release)
+			}
+		}
+		n, total, unknown, err := syncFedora(ctx, client, api, path, rep.Fedora, now())
+		if err != nil {
+			fail("fedora", err)
+		}
+		rep.FedoraNew, rep.FedoraUpdates = n, total
+		entry := syncFeedMeta{SyncedAt: now().UTC().Format(time.RFC3339), Source: api, Count: total, Systems: map[string]bool{}}
+		for release := range readFedora(path).CompleteTo {
+			entry.Systems["Fedora:"+release] = true
+		}
+		for _, release := range unknown {
+			entry.Systems["Fedora:"+release] = false
+			rep.OSVUnknown = append(rep.OSVUnknown, "Fedora "+release)
+		}
+		if err == nil || total > 0 {
+			meta.Entries["fedora"] = entry
+		}
+	}
+
 	// Reload so EPSS covers every CVE now known (seed + synced OSV).
 	reload := func() error {
 		db.mu.Lock()
@@ -249,7 +288,7 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 		return rep, err
 	}
 
-	// 3. How bad the holes in kernels are.
+	// 4. How bad the holes in kernels are.
 	var follow []string
 	if opts.Unfixed {
 		for id := range got.tracked {
@@ -265,7 +304,7 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 		}
 	}
 
-	// 4. The worst of the holes that no kernel has an update for. A kernel has hundreds, and most need no record.
+	// 5. The worst of the holes that no kernel has an update for. A kernel has hundreds, and most need no record.
 	if opts.Unfixed && len(got.tracked) > 0 {
 		if err := reload(); err != nil {
 			return rep, err
@@ -285,7 +324,7 @@ func (db *IntelDB) SyncOfficial(ctx context.Context, opts OfficialSyncOptions) (
 		}
 	}
 
-	// 5. FIRST EPSS for known CVEs only (public CVE IDs, nothing from the local inventory). It changes once a day.
+	// 6. FIRST EPSS for known CVEs only (public CVE IDs, nothing from the local inventory). It changes once a day.
 	epssAPI := firstNonBlank(opts.EPSSAPI, DefaultEPSSAPI)
 	cves := db.knownCVEs()
 	if opts.Part {
@@ -423,7 +462,7 @@ func readFeedStatus(dirs []string) []FeedStatus {
 	var feeds []FeedStatus
 	for i := len(dirs) - 1; i >= 0; i-- {
 		meta := readSyncMeta(filepath.Join(dirs[i], "sync_meta.json"))
-		for _, name := range []string{"osv", "kev", "epss"} {
+		for _, name := range []string{"osv", "fedora", "kev", "epss"} {
 			e, ok := meta.Entries[name]
 			if !ok || seen[name] {
 				continue
@@ -659,6 +698,26 @@ func fetchOSV(ctx context.Context, client *http.Client, api string, pkgs []Packa
 	return got, errors.Join(errs...)
 }
 
+// syncPause is the time before a request goes out again.
+var syncPause = 2 * time.Second
+
+// getOneOfMany is getJSON for a request among hundreds, which would all be in vain when one connection breaks. It tries
+// three times.
+func getOneOfMany[T any](ctx context.Context, client *http.Client, url string, limit int64, out *T) error {
+	for try := 1; ; try++ {
+		*out = *new(T)
+		err := getJSON(ctx, client, url, limit, out)
+		if err == nil || try == 3 || errors.Is(err, errNotFound) || errors.Is(err, errUnknownSystem) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Duration(try) * syncPause):
+		}
+	}
+}
+
 // fetchRecords returns the records with ids, and why one could not be fetched. A record without an ID was not asked for,
 // because ctx ended.
 func fetchRecords(ctx context.Context, client *http.Client, api string, ids []string) ([]osvVulnerability, []error) {
@@ -672,7 +731,7 @@ func fetchRecords(ctx context.Context, client *http.Client, api string, ids []st
 			defer wg.Done()
 			for i := range jobs {
 				var v osvVulnerability
-				if err := getJSON(ctx, client, api+"/v1/vulns/"+url.PathEscape(ids[i]), maxOSVRecordBytes, &v); err != nil {
+				if err := getOneOfMany(ctx, client, api+"/v1/vulns/"+url.PathEscape(ids[i]), maxOSVRecordBytes, &v); err != nil {
 					fetchErrs[i] = err
 					continue
 				}
@@ -883,7 +942,7 @@ func dedupePackages(in []PackageRef) []PackageRef {
 	return out
 }
 
-// errUnknownSystem is the answer of OSV to questions about a system that it has no advisories for.
+// errUnknownSystem is the answer of OSV and Fedora to questions about a system that they have no advisories for.
 var errUnknownSystem = errors.New("unknown ecosystem")
 
 var errNotFound = errors.New("HTTP 404")
@@ -918,7 +977,7 @@ func doJSON(client *http.Client, req *http.Request, limit int64, out any) error 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if why, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10)); bytes.Contains(why, []byte("invalid ecosystem")) {
+		if why, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10)); bytes.Contains(why, []byte("invalid ecosystem")) || bytes.Contains(why, []byte("Invalid releases specified")) {
 			return errUnknownSystem
 		}
 		if resp.StatusCode == http.StatusNotFound {

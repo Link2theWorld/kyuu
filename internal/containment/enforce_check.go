@@ -87,9 +87,14 @@ func (e *Enforcer) openActions(ctx context.Context) ([]core.EnforcementRecord, e
 func (e *Enforcer) check(ctx context.Context, server string) (rep EnforcementReport) {
 	e.checked.Store(server, true)
 	ck := e.lastCheck(ctx, server)
-	before := ck.Error
+	before, was := ck.Error, ck.Fail2banError
 	ck.Tried, ck.Error = e.now(), ""
 	for fixed := make(map[string]bool); e.checkOnce(ctx, &ck, fixed, &rep); {
+	}
+	if ck.Error == "" {
+		if err := e.settleFail2ban(ctx, &ck); err != nil && (was == "" || was != ck.Fail2banError) {
+			rep.Errors = append(rep.Errors, server+": "+err.Error())
+		}
 	}
 	ck.Error = core.SanitizeUntrustedText(ck.Error, 240)
 	if err := e.saveCheck(ctx, ck); err != nil {
@@ -131,6 +136,7 @@ func (e *Enforcer) checkOnce(ctx context.Context, ck *core.ServerCheck, fixed ma
 		ck.Error = err.Error()
 		return false
 	}
+	ck.Fail2ban = rc.Fail2ban
 	fixes := e.compare(ck, rc, old, recs, mode, owners)
 	for _, f := range fixes {
 		if fixed[f.id] {
@@ -491,7 +497,7 @@ func (e *Enforcer) ExpireDue(ctx context.Context) (EnforcementReport, error) {
 	for _, s := range e.hostServers(recs) {
 		last := e.lastCheck(ctx, s)
 		_, known := e.checked.Load(s)
-		servers[s] = due(last) && (!known || last.Error != "" || last.Rules > 0 || last.Differ > 0 || since(last) >= loginsEvery)
+		servers[s] = due(last) && (!known || last.Error != "" || last.Rules > 0 || last.Differ > 0 || since(last) >= loginsEvery || e.fail2banWaits(ctx, last))
 	}
 	var elsewhere []core.EnforcementRecord
 	for _, rec := range recs {
@@ -731,6 +737,12 @@ func (e *Enforcer) NoFirewall(ctx context.Context, server string) bool {
 // does not, or has no firewall tool, the rules stay until they expire, and the records say so. The error names what KYUU
 // can still reach and could not undo: the server is not to be forgotten then.
 func (e *Enforcer) Leave(ctx context.Context, server, actor string) error {
+	if e.lastCheck(ctx, server).Fail2ban == Fail2banStopped {
+		// One that does not answer now starts it when the person takes KYUU off it.
+		if err := e.ReturnFail2ban(ctx, server, actor); err != nil && !errors.Is(err, errNoAnswer) && !errors.Is(err, ErrEnforcementNoChannel) {
+			return err
+		}
+	}
 	there := func(rec core.EnforcementRecord) bool {
 		return rec.TargetID == server && slices.Contains(rec.Channels, LegHost) && !ended(rec, e.now())
 	}

@@ -63,6 +63,11 @@ func CanonicalEcosystem(osID, osVersion string) string {
 			return "Rocky Linux:" + major
 		}
 		return "Rocky Linux"
+	case "fedora":
+		if ver != "" && ver != "unknown" {
+			return "Fedora:" + ver
+		}
+		return "Fedora"
 	case "rhel", "centos", "almalinux":
 		major := strings.SplitN(ver, ".", 2)[0]
 		title := map[string]string{"rhel": "Red Hat", "centos": "CentOS", "almalinux": "AlmaLinux"}[id]
@@ -892,8 +897,11 @@ func ParsePackagesSection(content, fallbackEcosystem string) []PackageEntry {
 // Foundation", and AlmaLinux 8 has some of CloudLinux, the company that started it.
 func builder(vendor string) string {
 	name, _, _ := strings.Cut(vendor, " ")
-	if name == "CloudLinux" {
+	switch {
+	case name == "CloudLinux":
 		return "AlmaLinux"
+	case strings.HasPrefix(vendor, "Fedora Copr"): // anybody can build there
+		return "Fedora Copr"
 	}
 	return name
 }

@@ -385,7 +385,7 @@ func inferManagerOrEcosystem(f core.Finding) string {
 			return "dpkg"
 		case strings.HasPrefix(lower, "alpine"):
 			return "apk"
-		case strings.HasPrefix(lower, "rocky"), strings.HasPrefix(lower, "rhel"):
+		case strings.HasPrefix(lower, "rocky"), strings.HasPrefix(lower, "rhel"), strings.HasPrefix(lower, "fedora"):
 			return "rpm"
 		default:
 			return lower

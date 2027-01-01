@@ -18,6 +18,11 @@
 # op=logins changes nothing. It tells who is logged in over SSH and from where a key was used, so that KYUU does not block
 # the people who run this host.
 #
+# op=fail2ban_off has KYUU take the place of fail2ban, and op=fail2ban_on gives it back. Both do something only where the
+# owner said so with kyuu-target-init.sh --replace-fail2ban. op=off starts a fail2ban again that KYUU stopped. The answers
+# to list and logins have a line fail2ban=on while it runs, fail2ban=free when KYUU may stop it, and fail2ban=kyuu while KYUU
+# has stopped it.
+#
 # kind=block_sources blocks a list of addresses as one action:
 #
 #   KYUU-ENFORCE/1
@@ -56,6 +61,7 @@ RECEIPT_HEADER="KYUU-ENFORCE-RECEIPT/1"
 OP=none
 ID=''
 PROC=/proc
+BANNER=/etc/kyuu/fail2ban # "may-stop", or "stopped" and whether fail2ban started with the host
 LOCK=/run/kyuu-enforce.lock
 [ -d /run ] || LOCK=/var$LOCK
 
@@ -82,7 +88,7 @@ fail() {
 if [ "$(id -u)" -ne 0 ]; then
     if [ -n "${KYUU_ENFORCE_TEST_BIN:-}" ]; then
         PATH="$KYUU_ENFORCE_TEST_BIN"
-        PROC="$PATH/proc" LOCK="$PATH/lock"
+        PROC="$PATH/proc" LOCK="$PATH/lock" BANNER="$PATH/fail2ban"
     else
         fail not_root
     fi
@@ -348,7 +354,7 @@ while IFS= read -r line; do
         op)
             once op
             case "$val" in
-                apply | rollback | renew | change | list | inspect | logins | off) OP=$val ;;
+                apply | rollback | renew | change | list | inspect | logins | off | fail2ban_off | fail2ban_on) OP=$val ;;
                 *) fail invalid_op ;;
             esac
             ;;
@@ -473,7 +479,7 @@ case "$OP" in
         [ -n "$SINCE" ] || fail missing_since
         [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS$N_SOURCES" ] || fail unexpected_field
         ;;
-    list | inspect | off)
+    list | inspect | off | fail2ban_off | fail2ban_on)
         [ -z "$ID$KIND$PROTO$PORT$RATE$BURST$SRC$EXPIRES$TTL$ALLOWS$OWNERS$DOMAINS$SUFFIXES$EXCEPTS$N_SOURCES" ] || fail unexpected_field
         ;;
     rollback)
@@ -1438,7 +1444,42 @@ ok() {
     exit 0
 }
 
+# ---- fail2ban -----------------------------------------------------------------------------------
+
+# fail2ban_state sets BANS to on or free while it runs, to kyuu when KYUU has stopped it, or to nothing.
+fail2ban_state() {
+    BANS=''
+    command -v systemctl >/dev/null 2>&1 || return 0
+    case "$(systemctl is-active fail2ban.service 2>/dev/null)" in
+        active | activating | reloading)
+            BANS=on
+            [ ! -s "$BANNER" ] || BANS=free
+            ;;
+        *) ! grep -q '^stopped' "$BANNER" 2>/dev/null || BANS=kyuu ;;
+    esac
+}
+
+# fail2ban_start starts a fail2ban that KYUU has stopped. One that is no longer installed is not missed.
+fail2ban_start() {
+    fail2ban_state
+    [ "$BANS" = kyuu ] || return 0
+    if ! systemctl cat fail2ban.service >/dev/null 2>&1; then
+        rm -f "$BANNER"
+        BANS=''
+        return 0
+    fi
+    ! grep -q ' enabled$' "$BANNER" || systemctl enable fail2ban.service >&2
+    systemctl start fail2ban.service >&2
+    fail2ban_state
+    [ "$BANS" = free ] || return 1
+    echo may-stop > "$BANNER"
+}
+
 HEX=${ID#enf_}
+if [ "$OP" = fail2ban_on ]; then
+    fail2ban_start || fail fail2ban_failed
+    ok ${BANS:+"fail2ban=$BANS"}
+fi
 if [ "$OP" = off ]; then
     # Every step is tried, whatever became of the one before. The lists afterwards tell what is left.
     ! command -v nft >/dev/null 2>&1 || nft delete table inet kyuu 2>/dev/null
@@ -1459,6 +1500,7 @@ if [ "$OP" = off ]; then
         done
     done
     ! read_ipsets || ipset_forget all
+    fail2ban_start || : # the list that follows says so
 fi
 
 read_rules
@@ -1550,12 +1592,29 @@ case "$OP" in
             }'
         fi
         [ "$OP" != logins ] || printf '%s\n' "$LOGINS"
+        fail2ban_state
+        [ -z "$BANS" ] || printf 'fail2ban=%s\n' "$BANS"
         actions | while read -r _id _state _expiry _n; do
             printf 'active=%s:%s\naction=%s,%s,%s\n' "$_id" "$_n" "$_id" "$_state" "$_expiry"
         done
         sources
         printf '%s\n' end
         exit 0
+        ;;
+    fail2ban_off)
+        [ -s "$BANNER" ] || fail not_allowed
+        fail2ban_state
+        if [ "$BANS" = free ]; then
+            _boot=disabled
+            ! systemctl is-enabled -q fail2ban.service 2>/dev/null || _boot=enabled
+            # Before the stop: whatever happens then, fail2ban_on and off know what to do.
+            { echo "stopped $_boot" > "$BANNER.new" && mv -f "$BANNER.new" "$BANNER"; } 2>/dev/null || fail fail2ban_failed
+            systemctl disable fail2ban.service >&2
+            systemctl stop fail2ban.service >&2
+            fail2ban_state
+            [ "$BANS" = kyuu ] || fail fail2ban_failed
+        fi
+        ok ${BANS:+"fail2ban=$BANS"}
         ;;
     off)
         _left=''

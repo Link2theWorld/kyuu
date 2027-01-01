@@ -89,6 +89,7 @@ func TestCanonicalEcosystemIsTheNameOnOSV(t *testing.T) {
 		{"ubuntu", "24.04", "Ubuntu:24.04"},
 		{"debian", "12", "Debian:12"},
 		{"alpine", "3.20.3", "Alpine:v3.20"},
+		{"fedora", "45", "Fedora:45"}, // not on OSV, see nday.DefaultFedoraAPI
 	} {
 		if got := CanonicalEcosystem(tc.id, tc.version); got != tc.want {
 			t.Errorf("CanonicalEcosystem(%q, %q) = %q, want %q", tc.id, tc.version, got, tc.want)
@@ -205,6 +206,8 @@ func TestPackagesThatOthersBuilt(t *testing.T) {
 		{"Rocky Enterprise Software Foundation", "(none)", false},
 		{"Rocky Enterprise Software Foundation", "Fedora Project", true},
 		{"AlmaLinux", "Docker", true},
+		{"Fedora Project", "Fedora Project", false},
+		{"Fedora Project", "Fedora Copr - user somebody", true},
 	} {
 		got := ParsePackagesSection("manager=rpm os_id=rocky os_version=8.10\n"+
 			"redis\t0:6.2.7-1.el8\tx86_64\tredis-6.2.7-1.el8.src.rpm\t(none)\t"+tc.vendor+"\n"+
