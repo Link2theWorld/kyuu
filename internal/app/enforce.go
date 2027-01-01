@@ -243,6 +243,7 @@ func newEnforcementRuntime(g GlobalOptions, cfg *core.Config, opts enforcementOp
 		Edge:        edge,
 		AIApps:      aiApps,
 		Sites:       siteCheck{st, cfg.Targets, g.HTTPClient, nil}.request,
+		Servers:     serverOwners(st, cfg.Targets),
 		OffTargets:  targetIDs,
 		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
 		Actor:       enforcementActor,
@@ -797,6 +798,7 @@ func NewHotDeployRuntime(g GlobalOptions, cfg *core.Config, opts HotDeployOption
 		Host:        host,
 		Edge:        edgeDriver,
 		Sites:       siteCheck{st, cfg.Targets, g.HTTPClient, nil}.request,
+		Servers:     serverOwners(st, cfg.Targets),
 		OffTargets:  targetIDs,
 		DraftDir:    filepath.Join(filepath.Dir(cfg.Storage.DBPath), enforcementDraftDirName),
 		Actor:       cloudflare.AutoDefenseApproverID, // KYUU itself. Whoever types a command is the actor of the request.

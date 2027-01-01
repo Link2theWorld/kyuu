@@ -254,7 +254,7 @@ func homeBlocking(snap DefenseRuntimeSnapshot) HomeBlocking {
 		}
 	}
 	for _, o := range snap.Owners {
-		if !o.Removed {
+		if !o.Removed && o.How != core.OwnerServer { // the servers have a page of their own
 			out.Owners = append(out.Owners, homeOwner(o))
 		}
 	}

@@ -70,6 +70,13 @@ func (e *Enforcer) ownersAt(ctx context.Context, fresh core.ServerCheck) ([]core
 			open = append(open, ck.LoggedIn...)
 		}
 	}
+	if e.cfg.Servers != nil {
+		servers, err := e.cfg.Servers(ctx)
+		if err != nil {
+			return nil, err
+		}
+		open = append(open, servers...)
+	}
 	for _, o := range open {
 		if !slices.ContainsFunc(owners, func(known core.Owner) bool { return known.Address == o.Address }) {
 			owners = append(owners, o)
@@ -139,7 +146,7 @@ func (e *Enforcer) hitsOwner(rec core.EnforcementRecord, owners []core.Owner) *c
 // spare lets a request leave the owner alone, and returns for which addresses. What they have open from inside a blocked
 // network goes on, and a port that is closed or limited stays open to them. Whoever blocks this very address wants what is
 // open there to end. A limit counts by address, so it also leaves out those that stand for many visitors. A login with a
-// password opens no port.
+// password opens no port, and neither does a server.
 func spare(req *EnforceRequest, owners []core.Owner) []string {
 	src, _ := core.ParseAddrOrPrefix(req.Src)
 	onList := covers(req.Sources)
@@ -147,7 +154,7 @@ func spare(req *EnforceRequest, owners []core.Owner) []string {
 	for _, o := range owners {
 		at, err := core.ParseAddrOrPrefix(o.Address)
 		if err != nil || o.Removed || req.Kind != ActionBlockSources &&
-			(o.How == core.SeenVisitors && req.Kind != ActionRateLimitPort || o.Guess() && req.Kind != ActionBlockSource) {
+			(o.How == core.SeenVisitors && req.Kind != ActionRateLimitPort || (o.Guess() || o.How == core.OwnerServer) && req.Kind != ActionBlockSource) {
 			continue
 		}
 		list, most := &req.Allow, MaxEnforceAllows

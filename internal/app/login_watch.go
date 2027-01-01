@@ -11,7 +11,6 @@ import (
 	"github.com/Link2theWorld/kyuu/internal/collectors"
 	"github.com/Link2theWorld/kyuu/internal/containment"
 	"github.com/Link2theWorld/kyuu/internal/core"
-	"github.com/Link2theWorld/kyuu/internal/remediation"
 	"github.com/Link2theWorld/kyuu/internal/security"
 	"github.com/Link2theWorld/kyuu/internal/store"
 	"github.com/Link2theWorld/kyuu/internal/target"
@@ -281,17 +280,13 @@ func (w *loginWatch) serverAt(ctx context.Context, source, seenOn string) (strin
 			return t.ID, nil
 		}
 	}
-	var facts []core.Fact
-	for _, kind := range []string{collectors.FactHostMeta, collectors.FactHostNetwork} {
-		some, err := w.st.ListFacts(ctx, "", kind)
-		if err != nil {
-			return "", err
-		}
-		facts = append(facts, some...)
+	have, err := serverAddresses(ctx, w.st, w.targets)
+	if err != nil {
+		return "", err
 	}
-	found, hosts := "", remediation.Hosts(facts)
+	found := ""
 	for _, t := range w.targets {
-		if h := hosts[t.ID]; h != nil && h.Address == addr.String() {
+		if slices.Contains(have[t.ID], addr.Unmap()) {
 			if found != "" { // they share the address of a gateway
 				return "", nil
 			}

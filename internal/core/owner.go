@@ -10,6 +10,7 @@ const (
 	OwnerByKey     = "key"     // an SSH login with a key
 	OwnerByConsole = "console" // somebody uses the web console from there
 	OwnerByHand    = "hand"    // a person added it
+	OwnerServer    = "server"  // one of their servers has it, as the last audit saw
 
 	// These two count only while the login is open: an attacker can have guessed the password.
 	OwnerByPass  = "password" // an SSH login with a password
@@ -77,6 +78,8 @@ func (o Owner) Sign() string {
 		return "SSH login with a password" + where + ", open since " + ClockTime(o.FirstSeen)
 	case OwnerByLogin:
 		return "open SSH login" + where
+	case OwnerServer:
+		return "the server " + o.Server + " has it"
 	case SeenVisitors:
 		return "visitors of a website" + where + " come from it, last " + ClockTime(o.LastSeen)
 	}

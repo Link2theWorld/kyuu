@@ -141,6 +141,7 @@ const T = {
   shared: ['很多访客共用的地址', 'Addresses that many visitors share', '여러 방문자가 함께 쓰는 주소', '多くの訪問者が共用するアドレス'],
   'h:key': ['用钥匙登录过 {server}', 'Logged in to {server} with a key', '{server}에 키로 로그인함', '{server} に鍵でログイン'],
   'h:console': ['用过这个控制台', 'Used this console', '이 콘솔을 사용함', 'このコンソールを使用'],
+  'h:server': ['你的服务器 {server}', 'Your server {server}', '내 서버 {server}', '自分のサーバー {server}'],
   'h:hand': ['手动添加', 'Added by hand', '직접 추가함', '手動で追加'],
   'h:password': ['正用密码登录着 {server}', 'Logged in to {server} now, with a password', '{server}에 비밀번호로 로그인 중', '{server} にパスワードでログイン中'],
   'h:login': ['正登录着 {server}', 'Logged in to {server} now', '{server}에 로그인 중', '{server} にログイン中'],

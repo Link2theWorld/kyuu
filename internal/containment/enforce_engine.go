@@ -122,6 +122,8 @@ type EnforcerConfig struct {
 	AIApps      AIAppDriver
 	// Sites requests the sites of a server the way a visitor does and returns the HTTP status of each URL, 0 for no answer.
 	Sites func(ctx context.Context, server string) map[string]int
+	// Servers returns the addresses that the servers have themselves, apart from Classifier.TargetAddrs.
+	Servers func(ctx context.Context) ([]core.Owner, error)
 	// OffTargets lists targets whose KYUU chains `off` removes.
 	OffTargets []string
 	DraftDir   string

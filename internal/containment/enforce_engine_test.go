@@ -229,6 +229,7 @@ type enforceHarness struct {
 	drafts  string
 	ids     atomic.Int32
 	notices []core.EnforcementNotice
+	own     []core.Owner // the addresses of the servers
 }
 
 func newEnforceHarness(t *testing.T, mode Mode, rules core.EnforcementRules, servers ...string) *enforceHarness {
@@ -263,6 +264,7 @@ func (h *enforceHarness) enforcer(mode Mode, rules core.EnforcementRules) *Enfor
 		Ledger:      h.ledger,
 		Host:        h.simWorld,
 		Sites:       h.visit,
+		Servers:     func(context.Context) ([]core.Owner, error) { return h.own, nil },
 		Edge:        h.edge,
 		AIApps:      h.ai,
 		OffTargets:  append(slices.Collect(maps.Keys(h.servers)), "lab"),

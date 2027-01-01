@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +92,21 @@ func TestLoginWatchTellsOfEachUse(t *testing.T) {
 		}
 	}
 	round(0)
+
+	// Another server of the owner goes out from an address that is not the one in the config.
+	meta := core.NewFact("ssh", "tokyo", "host.meta", "tokyo", map[string]any{"os_id": "debian"})
+	host := core.NewFact("ssh", "tokyo", "host.network", "tokyo", map[string]any{"addresses": []string{"eth0 192.0.2.10/24", "eth0 2001:db8:5::7/64", "docker0 172.17.0.1/16"}})
+	if _, err := st.ReplaceTargetsFacts(ctx, []string{"tokyo"}, []core.Fact{meta, host}); err != nil {
+		t.Fatal(err)
+	}
+	for source, want := range map[string]string{"2001:db8:5::7": "tokyo", "2001:db8:5::8": "", "172.17.0.1": ""} {
+		if from, err := w.serverAt(ctx, source, "paris"); err != nil || from != want {
+			t.Errorf("%s is %q, %v, want %q", source, from, err, want)
+		}
+	}
+	if own, err := serverOwners(st, w.targets)(ctx); err != nil || !slices.ContainsFunc(own, func(o core.Owner) bool { return o.Address == "2001:db8:5::/64" && o.Server == "tokyo" }) {
+		t.Errorf("own servers %+v, %v", own, err)
+	}
 
 	// The laptop sleeps, and then the server does not answer for a while.
 	read := now.Add(ahead)

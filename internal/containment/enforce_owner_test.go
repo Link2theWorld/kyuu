@@ -58,6 +58,10 @@ func TestOwnerIsNotBlockedWithoutAPerson(t *testing.T) {
 			h.wait(300 * day)
 			return "by hand"
 		}},
+		"another server of the owner": {source: "2001:db8:1:2:ffff::9", known: func(h *enforceHarness) string {
+			h.own = []core.Owner{{Address: "2001:db8:1:2::/64", How: core.OwnerServer, Server: "web-2"}}
+			return "web-2"
+		}},
 		"another address of the same home": {source: "2001:db8:1:2:ffff::9", known: login("2001:db8:1:2::7", core.OwnerByKey, day, false)},
 		"a network with the owner in it":   {source: "203.0.113.0/26", known: login("203.0.113.7", core.OwnerByKey, day, false)},
 
