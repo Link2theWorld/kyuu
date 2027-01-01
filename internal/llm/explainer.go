@@ -25,13 +25,10 @@ const (
 	defaultFindingMaxCompletionTokens   = 320
 	defaultIntrusionMaxCompletionTokens = 256
 
+	explainOne   = time.Minute      // for one answer
+	explainAll   = 2 * time.Minute  // after that, Explain asks nothing more
 	explainRest  = 10 * time.Minute // for an AI that did not answer
 	explainFails = 2                // questions without a good answer, one after the other, that end a round
-)
-
-var (
-	explainOne = time.Minute     // for one answer
-	explainAll = 2 * time.Minute // after that, Explain asks nothing more
 )
 
 var errNoExplanation = errors.New("llm: no explanation")

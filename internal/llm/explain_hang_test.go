@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Link2theWorld/kyuu/internal/core"
@@ -21,11 +22,9 @@ func (f answerFunc) Provider() string { return "ollama" }
 func (f answerFunc) Model() string    { return "test" }
 
 // Nobody waits long for an AI: a round ends after two questions without an answer, and in any case after its time.
-func TestExplainGivesUpSoon(t *testing.T) {
-	one, all := explainOne, explainAll
-	t.Cleanup(func() { explainOne, explainAll = one, all })
-	explainOne, explainAll = 20*time.Millisecond, 100*time.Millisecond
+func TestExplainGivesUpSoon(t *testing.T) { synctest.Test(t, explainGivesUpSoon) }
 
+func explainGivesUpSoon(t *testing.T) {
 	var found []core.Finding
 	for i := range 30 {
 		found = append(found, core.Finding{Fingerprint: fmt.Sprintf("%02d%062d", i, 0), RuleID: "zt02.test", Title: "Port open", Severity: core.RiskHigh, Status: core.StatusNew})
@@ -39,7 +38,7 @@ func TestExplainGivesUpSoon(t *testing.T) {
 	}{
 		"hangs": {func(ctx context.Context) (string, error) { <-ctx.Done(); return "", ctx.Err() }, 2, false},
 		"fails": {func(context.Context) (string, error) { return "", errors.New("status 503") }, 2, false},
-		"slow":  {func(context.Context) (string, error) { time.Sleep(15 * time.Millisecond); return good, nil }, 8, true},
+		"slow":  {func(context.Context) (string, error) { time.Sleep(50 * time.Second); return good, nil }, 3, true},
 		"hangs at first": {func(ctx context.Context) (string, error) {
 			if asked == 1 {
 				<-ctx.Done()
@@ -60,7 +59,7 @@ func TestExplainGivesUpSoon(t *testing.T) {
 				t.Errorf("%s: a finding without an explanation", name)
 			}
 		})
-		if asked > c.most || c.explained && asked < 3 || used != c.explained || said > 0 != c.explained || time.Since(began) > time.Second {
+		if asked > c.most || c.explained && asked < 3 || used != c.explained || said > 0 != c.explained || time.Since(began) > explainOne+explainAll {
 			t.Errorf("%s: asked %d times, used %v, %d explained after %v", name, asked, used, said, time.Since(began))
 		}
 		if name != "hangs" {
