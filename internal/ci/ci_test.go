@@ -486,7 +486,7 @@ func TestCIWorkflowsAndReleaseScriptSyntax(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := release.Metadata.Component
-	if root.Version != "v0.5.2" || len(root.Licenses) != 1 || root.Licenses[0].License.ID != "Apache-2.0" {
+	if root.Version != "v0.5.2" || len(root.Licenses) != 1 || root.Licenses[0].License != (CycloneDXLicenseID{Name: "LicenseRef-MINTNC-1.0"}) {
 		t.Fatalf("unexpected release metadata: %+v", root)
 	}
 	if tool := release.Metadata.Tools.Components[0]; tool.Version != "v0.5.2" {
@@ -497,7 +497,7 @@ func TestCIWorkflowsAndReleaseScriptSyntax(t *testing.T) {
 		t.Fatalf("expected generated SHA256SUMS: %v", err)
 	}
 	sumsStr := string(sumsRaw)
-	for _, name := range []string{"kyuu_v0.5.2_linux_amd64", "kyuu_v0.5.2_sbom.cdx.json", "LICENSE", "NOTICE"} {
+	for _, name := range []string{"kyuu_v0.5.2_linux_amd64", "kyuu_v0.5.2_sbom.cdx.json", "LICENSE", "NOTICE", "Apache-2.0.txt", "THIRD-PARTY-LICENSES.txt"} {
 		if !strings.Contains(sumsStr, "  "+name+"\n") {
 			t.Errorf("SHA256SUMS missing %s", name)
 		}

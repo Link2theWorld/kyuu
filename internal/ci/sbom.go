@@ -69,9 +69,10 @@ type CycloneDXLicenseEntry struct {
 	License CycloneDXLicenseID `json:"license"`
 }
 
-// CycloneDXLicenseID holds an SPDX license ID (e.g. "Apache-2.0").
+// CycloneDXLicenseID holds an SPDX license ID (e.g. "Apache-2.0"), or the name of a license that SPDX does not list.
 type CycloneDXLicenseID struct {
-	ID string `json:"id"`
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
 }
 
 // CycloneDXProperty holds a key-value metadata property on a component.
@@ -141,7 +142,11 @@ func GenerateCycloneDXSBOM(opts SBOMOptions) (*CycloneDXBOM, []byte, error) {
 		Properties: rootProps,
 	}
 	if spdx := strings.TrimSpace(opts.LicenseSPDX); spdx != "" {
-		rootComp.Licenses = []CycloneDXLicenseEntry{{License: CycloneDXLicenseID{ID: spdx}}}
+		license := CycloneDXLicenseID{ID: spdx}
+		if strings.HasPrefix(spdx, "LicenseRef-") { // the schema takes only listed licenses as an ID
+			license = CycloneDXLicenseID{Name: spdx}
+		}
+		rootComp.Licenses = []CycloneDXLicenseEntry{{License: license}}
 	}
 
 	components := make([]CycloneDXComponent, 0, len(modules))

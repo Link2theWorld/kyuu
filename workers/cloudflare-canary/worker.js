@@ -1,6 +1,6 @@
 /**
  * KYUU v0.1 — Passive Canary Callback Cloudflare Worker
- * SPDX-License-Identifier: Apache-2.0
+ * SPDX-License-Identifier: LicenseRef-MINTNC-1.0
  *
  * Security & Privacy Boundaries:
  *   1. Passive trap receiver only: records incoming decoy requests and forwards

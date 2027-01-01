@@ -1,5 +1,5 @@
 # KYUU v0.1 — Single-Container Static Non-Root Build
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-MINTNC-1.0
 
 # --build-arg GO_IMAGE=... builds with another image.
 ARG GO_IMAGE=go
@@ -10,7 +10,7 @@ FROM ${GO_IMAGE} AS builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-ARG KYUU_VERSION=v1.0.0
+ARG KYUU_VERSION=v1.0.1
 
 WORKDIR /src
 
@@ -33,9 +33,9 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 
 LABEL org.opencontainers.image.title="kyuu" \
       org.opencontainers.image.description="KYUU — Self-hosted continuous threat exposure management (CTEM)" \
-      org.opencontainers.image.licenses="Apache-2.0"
+      org.opencontainers.image.licenses="LicenseRef-MINTNC-1.0"
 
-COPY --from=builder /src/LICENSE /src/NOTICE /usr/share/doc/kyuu/
+COPY --from=builder /src/LICENSE /src/NOTICE /src/LICENSES/Apache-2.0.txt /usr/share/doc/kyuu/
 COPY --from=builder --chown=65532:65532 /out/kyuu /usr/local/bin/kyuu
 COPY --from=builder --chown=65532:65532 /out/data /var/lib/kyuu
 # A new named volume takes the owner of the directory it is mounted on; without this one it belongs to root.

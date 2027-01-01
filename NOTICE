@@ -3,6 +3,16 @@ Copyright 2026 The KYUU Authors
 
 https://github.com/Link2theWorld/kyuu
 
+From v1.0.1 on, KYUU is licensed under MINTNC-1.0. See LICENSE.
+
+These changes came to KYUU under the Apache License, Version 2.0, and keep it. Its text is in Apache-2.0.txt, in the
+source code under LICENSES:
+  https://github.com/Link2theWorld/kyuu/pull/113 by diosmentiras, in internal/dashboard/assets/settings.js and
+  internal/dashboard/script_test.go
+
+The libraries that KYUU is built from keep their own licenses. THIRD-PARTY-LICENSES.txt, among the files of each
+release, holds them.
+
 The logos in internal/dashboard/assets/providers are trademarks of their owners. They
 show at which company a server is, and do not mean that the owners support KYUU. They come
 from Simple Icons (https://simpleicons.org) and from the websites of the companies.
