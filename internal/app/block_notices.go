@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -18,6 +19,8 @@ const (
 	sendBlocksWithin  = 20 * time.Second // to one channel
 	forgetBlocksAfter = 24 * time.Hour
 	maxBlocksToTell   = 1000 // in one message
+
+	stateUntold = "untold_questions"
 )
 
 // blockBoard tells the owner what KYUU wants to do and has done on the firewalls and in front of the websites. An attack
@@ -30,6 +33,7 @@ type blockBoard struct {
 	list     func(context.Context, core.EnforcementFilter) ([]core.EnforcementRecord, error)
 	answer   func(context.Context, string) (*core.AttackAnswer, error)
 	failed   func(error)
+	store    untoldStore // nil keeps nothing for the next start
 
 	stop context.CancelFunc
 	done chan struct{}
@@ -41,6 +45,14 @@ type blockBoard struct {
 	// The rest belongs to the rounds.
 	groups  map[string]*blockGroup
 	decided int
+	untold  string // as in the store
+	read    bool   // what the store had at the start
+}
+
+// untoldStore keeps the questions that no channel took while KYUU is off.
+type untoldStore interface {
+	EnforcementState(ctx context.Context, key string) (string, error)
+	SetEnforcementState(ctx context.Context, key, value string) error
 }
 
 // blockGroup is what one message is about.
@@ -56,6 +68,7 @@ type blockGroup struct {
 	times int
 
 	owed  []core.Notifier // whom sent did not reach
+	alone bool            // and it reached nobody who wants to know
 	tries int
 	retry time.Time
 }
@@ -86,6 +99,7 @@ func (b *blockBoard) start(ctx context.Context, e *containment.Enforcer) {
 		defer close(b.done)
 		tick := time.NewTicker(time.Minute)
 		defer tick.Stop()
+		b.round(ctx, false)
 		for {
 			select {
 			case <-ctx.Done():
@@ -159,8 +173,69 @@ func (g *blockGroup) wait() time.Duration {
 	return min(first<<min(g.times-1, 10), most)
 }
 
+// remind asks again what nobody heard of before KYUU ended.
+func (b *blockBoard) remind(ctx context.Context) {
+	if b.store == nil || b.read {
+		return
+	}
+	raw, err := b.store.EnforcementState(ctx, stateUntold)
+	var ids []string
+	if err == nil && raw != "" && json.Unmarshal([]byte(raw), &ids) == nil {
+		var recs []core.EnforcementRecord
+		recs, err = b.list(ctx, core.EnforcementFilter{Statuses: []core.EnforcementStatus{core.EnforcementPending}})
+		for _, r := range recs {
+			if slices.Contains(ids, r.Question()) || r.WaitsWithAttack() && slices.Contains(ids, r.Attack()) {
+				b.add(ctx, containment.NoticeOf(core.NoticePending, r))
+			}
+		}
+	}
+	if err != nil {
+		b.report(ctx, err)
+		return // the next round tries again
+	}
+	b.untold, b.read = raw, true
+}
+
+// keep stores the questions that nobody has heard of yet.
+func (b *blockBoard) keep(ctx context.Context) {
+	if b.store == nil || !b.read {
+		return
+	}
+	var ids []string
+	for _, g := range b.groups {
+		switch {
+		case g.event != core.NoticePending || len(g.news) == 0 && !g.alone:
+		case g.attack != "":
+			ids = append(ids, g.attack)
+		default:
+			ids = slices.AppendSeq(ids, maps.Keys(g.asked))
+		}
+	}
+	raw := ""
+	if slices.Sort(ids); len(ids) > 0 {
+		text, err := json.Marshal(ids[:min(len(ids), maxBlocksToTell)])
+		if err != nil {
+			b.report(ctx, err)
+			return
+		}
+		raw = string(text)
+	}
+	if raw == b.untold {
+		return
+	}
+	// A channel that hangs while KYUU ends has used up the time of ctx.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := b.store.SetEnforcementState(ctx, stateUntold, raw); err != nil {
+		b.report(ctx, err)
+		return
+	}
+	b.untold = raw
+}
+
 // round sends what is due, and with last also what would wait.
 func (b *blockBoard) round(ctx context.Context, last bool) {
+	b.remind(ctx)
 	b.mu.Lock()
 	news := b.news
 	b.news = nil
@@ -169,6 +244,8 @@ func (b *blockBoard) round(ctx context.Context, last bool) {
 	for _, n := range news {
 		b.sort(n, now)
 	}
+	b.keep(ctx)
+	defer b.keep(ctx)
 	for _, key := range slices.Sorted(maps.Keys(b.groups)) {
 		g := b.groups[key]
 		switch {
@@ -178,7 +255,7 @@ func (b *blockBoard) round(ctx context.Context, last bool) {
 				b.report(ctx, err)
 				continue
 			}
-			g.news, g.owed = nil, nil
+			g.news, g.owed, g.alone = nil, nil, false
 			if ok {
 				g.sent, g.told, g.times, g.tries = n, now, g.times+1, 0
 				b.send(ctx, g, b.channels)
@@ -195,7 +272,7 @@ func (b *blockBoard) round(ctx context.Context, last bool) {
 				continue
 			}
 			if g.sent = n; !ok {
-				g.owed = nil
+				g.owed, g.alone = nil, false
 			}
 			b.send(ctx, g, g.owed)
 		case len(g.news) == 0 && now.Sub(g.since) >= forgetBlocksAfter:
@@ -308,7 +385,11 @@ func (b *blockBoard) send(ctx context.Context, g *blockGroup, to []core.Notifier
 		}
 	}
 	g.owed = nil
+	wanted, heard := false, false
 	for i, err := range errs {
+		if _, wants := core.Says(to[i], ev); wants {
+			wanted, heard = true, heard || err == nil
+		}
 		if err == nil {
 			continue
 		}
@@ -317,10 +398,14 @@ func (b *blockBoard) send(ctx context.Context, g *blockGroup, to []core.Notifier
 			b.report(ctx, fmt.Errorf("%s: %w", to[i].ID(), err))
 		}
 	}
+	if g.tries == 0 {
+		g.alone = wanted
+	}
 	now := b.now()
 	if now.Sub(g.told) >= forgetBlocksAfter {
-		g.owed = nil
+		g.owed, g.alone = nil, false
 	}
+	g.alone = g.alone && !heard
 	g.retry = now.Add(min(time.Minute<<min(g.tries, 5), 30*time.Minute))
 	g.tries++
 }

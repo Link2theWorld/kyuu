@@ -151,6 +151,55 @@ func TestBlockMessageIsSentAgain(t *testing.T) {
 	}
 }
 
+// A question that no channel took before KYUU ended is asked at the next start, once, and not when somebody answered it.
+func TestUntoldQuestionIsAskedAtTheNextStart(t *testing.T) {
+	ctx, now := context.Background(), time.Date(2026, 4, 20, 9, 0, 0, 0, time.UTC)
+	kept := keptState{}
+	waiting := []core.EnforcementRecord{{ID: "enf_0123456789ab", Kind: "block_source", TargetID: "web-1", Subject: "198.51.100.7", Status: core.EnforcementPending}}
+	start := func(channels ...core.Notifier) *blockBoard {
+		b := newBlockBoard(func() time.Time { return now }, channels, false, nil)
+		b.store = kept
+		b.list = func(context.Context, core.EnforcementFilter) ([]core.EnforcementRecord, error) { return waiting, nil }
+		b.answer = func(context.Context, string) (*core.AttackAnswer, error) { return nil, nil }
+		return b
+	}
+	ask := func(b *blockBoard) {
+		b.add(ctx, core.EnforcementNotice{Event: core.NoticePending, ActionID: "enf_0123456789ab", Kind: "block_source", TargetID: "web-1", Subject: "198.51.100.7"})
+		b.round(ctx, false)
+		b.round(ctx, true)
+	}
+	next := func(want int) {
+		t.Helper()
+		sink := &noticeRecorder{}
+		b := start(sink)
+		b.round(ctx, false)
+		b.round(ctx, true)
+		if len(sink.notices) != want || len(kept) != 0 {
+			t.Fatalf("%d messages, want %d, kept %v", len(sink.notices), want, kept)
+		}
+	}
+	ask(start(&flakyNotifier{fails: 9}))
+	next(1)
+	next(0)
+	ask(start(&flakyNotifier{fails: 9}, &noticeRecorder{})) // one channel took it
+	next(0)
+	ask(start(&flakyNotifier{fails: 9}))
+	waiting = nil // somebody answered on the page
+	next(0)
+}
+
+type keptState map[string]string
+
+func (k keptState) EnforcementState(_ context.Context, key string) (string, error) {
+	return k[key], nil
+}
+func (k keptState) SetEnforcementState(_ context.Context, key, value string) error {
+	if k[key] = value; value == "" {
+		delete(k, key)
+	}
+	return nil
+}
+
 type flakyNotifier struct {
 	noticeRecorder
 	fails int
