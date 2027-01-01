@@ -169,11 +169,11 @@ With less than 1 GB left on the disk, the overview says so: KYUU may be unable t
 
 ## Upgrade · 升级
 
-1. Make a [backup](#backup--备份). To go back to the old version, restore it there: an old KYUU does not open the database of a newer one.
+1. Make a [backup](#backup--备份). To go back to the old version, restore it there. An old KYUU cannot read a backup of a newer one.
 2. Quit KYUU and put the new program in the place of the old one. Your settings and results stay.
 3. Start it. When the notes of the release say that the scripts on the servers changed, connect the servers again.
 
-1. 先做一份[备份](#backup--备份)。想退回旧版本，就在旧版本里恢复它：旧版 KYUU 打不开新版的数据库。
+1. 先做一份[备份](#backup--备份)。想退回旧版本，就在旧版本里恢复它。新版做的备份，旧版读不了。
 2. 退出 KYUU，用新程序换掉旧程序。设置和结果都会留着。
 3. 重新打开。版本说明里写了服务器脚本有变化，就把服务器重新接入一次。
 
