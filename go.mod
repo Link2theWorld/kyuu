@@ -3,7 +3,7 @@ module github.com/Link2theWorld/kyuu
 go 1.27.4
 
 require (
-	github.com/anthropics/anthropic-sdk-go/v2 v2.25.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.27.0
 	github.com/go-asn1-ber/asn1-ber v1.5.8
 	github.com/go-ldap/ldap/v3 v3.4.15
 	golang.org/x/crypto v0.62.0
